@@ -13,7 +13,7 @@
 //! Spaces and the reserved `#` and `?` percent-encode into the target
 //! but stay literal in the label.
 
-use zmark_core::basic_html::{escape_href, escape_html};
+use zmark_core::basic_html::{escape_href, escape_html, is_dangerous_url};
 use zmark_core::extension::{
     AttrValue, ExtNode, Extension, InlineBracketCtx, KindDecl, RenderedChild,
 };
@@ -115,7 +115,13 @@ fn attr_str<'a>(node: &'a ExtNode, name: &str) -> &'a str {
 }
 
 /// The wiki target for an `href`: the core's href escaping, with `#`
-/// and `?` encoded past it so a page name stays one page name.
+/// and `?` encoded past it so a page name stays one page name. A target
+/// the core's URL policy treats as dangerous (`javascript:` and the
+/// rest, in any case) renders as an empty `href`, exactly as a core
+/// link with that destination does.
 fn encode_target(target: &str) -> String {
+    if is_dangerous_url(target) {
+        return String::new();
+    }
     escape_href(target).replace('#', "%23").replace('?', "%3F")
 }

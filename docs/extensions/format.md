@@ -294,7 +294,10 @@ Semantics, exactly:
   shapes.
 - `html` substitutes `{target}` (percent-encoded with `#` and `?`
   kept as `%23`/`%3F` per the href rules) and `{children}` (the
-  inline-parsed children).
+  inline-parsed children). A target the core's URL policy treats as
+  dangerous (`javascript:`, `vbscript:`, `file:` and non-image
+  `data:`, in any ASCII case) substitutes as the empty string, as a
+  core link with that destination renders an empty `href`.
 
 ### `[[html_filter]]`
 
