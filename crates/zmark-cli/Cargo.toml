@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# The wasmtime sandbox sets this crate's minimum Rust version (decision 0053).
+rust-version = "1.97"
 
 [lints]
 workspace = true

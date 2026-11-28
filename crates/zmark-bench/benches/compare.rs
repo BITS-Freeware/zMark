@@ -15,7 +15,7 @@ use std::hint::black_box;
 use std::path::Path;
 use std::process::Command;
 
-use comrak::{Arena, ComrakOptions, parse_document};
+use comrak::{Arena, Options as ComrakOptions, parse_document};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use pulldown_cmark::{Options, Parser};
 
@@ -48,11 +48,11 @@ fn pulldown_html(text: &str) -> String {
     out
 }
 
-fn comrak_html<'a>(arena: &'a Arena<comrak::nodes::AstNode<'a>>, text: &str) -> String {
+fn comrak_html<'a>(arena: &'a Arena<'a>, text: &str) -> String {
     let root = parse_document(arena, text, &ComrakOptions::default());
-    let mut out = Vec::with_capacity(text.len());
+    let mut out = String::with_capacity(text.len());
     comrak::format_html(root, &ComrakOptions::default(), &mut out).expect("html render");
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 fn cmark_html(text: &str) -> String {

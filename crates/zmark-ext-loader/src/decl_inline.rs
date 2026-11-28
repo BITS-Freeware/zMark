@@ -136,10 +136,10 @@ impl InlineTier {
             .collect();
         let mut triggers: Vec<u8> = Vec::new();
         for span in &spans {
-            if let Some(byte) = span.open.as_bytes().first()
-                && !triggers.contains(byte)
-            {
-                triggers.push(*byte);
+            if let Some(byte) = span.open.as_bytes().first() {
+                if !triggers.contains(byte) {
+                    triggers.push(*byte);
+                }
             }
         }
         Self {
@@ -433,9 +433,10 @@ fn collect_violations(
                 if let Some(span) = spans
                     .iter()
                     .find(|span| !span.multiline && span.kind == ext.kind)
-                    && subtree_has_softbreak(arena, *child)
                 {
-                    out.push((*child, span.open.clone(), span.close.clone()));
+                    if subtree_has_softbreak(arena, *child) {
+                        out.push((*child, span.open.clone(), span.close.clone()));
+                    }
                 }
             }
             work.push(*child);
