@@ -39,6 +39,12 @@ impl Math {
 }
 
 impl Extension for Math {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // Each block parses from its own lines: nothing carries between
+        // blocks, and there is no post-processing pass.
+        zmark_core::extension::Incremental::BlockLocal
+    }
+
     fn name(&self) -> &str {
         "math"
     }

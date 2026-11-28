@@ -94,6 +94,18 @@ fn ensure_newline(out: &mut String) {
 }
 
 impl Extension for DescriptionLists {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // Each block parses from its own lines: nothing carries between
+        // blocks, and there is no post-processing pass.
+        zmark_core::extension::Incremental::BlockLocal
+    }
+
+    fn takes_preceding_paragraph(&self) -> bool {
+        // A details marker after blank lines still takes the paragraph
+        // before them as its term.
+        true
+    }
+
     fn name(&self) -> &str {
         EXT_NAME
     }
@@ -298,12 +310,14 @@ impl Extension for DescriptionLists {
         let term = match prev {
             Some(prev) => match arena.kind(prev) {
                 Node::Paragraph => {
+                    // The term keeps the paragraph's span, which may
+                    // sit before a blank line ahead of the marker.
                     let term = arena.alloc(
                         Node::Extension(ExtNode {
                             kind: KIND_TERM.to_owned(),
                             attrs: Vec::new(),
                         }),
-                        Span::empty(start),
+                        arena.span(prev),
                     );
                     let mut moved = Vec::new();
                     while let Some(child) = arena.pop_child(prev) {
@@ -343,7 +357,7 @@ impl Extension for DescriptionLists {
                 .to_owned(),
                 attrs: Vec::new(),
             }),
-            Span::empty(start),
+            Span::new(start, ctx.end_offset),
         );
         let mut moved = Vec::new();
         while let Some(child) = arena.pop_child(item) {
@@ -356,7 +370,12 @@ impl Extension for DescriptionLists {
         arena.push_child(item, details);
         if let Some(term) = term {
             arena.insert_child(item, 0, term);
+            // An item's span encloses its term; the core joins the
+            // span left here with the item's own lines.
+            let term_span = arena.span(term);
+            arena.extend_span(item, term_span);
         }
+        let item_span = arena.span(item).join(Span::new(start, ctx.end_offset));
 
         // The item joins the description list that ends just before
         // it, or starts one where it stands.
@@ -376,13 +395,14 @@ impl Extension for DescriptionLists {
             let list = arena.children(parent)[index - 1];
             arena.remove_child(parent, index);
             arena.push_child(list, item);
+            arena.extend_span(list, item_span);
         } else {
             let list = arena.alloc(
                 Node::Extension(ExtNode {
                     kind: KIND_LIST.to_owned(),
                     attrs: Vec::new(),
                 }),
-                Span::new(start, ctx.end_offset),
+                item_span,
             );
             arena.insert_child(parent, index, list);
             arena.remove_child(parent, index + 1);

@@ -167,3 +167,42 @@ fn problems_are_empty_for_clean_documents() {
     );
     assert!(document.problems.is_empty());
 }
+
+/// Problems come back in document order, as every binding documents.
+/// The inline phase walks leaf blocks from a stack, last block first,
+/// and its problems used to come back in that order: the second
+/// paragraph's broken reference before the first's.
+#[test]
+fn problems_from_several_blocks_come_in_document_order() {
+    let source = "first [one][missing]\n\nsecond [two][absent]\n\n> third [three][gone]\n";
+    let document = parse_with(source, &Options::new());
+    let starts: Vec<usize> = document.problems.iter().map(|p| p.span.start).collect();
+    assert!(
+        starts.len() >= 3,
+        "expected a problem per block: {starts:?}"
+    );
+    let mut sorted = starts.clone();
+    sorted.sort_unstable();
+    assert_eq!(starts, sorted, "problems out of document order");
+}
+
+/// The problem sort is stable and orders by span start, then end.
+#[test]
+fn sort_problems_is_stable_by_start_then_end() {
+    use zmark_core::problems::Problem;
+    use zmark_core::span::Span;
+    let mut problems: Vec<Problem> = [
+        (9, 12, "a"),
+        (3, 5, "b"),
+        (3, 4, "c"),
+        (9, 12, "d"),
+        (0, 1, "e"),
+        (3, 5, "f"),
+    ]
+    .iter()
+    .map(|&(start, end, message)| Problem::new(message.to_owned(), Span::new(start, end)))
+    .collect();
+    zmark_core::parser::sort_problems(&mut problems);
+    let messages: Vec<&str> = problems.iter().map(|p| p.message.as_str()).collect();
+    assert_eq!(messages, ["e", "c", "b", "f", "a", "d"]);
+}

@@ -133,9 +133,11 @@ fn pre_paragraph_span_covers_the_text_before_the_table() {
     let doc = parse_with(src, &options());
     let para = child_of_kind(&doc, doc.root, |n| matches!(n, Node::Paragraph))
         .expect("pre-paragraph kept before the table");
+    // Like every paragraph's, the span ends at the last content byte,
+    // before the line ending (decision 0050).
     assert_eq!(
         span_slice(src, &doc, para),
-        "foo\n",
+        "foo",
         "the pre-paragraph span must cover the text before the header row"
     );
 }

@@ -263,16 +263,16 @@ fn crlf_sources_update_identically() {
 
 #[test]
 fn an_edit_right_after_a_list_gets_a_fallback_boundary() {
-    // A blank line does not close a list: the last copied block being
-    // a list forces the full-parse fallback (the hard-boundary guard),
-    // and the result must still match.
+    // A blank line does not close a list: the window starts at the
+    // list instead of after it, and the result must still match.
     let old = "- a\n- b\n\nplain text\n";
     let new = "- a\n- b\n\nCHANGED text\n";
     let editor = Editor::new(Options::new());
     let previous = parse_document(old);
     let (document, changed) = editor.update(&previous, old, new);
     assert_same(&document, &parse_document(new));
-    // A fallback reports the whole source.
+    // The list is the document's first block, so the report starts
+    // at the document's start.
     assert_eq!(changed, vec![zmark_core::span::Span::new(0, new.len())]);
 }
 
@@ -341,13 +341,16 @@ fn a_multiline_first_block_edit_matches() {
     assert_same(&document, &parse_document(new));
 }
 
+/// An extension that keeps the default declaration (footnotes renumber
+/// the whole document) takes the full parse; block-local extensions
+/// have their own corpus in `tests/extensions.rs`.
 #[test]
-fn extensions_take_the_full_parse_path() {
-    use zmark_ext::tables;
-    let old = "| a | b |\n|---|---|\n| 1 | 2 |\n\nafter\n";
-    let new = "| a | b |\n|---|---|\n| 1 | 2 |\n\nCHANGED\n";
+fn a_whole_document_extension_takes_the_full_parse_path() {
+    use zmark_ext::footnotes;
+    let old = "text[^1]\n\n[^1]: note\n\nafter\n";
+    let new = "text[^1]\n\n[^1]: note\n\nCHANGED\n";
     let mut options = Options::new();
-    options.extension(tables());
+    options.extension(footnotes());
     let editor = Editor::new(options.clone());
     let previous = parse_with(old, &options);
     let (document, changed) = editor.update(&previous, old, new);

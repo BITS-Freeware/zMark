@@ -1,0 +1,340 @@
+//! The differential corpus with extensions registered (decision 0050):
+//! every update under every block-local option set must be
+//! value-identical to a full parse of the new source. The sweep edits
+//! a set of seed documents at every line — inserting syntax that opens
+//! or closes blocks, deleting lines, retyping them — and compares each
+//! result node for node, so a window that stops while a block is still
+//! open, or a pass that runs over the wrong tree, shows up as a
+//! mismatch.
+
+use std::sync::Arc;
+use zmark_core::debug::print as dump_tree;
+use zmark_core::extension::{Extension, Options};
+use zmark_core::parser::{Document, parse_document, parse_with};
+use zmark_core::span::Span;
+use zmark_incremental::Editor;
+
+/// The lockstep comparison of `tests/differential.rs`: tree dump,
+/// kinds, attributes, ownership, children, definitions and problems.
+fn assert_same(actual: &Document<'_>, expected: &Document<'_>, context: &str) {
+    assert_eq!(
+        dump_tree(&actual.arena, actual.root),
+        dump_tree(&expected.arena, expected.root),
+        "incremental tree differs from the full parse's tree: {context}"
+    );
+    let mut stack = vec![(actual.root, expected.root)];
+    while let Some((a, e)) = stack.pop() {
+        assert_eq!(actual.arena.kind(a), expected.arena.kind(e), "{context}");
+        assert_eq!(
+            actual.arena.attrs(a),
+            expected.arena.attrs(e),
+            "attributes: {context}"
+        );
+        assert_eq!(
+            actual.arena.extension_of(a),
+            expected.arena.extension_of(e),
+            "ownership: {context}"
+        );
+        let a_kids = actual.arena.children(a);
+        let e_kids = expected.arena.children(e);
+        assert_eq!(a_kids.len(), e_kids.len(), "{context}");
+        stack.extend(a_kids.iter().copied().zip(e_kids.iter().copied()));
+    }
+    assert_eq!(actual.defs, expected.defs, "definitions: {context}");
+    assert_eq!(
+        actual.link_defs, expected.link_defs,
+        "definition maps: {context}"
+    );
+    assert_eq!(actual.problems, expected.problems, "problems: {context}");
+}
+
+/// Options holding the named built-ins, in order.
+fn options(names: &[&str]) -> Options {
+    let mut options = Options::new();
+    for name in names {
+        for extension in zmark_ext::by_name(name).expect("a built-in name") {
+            options.extension(extension);
+        }
+    }
+    options
+}
+
+/// The option sets the sweep runs under: every block-local built-in
+/// alone, the GFM bundle, and the editor set with both pass kinds.
+fn option_sets() -> Vec<(&'static str, Options)> {
+    let mut sets: Vec<(&'static str, Options)> = [
+        "tables",
+        "strikethrough",
+        "autolink",
+        "tasklist",
+        "tagfilter",
+        "front_matter",
+        "heading_identifiers",
+        "description_lists",
+        "math",
+        "wiki_links",
+        "highlight",
+        "gfm",
+    ]
+    .iter()
+    .map(|name| (*name, options(&[name])))
+    .collect();
+    sets.push((
+        "editor",
+        options(&[
+            "front_matter",
+            "gfm",
+            "math",
+            "wiki_links",
+            "highlight",
+            "heading_identifiers",
+            "description_lists",
+        ]),
+    ));
+    sets
+}
+
+/// Seed documents: each mixes the constructs whose continuation rules
+/// matter to the window choice.
+const SEEDS: &[&str] = &[
+    "# Intro\n\nSome text with ~~strike~~ and ==mark==.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nAfter the table.\n\n# Intro\n\nLast words.\n",
+    "---\ntitle: Notes\n---\n\nSee [[Home Page]] and $x^2$.\n\n$$\ny = mx + b\n$$\n\nTerm\n: Definition\n\nTail paragraph.\n",
+    "- [ ] task one\n- [x] task two\n\nVisit www.example.com or mail alice@example.com.\n\n```rust\nlet a = 1;\n```\n\n<div>\nhtml\n</div>\n\nEnd.\n",
+    "Para one.\n\n> quote\n> more\n\n    indented code\n\n1. first\n2. second\n\n## Heading\n\nClosing text.\n",
+    "Alpha\n\nBeta\n\nGamma\n\nDelta\n\nEpsilon\n",
+];
+
+/// Lines the sweep inserts: each opens, closes or continues a block,
+/// or carries inline syntax a block-local extension handles.
+const SNIPPETS: &[&str] = &[
+    "```",
+    "~~~",
+    "$$",
+    "<!--",
+    "-->",
+    "<div>",
+    "---",
+    "    indented",
+    "- item",
+    "1. item",
+    "> quote",
+    "| x | y |",
+    "|---|---|",
+    ": definition",
+    "# Intro",
+    "Intro\n===",
+    "[[Wiki]] ==hi== ~~no~~ $m$",
+    "[ref]: /url",
+    "[^1]: note",
+    "www.example.org",
+    "",
+    "plain words",
+];
+
+/// Every edited version of `seed`: a snippet inserted before each
+/// line, each line deleted, and each line retyped with a word added.
+fn edits(seed: &str) -> Vec<String> {
+    let lines: Vec<&str> = seed.split_inclusive('\n').collect();
+    let mut out = Vec::new();
+    for at in 0..=lines.len() {
+        for snippet in SNIPPETS {
+            let mut text = String::new();
+            for line in &lines[..at] {
+                text.push_str(line);
+            }
+            text.push_str(snippet);
+            text.push('\n');
+            for line in &lines[at..] {
+                text.push_str(line);
+            }
+            out.push(text);
+        }
+    }
+    for at in 0..lines.len() {
+        let mut deleted = String::new();
+        let mut retyped = String::new();
+        for (index, line) in lines.iter().enumerate() {
+            if index != at {
+                deleted.push_str(line);
+            }
+            if index == at {
+                retyped.push_str(line.trim_end_matches('\n'));
+                retyped.push_str(" edited\n");
+            } else {
+                retyped.push_str(line);
+            }
+        }
+        out.push(deleted);
+        out.push(retyped);
+    }
+    out
+}
+
+#[test]
+fn every_single_edit_matches_a_full_parse_under_every_option_set() {
+    let mut fast = 0usize;
+    let mut total = 0usize;
+    for (name, options) in option_sets() {
+        let editor = Editor::new(options.clone());
+        for seed in SEEDS {
+            let previous = parse_with(seed, &options);
+            for new in edits(seed) {
+                let (document, changed) = editor.update(&previous, seed, &new);
+                let context = format!("options {name}, old {seed:?}, new {new:?}");
+                assert_same(&document, &parse_with(&new, &options), &context);
+                total += 1;
+                if changed != vec![Span::new(0, new.len())] {
+                    fast += 1;
+                }
+            }
+        }
+    }
+    // The sweep must exercise the fast path, not only the fallback.
+    println!("{fast} of {total} updates ran incrementally");
+    assert!(
+        fast * 3 > total,
+        "only {fast} of {total} updates ran incrementally"
+    );
+}
+
+#[test]
+fn an_edit_chain_matches_at_every_step_under_every_option_set() {
+    for (name, options) in option_sets() {
+        let editor = Editor::new(options.clone());
+        for seed in SEEDS {
+            // Each step applies the next edit of the previous step's
+            // source, so the previous document is always an update's
+            // own output.
+            let mut sources = vec![(*seed).to_owned()];
+            for step in 0..24 {
+                let next = edits(sources.last().expect("nonempty"));
+                let pick = (step * 7919) % next.len();
+                sources.push(next[pick].clone());
+            }
+            let mut previous = parse_with(&sources[0], &options);
+            for pair in sources.windows(2) {
+                let (document, _) = editor.update(&previous, &pair[0], &pair[1]);
+                let context = format!("options {name}, old {:?}, new {:?}", pair[0], pair[1]);
+                assert_same(&document, &parse_with(&pair[1], &options), &context);
+                previous = document;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_gfm_edit_after_a_table_reuses_the_prefix() {
+    let old = "# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nfirst\n\nsecond\n";
+    let new = "# Title\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nfirst\n\nSECOND\n";
+    let options = options(&["gfm"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "gfm after a table");
+    assert_eq!(
+        changed,
+        vec![Span::new(new.find("SECOND").unwrap(), new.len())]
+    );
+}
+
+#[test]
+fn a_new_duplicate_heading_renumbers_the_later_one() {
+    let old = "# Intro\n\ntext\n\n# Other\n\n# Intro\n";
+    let new = "# Intro\n\ntext\n\n# Intro\n\n# Intro\n";
+    let options = options(&["heading_identifiers"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "duplicate heading");
+    // The prefix heading keeps its slug; the report starts at the
+    // reparsed heading.
+    assert_eq!(changed[0].start, new.find("# Intro\n\n# Intro").unwrap());
+}
+
+#[test]
+fn front_matter_edits_take_the_full_parse() {
+    let old = "---\ntitle: a\n---\n\nbody\n";
+    let new = "---\ntitle: b\n---\n\nbody\n";
+    let options = options(&["front_matter"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "front matter edit");
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
+#[test]
+fn a_closer_typed_later_in_the_document_takes_the_full_parse() {
+    // No prologue was claimed (no closer), and the edit adds the
+    // closer far from the window's start: the whole start becomes a
+    // prologue.
+    let old = "---\ntitle\n\nbody\n";
+    let new = "---\ntitle\n\nbody\n---\n";
+    let options = options(&["front_matter"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, _) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "late closer");
+}
+
+#[test]
+fn a_body_edit_after_a_prologue_runs_incrementally() {
+    let old = "---\ntitle: a\n---\n\nfirst\n\nsecond\n";
+    let new = "---\ntitle: a\n---\n\nfirst\n\nSECOND\n";
+    let options = options(&["front_matter"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "body after prologue");
+    assert!(changed[0].start > 0);
+}
+
+#[test]
+fn footnotes_take_the_full_parse() {
+    let old = "text[^1]\n\n[^1]: note\n\nafter\n";
+    let new = "text[^1]\n\n[^1]: note\n\nAFTER\n";
+    let options = options(&["footnotes"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "footnotes");
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
+/// A pass that runs over the window would see a different tree than
+/// in a full parse when a whole-tree pass precedes it: such an order
+/// takes the full parse.
+#[test]
+fn a_window_pass_after_a_whole_tree_pass_takes_the_full_parse() {
+    let mut options = Options::new();
+    options.extension(zmark_ext::heading_identifiers());
+    options.extension(zmark_ext::autolink());
+    let old = "# A\n\none\n\ntwo\n";
+    let new = "# A\n\none\n\nTWO\n";
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "pass order");
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
+/// An extension that keeps the default declaration is never updated
+/// incrementally.
+#[test]
+fn an_undeclared_extension_takes_the_full_parse() {
+    struct Plain;
+    impl Extension for Plain {
+        fn name(&self) -> &str {
+            "plain"
+        }
+    }
+    let mut options = Options::new();
+    options.extension(Arc::new(Plain));
+    let old = "one\n\ntwo\n";
+    let new = "one\n\nTWO\n";
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_document(new), "undeclared");
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}

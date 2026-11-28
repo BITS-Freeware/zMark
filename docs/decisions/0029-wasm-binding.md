@@ -92,6 +92,11 @@ still has 78 KiB to spare. Both numbers were measured with the exact
 `check.sh` pipeline (no-default-features release build,
 wasm-bindgen 0.2.130, wasm-opt version_133 `-Oz --strip-debug`).
 
+Incremental updates with extensions (decision 0050) then took the
+module to 452,093 raw / 185,017 gzipped, measured the same way. The
+problem sort it needs is a small merge sort rather than the standard
+library's, which alone would have cost another 2.2 KiB gzipped.
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed
