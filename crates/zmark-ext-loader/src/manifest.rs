@@ -97,7 +97,7 @@ pub fn parse(src: &str) -> Result<Manifest, LoadError> {
         Ok(raw) => raw,
         Err(e) => {
             return Err(LoadError {
-                message: e.message().to_owned(),
+                message: crate::error::one_line(e.message()),
                 span: e.span(),
             });
         }
@@ -288,7 +288,7 @@ impl RawEntry<'_> {
 /// An error at a byte span.
 fn err(span: Option<Range<usize>>, message: impl std::fmt::Display) -> LoadError {
     LoadError {
-        message: message.to_string(),
+        message: crate::error::one_line(&message.to_string()),
         span,
     }
 }

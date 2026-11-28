@@ -22,7 +22,7 @@ impl LoadError {
     /// A new error without a source span.
     pub fn new(message: impl Into<String>) -> Self {
         Self {
-            message: message.into(),
+            message: one_line(&message.into()),
             span: None,
         }
     }
@@ -30,10 +30,27 @@ impl LoadError {
     /// A new error carrying the byte span it applies to.
     pub fn with_span(message: impl Into<String>, span: Range<usize>) -> Self {
         Self {
-            message: message.into(),
+            message: one_line(&message.into()),
             span: Some(span),
         }
     }
+}
+
+/// `message` with every line ending and other control character written
+/// as an escape, so a message that quotes a value from the manifest
+/// stays one line.
+pub(crate) fn one_line(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for c in message.chars() {
+        match c {
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => out.extend(c.escape_unicode()),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 impl fmt::Display for LoadError {
