@@ -16,5 +16,5 @@ zmark-mdast = { path = "../zmark-mdast" }
 serde_json = "1"
 
 [dev-dependencies]
-jsonschema = "0.61"
+jsonschema = "0.63"
 zmark-ext = { path = "../zmark-ext" }
