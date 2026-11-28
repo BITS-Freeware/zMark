@@ -1,8 +1,8 @@
 # Benchmarks
 
-Throughput comparisons between geist4 and the other CommonMark
+Throughput comparisons between zmark and the other CommonMark
 implementations, all run through the same criterion harness
-(`cargo bench -p geist4-bench --bench compare`). The corpus is the
+(`cargo bench -p zmark-bench --bench compare`). The corpus is the
 checked-in generated document set under `bench/corpus/` (40 documents,
 checksums in `bench/corpus/MANIFEST.sha256`) plus `spec/spec.txt`.
 The competitor numbers use each library's default feature set
@@ -25,10 +25,10 @@ is the geometric mean of the per-document throughputs.
 | ---------------- | ------------------ |
 | pulldown-cmark   | 517.3 MiB/s        |
 | comrak           | 174.6 MiB/s        |
-| geist4           | 131.5 MiB/s        |
+| zmark           | 131.5 MiB/s        |
 | cmark (CLI)      | 2.7 MiB/s          |
 
-geist4 is 3.9x behind pulldown-cmark on this machine. The M4 work that
+zmark is 3.9x behind pulldown-cmark on this machine. The M4 work that
 follows this baseline: profile-guided removal of per-node allocations,
 byte-scanning with memchr, and branch-light hot paths, with the spec
 suite required to stay at 652 of 652 after every change.
@@ -46,22 +46,22 @@ throughput gate for CI is the instruction-count benchmark
 | implementation   | geomean throughput |
 | ---------------- | ------------------ |
 | pulldown-cmark   | 540.8 MiB/s        |
-| geist4           | 210.4 MiB/s        |
+| zmark           | 210.4 MiB/s        |
 | comrak           | 192.7 MiB/s        |
 | cmark (CLI)      | 2.8 MiB/s          |
 
 The optimization rounds (arena pre-reserve, definition-scan guard,
 inline buffer reuse with a generation-tagged memo, batched HTML
 escaping, borrowed source slices, direct pool-to-arena attachment,
-reusable label and join buffers) took geist4 from 131.5 to 210.4
+reusable label and join buffers) took zmark from 131.5 to 210.4
 MiB/s — a 1.60x improvement, now ahead of comrak and 2.6x behind
 pulldown-cmark. Decision 0013 records the approach and the reasons
 the remaining gap is not closed.
 
 ## Incremental updates (M11)
 
-What an editor keystroke costs in `geist4-incremental`, measured as a
-chained editing session (`crates/geist4-incremental/benches/update.rs`):
+What an editor keystroke costs in `zmark-incremental`, measured as a
+chained editing session (`crates/zmark-incremental/benches/update.rs`):
 16 single-paragraph rewrites in the middle of a paragraph-only
 document, each update building on the previous document; the baseline
 is a full `parse_with` over the same source chain. Criterion, 100

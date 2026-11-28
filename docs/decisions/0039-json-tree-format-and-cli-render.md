@@ -14,7 +14,7 @@ failed.
 
 ## Decision
 
-- **The JSON tree format, version 1** (`geist4/tree@1`): one JSON object
+- **The JSON tree format, version 1** (`zmark/tree@1`): one JSON object
   with `format`, `root`, `linkDefs` (every definition in document order,
   with its span and its `titled` flag) and `problems` (message and
   span). Node `type` names mirror the core tree's node kinds one to one
@@ -26,13 +26,13 @@ failed.
   share one mental model. The tree's own semantics are serialized as the
   parser built them: code spans keep their raw source, list markers keep
   their character, links carry their reference kind.
-- **A new crate, `geist4-json`**, owns the format: it depends on
-  `geist4-mdast` for the line index and position mapping, since both
+- **A new crate, `zmark-json`**, owns the format: it depends on
+  `zmark-mdast` for the line index and position mapping, since both
   exporters must agree on one source-view convention. The serializer
   builds `serde_json` values directly; there is no parallel node type
   layer to keep in sync.
 - **The schema** is published in the repository at
-  `docs/schema/geist4-tree-v1.json` (JSON Schema draft-07). The
+  `docs/schema/zmark-tree-v1.json` (JSON Schema draft-07). The
   `jsonschema` crate (dev-dependency only) validates it against every
   golden fixture and every cross-binding case — the full CommonMark spec
   plus every built-in extension's spec, 1158 documents — in the test
@@ -59,7 +59,7 @@ failed.
   The deflists close hook does exactly that. HTML output is unchanged;
   spans and mdast/tree exports are corrected.
 - **Crate layout note**: the HTML renderer lives in
-  `geist4_core::basic_html`; the `geist4-html` crate remains a reserved,
+  `zmark_core::basic_html`; the `zmark-html` crate remains a reserved,
   empty shell. Moving the renderer out of the core would touch about
   thirty files this close to 0.1.0 for no functional gain, so it is
   deferred; the coverage and mutation-testing work treats the renderer

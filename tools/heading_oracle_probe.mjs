@@ -1,8 +1,8 @@
 // Probe the heading-identifier reference pipeline: marked with
 // marked-gfm-heading-id over a battery of Markdown sources.
 // Output: JSON on stdout, consumed to freeze
-// crates/geist4-ext/tests/fixtures/heading_oracle.json and to generate
-// crates/geist4-ext/spec/heading_identifiers.md. Each case carries the
+// crates/zmark-ext/tests/fixtures/heading_oracle.json and to generate
+// crates/zmark-ext/spec/heading_identifiers.md. Each case carries the
 // reference's rendered HTML and the heading ids extracted from it, in
 // document order.
 // Usage: node tools/heading_oracle_probe.mjs [path-to-node_modules-dir]

@@ -1,4 +1,4 @@
-# Geist4
+# zMark
 
 A Markdown engine in Rust: a parser, renderer and checker that conforms exactly to [CommonMark](https://spec.commonmark.org/), with a standard, loadable format for extensions to the language.
 

@@ -17,7 +17,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Suite | Proves | Where | Runs |
 | --- | --- | --- | --- |
 | CommonMark spec | Exact conformance: all 652 examples | `spec/`, harness in `crates/spec-harness` | every CI run |
-| Extension specs | Each extension's own examples, plus examples showing plain Markdown is unchanged | `crates/geist4-ext/spec/*.md`, run by `crates/geist4-ext/tests/spec.rs` | every CI run |
+| Extension specs | Each extension's own examples, plus examples showing plain Markdown is unchanged | `crates/zmark-ext/spec/*.md`, run by `crates/zmark-ext/tests/spec.rs` | every CI run |
 | GFM spec | GFM extensions conform to the GFM spec's examples | `spec/gfm/` | every CI run |
 | Unit tests | Each scanner, rule and edge case on its own | next to the code | every CI run |
 | Property tests | No panic on any input; well-formed HTML; deterministic output; valid spans | `tests/properties/` (`proptest`) | every CI run, more cases locally |
@@ -25,12 +25,12 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Differential tests | Same output as the reference C implementation on generated input, except documented differences | `tests/differential/` | every CI run |
 | Fuzzing | No crash, hang or limit breach on mutated input | `fuzz/` (`cargo-fuzz`) | a few minutes per target in CI; an hour per target locally per milestone |
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
-| C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/geist4-ffi/c-tests/` | every CI run |
-| Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI | `crates/geist4-wasm/node-tests/` | every CI run |
+| C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
+| Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI | `crates/zmark-wasm/node-tests/` | every CI run |
 | Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
-| Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/geist4-python/tests/` | every CI run |
-| mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe | `crates/geist4-mdast/tests/` | every CI run |
-| Host extensions from the bindings | The Rust battery, and its mirrors in Python, JavaScript and Swift, exercise the same host-extension contract (fenced blocks, claim+override, inline triggers, latched errors, validation) through each binding's callback surface | `crates/geist4-ffi/tests/host_extension.rs`, `crates/geist4-python/tests/test_host_extensions.py`, `crates/geist4-wasm/node-tests/run.mjs`, `bindings/swift` (`Geist4Contract`) | every CI run |
+| Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/zmark-python/tests/` | every CI run |
+| mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe | `crates/zmark-mdast/tests/` | every CI run |
+| Host extensions from the bindings | The Rust battery, and its mirrors in Python, JavaScript and Swift, exercise the same host-extension contract (fenced blocks, claim+override, inline triggers, latched errors, validation) through each binding's callback surface | `crates/zmark-ffi/tests/host_extension.rs`, `crates/zmark-python/tests/test_host_extensions.py`, `crates/zmark-wasm/node-tests/run.mjs`, `bindings/swift` (`ZMarkContract`) | every CI run |
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `tests/ext-conformance/` | every CI run |
 | Round trip | `format` is idempotent and keeps the rendered HTML the same | `tests/roundtrip/` | every CI run |
 | JSON schema | Every JSON tree validates against the published schema | `tests/json/` | every CI run |
@@ -81,27 +81,27 @@ fuzzer-found inputs become a permanent differential fixture.
 `cargo-mutants` (27.1.0) mutates the five core source files that carry
 the parsing and rendering logic — `inline/mod.rs`, `parser/mod.rs`,
 `parser/leaf.rs`, `extension.rs`, `basic_html.rs` — and runs the full
-test battery of `geist4-core` and `geist4-ext` against each mutant
-(`--test-package geist4-core --test-package geist4-ext`: the
-extension-driven kill tests live in `geist4-ext`, so they must be in
+test battery of `zmark-core` and `zmark-ext` against each mutant
+(`--test-package zmark-core --test-package zmark-ext`: the
+extension-driven kill tests live in `zmark-ext`, so they must be in
 scope). The policy is decision 0040: runs are serialized one at a time,
 the wrapper clamps `--jobs 2 --timeout 60` and kills any test process
 above 6 GB (the machine is shared), timeouts are treated as a hang
 class, and every survivor gets a KILLABLE or EQUIVALENT verdict. The
-kill tests themselves live in `crates/geist4-core/tests/mutants_*.rs`
-and `crates/geist4-ext/tests/mutants_*.rs`; each carries a `// kills:`
+kill tests themselves live in `crates/zmark-core/tests/mutants_*.rs`
+and `crates/zmark-ext/tests/mutants_*.rs`; each carries a `// kills:`
 comment naming its targets and asserts spec-correct behavior, never
 "mutant dies" as such.
 
 ```sh
 export PATH="$HOME/.cargo/bin:$PATH"
 cargo mutants mutants \
-    --file crates/geist4-core/src/inline/mod.rs \
-    --file crates/geist4-core/src/parser/mod.rs \
-    --file crates/geist4-core/src/parser/leaf.rs \
-    --file crates/geist4-core/src/extension.rs \
-    --file crates/geist4-core/src/basic_html.rs \
-    --test-package geist4-core --test-package geist4-ext \
+    --file crates/zmark-core/src/inline/mod.rs \
+    --file crates/zmark-core/src/parser/mod.rs \
+    --file crates/zmark-core/src/parser/leaf.rs \
+    --file crates/zmark-core/src/extension.rs \
+    --file crates/zmark-core/src/basic_html.rs \
+    --test-package zmark-core --test-package zmark-ext \
     --output mutants-out/final   # ~2 h wall clock
 ```
 
@@ -140,7 +140,7 @@ The 247 survivors, explained:
 - **`extension.rs`'s 12 are all default-trait-method no-ops**: they
   stub a hook (`inline_trigger`, `render_override`, …) that a host
   which never registers that hook never calls; the hook contract
-  itself is pinned by `crates/geist4-ext/tests/mutants_extension.rs`
+  itself is pinned by `crates/zmark-ext/tests/mutants_extension.rs`
   probe extensions for the hooks hosts do use.
 
 Known non-kills worth naming: `widen_container_spans` `392:28` is
@@ -160,9 +160,9 @@ cross-binding suite instead):
 ```sh
 cargo install --locked cargo-llvm-cov@0.9.2   # once; matches CI
 cargo llvm-cov --workspace \
-    --exclude geist4-bench --exclude geist4-spec-harness \
-    --exclude geist4-cli --exclude geist4-python \
-    --exclude geist4-wasm --exclude geist4-ffi \
+    --exclude zmark-bench --exclude zmark-spec-harness \
+    --exclude zmark-cli --exclude zmark-python \
+    --exclude zmark-wasm --exclude zmark-ffi \
     --json --output-path coverage.json   # ~4 min
 python3 tools/check_coverage.py coverage.json 95
 ```
@@ -178,15 +178,15 @@ The run deliberately covers the whole workspace battery — the
 ext/mdast/writer tests exercise core code, so a core-scoped run would
 under-measure it — but only the core and HTML crates are gated: the
 workspace total (84% lines at the release) sits lower because
-`geist4-ext` and `geist4-ext-loader` still have deliberate gaps, led by
+`zmark-ext` and `zmark-ext-loader` still have deliberate gaps, led by
 `front_matter.rs` (~47%). The binding crates are out of scope entirely:
 their behavior is pinned by the byte-exact contract suites, not by
 line counts.
 
-Release numbers (2026-11-22): `geist4-core` **96.35%** (190 of 5211
+Release numbers (2026-11-22): `zmark-core` **96.35%** (190 of 5211
 lines missed; the weakest file, `parser/textmap.rs`, sits at 82.46%).
-`geist4-html` is a documentation shell with no instrumentable lines —
-the HTML renderer lives in `geist4-core::basic_html` (96.21%
+`zmark-html` is a documentation shell with no instrumentable lines —
+the HTML renderer lives in `zmark-core::basic_html` (96.21%
 covered).
 
 Since the release, the M9 work closed the ext coverage gaps and the
@@ -196,12 +196,12 @@ compiled it out reported 0% there — invisible, not tested. With the
 feature on, the sandbox suites (`sandbox.rs`, `adapter.rs`,
 `hostile.rs`) run inside the same report.
 
-Post-M9 numbers (2026-11-23, all-features): `geist4-core` **96.35%**,
-`geist4-ext` **92.51%** (gate: 90%), `geist4-ext-loader` **91.76%**
+Post-M9 numbers (2026-11-23, all-features): `zmark-core` **96.35%**,
+`zmark-ext` **92.51%** (gate: 90%), `zmark-ext-loader` **91.76%**
 (`sandbox.rs` 89.5%, `adapter.rs` 83.9%, `package.rs` 97.1%),
-`geist4-json` 94.78%, `geist4-mdast` 88.31%, `geist4-writer` 91.21%.
+`zmark-json` 94.78%, `zmark-mdast` 88.31%, `zmark-writer` 91.21%.
 The gate in `tools/check_coverage.py` now enforces core/HTML ≥ 95% and
-`geist4-ext` ≥ 90%. The line-percent denominators llvm-cov reports
+`zmark-ext` ≥ 90%. The line-percent denominators llvm-cov reports
 include comment, blank and brace lines, so a file whose only zero-hit
 lines are structural can show a lower percent than its executed code:
 `front_matter.rs` reads 64.9% while every one of its zero-hit lines is
@@ -210,21 +210,21 @@ exercised.
 
 ### Syntax highlighting (M10)
 
-The highlighter lives in `geist4-highlight` (syntect 5.3,
+The highlighter lives in `zmark-highlight` (syntect 5.3,
 default-fancy, decision 0043) and hangs off
-`geist4_core::extension::CodeHighlighter`, registered through
+`zmark_core::extension::CodeHighlighter`, registered through
 `Options::highlighter` (off by default). The engine's own behavior is
-pinned by 7 token tests (`crates/geist4-highlight/tests/tokens.rs`:
+pinned by 7 token tests (`crates/zmark-highlight/tests/tokens.rs`:
 scope-to-class mapping, adjacent-token merging, escaping, unknown
 language → `None`, trailing newline placement) and 7 renderer
-integration tests (`crates/geist4-highlight/tests/render_integration.rs`:
+integration tests (`crates/zmark-highlight/tests/render_integration.rs`:
 the differential check that an off-mode render is byte-identical to a
 plain one, the `language-…` wrapper keeping the first info word, a
 declining hook falling back to plain code, nested fences). The
 bindings' surfaces are pinned in their own suites: the ffi safe module
 (`tests/safe.rs`, 3 highlight tests — off renders plain, on emits
 class spans, unknown language stays plain and escaped), the C ABI
-(header regeneration pins `geist4_options_enable_highlighting` and
+(header regeneration pins `zmark_options_enable_highlighting` and
 status 7), the Python contract suite (2 highlight tests), and the
 wasm module, which deliberately ships without the engine (decision
 0044; `enableHighlighting` exists there as a no-op and the size-budget
@@ -233,10 +233,10 @@ gate in `scripts/check.sh` proves the pack never enters the artifact —
 
 ### Incremental reparsing (M11)
 
-The editor crate `geist4-incremental` turns a previous parse and the
+The editor crate `zmark-incremental` turns a previous parse and the
 new source into a new parse that reuses the unchanged blocks
 (decision 0045); the full parse is always its oracle. Its testing is
-the differential kind, all in `crates/geist4-incremental/tests/`, and
+the differential kind, all in `crates/zmark-incremental/tests/`, and
 it runs on every CI run as part of `scripts/check.sh`:
 
 - `diff.rs` — 9 tests pinning the line-diff contract: one region per
@@ -267,27 +267,27 @@ it runs on every CI run as part of `scripts/check.sh`:
 
 The `Editor::update` API (previous document, old source, new source
 → new document + changed spans) is the roadmap's binding-shaped
-call; the FFI exposes the one-shot `geist4_render_html` today, and
+call; the FFI exposes the one-shot `zmark_render_html` today, and
 the incremental surface is Rust-side this milestone (0.2.0's scope
 note in ROADMAP.md "After 0.1.0").
 
 ### The C ABI header and tests
 
-`crates/geist4-ffi` is the one place Rust meets C. Its header
-`crates/geist4-ffi/include/geist4.h` is generated from the Rust source
+`crates/zmark-ffi` is the one place Rust meets C. Its header
+`crates/zmark-ffi/include/zmark.h` is generated from the Rust source
 by `cbindgen` and checked in, and CI verifies it is current: regenerate
-and `diff` after any change to `geist4-ffi`'s public ABI.
+and `diff` after any change to `zmark-ffi`'s public ABI.
 
 ```sh
 cargo install --locked cbindgen@0.29.0
-cbindgen --config crates/geist4-ffi/cbindgen.toml --crate geist4-ffi \
-    --output crates/geist4-ffi/include/geist4.h
-sh crates/geist4-ffi/c-tests/run.sh   # builds the lib, compiles and runs the C test
+cbindgen --config crates/zmark-ffi/cbindgen.toml --crate zmark-ffi \
+    --output crates/zmark-ffi/include/zmark.h
+sh crates/zmark-ffi/c-tests/run.sh   # builds the lib, compiles and runs the C test
 ```
 
 The C test compiles `c-tests/test_ffi.c` against the generated header,
 links the shared library the way a native binding would, and runs the
-same contract `crates/geist4-ffi/tests/ffi.rs` pins from Rust: null
+same contract `crates/zmark-ffi/tests/ffi.rs` pins from Rust: null
 rejection, UTF-8 rejection with byte offsets, ownership and free
 discipline, and byte-exact HTML. It needs a C compiler; on platforms
 without one the script skips the C program and the Rust tests still
@@ -295,13 +295,13 @@ pin the contract.
 
 ### The wasm binding glue and Node tests
 
-`crates/geist4-wasm` builds the engine for WebAssembly. Its glue and
-TypeScript types in `crates/geist4-wasm/pkg/` are generated by
+`crates/zmark-wasm` builds the engine for WebAssembly. Its glue and
+TypeScript types in `crates/zmark-wasm/pkg/` are generated by
 `wasm-bindgen` and checked in, and CI verifies the text parts are
 current — same rule as the C header. The `.wasm` itself cannot be
 compared byte for byte across machines (rustc embeds platform-specific
 paths in panic locations), so the harness runs twice per `check.sh`:
-once against the freshly built glue (`GEIST4_PKG_DIR` points it at the
+once against the freshly built glue (`ZMARK_PKG_DIR` points it at the
 scratch directory) and once against the checked-in `pkg/` — the fresh
 run proves the source behaves, the checked-in run proves the committed
 artifact does. The CLI and the `wasm-bindgen` crate must stay
@@ -310,10 +310,10 @@ version-paired (decision 0029).
 ```sh
 cargo install --locked wasm-bindgen-cli@0.2.130
 rustup target add wasm32-unknown-unknown
-cargo build -p geist4-wasm --target wasm32-unknown-unknown --release
-wasm-bindgen --target web --typescript --out-dir crates/geist4-wasm/pkg \
-    --out-name geist4 target/wasm32-unknown-unknown/release/geist4_wasm.wasm
-node crates/geist4-wasm/node-tests/run.mjs
+cargo build -p zmark-wasm --target wasm32-unknown-unknown --release
+wasm-bindgen --target web --typescript --out-dir crates/zmark-wasm/pkg \
+    --out-name zmark target/wasm32-unknown-unknown/release/zmark_wasm.wasm
+node crates/zmark-wasm/node-tests/run.mjs
 ```
 
 The Node harness imports the checked-in glue, initializes the real
@@ -323,7 +323,7 @@ unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
 enforces the size budget from decision 0029: the `.wasm` stays under
 512 KiB raw and 160 KiB gzipped. There are no Rust unit tests inside
-`geist4-wasm`: wasm-bindgen's shims for exported types cannot run off
+`zmark-wasm`: wasm-bindgen's shims for exported types cannot run off
 WebAssembly, so the contract is pinned where it actually runs.
 
 ### The Swift binding and contract executable
@@ -343,7 +343,7 @@ not even for the iOS triples.
 ```sh
 sh bindings/swift/make-xcframework.sh aarch64-apple-darwin \
     aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios  # full framework
-cd bindings/swift && swift run Geist4Contract    # the contract executable
+cd bindings/swift && swift run ZMarkContract    # the contract executable
 ```
 
 The contract executable mirrors the C contract test's byte-exact
@@ -358,18 +358,18 @@ the same script, so the iOS paths are proven identically everywhere.
 
 ### The Python binding and its contract suite
 
-`crates/geist4-python` is a PyO3 extension module over the same safe
+`crates/zmark-python` is a PyO3 extension module over the same safe
 module as the other bindings (decision 0034), packaged as a wheel
-named `geist4` with maturin and installed as `geist4._geist4` behind a
-thin `geist4` package. The wheel is a build artifact and never checked
+named `zmark` with maturin and installed as `zmark._zmark` behind a
+thin `zmark` package. The wheel is a build artifact and never checked
 in.
 
 ```sh
 cargo install --locked maturin@1.16.0
-cd crates/geist4-python && maturin build --release --out ../../target/wheels
+cd crates/zmark-python && maturin build --release --out ../../target/wheels
 python3 -m venv target/py-venv
-target/py-venv/bin/pip install --no-index --find-links target/wheels geist4
-target/py-venv/bin/python -m unittest discover -s crates/geist4-python/tests
+target/py-venv/bin/pip install --no-index --find-links target/wheels zmark
+target/py-venv/bin/python -m unittest discover -s crates/zmark-python/tests
 ```
 
 The contract suite mirrors the C contract test: byte-exact HTML for
@@ -386,13 +386,13 @@ platform CI runs the gate on.
 
 ### The mdast export fixtures
 
-`crates/geist4-mdast` exports the Geist tree as an mdast (unist) tree
+`crates/zmark-mdast` exports the Geist tree as an mdast (unist) tree
 (decision 0037). Its test parses every fixture's input, exports,
 serializes with `serde_json`, and requires the bytes to equal the
 reference implementation's tree:
 
 ```sh
-cargo test -p geist4-mdast
+cargo test -p zmark-mdast
 ```
 
 The fixtures under `tests/fixtures/` cover every CommonMark 0.31.2
@@ -401,7 +401,7 @@ trees were generated from `mdast-util-from-markdown@2.1.0` by the
 checked-in generator:
 
 ```sh
-cd crates/geist4-mdast/tools && npm ci && node gen-mdast-fixtures.mjs
+cd crates/zmark-mdast/tools && npm ci && node gen-mdast-fixtures.mjs
 ```
 
 The generator runs the reference over the spec examples and over the
@@ -424,25 +424,25 @@ from the checked-in spec files by `tools/gen_cross_cases.py` (the gate
 regenerates in memory and requires the checked-in list to match, so a
 spec change cannot leave stale cases).
 
-The reference is `geist4-ffi`'s `cross_reference` binary, which renders
+The reference is `zmark-ffi`'s `cross_reference` binary, which renders
 each case through the same safe surface every binding calls. Each
 binding's runner reads the cases and writes one JSON line per case,
 and `tools/cross_binding.py` requires every binding's html for every
 case to equal the reference's:
 
 ```sh
-cargo build --release -p geist4-ffi --bin cross_reference
+cargo build --release -p zmark-ffi --bin cross_reference
 python3 tools/cross_binding.py \
     --reference target/release/cross_reference \
     --node node \
     --python target/py-venv/bin/python \
-    --swift bindings/swift/.build/debug/Geist4Cross
+    --swift bindings/swift/.build/debug/ZMarkCross
 ```
 
-The runners are `crates/geist4-wasm/node-tests/cross.mjs` (the checked-in
-WebAssembly build), `crates/geist4-python/tests/cross_binding.py` (the
+The runners are `crates/zmark-wasm/node-tests/cross.mjs` (the checked-in
+WebAssembly build), `crates/zmark-python/tests/cross_binding.py` (the
 installed wheel, the same venv the contract suite uses) and the Swift
-`Geist4Cross` executable (built with the package the Swift binding gate
+`ZMarkCross` executable (built with the package the Swift binding gate
 builds). `scripts/check.sh` runs the whole loop on every platform:
 JavaScript and Python everywhere, Swift on macOS. The C ABI itself is
 pinned by the C contract test's byte-exact cases, and the Swift runner
@@ -457,14 +457,14 @@ fenced blocks with `whole_line`/`columns` consumes and closing with
 `close_line`, inline triggers, bracket triggers, render overrides and
 post-processing, latched errors surfacing through `problems()` — is
 pinned from Rust first
-(`crates/geist4-ffi/tests/host_extension.rs`, nine tests), then
+(`crates/zmark-ffi/tests/host_extension.rs`, nine tests), then
 mirrored through each binding so the callback surfaces stay in step:
 
 ```sh
-cargo test -p geist4-ffi --test host_extension          # Rust battery (9)
-target/py-venv/bin/python -m unittest crates.geist4-python.tests.test_host_extensions  # Python (28)
-node crates/geist4-wasm/node-tests/run.mjs              # JavaScript: 13 host checks of 28
-cd bindings/swift && swift run Geist4Contract           # Swift: 9 host checks of 19
+cargo test -p zmark-ffi --test host_extension          # Rust battery (9)
+target/py-venv/bin/python -m unittest crates.zmark-python.tests.test_host_extensions  # Python (28)
+node crates/zmark-wasm/node-tests/run.mjs              # JavaScript: 13 host checks of 28
+cd bindings/swift && swift run ZMarkContract           # Swift: 9 host checks of 19
 ```
 
 Python, JavaScript and Swift each expose a `HostExtension` plus
@@ -477,8 +477,8 @@ plus a claimed `- TODO:` item — through each binding's surface:
 
 ```sh
 python3 examples/bindings/notes.py       # needs the wheel in the venv
-node examples/bindings/notes.mjs         # reads crates/geist4-wasm/pkg
-cd bindings/swift && swift run Geist4HostNotes
+node examples/bindings/notes.mjs         # reads crates/zmark-wasm/pkg
+cd bindings/swift && swift run ZMarkHostNotes
 ```
 
 All three print byte-identical HTML; that is the m7-5 acceptance
@@ -505,7 +505,7 @@ Latest long-run results (2026-11-13):
   differential test.
 - M11 (2026-11-23): no fuzz-target additions; the edit-sequence
   fuzzing the incremental milestone needed is the proptest battery
-  in `crates/geist4-incremental/tests/properties.rs` (see the
+  in `crates/zmark-incremental/tests/properties.rs` (see the
   "Incremental reparsing (M11)" section above), whose first run
   found two real fallback-path bugs, both regression-tested.
 
@@ -513,7 +513,7 @@ Mutation testing, 2026-11-22 (release run; see "Mutation testing" above
 for method and policy):
 
 - 2308 mutants across the five core source files, full battery of
-  `geist4-core` + `geist4-ext` tests per mutant, pinned proptest seed,
+  `zmark-core` + `zmark-ext` tests per mutant, pinned proptest seed,
   zero timeouts: **1991 caught / 247 missed / 70 unviable — kill score
   88.96% of viable mutants**.
 - Per file missed: `inline/mod.rs` 124, `parser/mod.rs` 76,

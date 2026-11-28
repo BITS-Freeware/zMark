@@ -37,7 +37,7 @@ embedding an example the engine must not match.
 
 ## Consequences
 
-- The tasklist spec file (`crates/geist4-ext/spec/tasklist.md`)
+- The tasklist spec file (`crates/zmark-ext/spec/tasklist.md`)
   excludes the two battery cases whose required space is a VT or FF
   and states the divergence in its header; the battery scripts keep
   the cases marked as the known divergence.

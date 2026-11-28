@@ -893,142 +893,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "geist4-bench"
-version = "0.2.0"
-dependencies = [
- "comrak",
- "criterion",
- "geist4-core",
- "iai-callgrind",
- "pulldown-cmark",
-]
-
-[[package]]
-name = "geist4-cli"
-version = "0.2.0"
-dependencies = [
- "clap",
- "geist4-core",
- "geist4-ext-loader",
- "geist4-highlight",
- "geist4-json",
- "geist4-mdast",
- "geist4-spec-harness",
- "serde_json",
-]
-
-[[package]]
-name = "geist4-core"
-version = "0.2.0"
-dependencies = [
- "criterion",
- "geist4-spec-harness",
- "proptest",
-]
-
-[[package]]
-name = "geist4-ext"
-version = "0.2.0"
-dependencies = [
- "caseless",
- "geist4-core",
- "geist4-spec-harness",
- "serde_json",
-]
-
-[[package]]
-name = "geist4-ext-loader"
-version = "0.2.0"
-dependencies = [
- "geist4-core",
- "serde",
- "toml",
- "wasmtime",
-]
-
-[[package]]
-name = "geist4-ffi"
-version = "0.2.0"
-dependencies = [
- "geist4-core",
- "geist4-ext",
- "geist4-highlight",
- "geist4-incremental",
- "serde_json",
-]
-
-[[package]]
-name = "geist4-highlight"
-version = "0.2.0"
-dependencies = [
- "geist4-core",
- "syntect",
-]
-
-[[package]]
-name = "geist4-html"
-version = "0.2.0"
-
-[[package]]
-name = "geist4-incremental"
-version = "0.2.0"
-dependencies = [
- "criterion",
- "geist4-core",
- "geist4-ext",
- "proptest",
-]
-
-[[package]]
-name = "geist4-json"
-version = "0.2.0"
-dependencies = [
- "geist4-core",
- "geist4-ext",
- "geist4-mdast",
- "jsonschema",
- "serde_json",
-]
-
-[[package]]
-name = "geist4-mdast"
-version = "0.2.0"
-dependencies = [
- "geist4-core",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "geist4-python"
-version = "0.2.0"
-dependencies = [
- "geist4-ffi",
- "pyo3",
-]
-
-[[package]]
-name = "geist4-spec-harness"
-version = "0.2.0"
-
-[[package]]
-name = "geist4-wasm"
-version = "0.2.0"
-dependencies = [
- "geist4-ffi",
- "js-sys",
- "wasm-bindgen",
-]
-
-[[package]]
-name = "geist4-writer"
-version = "0.2.0"
-dependencies = [
- "geist4-core",
- "geist4-spec-harness",
-]
-
-[[package]]
 name = "generic-array"
 version = "0.14.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3587,6 +3451,142 @@ name = "zlib-rs"
 version = "0.6.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
+
+[[package]]
+name = "zmark-bench"
+version = "0.2.0"
+dependencies = [
+ "comrak",
+ "criterion",
+ "iai-callgrind",
+ "pulldown-cmark",
+ "zmark-core",
+]
+
+[[package]]
+name = "zmark-cli"
+version = "0.2.0"
+dependencies = [
+ "clap",
+ "serde_json",
+ "zmark-core",
+ "zmark-ext-loader",
+ "zmark-highlight",
+ "zmark-json",
+ "zmark-mdast",
+ "zmark-spec-harness",
+]
+
+[[package]]
+name = "zmark-core"
+version = "0.2.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "zmark-spec-harness",
+]
+
+[[package]]
+name = "zmark-ext"
+version = "0.2.0"
+dependencies = [
+ "caseless",
+ "serde_json",
+ "zmark-core",
+ "zmark-spec-harness",
+]
+
+[[package]]
+name = "zmark-ext-loader"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "toml",
+ "wasmtime",
+ "zmark-core",
+]
+
+[[package]]
+name = "zmark-ffi"
+version = "0.2.0"
+dependencies = [
+ "serde_json",
+ "zmark-core",
+ "zmark-ext",
+ "zmark-highlight",
+ "zmark-incremental",
+]
+
+[[package]]
+name = "zmark-highlight"
+version = "0.2.0"
+dependencies = [
+ "syntect",
+ "zmark-core",
+]
+
+[[package]]
+name = "zmark-html"
+version = "0.2.0"
+
+[[package]]
+name = "zmark-incremental"
+version = "0.2.0"
+dependencies = [
+ "criterion",
+ "proptest",
+ "zmark-core",
+ "zmark-ext",
+]
+
+[[package]]
+name = "zmark-json"
+version = "0.2.0"
+dependencies = [
+ "jsonschema",
+ "serde_json",
+ "zmark-core",
+ "zmark-ext",
+ "zmark-mdast",
+]
+
+[[package]]
+name = "zmark-mdast"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "zmark-core",
+]
+
+[[package]]
+name = "zmark-python"
+version = "0.2.0"
+dependencies = [
+ "pyo3",
+ "zmark-ffi",
+]
+
+[[package]]
+name = "zmark-spec-harness"
+version = "0.2.0"
+
+[[package]]
+name = "zmark-wasm"
+version = "0.2.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "zmark-ffi",
+]
+
+[[package]]
+name = "zmark-writer"
+version = "0.2.0"
+dependencies = [
+ "zmark-core",
+ "zmark-spec-harness",
+]
 
 [[package]]
 name = "zmij"

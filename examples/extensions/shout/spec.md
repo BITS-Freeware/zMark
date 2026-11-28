@@ -8,21 +8,21 @@ declarative tier cannot express.
 
 The guest is built from `guest/` (C, via wit-bindgen's C bindings):
 
-    wit-bindgen c crates/geist4-ext-loader/wit/geist4-extension.wit \
+    wit-bindgen c crates/zmark-ext-loader/wit/zmark-extension.wit \
       --out-dir examples/extensions/shout/guest
     clang --target=wasm32-unknown-unknown -O2 -nostdlib \
       -isystem examples/extensions/shout/guest/compat \
       -Wl,--no-entry -Wl,--export-dynamic \
       examples/extensions/shout/guest/shout.c \
       examples/extensions/shout/guest/shim.c \
-      examples/extensions/shout/guest/geist4_extension.c \
-      examples/extensions/shout/guest/geist4_extension_component_type.o \
+      examples/extensions/shout/guest/zmark_extension.c \
+      examples/extensions/shout/guest/zmark_extension_component_type.o \
       -o shout-core.wasm
     wasm-tools component new shout-core.wasm -o examples/extensions/shout/shout.wasm
 
 The component is checked in at `shout.wasm`.
 
-    geist4 ext check examples/extensions/shout
+    zmark ext check examples/extensions/shout
 
 ## Examples
 

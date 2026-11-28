@@ -44,7 +44,7 @@ error; the wasm build must either work or be documented out.
 
 Use **syntect with the fancy-regex engine**, wired as follows:
 
-- A new crate `geist4-highlight` (highlighting is a feature, not part
+- A new crate `zmark-highlight` (highlighting is a feature, not part
   of the core render path): `syntect` with
   `default-features = false, features = ["default-fancy"]`. No `onig`.
 - The syntax pack is built at startup from the bundled

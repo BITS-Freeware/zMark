@@ -1,6 +1,6 @@
 # Generators
 
-The tables under `crates/geist4-core/src/inline/` are generated, not
+The tables under `crates/zmark-core/src/inline/` are generated, not
 hand-written (decision 0009). Each generator writes its file directly; run
 them from the repository root:
 

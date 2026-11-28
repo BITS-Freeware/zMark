@@ -1,18 +1,18 @@
 # The extension API
 
-This guide describes how to extend Geist4 from Rust. Loaded
+This guide describes how to extend zMark from Rust. Loaded
 extensions in the standard format (see `docs/extensions/format.md`,
 milestone M6) compile down to exactly these hooks; the built-in
-extensions in the `geist4-ext` crate use only this public API, so what
+extensions in the `zmark-ext` crate use only this public API, so what
 works here works everywhere.
 
 Parse and render with extensions through `Options`:
 
 ```rust
-use geist4_core::{parse_with, render, Options};
+use zmark_core::{parse_with, render, Options};
 
 let mut options = Options::new();
-options.extension(geist4_ext::gfm());
+options.extension(zmark_ext::gfm());
 let doc = parse_with(src, &options);
 let html = render_with(&doc, &options);
 ```
@@ -22,7 +22,7 @@ plain CommonMark behavior; nothing in this guide can change that.
 
 ## What an extension is
 
-An extension is any value implementing `geist4_core::extension::Extension`.
+An extension is any value implementing `zmark_core::extension::Extension`.
 All hooks have default implementations, so an extension enables only
 what it needs:
 
@@ -130,8 +130,8 @@ renderer keeps its verbatim path and the check costs nothing.
 
 ## Where to look
 
-- `geist4-core/src/extension.rs` — the traits and context types.
-- `crates/geist4-ext/src/*` — the built-ins as worked examples.
-- `crates/geist4-ext/spec/*.md` — each extension's conformance
+- `zmark-core/src/extension.rs` — the traits and context types.
+- `crates/zmark-ext/src/*` — the built-ins as worked examples.
+- `crates/zmark-ext/spec/*.md` — each extension's conformance
   examples in the CommonMark example format, including examples that
   show ordinary Markdown is unchanged when the extension is on.

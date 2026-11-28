@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate crates/geist4-ext/src/slug_table.rs from the vendored github-slugger regex.
+"""Generate crates/zmark-ext/src/slug_table.rs from the vendored github-slugger regex.
 
 Reads tools/github-slugger-regex.txt (github-slugger 2.0.0, MIT), parses the
 character-removal regex into Unicode code-point ranges, cross-checks the table
@@ -20,7 +20,7 @@ from typing import NoReturn
 
 REPO = Path(__file__).resolve().parent.parent
 VENDORED = REPO / "tools" / "github-slugger-regex.txt"
-OUT = REPO / "crates" / "geist4-ext" / "src" / "slug_table.rs"
+OUT = REPO / "crates" / "zmark-ext" / "src" / "slug_table.rs"
 
 # Characters embedded as spot-check tests in the generated file. Expectations
 # are derived from the parsed table AFTER the exhaustive JS cross-check passes.

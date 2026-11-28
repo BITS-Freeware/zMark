@@ -28,9 +28,9 @@ The kit is the corpus under `conformance/` plus the POSIX runner
   the tier-2 surface stays covered by `examples/extensions/` and the
   hostile guests of the fuzz milestone.
 - `run.sh` drives both kinds through the CLI (`ext manifest`,
-  `ext check`), honors `GEIST4` to test another implementation, and
+  `ext check`), honors `ZMARK` to test another implementation, and
   is part of `scripts/check.sh`, so CI enforces the corpus.
-- A new `geist4 ext manifest` subcommand is the validation half of
+- A new `zmark ext manifest` subcommand is the validation half of
   `ext check` (manifest parse, behavior validation, tier-2 load;
   no spec run), which is what the manifest cases need.
 

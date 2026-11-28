@@ -1,10 +1,10 @@
 # The extension-format conformance kit
 
 This directory holds the format's conformance corpus: cases that any
-implementation of the Geist4 extension format can run against its own
+implementation of the zMark extension format can run against its own
 loader and engine, with expected outcomes stated so nothing depends on
 this repository's internals. The runner is `run.sh` (POSIX sh); it
-uses this repository's CLI by default and honors `GEIST4=path/to/cli`
+uses this repository's CLI by default and honors `ZMARK=path/to/cli`
 to test a different binary.
 
 Two kinds of cases live here.
@@ -65,7 +65,7 @@ sh conformance/run.sh
 or, against another implementation:
 
 ```sh
-GEIST4=/path/to/its/cli sh conformance/run.sh
+ZMARK=/path/to/its/cli sh conformance/run.sh
 ```
 
 The script prints one line per failure and a summary; it exits zero

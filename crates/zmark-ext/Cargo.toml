@@ -1,0 +1,19 @@
+[package]
+name = "zmark-ext"
+description = "Built-in zMark extensions: GitHub Flavored Markdown, footnotes, front matter, heading identifiers, definition lists"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zmark-core = { path = "../zmark-core" }
+caseless = "0.2"
+
+[dev-dependencies]
+zmark-spec-harness = { path = "../zmark-spec-harness" }
+serde_json = "1"

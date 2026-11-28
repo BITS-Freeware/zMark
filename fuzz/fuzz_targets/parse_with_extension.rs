@@ -16,14 +16,14 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let src = String::from_utf8_lossy(data);
-    let mut options = geist4_core::extension::Options::new();
-    options.extension(geist4_ext::front_matter());
-    options.extension(geist4_ext::tables());
-    options.extension(geist4_ext::strikethrough());
-    options.extension(geist4_ext::autolink());
-    options.extension(geist4_ext::tasklist());
-    options.extension(geist4_ext::tagfilter());
-    options.extension(geist4_ext::footnotes());
-    let doc = geist4_core::parser::parse_with(&src, &options);
-    let _ = geist4_core::basic_html::render_with(&doc, &options);
+    let mut options = zmark_core::extension::Options::new();
+    options.extension(zmark_ext::front_matter());
+    options.extension(zmark_ext::tables());
+    options.extension(zmark_ext::strikethrough());
+    options.extension(zmark_ext::autolink());
+    options.extension(zmark_ext::tasklist());
+    options.extension(zmark_ext::tagfilter());
+    options.extension(zmark_ext::footnotes());
+    let doc = zmark_core::parser::parse_with(&src, &options);
+    let _ = zmark_core::basic_html::render_with(&doc, &options);
 });

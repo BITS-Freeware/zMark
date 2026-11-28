@@ -3,7 +3,7 @@
 
 Usage: update_iai_baseline.py <iai-output-file> [baseline-file]
 
-Run `cargo bench -p geist4-bench --bench iai` on Linux, save its output,
+Run `cargo bench -p zmark-bench --bench iai` on Linux, save its output,
 and pass the file here. The result is the checked-in baseline that
 `tools/check_iai.py` compares against. Commit it after a deliberate,
 reviewed performance change, with the reason in the commit message.
@@ -24,7 +24,7 @@ def main():
     path = sys.argv[2] if len(sys.argv) > 2 else "bench/iai-baseline.txt"
     with open(path, "w", encoding="utf-8") as handle:
         handle.write(
-            "# Instruction counts from `cargo bench -p geist4-bench --bench iai`"
+            "# Instruction counts from `cargo bench -p zmark-bench --bench iai`"
             " (iai-callgrind, Linux).\n"
             "# Update with tools/update_iai_baseline.py after a deliberate,"
             " reviewed performance change.\n"

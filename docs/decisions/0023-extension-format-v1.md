@@ -24,7 +24,7 @@ at all.
   is decision-shaped: hooks receive the line/context and return what
   to do (start/continue/close/claim decisions, rendered fragments);
   the engine owns the arena and performs the decisions. The sandbox
-  (wasmtime, behind an optional feature of `geist4-ext-loader`) gets
+  (wasmtime, behind an optional feature of `zmark-ext-loader`) gets
   no imports, a fuel limit and a memory limit; exhaustion is a
   defined, span-carrying error. wasmtime is chosen for its security
   track record, its standards conformance (component model), and its

@@ -1,0 +1,13 @@
+[package]
+name = "zmark-html"
+description = "HTML renderer for the zMark document tree, with the URL and raw-HTML safety policy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

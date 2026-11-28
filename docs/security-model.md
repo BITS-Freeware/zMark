@@ -1,6 +1,6 @@
 # Security model
 
-Geist4 turns untrusted Markdown text into HTML. This document states the
+zMark turns untrusted Markdown text into HTML. This document states the
 threat model, every security-relevant default and why it is set, the
 boundaries the engine draws — reviewed again entry point by entry point
 at the 0.1.0 gate — and the residual work that stays with the caller.
@@ -29,7 +29,7 @@ text; it runs inside the engine's extension sandbox, and the threat is
 that it escapes the limits the sandbox promises (see "The Wasm
 sandbox").
 
-Geist4 is a *library*: it parses and renders, it does not sanitize to a
+zMark is a *library*: it parses and renders, it does not sanitize to a
 specific application policy and it does not serve the output. The
 boundary this document draws is between what the engine guarantees and
 what the host must still do.
@@ -37,24 +37,24 @@ what the host must still do.
 ## What the engine guarantees
 
 - **Memory safety.** The workspace compiles with `unsafe_code = "forbid"`
-  — with one carve-out: the C ABI crate `geist4-ffi` (decision 0028),
+  — with one carve-out: the C ABI crate `zmark-ffi` (decision 0028),
   where `unsafe` is confined to the `extern "C"` boundaries. Every one
   of those entry points validates its raw arguments before use (null
-  pointers → `GEIST4_ERR_NULL`, lengths checked, UTF-8 validated) and
+  pointers → `ZMARK_ERR_NULL`, lengths checked, UTF-8 validated) and
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
   pointer dereference can cross the ABI. No other crate in the tree
   contains `unsafe`.
 - **Bounded work.** The parser and renderer contain no recursion, no
   regular expressions, no global state and no quadratic-or-worse
   algorithms on adversarial input. The pathological suite
-  (`crates/geist4-core/tests/pathological.rs`) ports the reference
+  (`crates/zmark-core/tests/pathological.rs`) ports the reference
   implementation's pathological inputs — deep nesting, delimiter runs,
   unclosed brackets, huge reference tables — and requires linear
   scaling, measured as time at n versus 10n. Deep-nesting inputs that
   overflow the call stack in naive implementations (the same suite runs
   nesting 10,000 deep) complete normally.
 - **No panics on arbitrary input.** Property tests
-  (`crates/geist4-core/tests/properties.rs`) feed generated inputs to
+  (`crates/zmark-core/tests/properties.rs`) feed generated inputs to
   the parser and renderer and assert no panic and deterministic output;
   the FFI and wasm-bindgen surfaces catch any panic that slips through
   and report it as an error value instead of unwinding into the host.
@@ -134,7 +134,7 @@ work*, not the host's document:
 
 - the inline machinery: a link label is at most 1000 bytes, a backtick
   run at most 1000 characters, an entity name at most 32 characters
-  (`crates/geist4-core/src/inline/`);
+  (`crates/zmark-core/src/inline/`);
 - the extension hook surface: a line opens at most 16 extension blocks
   (`EXTENSION_OPENS_PER_LINE` in the block parser), so a hostile
   extension cannot spin the parse by re-opening itself endlessly.
@@ -144,7 +144,7 @@ work*, not the host's document:
 Every public entry point was read again with this threat model in hand.
 What each boundary guarantees, and the tests that hold it:
 
-### The Rust core (`geist4-core`)
+### The Rust core (`zmark-core`)
 
 The parse/render surface is pure computation: no I/O, no environment
 access, no threads, no globals. Everything a render outputs derives
@@ -171,7 +171,7 @@ checks, the CLI's package loader rejects duplicate extension names
 across the loaded set and enforces each package's declared
 `conflicts` before any parse runs.
 
-### The Wasm sandbox (`geist4-ext-loader`)
+### The Wasm sandbox (`zmark-ext-loader`)
 
 Third-party extension packages are the untrusted-code boundary. The
 loader:
@@ -195,30 +195,30 @@ loader:
 The hostile-fixture battery pins this: `hostile.wasm` (burns fuel),
 `nohooks.wasm` (exports nothing the ABI wants), `pollution.wasm`
 (pads memory), `minimal.wasm` (well-behaved control) in
-`crates/geist4-ext-loader/tests/`, plus the manifest-rejection tests
+`crates/zmark-ext-loader/tests/`, plus the manifest-rejection tests
 and the `parse_manifest`/`load_component` fuzz targets in the fuzz
 crate. A host that loads packages should still load only packages it
 chose to trust: the sandbox bounds what a guest can *do*, not whether
 its output is *good*.
 
-### The C ABI (`geist4-ffi`)
+### The C ABI (`zmark-ffi`)
 
 Eleven C entry points: ten `unsafe extern "C"` functions
-(`geist4_version`, `geist4_options_free`,
-`geist4_options_enable_builtin`, `geist4_options_enable_host`,
-`geist4_parse`, `geist4_document_html/problems/free`,
-`geist4_render_html`, `geist4_string_free`) plus
-`geist4_options_create`, which takes no pointers and is a plain
+(`zmark_version`, `zmark_options_free`,
+`zmark_options_enable_builtin`, `zmark_options_enable_host`,
+`zmark_parse`, `zmark_document_html/problems/free`,
+`zmark_render_html`, `zmark_string_free`) plus
+`zmark_options_create`, which takes no pointers and is a plain
 `extern "C"`. Each one:
 
-- treats a null pointer as an error value (`GEIST4_ERR_NULL`), never a
+- treats a null pointer as an error value (`ZMARK_ERR_NULL`), never a
   dereference;
 - validates UTF-8 on every input string before handing it to the core;
 - delegates to the `safe` module's internals, which run inside
   `catch_unwind` — the workspace keeps `panic = "unwind"` for exactly
-  this — mapping a panic to `GEIST4_ERR_PANIC` and a message buffer,
+  this — mapping a panic to `ZMARK_ERR_PANIC` and a message buffer,
   so nothing unwinds into a C, Swift, Python or JavaScript caller;
-- returns owned allocations (`Geist4String`, document handles) that
+- returns owned allocations (`ZMarkString`, document handles) that
   the host releases with the matching `*_free`, each of which accepts
   null and tolerates a double free.
 
@@ -235,7 +235,7 @@ copies the string's bytes into WebAssembly memory at the call
 boundary — no shared buffer or typed-array view can be detached or
 mutated while the engine runs.
 
-### The tree exporters (`geist4-mdast`, `geist4-json`, `geist4-writer`)
+### The tree exporters (`zmark-mdast`, `zmark-json`, `zmark-writer`)
 
 All three are pure functions of the parsed tree and source. The JSON
 exports go through `serde_json`'s escaping; mdast positions are plain
@@ -245,7 +245,7 @@ escaping is verified by the 652-example round-trip and idempotence
 gates. No exporter executes anything, reads anything, or touches the
 network.
 
-### The CLI (`geist4-cli`)
+### The CLI (`zmark-cli`)
 
 Reads the one file named on the command line, writes the result to
 stdout, and loads extension packages only when `--ext` names them —
@@ -270,21 +270,21 @@ writes outside stdout.
 
 ## Testing that backs this document
 
-- `crates/geist4-core/tests/pathological.rs` — linear scaling on 14
+- `crates/zmark-core/tests/pathological.rs` — linear scaling on 14
   adversarial families, 10,000-deep nesting, fixed pathological cases.
-- `crates/geist4-core/tests/properties.rs` — no panics, deterministic
+- `crates/zmark-core/tests/properties.rs` — no panics, deterministic
   output, balanced structural tags, span bounds — 512 generated cases
   per property.
-- `crates/geist4-core/tests/differential.rs` — 400 generated documents
+- `crates/zmark-core/tests/differential.rs` — 400 generated documents
   byte-identical to the reference implementation.
-- `crates/geist4-core/tests/regressions/` — one file per bug found,
+- `crates/zmark-core/tests/regressions/` — one file per bug found,
   with the reproducing input and the exact expected output.
-- `crates/geist4-ext-loader/tests/` — the hostile-fixture battery,
+- `crates/zmark-ext-loader/tests/` — the hostile-fixture battery,
   manifest-rejection tests, adapter failure paths.
-- `crates/geist4-ffi` contract tests — null-pointer, invalid-UTF-8 and
+- `crates/zmark-ffi` contract tests — null-pointer, invalid-UTF-8 and
   double-free paths on every entry point; the fuzz crate covers the
   manifest parsers and FFI input decoders.
-- `crates/geist4-json/tests/schema.rs` — every span in every exported
+- `crates/zmark-json/tests/schema.rs` — every span in every exported
   tree stays inside the source, across the whole 1158-case corpus.
 
 Any change that weakens a guarantee above must come with a failing test

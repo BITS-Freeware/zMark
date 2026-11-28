@@ -8,7 +8,7 @@ pairs matching runs with its standard machinery, and the guest's
 cannot express. The guest is built from `guest/` (Rust, via
 wit-bindgen); the component is checked in at `rot13.wasm`.
 
-    geist4 ext check examples/extensions/rot13
+    zmark ext check examples/extensions/rot13
 
 ## Examples
 

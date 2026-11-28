@@ -1,5 +1,5 @@
 [package]
-name = "geist4-rot13-guest"
+name = "zmark-rot13-guest"
 version = "1.0.0"
 edition = "2021"
 license = "MIT"

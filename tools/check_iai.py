@@ -3,7 +3,7 @@
 
 Usage: check_iai.py <iai-output-file> [baseline-file]
 
-Reads the output of `cargo bench -p geist4-bench --bench iai`, extracts
+Reads the output of `cargo bench -p zmark-bench --bench iai`, extracts
 each benchmark's instruction count, and compares it with
 `bench/iai-baseline.txt`. A count above baseline * threshold (default
 1.10, overridable with IAI_THRESHOLD) fails; a benchmark missing from

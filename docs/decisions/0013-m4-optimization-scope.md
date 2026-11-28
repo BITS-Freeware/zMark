@@ -8,7 +8,7 @@ Status: accepted
 M4's done-when asks for corpus throughput at least equal to
 `pulldown-cmark`'s, or for the gap and its reasons to be recorded. The
 first recorded comparison (`docs/benchmarks.md`, at `543f61d3`) put
-geist4 at 131.5 MiB/s against pulldown-cmark's 517.3 — a 3.9x gap —
+zmark at 131.5 MiB/s against pulldown-cmark's 517.3 — a 3.9x gap —
 with comrak at 174.6.
 
 Profiling (`sample` over a parse+render driver, per-document hot-spot
@@ -38,10 +38,10 @@ a `HashMap` and a second copy of every string.
   allocation — not scan speed — as the cost, and the scanner code
   stays dependency-free.
 - Record the remaining gap instead of chasing pulldown-cmark: after
-  the rounds, geist4 measures 210.4 MiB/s against pulldown-cmark's
+  the rounds, zmark measures 210.4 MiB/s against pulldown-cmark's
   540.8 (2.6x), ahead of comrak's 192.7. The gap is architectural:
   pulldown-cmark streams events over the source without building a
-  tree, while geist4 builds a full arena tree with spans for the
+  tree, while zmark builds a full arena tree with spans for the
   extension API, source maps and render overrides, and copies text
   into owned nodes so documents can outlive their input. The tree and
   its allocations are the product of the API the roadmap requires,
@@ -49,7 +49,7 @@ a `HashMap` and a second copy of every string.
 
 ## Consequences
 
-- The comparison table gains a 1.60x improved geist4 row and the
+- The comparison table gains a 1.60x improved zmark row and the
   instruction-count gate (`bench/iai-baseline.txt`) is refreshed to
   the improved counts, locking the gains in.
 - Wall-clock numbers stay local (shared runners are noisy); CI gating

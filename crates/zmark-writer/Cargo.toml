@@ -1,0 +1,18 @@
+[package]
+name = "zmark-writer"
+description = "CommonMark writer: serialize a zMark document tree back to normalized CommonMark source."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+zmark-core = { path = "../zmark-core" }
+
+[dev-dependencies]
+zmark-spec-harness = { path = "../zmark-spec-harness" }

@@ -1,4 +1,4 @@
-"""Generates crates/geist4-core/src/inline/fold.rs.
+"""Generates crates/zmark-core/src/inline/fold.rs.
 
 The module carries the codepoints whose full case folding differs from
 their simple lowercase mapping (for example the sharp s folds to "ss");
@@ -9,7 +9,7 @@ implements the Unicode default case folding.
 Run from the repository root: python3 tools/gen_fold.py
 """
 
-OUT = "crates/geist4-core/src/inline/fold.rs"
+OUT = "crates/zmark-core/src/inline/fold.rs"
 
 HEADER = """//! Unicode case-fold overrides: codepoints whose full case folding
 //! differs from their lowercase mapping. Generated from the Unicode

@@ -17,9 +17,9 @@ whose behavior defines what "an mdast tree of this input" means.
 
 ## Decision
 
-A new crate `geist4-mdast` converts a parsed Geist document into
+A new crate `zmark-mdast` converts a parsed Geist document into
 serde-serializable nodes in mdast shape. Core stays clean: serde lives here,
-the crate is pure (no I/O, no unsafe), and it depends only on `geist4-core`.
+the crate is pure (no I/O, no unsafe), and it depends only on `zmark-core`.
 
 Mapping (v1, core CommonMark):
 

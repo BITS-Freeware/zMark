@@ -1,33 +1,33 @@
-# Migrating to Geist4
+# Migrating to zMark
 
-Geist4 is a CommonMark 0.31.2 engine with loadable extensions. Plain
+zMark is a CommonMark 0.31.2 engine with loadable extensions. Plain
 CommonMark renders byte-for-byte like cmark 0.31.2; the built-in
 extensions follow the reference implementations their decisions pinned
 (cmark-gfm for the GFM constructs, comrak for footnotes, description
 lists and front matter, GitHub's slugger for heading identifiers). This
 guide maps the option and extension names of the engines projects
-commonly migrate from onto Geist4's surface, and lists the output
+commonly migrate from onto zMark's surface, and lists the output
 differences to expect. Engine APIs evolve; check each engine's current
 documentation when a mapping matters to you.
 
 ## The surface you are migrating to
 
-- **Rust**: `geist4_core::parse_document`/`parse_with` and
-  `geist4_core::basic_html::render`/`render_with`; the tree is
-  `geist4_core::parser::Document` (arena, spans, borrowed text).
-- **Tree exports**: `geist4-mdast` (mdast/unist shape, the compatibility
-  form) and `geist4-json` (the versioned `geist4/tree@1` format, with a
-  published JSON Schema at `docs/schema/geist4-tree-v1.json`).
-- **JavaScript**: the `geist4` npm-style package built from
-  `geist4-wasm` (`Document`, `Options`, `renderHtml`).
-- **Python**: the `geist4` wheel built from `geist4-python`
+- **Rust**: `zmark_core::parse_document`/`parse_with` and
+  `zmark_core::basic_html::render`/`render_with`; the tree is
+  `zmark_core::parser::Document` (arena, spans, borrowed text).
+- **Tree exports**: `zmark-mdast` (mdast/unist shape, the compatibility
+  form) and `zmark-json` (the versioned `zmark/tree@1` format, with a
+  published JSON Schema at `docs/schema/zmark-tree-v1.json`).
+- **JavaScript**: the `zmark` npm-style package built from
+  `zmark-wasm` (`Document`, `Options`, `renderHtml`).
+- **Python**: the `zmark` wheel built from `zmark-python`
   (`render_html`, `Document`, `Options`).
-- **Swift**: the `Geist4` package (`bindings/swift`).
-- **C and everything else**: the C ABI in `geist4-ffi`
-  (`geist4_parse`, `geist4_render_html`, options handles), which every
+- **Swift**: the `ZMark` package (`bindings/swift`).
+- **C and everything else**: the C ABI in `zmark-ffi`
+  (`zmark_parse`, `zmark_render_html`, options handles), which every
   binding above shares.
-- **CLI**: `geist4 render --format html|json|mdast`, `geist4 ast`,
-  `geist4 check`, `geist4 format` (M8), `geist4 ext check`.
+- **CLI**: `zmark render --format html|json|mdast`, `zmark ast`,
+  `zmark check`, `zmark format` (M8), `zmark ext check`.
 
 Built-in extensions, enabled by name everywhere (`Options.enable_builtin`
 in the bindings, `Options::extension` in Rust): `strikethrough`,
@@ -36,7 +36,7 @@ in the bindings, `Options::extension` in Rust): `strikethrough`,
 
 ## From markdown-it
 
-| markdown-it | Geist4 |
+| markdown-it | zMark |
 | --- | --- |
 | `html: true` (default) | Raw HTML always renders, as in cmark; nothing to enable. GFM's disallowed-raw-HTML filter is the `tagfilter` extension, not a global switch. |
 | `linkify: true` | The `autolink` extension (cmark-gfm's www/email/scheme rules, not markdown-it's linkify-it defaults). |
@@ -50,11 +50,11 @@ Output differences: markdown-it is not CommonMark-conformant in a few
 places it inherited from its CommonMark-preview-era roots; expect
 differences around lists, emphasis flanking and entities. Geist's
 output ends with a newline after the last block. mdast users: the
-`geist4-mdast` export matches `mdast-util-from-markdown`'s shape.
+`zmark-mdast` export matches `mdast-util-from-markdown`'s shape.
 
 ## From marked
 
-| marked | Geist4 |
+| marked | zMark |
 | --- | --- |
 | `gfm: true` (default) | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, and `tagfilter` if you want the disallowed-raw-HTML filter marked's sanitizer-adjacent behavior approximated. |
 | `breaks: true` | No equivalent (see markdown-it above). |
@@ -72,17 +72,17 @@ untrimmed strips) — the frozen oracle battery
 
 ## From micromark / remark
 
-| micromark/remark | Geist4 |
+| micromark/remark | zMark |
 | --- | --- |
 | `micromark-extension-gfm` | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, `tagfilter`. |
 | `micromark-extension-frontmatter` | The `front_matter` extension (comrak's split rules; YAML is not parsed, only captured raw in the `source` attribute). |
 | `remark-math` / `micromark-extension-math` | No built-in equivalent yet. |
-| `mdast-util-from-markdown` output | `geist4-mdast` matches the shape (decision 0037), including UTF-16 positions; extension nodes export transparently as their children in v1. |
+| `mdast-util-from-markdown` output | `zmark-mdast` matches the shape (decision 0037), including UTF-16 positions; extension nodes export transparently as their children in v1. |
 | remark's `dangerouslyAllowHTML` | Raw HTML is always allowed, as in cmark; the tree carries `html` nodes either way. |
 
 Output differences: the remark ecosystem's `mdast` is the compatibility
 target — expect the same tree, with Geist's own tree (and its
-extension nodes) available through `geist4-json` when you need spans
+extension nodes) available through `zmark-json` when you need spans
 and extension structure the mdast shape does not carry.
 
 ## From python-markdown
@@ -90,7 +90,7 @@ and extension structure the mdast shape does not carry.
 python-markdown predates CommonMark and is not conformant; migrating
 means behavioral review, not just option mapping.
 
-| python-markdown | Geist4 |
+| python-markdown | zMark |
 | --- | --- |
 | `extensions=['extra']` (tables, fenced_code, footnotes, attr_list, def_list, ...) | `tables` and `description_lists` map directly; `footnotes` exists but its numbering and output shape follow comrak, not python-markdown's; `attr_list` has no equivalent; fenced code is core. |
 | `extensions=['toc']` | The `heading_identifiers` extension — different slugger (GitHub's, not slugify), different id placement. |
@@ -104,7 +104,7 @@ the contract Geist gives you instead.
 
 ## From league/commonmark
 
-| league/commonmark (PHP) | Geist4 |
+| league/commonmark (PHP) | zMark |
 | --- | --- |
 | `GithubFlavoredMarkdownExtension` | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, `tagfilter`. |
 | `AutolinkExtension`, `StrikethroughExtension`, `TableExtension`, `TaskListListItemExtension` | The same four as part of the GFM set above. |
@@ -119,7 +119,7 @@ The closest relative: plain CommonMark output is byte-identical
 (spec 652/652, plus the reference's own test suite ported as
 regressions).
 
-| cmark option / extension | Geist4 |
+| cmark option / extension | zMark |
 | --- | --- |
 | `CMARK_OPT_DEFAULT` | `parse_document` + `render` — byte-identical output. |
 | `CMARK_OPT_SOURCEPOS` | Positions are always in the tree (spans) and in both JSON exports; the HTML renderer never emits `data-sourcepos`. |

@@ -2,7 +2,7 @@
  (MIT license, https://github.com/Flet/github-slugger), reproduced verbatim
  from node_modules/github-slugger/regex.js of that version. The module
  `tools/gen_slug_table.py` parses this file and generates
- `crates/geist4-ext/src/slug_table.rs`; regenerate the table after
+ `crates/zmark-ext/src/slug_table.rs`; regenerate the table after
  upgrading the vendored version.
 
 The text below is exactly the file content (the first two lines and this

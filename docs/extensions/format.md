@@ -1,4 +1,4 @@
-# The Geist4 extension format, version 1
+# The zMark extension format, version 1
 
 One standard way to describe an addition to Markdown, so any tool using
 the engine can check, process and render it. An extension is a
@@ -10,7 +10,7 @@ directory (or an archive of one) holding three things:
       ...              tier 2 only: the WebAssembly component
 
 The same `spec.md` is the extension's conformance test no matter which
-tier implements its behavior, and `geist4 ext check <path>` validates
+tier implements its behavior, and `zmark ext check <path>` validates
 the whole package.
 
 This document specifies format version 1 completely. A loader that
@@ -320,10 +320,10 @@ JavaScriptCore inside an app, where no sandbox can run.
 
 For logic the declarative tier cannot express, where the host can run
 a sandbox (native builds and the CLI). The package carries a
-WebAssembly component built against the `geist4:extension` world:
+WebAssembly component built against the `zmark:extension` world:
 
 ```wit
-package geist4:extension@1.0.0;
+package zmark:extension@1.0.0;
 
 interface hooks {
   // The manifest's kinds, restated for the engine's cross-check.
@@ -348,7 +348,7 @@ do, and the engine — which owns the arena — performs it. This keeps
 the interface small, keeps the sandbox from ever touching the tree,
 and lets tier 3 (host callbacks in JavaScript, Swift, Python) use the
 same shapes. The full WIT file is checked in at
-`crates/geist4-ext-loader/wit/geist4-extension.wit` and is normative;
+`crates/zmark-ext-loader/wit/zmark-extension.wit` and is normative;
 this section describes its shape and the rules around it.
 
 - The component exports `init(kinds, options) -> result<_, error>`,

@@ -11,14 +11,14 @@ every development build.
 
 ## Decision
 
-1. **Geist4's own numbers** live in `crates/geist4-core/benches/`
+1. **zMark's own numbers** live in `crates/zmark-core/benches/`
    (`criterion`, `harness = false`), over the pinned corpus: the
    CommonMark specification itself and the generated documents under
    `bench/corpus/` (SHA-256 manifest, regenerated as a no-op by
    `tools/gen_bench_corpus.py`). The benchmark reports throughput
    (bytes per second) for parse-only and parse-plus-render.
 2. **Competitor comparisons** live in a separate workspace member,
-   `crates/geist4-bench`, that is never published; it depends on the
+   `crates/zmark-bench`, that is never published; it depends on the
    competitor crates so they never enter the other crates' dependency
    graphs. Results go to `docs/benchmarks.md` with machine, toolchain
    and date, and are local-only numbers.
@@ -33,9 +33,9 @@ every development build.
 
 ## Consequences
 
-- `cargo bench` in `geist4-core` needs only `criterion`; the
+- `cargo bench` in `zmark-core` needs only `criterion`; the
   competitor comparison is an explicit second step (`cargo run -p
-  geist4-bench --release`), keeping competitor churn out of the main
+  zmark-bench --release`), keeping competitor churn out of the main
   build.
 - `iai-callgrind` needs nightly and valgrind in CI; that job is Linux
   and allowed to be slow, and its thresholds are set from measured

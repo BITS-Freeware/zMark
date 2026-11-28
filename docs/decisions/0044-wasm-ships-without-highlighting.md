@@ -20,17 +20,17 @@ fetching dumps from JS would put a second parser engine on the page.
 
 ## Decision
 
-`geist4-ffi` grows a `highlight` feature (default on) that carries the
-`geist4-highlight` dependency and the syntect engine. Every native
+`zmark-ffi` grows a `highlight` feature (default on) that carries the
+`zmark-highlight` dependency and the syntect engine. Every native
 binding — the C library, the Python wheel, the CLI — builds with it, so
 `enable_highlighting()` works there out of the box.
 
-`geist4-wasm` builds with `--no-default-features` (set in
+`zmark-wasm` builds with `--no-default-features` (set in
 `scripts/check.sh`, which is what CI runs): the module ships without
 the engine. The API surface is unchanged across feature sets —
 `enableHighlighting` exists in both — but without the feature it is a
-no-op in the safe API and `geist4_options_enable_highlighting` reports
-the new `GEIST4_ERR_UNSUPPORTED` (7). An HTML render never errors, so
+no-op in the safe API and `zmark_options_enable_highlighting` reports
+the new `ZMARK_ERR_UNSUPPORTED` (7). An HTML render never errors, so
 fenced blocks simply stay plain. A page that wants highlighted fenced
 blocks registers a JS host hook against the same `CodeHighlighter`
 contract (or post-processes the emitted
@@ -50,6 +50,6 @@ browser), which keeps the module at the decision-0029 budget.
   if a future milestone wants highlighting inside the module, the
   budget conversation happens in a new decision with measured numbers,
   not here.
-- `geist4-ffi`'s C-ABI status enum gains `GEIST4_ERR_UNSUPPORTED = 7`,
+- `zmark-ffi`'s C-ABI status enum gains `ZMARK_ERR_UNSUPPORTED = 7`,
   the first status that depends on the build configuration, not the
   call's arguments.

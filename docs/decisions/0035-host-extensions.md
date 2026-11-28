@@ -13,10 +13,10 @@ and the shared tables (`[[kinds]]`, `[options.*]`) every tier uses.
 
 The core's `Extension` trait is complete, including `render_override`
 for core nodes claimed during parsing via `Arena::set_extension`. The
-tier-2 adapter (`geist4-ext-loader`) maps the WIT world's hooks onto
+tier-2 adapter (`zmark-ext-loader`) maps the WIT world's hooks onto
 that trait; its decision mappings, latch semantics and declines are the
 tested reference for what tier 3 must do. Decision 0028 makes
-`geist4-ffi` the only crate where `unsafe` is allowed, and the safe
+`zmark-ffi` the only crate where `unsafe` is allowed, and the safe
 module is the surface every binding builds on. Swift speaks only the C
 ABI; Python (PyO3) and JavaScript (wasm-bindgen) each compile Rust code
 of their own inside the wheel or the wasm module.
@@ -71,10 +71,10 @@ name. Kinds are validated at registration (name pattern, non-empty
 attr names); trigger bytes must be outside the core trigger set. A
 decision naming an undeclared kind latches exactly as tier 2 latches.
 
-**Swift and C get a vtable in `geist4-ffi::host`.** The host fills a
+**Swift and C get a vtable in `zmark-ffi::host`.** The host fills a
 `#[repr(C)]` table of `extern "C"` function pointers with a context
 pointer; `HostExtension` implements the `Extension` trait by calling
-the table. All `unsafe` stays inside `geist4-ffi` (decision 0028).
+the table. All `unsafe` stays inside `zmark-ffi` (decision 0028).
 Memory follows the C ABI's conventions: the engine's inputs are
 borrowed for the duration of the call; the host's outputs are copied by
 the engine before the call returns, so the host may hand back pointers
@@ -127,7 +127,7 @@ the Rust loader already validates the manifest.
 - Every binding speaks the same hook vocabulary, so one `spec.md` and
   one example pin the behavior across all three languages and the
   cross-binding suite (M7) extends to tier 3 for free.
-- `unsafe` stays confined to `geist4-ffi`; the Python and wasm
+- `unsafe` stays confined to `zmark-ffi`; the Python and wasm
   adapters, like the bindings themselves, compile under the workspace
   `forbid(unsafe_code)`.
 - Three encodings of one vocabulary can drift; the shared `spec.md`
@@ -142,9 +142,9 @@ the Rust loader already validates the manifest.
 - The C header spells each hook's signature out in the vtable fields
   (`Option<unsafe extern "C" fn(...) -> i32>`, which cbindgen renders
   as a nullable function pointer) instead of referring to the
-  `Geist4Hook*` type aliases: cbindgen renders an
+  `ZMarkHook*` type aliases: cbindgen renders an
   `Option<alias-to-fn-pointer>` field as a forward-declared opaque
-  struct, and a header full of undefined `Option_Geist4Hook*` types
+  struct, and a header full of undefined `Option_ZMarkHook*` types
   does not compile. The aliases stay as the documented shapes,
   re-exported from `safe` as the C ABI's named function-pointer types
   for any Rust host speaking the C ABI.

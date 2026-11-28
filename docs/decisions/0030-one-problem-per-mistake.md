@@ -7,7 +7,7 @@ recorded its problem twice. The CommonMark algorithm rewinds after a
 failed attempt and re-scans the text after the literal `]`, so the
 following label became a fresh bracket group whose attempt failed the
 same way; the parse recorded both attempts. An earlier milestone pinned
-the double and left deduplication to reporters: `geist4 check` already
+the double and left deduplication to reporters: `zmark check` already
 deduplicated by message and position. With m7's bindings exposing
 problems to C and JavaScript hosts, every host would have to know to
 deduplicate, and a checker UI would show one mistake twice unless it did.
@@ -30,7 +30,7 @@ inline nodes keep no spans of their own.
 Problem counts for broken references halved, and the pinned tests now
 assert one problem with the message and span spelled out; a new test
 pins the retry suppression and the distinct-mistakes case end to end.
-`geist4 check`'s deduplication stays as a second line of defense for any
+`zmark check`'s deduplication stays as a second line of defense for any
 future problem source, but the channel itself no longer emits
 duplicates, so binding hosts need no dedup logic. Output HTML is
 untouched — this changes only what the problems channel records.

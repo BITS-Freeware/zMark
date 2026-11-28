@@ -6,8 +6,8 @@ Status: accepted
 ## Context
 
 M12 (0.3.0, "editor-ready") adds the incremental update surface —
-`Editor::update` from M11 — to the C ABI (`geist4_update`,
-`geist4_document_spans`) and to the JavaScript/wasm binding
+`Editor::update` from M11 — to the C ABI (`zmark_update`,
+`zmark_document_spans`) and to the JavaScript/wasm binding
 (`Document.update`, `UpdatedDocument.changedSpans`). Decision 0029 set
 the wasm page-load budget at 524,288 bytes raw (512 KiB) and 180,224
 bytes gzipped, and decision 0044 already recorded that the module ships
@@ -18,7 +18,7 @@ update surface fit the same budget?
 ## Decision
 
 Yes. Measured with the exact pipeline `scripts/check.sh` uses —
-`cargo build -p geist4-wasm --target wasm32-unknown-unknown --release
+`cargo build -p zmark-wasm --target wasm32-unknown-unknown --release
 --no-default-features`, then `wasm-bindgen --target web`, then
 `wasm-opt -Oz --enable-bulk-memory --strip-debug` (bindgen first,
 wasm-opt second, the same order wasm-pack uses; the `--strip-debug`

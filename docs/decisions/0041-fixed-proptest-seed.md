@@ -13,7 +13,7 @@ the next run's different sample.
 ## Decision
 
 The property battery pins a fixed seed in code
-(`crates/geist4-core/tests/properties.rs`, `PROPTEST_SEED = 2026_1121`), passed as
+(`crates/zmark-core/tests/properties.rs`, `PROPTEST_SEED = 2026_1121`), passed as
 `rng_seed: RngSeed::Fixed(...)` in the `proptest!` config. Every run of the battery —
 CI, local, and mutation testing — executes the same 512 cases.
 

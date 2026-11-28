@@ -1,7 +1,7 @@
-"""Generates the HTML5 entity table module for Geist4.
+"""Generates the HTML5 entity table module for zMark.
 
 Reads tools/data/entities.json (WHATWG full entity list, see README) and
-writes crates/geist4-core/src/inline/entity_table.rs: the named references
+writes crates/zmark-core/src/inline/entity_table.rs: the named references
 with names stored without the leading ampersand and trailing semicolon,
 sorted for binary search, with their replacement code points.
 
@@ -14,7 +14,7 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data", "entities.json")
 OUT = os.path.join(
-    HERE, "..", "crates", "geist4-core", "src", "inline", "entity_table.rs"
+    HERE, "..", "crates", "zmark-core", "src", "inline", "entity_table.rs"
 )
 
 with open(DATA) as f:

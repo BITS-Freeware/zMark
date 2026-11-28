@@ -29,4 +29,4 @@ diffing against cmark or comrak sees no difference. The spec suite
 still compares exactly modulo the format's one unrepresentable newline;
 a missing or doubled newline inside a document is still a failure. The
 one-byte change is observable by anyone comparing rendered output
-against an older Geist4 build.
+against an older zMark build.

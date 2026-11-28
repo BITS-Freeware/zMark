@@ -14,7 +14,7 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    match geist4_ext_loader::sandbox::SandboxExtension::from_bytes(data, None, None) {
+    match zmark_ext_loader::sandbox::SandboxExtension::from_bytes(data, None, None) {
         Ok(extension) => {
             // A component that binds must have the caps the loader
             // grants, whatever the bytes claimed.

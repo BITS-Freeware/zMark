@@ -1,0 +1,35 @@
+# The cbindgen configuration for the C header. The header is generated,
+# checked in, and checked by CI: run
+# `cbindgen --config crates/zmark-ffi/cbindgen.toml --crate zmark-ffi --output crates/zmark-ffi/include/zmark.h`
+# after any ABI change and commit the result.
+language = "C"
+include_version = true
+
+# Byte lengths are `size_t` in C, not `uintptr_t`; every length and
+# offset in this ABI counts bytes or offsets.
+usize_is_size_t = true
+
+[defines]
+# Nothing platform-specific yet; keep the map here so a future cfg stays
+# explicit.
+
+[export.rename]
+# The handle and value types get the zmark_ names they carry in the
+# public contract; the Rust names are the same idea in Rust casing.
+"OptionsHandle" = "zmark_options"
+"DocumentHandle" = "zmark_document"
+"ZMarkString" = "zmark_string"
+"ZMarkProblem" = "zmark_problem"
+"ZMarkProblemList" = "zmark_problem_list"
+"ZMarkChange" = "zmark_change"
+"ZMarkChangeList" = "zmark_change_list"
+"Status" = "zmark_status"
+
+[export]
+# Entry points and structs are already prefixed zmark_; cbindgen must
+# not add another prefix on top.
+prefix = ""
+
+[parse]
+# The crate is self-contained: its ABI types are all defined here.
+parse_deps = false

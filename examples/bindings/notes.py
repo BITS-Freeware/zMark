@@ -6,11 +6,11 @@ time, declared with the same manifest the loader validates for a tier-2
 extension (see `examples/extensions/`). Run this against an installed
 wheel:
 
-    pip install geist4
+    pip install zmark
     python examples/bindings/notes.py
 """
 
-import geist4
+import zmark
 
 
 def block_start(line, indented, column, container):
@@ -51,7 +51,7 @@ def claim_todo(line, indented, column, container):
     return None
 
 
-notes = geist4.HostExtension(
+notes = zmark.HostExtension(
     "notes",
     {"note": {"container": True, "attrs": ["class"]}},
     block_start=block_start,
@@ -59,16 +59,16 @@ notes = geist4.HostExtension(
     render=render,
 )
 
-todos = geist4.HostExtension(
+todos = zmark.HostExtension(
     "todos",
     block_start_look=lambda *_: True,
     block_start=claim_todo,
     render_override=render_override,
 )
 
-options = geist4.Options()
+options = zmark.Options()
 options.enable_host(notes)
 options.enable_host(todos)
 
-print(geist4.render_html(
+print(zmark.render_html(
     ":::note\nhello *world*\n:::\n\n- TODO: buy milk\n", options))

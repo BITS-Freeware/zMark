@@ -13,7 +13,7 @@ and the API must work from every binding with an update call taking
 changed-spans list.
 
 The parser's shape (studied in the M11 kickoff, all references
-`crates/geist4-core/src/parser/mod.rs` unless noted) bounds what can be
+`crates/zmark-core/src/parser/mod.rs` unless noted) bounds what can be
 reused cheaply:
 
 - The block phase is a single tip/continuation pass over lines
@@ -45,7 +45,7 @@ reused cheaply:
 Incrementality is built as **line-checkpointed reparse of the edit
 region, plus document-wide re-derivation of what genuinely depends on
 the whole document** — not as a persistent parse tree that edits mutate
-in place. Concretely, a new `crates/geist4-incremental` crate owns the
+in place. Concretely, a new `crates/zmark-incremental` crate owns the
 mechanism; the core parser gains exactly one reusable primitive:
 
 **1. The parser learns to start from a checkpoint and stop at one.**
@@ -107,7 +107,7 @@ merged def map against the checkpoint's). Leaves outside the region
 whose text is byte-identical and whose def environment is unchanged
 keep their inline children, copied with the block.
 
-**5. The API.** `geist4_incremental::Editor::new(options)` holds one
+**5. The API.** `zmark_incremental::Editor::new(options)` holds one
 options value; `update(&self, previous: &Document, new_source: &str)
 -> (Document, Vec<Span>)` returns the new document (owning arena,
 fresh NodeIds — callers never see ids from the old document except
@@ -116,7 +116,7 @@ byte spans of reparsed top-level blocks) plus the changed regions. A
 document that did not come from the same options value, or whose
 checkpoint is missing (first call), falls back to a full parse,
 byte-identical by construction. Cross-binding: FFI gains
-`geist4_editor_*` handles, wasm/python gain the same surface; all
+`zmark_editor_*` handles, wasm/python gain the same surface; all
 route through the same safe module.
 
 **6. Correctness bar and fallback.** Every path that cannot *prove*
@@ -256,7 +256,7 @@ and the hash pass is gone. `line_hash` is no longer part of
 ## As-built amendment (2026-11-23, `1b4a70e3`) — property battery, two fallback-path fixes
 
 The fuzz loop the design named is a `proptest` battery
-(`crates/geist4-incremental/tests/properties.rs`, seed 2026_1123,
+(`crates/zmark-incremental/tests/properties.rs`, seed 2026_1123,
 regression file checked in) over generated paragraph documents:
 single edits of four kinds and chains, every result checked against
 a full parse through the lockstep oracle. Its first run found two

@@ -1,5 +1,7 @@
 # 0002 — Product and crate names
 
+Superseded for names by [0048](0048-rename-to-zmark.md): the engine is now zMark.
+
 ## Context
 The engine needs a product name and crate names, free on the registries it will publish to (crates.io, npm, PyPI).
 

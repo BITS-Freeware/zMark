@@ -115,7 +115,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "geist4-rot13-guest"
+name = "zmark-rot13-guest"
 version = "1.0.0"
 dependencies = [
  "wit-bindgen",

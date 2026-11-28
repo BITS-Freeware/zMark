@@ -1,0 +1,38 @@
+[package]
+name = "zmark-ffi"
+description = "Stable C-compatible API for the zMark Markdown engine, the base for native bindings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+crate-type = ["rlib", "staticlib", "cdylib"]
+
+# This crate is the one place in the workspace where `unsafe` is allowed:
+# every extern "C" entry point must hand out pointers, and the document
+# handle must keep its input alive. The unsafe is confined to the handle
+# plumbing and the panic boundary; see decision 0028.
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[dependencies]
+zmark-core = { path = "../zmark-core" }
+zmark-ext = { path = "../zmark-ext" }
+zmark-incremental = { path = "../zmark-incremental" }
+serde_json = { version = "1", default-features = false, features = ["std"] }
+zmark-highlight = { path = "../zmark-highlight", optional = true }
+
+[features]
+default = ["highlight"]
+# The syntect engine behind `enable_highlighting`. Off in the wasm
+# build (the syntax pack is ~1.5 MiB, four times the wasm size budget,
+# decision 0044); the method stays and reports through the error path
+# when built without it.
+highlight = ["dep:zmark-highlight"]

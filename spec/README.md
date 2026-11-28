@@ -2,7 +2,7 @@
 
 This directory vendors the CommonMark specification and its test examples,
 which are the engine's conformance suite. The harness in
-`crates/geist4-spec-harness` runs them.
+`crates/zmark-spec-harness` runs them.
 
 ## Provenance
 
