@@ -27,12 +27,12 @@ case "$(uname -s)" in
 esac
 
 if [ -n "${ZMARK:-}" ]; then
-    GEIST="$ZMARK"
+    zmark_bin="$ZMARK"
 else
     if [ ! -x "target/debug/zmark$exe" ]; then
         cargo build -q -p zmark-cli --features zmark-ext-loader/sandbox
     fi
-    GEIST="target/debug/zmark$exe"
+    zmark_bin="target/debug/zmark$exe"
 fi
 
 fails=0
@@ -42,7 +42,7 @@ trap 'rm -f "$stderr"' EXIT
 
 run_case() { # $1 = directory, $2 = ext subcommand, $3 = expected outcome
     total=$((total + 1))
-    if "$GEIST" ext "$2" "$1" >/dev/null 2>"$stderr"; then
+    if "$zmark_bin" ext "$2" "$1" >/dev/null 2>"$stderr"; then
         actual=ok
     else
         actual=error

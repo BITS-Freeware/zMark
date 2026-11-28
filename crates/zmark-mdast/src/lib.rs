@@ -1,4 +1,4 @@
-//! The mdast export: a Geist document as the tree shape the reference
+//! The mdast export: a zMark document as the tree shape the reference
 //! JavaScript implementation (`mdast-util-from-markdown`, the parser behind
 //! remark) produces for the same source.
 //!
@@ -9,7 +9,7 @@
 //! serialized trees byte for byte against the reference implementation's
 //! trees for every CommonMark spec example and a set of focused probes.
 //!
-//! The reference behaviors that the Geist tree alone does not show — the
+//! The reference behaviors that the zMark tree alone does not show — the
 //! merged text runs across soft line breaks, the `spread` flags, the
 //! `code` value's trailing newline, the definition and reference node
 //! shapes — are derived here from the tree and the source, and each is

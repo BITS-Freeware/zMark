@@ -8,6 +8,30 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
+The 0.3.0 milestone, M12 ("editor-ready").
+
+### Added
+
+- Document updates through the C ABI (`zmark_update`, with the changed
+  spans) and the JavaScript binding, within the wasm size budget
+  (decision 0046).
+- Built-in extensions for the editor: `math` (`$…$` and `$$…$$`),
+  `wiki_links` (`[[target|label]]`), `highlight` (`==…==` as `<mark>`)
+  and `smart_typography` (curly quotes, en and em dashes, and
+  ellipses, matching `cmark --smart` byte for byte; decision 0051).
+- One built-in registry behind every binding and the CLI: every
+  built-in, plus the `gfm` and `all` bundles, is enabled by the same
+  name everywhere, and the CLI gains `--builtin` (decision 0049).
+- Incremental updates keep their fast path with extensions registered:
+  each extension declares how an update may treat it, and every
+  built-in except footnotes declares a fast path (decision 0050).
+  Updates on GFM documents run 2.7x to 4.1x faster than a full parse.
+- The extension API gains quote delimiters on the core's delimiter
+  stack, `inline_skip_bytes`, `emit_text`, `TreeCtx::source`, and
+  source spans for blocks a hook converts or widens.
+- A micromark differential: 1,755 cases compared with micromark's HTML,
+  with all 188 differences labeled and explained (decision 0052).
+
 ### Changed
 
 - Renamed from Geist4 to zMark (decision 0048): crates `zmark-*`, the
@@ -15,6 +39,34 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   Python packages, the `ZMark` Swift package, and the
   `zmark:extension@1.0.0` WIT world. The repository moved to
   BITS-Freeware/zMark.
+- The minimum supported Rust version, 1.85.0, now covers the library
+  crates and bindings only; the CLI and the loader's `sandbox` feature
+  follow wasmtime's, currently 1.97. The MSRV CI job had been building
+  with stable and now really uses 1.85.0 (decision 0053).
+- Problems are reported in document order.
+- Dependencies: wasmtime 51, toml 1.2.3, jsonschema 0.63, and, for the
+  benchmarks only, comrak 0.55 and iai-callgrind 0.16.
+
+### Security
+
+- Dangerous link schemes are matched without regard to ASCII case, so
+  `JavaScript:` is dropped like `javascript:`, and the URL policy now
+  applies to wiki links from the built-in and from declarative
+  extensions, which had rendered `[[javascript:alert(1)]]` as a live
+  link. `basic_html::is_dangerous_url` is public so extensions can
+  apply the same policy.
+
+### Fixed
+
+- Incremental updates no longer copy the rest of the document unchanged
+  when an edit opens a fenced code block or an HTML comment that runs
+  past the edited region.
+- Tables give their rows and cells real source spans, and description
+  lists enclose their terms, so spans and the tree exports are right
+  for those nodes.
+- An extension manifest error that quotes a value with a line ending in
+  it stays one line (found by the newly enabled `parse_manifest` fuzz
+  target).
 
 ## [0.2.0] - 2026-11-23
 

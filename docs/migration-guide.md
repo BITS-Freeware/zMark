@@ -43,14 +43,14 @@ in the bindings, `--builtin` on the CLI, `zmark_ext::by_name` or
 | `html: true` (default) | Raw HTML always renders, as in cmark; nothing to enable. GFM's disallowed-raw-HTML filter is the `tagfilter` extension, not a global switch. |
 | `linkify: true` | The `autolink` extension (cmark-gfm's www/email/scheme rules, not markdown-it's linkify-it defaults). |
 | `typographer: true` | The `smart_typography` extension: curly quotes, en and em dashes, and ellipses with cmark's `--smart` rules. markdown-it's `(c)`, `(tm)` and `+-` replacements have no equivalent. |
-| `breaks: true` | No equivalent. Geist is CommonMark: a single newline is a soft break. Render soft breaks yourself from the tree if you need the behavior. |
+| `breaks: true` | No equivalent. zMark is CommonMark: a single newline is a soft break. Render soft breaks yourself from the tree if you need the behavior. |
 | `highlight` | No built-in equivalent; syntax highlighting is not the renderer's job. |
 | `xhtmlOut` | No equivalent; output is cmark-shaped. |
 | plugins: `markdown-it-footnote`, `markdown-it-task-lists`, `markdown-it-deflist`, `markdown-it-anchor`, `markdown-it-table-of-contents` | The built-ins `footnotes`, `tasklist`, `description_lists`, `heading_identifiers` cover the common core; their output follows the GFM/comrak reference shapes, not the plugins'. |
 
 Output differences: markdown-it is not CommonMark-conformant in a few
 places it inherited from its CommonMark-preview-era roots; expect
-differences around lists, emphasis flanking and entities. Geist's
+differences around lists, emphasis flanking and entities. zMark's
 output ends with a newline after the last block. mdast users: the
 `zmark-mdast` export matches `mdast-util-from-markdown`'s shape.
 
@@ -60,7 +60,7 @@ output ends with a newline after the last block. mdast users: the
 | --- | --- |
 | `gfm: true` (default) | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, and `tagfilter` if you want the disallowed-raw-HTML filter marked's sanitizer-adjacent behavior approximated. |
 | `breaks: true` | No equivalent (see markdown-it above). |
-| `pedantic: true` | No equivalent; Geist is CommonMark-only by design. |
+| `pedantic: true` | No equivalent; zMark is CommonMark-only by design. |
 | `headerIds: true` + `headerPrefix` | The `heading_identifiers` extension, following GitHub's DOM-text slug semantics (see the pinned divergences below). |
 | `mangle: true` | No equivalent; email obfuscation is out of scope. |
 | `sanitize: true` | Removed from marked long ago and not here either: sanitization is the caller's job (see `docs/security-model.md`). |
@@ -78,14 +78,22 @@ untrimmed strips) — the frozen oracle battery
 | --- | --- |
 | `micromark-extension-gfm` | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, `tagfilter`. |
 | `micromark-extension-frontmatter` | The `front_matter` extension (comrak's split rules; YAML is not parsed, only captured raw in the `source` attribute). |
-| `remark-math` / `micromark-extension-math` | No built-in equivalent yet. |
+| `remark-math` / `micromark-extension-math` | The `math` extension parses the same `$…$` and `$$…$$` syntax but renders comrak's `<span data-math-style="inline">` and `"display"` spans for a client-side renderer, not KaTeX output. |
 | `mdast-util-from-markdown` output | `zmark-mdast` matches the shape (decision 0037), including UTF-16 positions; extension nodes export transparently as their children in v1. |
 | remark's `dangerouslyAllowHTML` | Raw HTML is always allowed, as in cmark; the tree carries `html` nodes either way. |
 
 Output differences: the remark ecosystem's `mdast` is the compatibility
-target — expect the same tree, with Geist's own tree (and its
+target — expect the same tree, with zMark's own tree (and its
 extension nodes) available through `zmark-json` when you need spans
 and extension structure the mdast shape does not carry.
+
+HTML differences from micromark are listed case by case in
+`crates/zmark-ext/tests/micromark/differences.json` and summarized in
+decision 0052. The ones you are most likely to meet: footnote and task
+list markup follow comrak and cmark-gfm, cmark-gfm's extra autolink
+schemes (`ftp:`, `mailto:`, `xmpp:`) link, and a task list's checked
+state follows cmark-gfm's whole-line search, so `- [ ] [x] foo` renders
+checked.
 
 ## From python-markdown
 
@@ -102,7 +110,7 @@ means behavioral review, not just option mapping.
 
 Output differences: list handling, inline HTML, entities and emphasis
 all differ from python-markdown; the spec suite (652/652 examples) is
-the contract Geist gives you instead.
+the contract zMark gives you instead.
 
 ## From league/commonmark
 
@@ -127,7 +135,7 @@ regressions).
 | `CMARK_OPT_DEFAULT` | `parse_document` + `render` — byte-identical output. |
 | `CMARK_OPT_SOURCEPOS` | Positions are always in the tree (spans) and in both JSON exports; the HTML renderer never emits `data-sourcepos`. |
 | `CMARK_OPT_HARDBREAKS`, `CMARK_OPT_NOBREAKS` | No equivalent; break semantics are CommonMark's. |
-| `CMARK_OPT_SAFE` | Not equivalent: Geist renders raw HTML and all link schemes per CommonMark (the URL filter rule only, `docs/security-model.md`); sanitization stays the caller's job. |
+| `CMARK_OPT_SAFE` | Not equivalent: zMark renders raw HTML and all link schemes per CommonMark (the URL filter rule only, `docs/security-model.md`); sanitization stays the caller's job. |
 | `CMARK_OPT_GITHUB_TAGFILTER` | The `tagfilter` extension. |
 | `CMARK_OPT_SMART` | The `smart_typography` extension, with the same output. |
 | `--extension strikethrough/table/autolink/tasklist` | The same four built-ins by name. |

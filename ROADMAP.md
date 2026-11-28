@@ -1,6 +1,6 @@
 # Roadmap
 
-zMark is a CommonMark-conformant Markdown engine in Rust with a standard, loadable extension format. This roadmap runs from an empty repository to version 0.1.0 in nine milestones. Each milestone ends with a **Done when** line, and a milestone is done only when that line is met and shown with real output from the same checks CI runs.
+zMark is a CommonMark-conformant Markdown engine in Rust with a standard, loadable extension format. This roadmap ran from an empty repository to version 0.1.0 in nine milestones (M0 to M8, released), then continues past 0.1.0 with M9 onward. Each milestone ends with a **Done when** line, and a milestone is done only when that line is met and shown with real output from the same checks CI runs.
 
 Priorities, in order, when they conflict: **correctness, then security, then speed, then features.** A faster engine that fails a spec example is a regression.
 
@@ -161,7 +161,7 @@ Later decisions are numbered on from there.
 
 ## After 0.1.0
 
-Not in scope until 0.1.0 is tagged: other language bindings (PHP, Go, Ruby, Kotlin), syntax highlighting, incremental reparsing for editors, and a language server.
+What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, and the editor surface is M12. Other language bindings and a language server are still unplanned (see "After M12").
 
 ## M9+: Post-0.1.0 Roadmap
 
@@ -260,14 +260,8 @@ JavaScript-binding exercise is **not** in 0.2.0: the incremental
 API stayed Rust-side (the wasm binding deliberately ships without
 the engine, decision 0044), and the milestone's binding-shaped
 `Editor::update` call is exercised from Rust instead. Extending the
-C ABI and the JS glue to the update call is recorded in "After M11"
-as follow-up work.
-
-### After M11
-
-Other language bindings (PHP, Go, Ruby, Kotlin), a language server,
-and anything else go into a future revision of this file — add them
-with the same milestone shape when their time comes.
+C ABI and the JS glue to the update call became the first part of
+M12.
 
 ### M12: Editor-ready (0.3.0)
 
@@ -289,7 +283,8 @@ native apps — plus the shared-source users the C ABI serves:
   (`[[target|label]]`), highlight marks (`==…==` → `<mark>`) and smart
   typography (curly quotes, dashes and ellipses), each following the
   declarative tier's semantics and each with a spec examples file in
-  the same shape as the existing ones.
+  the same shape as the existing ones. (Smart typography follows the
+  reference's smart punctuation instead, decision 0051.)
 - A side-by-side differential test against micromark (parse events)
   and remark (mdast tree) output on a checked-in fixture corpus, with
   every difference from those tools documented in a decision record —
@@ -303,3 +298,9 @@ built-ins pass their spec files and leave the default output
 byte-identical when disabled, the differential corpus runs against the
 real tools in CI-adjacent form with every difference documented, and
 `scripts/check.sh` stays identical to CI and green.
+
+### After M12
+
+Other language bindings (PHP, Go, Ruby, Kotlin), a language server,
+and anything else go into a future revision of this file. Add them
+with the same milestone shape when their time comes.

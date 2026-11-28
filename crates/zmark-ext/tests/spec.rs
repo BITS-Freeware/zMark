@@ -154,6 +154,51 @@ fn smart_typography_spec() {
     run_spec("smart_typography", SMART_TYPOGRAPHY_SPEC, &options);
 }
 
+/// With no extensions, dollar-delimited math stays literal text: the
+/// same sources that carry math spans with the extension must not
+/// change plain CommonMark output.
+#[test]
+fn math_off_leaves_plain_commonmark() {
+    for (source, literal) in [("a $x$ b\n", "$x$"), ("$$y$$\n", "$$y$$")] {
+        let plain = render_with(&parse_with(source, &Options::new()), &Options::new());
+        assert!(
+            plain.contains(literal),
+            "without the extension the delimiters stay literal: {source:?}"
+        );
+        let mut options = Options::new();
+        options.extension(zmark_ext::math());
+        let math = render_with(&parse_with(source, &options), &options);
+        assert_ne!(
+            plain, math,
+            "the extension must change this output: {source:?}"
+        );
+    }
+}
+
+/// With no extensions, `[[…]]` stays literal text: the same sources
+/// that carry wiki links with the extension must not change plain
+/// CommonMark output.
+#[test]
+fn wiki_links_off_leaves_plain_commonmark() {
+    for (source, literal) in [
+        ("see [[Page]]\n", "[[Page]]"),
+        ("see [[Page|the page]]\n", "[[Page|the page]]"),
+    ] {
+        let plain = render_with(&parse_with(source, &Options::new()), &Options::new());
+        assert!(
+            plain.contains(literal),
+            "without the extension the brackets stay literal: {source:?}"
+        );
+        let mut options = Options::new();
+        options.extension(zmark_ext::wiki_links());
+        let linked = render_with(&parse_with(source, &options), &options);
+        assert_ne!(
+            plain, linked,
+            "the extension must change this output: {source:?}"
+        );
+    }
+}
+
 /// With no extensions, quotes, hyphens and periods stay as written:
 /// the same sources the extension smartens must not change plain
 /// CommonMark output.

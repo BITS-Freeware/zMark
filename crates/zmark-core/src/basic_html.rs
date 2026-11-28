@@ -1,13 +1,11 @@
-//! A block-level HTML renderer: milestone M1's bridge to the specification
-//! suite.
+//! The HTML renderer, with the URL safety policy.
 //!
-//! It renders the block tree with the reference implementation's exact
+//! It renders the document tree with the reference implementation's exact
 //! line-breaking conventions (`cr` writes a newline only when the output
 //! does not already end with one, and the closing tags of lists, items,
-//! headings and paragraphs carry their own newline), so block-structure
-//! examples compare byte for byte. Inline content is escaped and emitted as
-//! plain text; the full inline parser and the real HTML renderer arrive in
-//! milestone M2, when this module is replaced by `zmark-html`.
+//! headings and paragraphs carry their own newline), so every specification
+//! example compares byte for byte. The renderer stays in the core rather
+//! than in the `zmark-html` crate (decision 0039).
 //!
 //! The walk is explicit: both the block and the inline recursion are
 //! flattened into a work stack, so arbitrarily deep nesting cannot
