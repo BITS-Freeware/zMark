@@ -27,7 +27,7 @@ strip with `/<[!\/a-z].*?>/gi`. Probing the real pipeline
 - `# <?php ?> code` → id `php--code`: the regex never matches a
   processing instruction, so the PI's inner text leaks.
 
-Geist4 is CommonMark-conformant: entities are decoded at parse time
+zMark is CommonMark-conformant: entities are decoded at parse time
 (`&eacute;` → `é`; spec.txt requires this), comments and processing
 instructions parse as single raw-HTML nodes, and an unterminated `<`
 stays text. Reproducing marked's exact ids would require deliberately

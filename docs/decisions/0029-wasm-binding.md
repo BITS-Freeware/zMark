@@ -11,7 +11,7 @@ editor's renderer — is exactly the one that pays for every byte.
 
 ## Decision
 
-`geist4-wasm` binds through `geist4-ffi`'s safe module, not through the C
+`zmark-wasm` binds through `zmark-ffi`'s safe module, not through the C
 ABI's raw pointers and not through any core internals: one unsafe boundary
 (decision 0028) shared by every binding, with this crate itself fully
 safe under the workspace's `forbid(unsafe_code)`.
@@ -27,7 +27,7 @@ The checked-in glue is generated with `--target web`: one ES-module API
 for browsers, Node, and bundlers. `init` takes no argument in a browser
 (fetch) and explicit bytes in Node or a wasm-only environment. The glue,
 the TypeScript declarations, and the `.wasm` live in
-`crates/geist4-wasm/pkg/`, checked in like the C header so callers never
+`crates/zmark-wasm/pkg/`, checked in like the C header so callers never
 need a Rust toolchain. `scripts/check.sh` regenerates into a scratch
 directory and compares the text parts (the JS glue and both `.d.ts`
 files) byte for byte; the `.wasm` cannot be compared across machines
@@ -50,7 +50,7 @@ silent corruption. The safe module's `catch_unwind` compiles unchanged;
 on WebAssembly it simply never fires, and host tests keep covering it.
 
 Size budget, enforced by `scripts/check.sh` on every run and in CI: the
-checked-in `geist4_bg.wasm` stays under 512 KiB raw and 176 KiB after
+checked-in `zmark_bg.wasm` stays under 512 KiB raw and 176 KiB after
 `gzip -9`. The artifact measured by the budget is post-processed with
 `wasm-opt -Oz --enable-bulk-memory --strip-debug` (binaryen, installed
 with `brew install binaryen` or `apt-get install binaryen` on macOS and
@@ -68,7 +68,7 @@ so the extract step resolves `$RUNNER_TEMP` and `$GITHUB_WORKSPACE` to
 POSIX form with `cygpath -u` and falls back to the cd form and then the
 System32 bsdtar. The m7-2 baseline measured 418,381 bytes raw and 146,525
 gzipped. In m7-5 the host-extension callback surface (the shared
-`geist4-ffi` host machinery plus the wasm crate's JS interop for
+`zmark-ffi` host machinery plus the wasm crate's JS interop for
 closures, decision 0035) pushed the unoptimized build to ~530 KiB raw /
 ~180 KiB gzipped, over both lines; fat LTO with one codegen unit and
 the wasm-opt step bring the shipped artifact to 400,563 raw / 164,818
@@ -84,7 +84,7 @@ uncompressed local loads.
 Callers get `pkg/` and import it directly; a Rust toolchain is needed
 only to regenerate it, and staleness is a gate failure, not a drift.
 The JavaScript contract is pinned by a Node harness
-(`crates/geist4-wasm/node-tests/run.mjs`) that loads the checked-in
+(`crates/zmark-wasm/node-tests/run.mjs`) that loads the checked-in
 glue with explicit bytes and asserts the same byte-exact HTML, problem
 reporting, and error behavior the Rust and C tests do — so all three
 bindings can never quietly diverge. Growing past either budget is a

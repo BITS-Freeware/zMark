@@ -1,21 +1,21 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/geist4-core",
-    "crates/geist4-html",
-    "crates/geist4-ext",
-    "crates/geist4-ext-loader",
-    "crates/geist4-cli",
-    "crates/geist4-ffi",
-    "crates/geist4-wasm",
-    "crates/geist4-python",
-    "crates/geist4-spec-harness",
-    "crates/geist4-mdast",
-    "crates/geist4-writer",
-    "crates/geist4-json",
-    "crates/geist4-highlight",
-    "crates/geist4-incremental",
-    "crates/geist4-bench",
+    "crates/zmark-core",
+    "crates/zmark-html",
+    "crates/zmark-ext",
+    "crates/zmark-ext-loader",
+    "crates/zmark-cli",
+    "crates/zmark-ffi",
+    "crates/zmark-wasm",
+    "crates/zmark-python",
+    "crates/zmark-spec-harness",
+    "crates/zmark-mdast",
+    "crates/zmark-writer",
+    "crates/zmark-json",
+    "crates/zmark-highlight",
+    "crates/zmark-incremental",
+    "crates/zmark-bench",
 ]
 # The fuzz crate builds with nightly instrumentation flags and must not
 # join the workspace (it would drag libfuzzer into deny checks and
@@ -26,7 +26,7 @@ exclude = ["fuzz"]
 version = "0.2.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-repository = "https://github.com/Zyniker13/Geist4"
+repository = "https://github.com/BITS-Freeware/zMark"
 rust-version = "1.85.0"
 
 [workspace.lints.rust]

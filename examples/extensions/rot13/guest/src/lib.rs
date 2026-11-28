@@ -4,11 +4,11 @@
 //! declarative tier cannot express.
 
 wit_bindgen::generate!({
-    path: "../../../../crates/geist4-ext-loader/wit/geist4-extension.wit",
-    world: "geist4-extension",
+    path: "../../../../crates/zmark-ext-loader/wit/zmark-extension.wit",
+    world: "zmark-extension",
 });
 
-use crate::exports::geist4::extension::hooks::{
+use crate::exports::zmark::extension::hooks::{
     ContinueDecision, InlineAction, InlineDelimiter, KindDecl, OptionValue,
 };
 
@@ -47,7 +47,7 @@ fn rot13_outside_tags(text: &str) -> String {
     out
 }
 
-impl crate::exports::geist4::extension::hooks::Guest for Rot13 {
+impl crate::exports::zmark::extension::hooks::Guest for Rot13 {
     fn init(kinds: Vec<KindDecl>, _options: Vec<(String, OptionValue)>) -> Result<(), String> {
         for kind in &kinds {
             if !KNOWN.contains(&kind.kind.as_str()) {
@@ -66,7 +66,7 @@ impl crate::exports::geist4::extension::hooks::Guest for Rot13 {
         _indented: bool,
         _column: u32,
         _container_kind: Option<String>,
-    ) -> Option<crate::exports::geist4::extension::hooks::Start> {
+    ) -> Option<crate::exports::zmark::extension::hooks::Start> {
         None
     }
 
@@ -79,7 +79,7 @@ impl crate::exports::geist4::extension::hooks::Guest for Rot13 {
         None
     }
 
-    fn block_close() -> Option<crate::exports::geist4::extension::hooks::RenderedBlock> {
+    fn block_close() -> Option<crate::exports::zmark::extension::hooks::RenderedBlock> {
         None
     }
 

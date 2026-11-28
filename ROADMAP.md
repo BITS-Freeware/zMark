@@ -1,6 +1,6 @@
 # Roadmap
 
-Geist4 is a CommonMark-conformant Markdown engine in Rust with a standard, loadable extension format. This roadmap runs from an empty repository to version 0.1.0 in nine milestones. Each milestone ends with a **Done when** line, and a milestone is done only when that line is met and shown with real output from the same checks CI runs.
+zMark is a CommonMark-conformant Markdown engine in Rust with a standard, loadable extension format. This roadmap runs from an empty repository to version 0.1.0 in nine milestones. Each milestone ends with a **Done when** line, and a milestone is done only when that line is met and shown with real output from the same checks CI runs.
 
 Priorities, in order, when they conflict: **correctness, then security, then speed, then features.** A faster engine that fails a spec example is a regression.
 
@@ -176,17 +176,17 @@ TESTING.md, "Coverage" records the crates left below the core's bar at
 the 0.1.0 release. The core/html gate itself does not change, but these
 files should earn their way up:
 
-- `geist4-ext/src/front_matter.rs` (~47%): the delimiter-scan and
+- `zmark-ext/src/front_matter.rs` (~47%): the delimiter-scan and
   document-start paths are only partly exercised. Tests for: no front
   matter at all; front matter at byte 0 only; the YAML and TOML
   delimiters; an unclosed block; a delimiter line inside the block that
   looks like a closer but is not; interaction with options.
-- `geist4-ext/src/tagfilter.rs` (84%), `autolink.rs` (~90%),
+- `zmark-ext/src/tagfilter.rs` (84%), `autolink.rs` (~90%),
   `deflists.rs` (~87%): the missed lines are the edge branches — add
   targeted examples per branch from their spec files.
-- `geist4-ext-loader/src/error.rs` (~48%) and `src/package.rs` (~55%):
+- `zmark-ext-loader/src/error.rs` (~48%) and `src/package.rs` (~55%):
   the error-display and package-edge paths.
-- `geist4-ext-loader/src/sandbox.rs` and `src/adapter.rs` (0% in the
+- `zmark-ext-loader/src/sandbox.rs` and `src/adapter.rs` (0% in the
   default-features measurement): they are behind the `sandbox` feature,
   whose tests never ran in the coverage job. Decide and record (a
   decision record) whether CI measures with `--all-features` (compiles
@@ -194,11 +194,11 @@ files should earn their way up:
   either way `tests/sandbox.rs`, `tests/adapter.rs` and
   `tests/hostile.rs` must show in the numbers.
 - After the tests land: raise the gate in `tools/check_coverage.py`
-  for `geist4-ext` once the achieved numbers are known (start at 90%),
+  for `zmark-ext` once the achieved numbers are known (start at 90%),
   and update TESTING.md's coverage section.
 
 **Done when:** every file above measures 90% or better (sandbox and
-adapter under the chosen feature lane), the CI gate for `geist4-ext`
+adapter under the chosen feature lane), the CI gate for `zmark-ext`
 is raised to the achieved level, and TESTING.md quotes the new numbers.
 
 ### M10: Syntax highlighting
@@ -250,7 +250,7 @@ parses are byte-identical to full parses, the benchmark shows a
 measured win (numbers recorded), and the API is exercised from at
 least the JavaScript binding. *Status (2026-11-23, closed):* met for
 the corpus and the benchmark — the fuzzed corpus is the proptest
-battery in `crates/geist4-incremental/tests/properties.rs` (seeded,
+battery in `crates/zmark-incremental/tests/properties.rs` (seeded,
 regression file checked in; found and fixed two real fallback-path
 bugs) plus the 24-case differential corpus, all asserting
 value-identity with a full parse through a lockstep oracle; the
@@ -276,7 +276,7 @@ renderer runs as JavaScript in browsers and as JavaScriptCore inside
 native apps — plus the shared-source users the C ABI serves:
 
 - Editor update surface: expose `Editor::update` through the C ABI as
-  `geist4_update` over a retained previous-document handle (the parse
+  `zmark_update` over a retained previous-document handle (the parse
   entry points keep their ownership rules; the update call reuses the
   handle's options and its retained source as the old source),
   returning the new document plus the changed spans, and through the

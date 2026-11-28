@@ -5,7 +5,7 @@ several Markdown flavors. A tier-1 (declarative) extension: the engine
 scans the delimiters with the standard emphasis rules, so nesting,
 escaping and flanking behave like the rest of Markdown.
 
-    geist4 ext check examples/extensions/highlight
+    zmark ext check examples/extensions/highlight
 
 ## Examples
 

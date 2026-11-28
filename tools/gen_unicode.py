@@ -1,4 +1,4 @@
-"""Generates crates/geist4-core/src/inline/unicode.rs.
+"""Generates crates/zmark-core/src/inline/unicode.rs.
 
 The module carries the Unicode classification the emphasis algorithm and
 the scanners need: whitespace (Zs/Zl/Zp plus tab, LF, FF, CR) and
@@ -10,7 +10,7 @@ Run from the repository root: python3 tools/gen_unicode.py
 
 import unicodedata
 
-OUT = "crates/geist4-core/src/inline/unicode.rs"
+OUT = "crates/zmark-core/src/inline/unicode.rs"
 
 
 def ranges_for(pred):

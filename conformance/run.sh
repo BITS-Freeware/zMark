@@ -1,5 +1,5 @@
 #!/bin/sh
-# The Geist4 extension-format conformance kit runner.
+# The zMark extension-format conformance kit runner.
 #
 # Runs every case under conformance/:
 #
@@ -10,13 +10,13 @@
 #   behavior/<name>/   — a full declarative package whose spec.md
 #       examples must render identically in any implementation.
 #
-# The harness is this repository's CLI (`geist4 ext manifest`,
-# `geist4 ext check`). Another implementation of the format replaces
+# The harness is this repository's CLI (`zmark ext manifest`,
+# `zmark ext check`). Another implementation of the format replaces
 # it with its own commands and compares the same expected.txt files;
 # see conformance/README.md.
 #
-# Env: GEIST4 overrides the CLI path. The default is
-# target/debug/geist4 (plus .exe where Windows names its binaries
+# Env: ZMARK overrides the CLI path. The default is
+# target/debug/zmark (plus .exe where Windows names its binaries
 # that way), built with the sandbox feature if missing.
 set -eu
 cd "$(dirname "$0")/.."
@@ -26,13 +26,13 @@ case "$(uname -s)" in
     *MINGW*|*MSYS*|*CYGWIN*) exe=.exe ;;
 esac
 
-if [ -n "${GEIST4:-}" ]; then
-    GEIST="$GEIST4"
+if [ -n "${ZMARK:-}" ]; then
+    GEIST="$ZMARK"
 else
-    if [ ! -x "target/debug/geist4$exe" ]; then
-        cargo build -q -p geist4-cli --features geist4-ext-loader/sandbox
+    if [ ! -x "target/debug/zmark$exe" ]; then
+        cargo build -q -p zmark-cli --features zmark-ext-loader/sandbox
     fi
-    GEIST="target/debug/geist4$exe"
+    GEIST="target/debug/zmark$exe"
 fi
 
 fails=0

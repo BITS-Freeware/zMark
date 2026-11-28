@@ -16,11 +16,11 @@
 //! The kind `hug` is the one declared kind, used by the bracket probe.
 
 wit_bindgen::generate!({
-    path: "../../../crates/geist4-ext-loader/wit/geist4-extension.wit",
-    world: "geist4-extension",
+    path: "../../../crates/zmark-ext-loader/wit/zmark-extension.wit",
+    world: "zmark-extension",
 });
 
-use crate::exports::geist4::extension::hooks::{
+use crate::exports::zmark::extension::hooks::{
     Consume, ContinueDecision, InlineAction, InlineNode, KindDecl, OptionValue, Start,
 };
 
@@ -37,7 +37,7 @@ fn spin() -> u32 {
     }
 }
 
-impl crate::exports::geist4::extension::hooks::Guest for Hostile {
+impl crate::exports::zmark::extension::hooks::Guest for Hostile {
     fn init(_kinds: Vec<KindDecl>, _options: Vec<(String, OptionValue)>) -> Result<(), String> {
         Ok(())
     }
@@ -80,7 +80,7 @@ impl crate::exports::geist4::extension::hooks::Guest for Hostile {
         None
     }
 
-    fn block_close() -> Option<crate::exports::geist4::extension::hooks::RenderedBlock> {
+    fn block_close() -> Option<crate::exports::zmark::extension::hooks::RenderedBlock> {
         None
     }
 

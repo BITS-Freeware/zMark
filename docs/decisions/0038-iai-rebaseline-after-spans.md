@@ -3,7 +3,7 @@
 ## Context
 
 The instruction-count gate (`tools/check_iai.py`, decision 0012) compares
-`cargo bench -p geist4-bench --bench iai` against `bench/iai-baseline.txt`,
+`cargo bench -p zmark-bench --bench iai` against `bench/iai-baseline.txt`,
 failing above 110%. Decision 0031's baseline (spec 24,924,844 /
 corpus 11,826,964 instructions) predates the block-side TextMap
 (`4aa2c441`, decision 0036) and the reference-correct span ends

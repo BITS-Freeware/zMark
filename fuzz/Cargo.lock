@@ -431,32 +431,32 @@ dependencies = [
 ]
 
 [[package]]
-name = "geist4-core"
+name = "zmark-core"
 version = "0.1.0-dev"
 
 [[package]]
-name = "geist4-core-fuzz"
+name = "zmark-core-fuzz"
 version = "0.0.0"
 dependencies = [
- "geist4-core",
- "geist4-ext",
- "geist4-ext-loader",
+ "zmark-core",
+ "zmark-ext",
+ "zmark-ext-loader",
  "libfuzzer-sys",
 ]
 
 [[package]]
-name = "geist4-ext"
+name = "zmark-ext"
 version = "0.1.0-dev"
 dependencies = [
  "caseless",
- "geist4-core",
+ "zmark-core",
 ]
 
 [[package]]
-name = "geist4-ext-loader"
+name = "zmark-ext-loader"
 version = "0.1.0-dev"
 dependencies = [
- "geist4-core",
+ "zmark-core",
  "serde",
  "toml",
  "wasmtime",

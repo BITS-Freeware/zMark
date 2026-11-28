@@ -5,7 +5,7 @@ The cross-binding suite (TESTING.md, "Cross-binding") runs the same
 documents through every binding and requires byte-identical HTML. The
 documents are the CommonMark spec's 652 examples (rendered plain) and
 every built-in extension's spec file (rendered with that one extension
-enabled), matching how `crates/geist4-ext/tests/spec.rs` runs them.
+enabled), matching how `crates/zmark-ext/tests/spec.rs` runs them.
 
 Output: `tests/bindings/cases.jsonl`, one JSON object per line:
 
@@ -44,7 +44,7 @@ EXTENSION_SPECS = [
 def parse_examples(text: str) -> list[dict]:
     """Extracts the examples from a spec file in the CommonMark format.
 
-    The format is the one `geist4-spec-harness` parses: examples are
+    The format is the one `zmark-spec-harness` parses: examples are
     fenced by a line starting with exactly thirty-two backticks (the
     opening fence usually carries an ` example` suffix), the markdown
     runs to a `.` separator line, and the expected HTML runs to the
@@ -87,7 +87,7 @@ def build_cases() -> list[dict]:
     for index, example in enumerate(parse_examples(spec), start=1):
         cases.append({"name": f"spec {index}", "options": [], "source": example["markdown"]})
     for builtin in EXTENSION_SPECS:
-        path = ROOT / "crates" / "geist4-ext" / "spec" / f"{builtin}.md"
+        path = ROOT / "crates" / "zmark-ext" / "spec" / f"{builtin}.md"
         text = path.read_text(encoding="utf-8")
         for index, example in enumerate(parse_examples(text), start=1):
             cases.append(

@@ -54,12 +54,12 @@ verifiable ways.
 
 ## Consequences
 
-- Strikethrough is ~30 lines in `geist4-ext` and shares the engine's
+- Strikethrough is ~30 lines in `zmark-ext` and shares the engine's
   delimiter machinery; the API needed no strikethrough-specific
   knowledge. The same shape will serve footnotes' inline markers if
   their matching turns out to fit this rule.
 
-- The 38-example spec file (`crates/geist4-ext/spec/strikethrough.md`)
+- The 38-example spec file (`crates/zmark-ext/spec/strikethrough.md`)
   was generated from a local cmark-gfm build; both engines must agree
   byte for byte, so regenerating it is the documented way to adopt a
   reference change.

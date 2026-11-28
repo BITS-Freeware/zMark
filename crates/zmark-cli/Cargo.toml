@@ -1,0 +1,27 @@
+[package]
+name = "zmark-cli"
+description = "The zMark command-line tool: render, check, ast, format, ext check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "zmark"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+zmark-core = { path = "../zmark-core" }
+zmark-ext-loader = { path = "../zmark-ext-loader", features = ["sandbox"] }
+zmark-highlight = { path = "../zmark-highlight" }
+zmark-json = { path = "../zmark-json" }
+zmark-mdast = { path = "../zmark-mdast" }
+zmark-spec-harness = { path = "../zmark-spec-harness" }
+
+[dev-dependencies]
+serde_json = "1"

@@ -4,7 +4,7 @@ Date: 2026-11-23
 
 ## Context
 
-`geist4-ext-loader`'s `sandbox` and `adapter` modules (the tier-2
+`zmark-ext-loader`'s `sandbox` and `adapter` modules (the tier-2
 WebAssembly path) sit behind the `sandbox` feature. The coverage job ran
 `cargo llvm-cov` without `--all-features`, so those modules compiled out
 entirely and measured 0% — invisible, not tested. The M9 roadmap item
@@ -22,7 +22,7 @@ from 54.8% to 97.1% because its tier-2 branch compiles in.
 The coverage job (and the TESTING.md measurement command) runs with
 `--all-features`. There is no separate lane: one command, one report,
 one gate. The gate function in `tools/check_coverage.py` stays
-per-crate; `geist4-ext` joins the gated set once its achieved level is
+per-crate; `zmark-ext` joins the gated set once its achieved level is
 recorded.
 
 Rationale: the sandbox is the security-critical tier — the one place

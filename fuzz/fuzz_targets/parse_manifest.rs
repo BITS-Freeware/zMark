@@ -18,7 +18,7 @@ fuzz_target!(|data: &[u8]| {
     let Ok(src) = std::str::from_utf8(data) else {
         return;
     };
-    match geist4_ext_loader::manifest::parse(src) {
+    match zmark_ext_loader::manifest::parse(src) {
         Ok(manifest) => {
             // A manifest that parses must respect the limits the
             // validator promises, whatever path reached acceptance.

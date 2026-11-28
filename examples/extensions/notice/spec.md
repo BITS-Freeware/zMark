@@ -5,7 +5,7 @@ blocks until a closing `:::` (or the document end). A tier-1
 (declarative) extension: the engine runs the container, so nesting and
 ordinary block parsing inside it behave exactly as anywhere else.
 
-    geist4 ext check examples/extensions/notice
+    zmark ext check examples/extensions/notice
 
 ## Examples
 

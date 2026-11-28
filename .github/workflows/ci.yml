@@ -42,7 +42,7 @@ jobs:
         run: cargo install --locked cargo-deny@0.20.2
       - name: Install cbindgen
         # The version the checked-in header was generated with; bump both
-        # together and regenerate crates/geist4-ffi/include/geist4.h.
+        # together and regenerate crates/zmark-ffi/include/zmark.h.
         run: cargo install --locked cbindgen@0.29.0
       - name: Install wasm-bindgen-cli and the wasm target
         # The versions the checked-in glue was generated with; the CLI and
@@ -190,7 +190,7 @@ jobs:
       - name: Run the instruction-count benchmarks
         # -j 2: runs at the default parallelism were killed mid-compile.
         run: |
-          CARGO_BUILD_JOBS=2 cargo bench -p geist4-bench --bench iai > iai.log 2>&1
+          CARGO_BUILD_JOBS=2 cargo bench -p zmark-bench --bench iai > iai.log 2>&1
           code=$?
           tail -40 iai.log
           exit "$code"
@@ -225,8 +225,8 @@ jobs:
         # run would under-measure it (TESTING.md, "Coverage"). The gate
         # itself is per-crate via tools/check_coverage.py: no
         # cargo-llvm-cov flag can gate a subset of crates.
-        # geist4-html is a documentation shell with no instrumentable
-        # lines, so the whole gate effectively rides on geist4-core.
+        # zmark-html is a documentation shell with no instrumentable
+        # lines, so the whole gate effectively rides on zmark-core.
         # The run uses --all-features (decision 0042): the loader's
         # tier-2 sandbox is the security-critical tier, and a
         # measurement that compiles it out would silently skip it.
@@ -235,8 +235,8 @@ jobs:
         # passes it twice and fails with "unrecognized subcommand".
         run: |
           cargo llvm-cov --workspace --all-features \
-            --exclude geist4-bench --exclude geist4-spec-harness \
-            --exclude geist4-cli --exclude geist4-python \
-            --exclude geist4-wasm --exclude geist4-ffi \
+            --exclude zmark-bench --exclude zmark-spec-harness \
+            --exclude zmark-cli --exclude zmark-python \
+            --exclude zmark-wasm --exclude zmark-ffi \
             --json --output-path coverage.json
           python3 tools/check_coverage.py coverage.json 95

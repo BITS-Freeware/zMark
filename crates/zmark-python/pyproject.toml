@@ -1,0 +1,18 @@
+[build-system]
+requires = ["maturin>=1.8,<2"]
+build-backend = "maturin"
+
+[project]
+name = "zmark"
+description = "zMark: a CommonMark-conformant Markdown engine, native Python binding"
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Rust",
+]
+dynamic = ["version"]
+
+[tool.maturin]
+python-source = "python"
+module-name = "zmark._zmark"
+features = ["pyo3/extension-module"]

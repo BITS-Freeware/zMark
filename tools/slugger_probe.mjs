@@ -1,5 +1,5 @@
 // Probe github-slugger 2.0.0 exhaustively: plain slug() and Slugger dedup.
-// Output: JSON on stdout, consumed to freeze crates/geist4-ext test fixtures.
+// Output: JSON on stdout, consumed to freeze crates/zmark-ext test fixtures.
 // Usage: node tools/slugger_probe.mjs [path-to-node_modules-dir]
 import { pathToFileURL } from 'node:url'
 import process from 'node:process'

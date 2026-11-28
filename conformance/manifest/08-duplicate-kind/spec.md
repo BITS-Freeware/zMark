@@ -1,6 +1,6 @@
 # sample
 
-    geist4 ext manifest .
+    zmark ext manifest .
 
 ## Examples
 

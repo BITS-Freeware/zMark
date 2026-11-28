@@ -17,7 +17,7 @@ known, no migration yet upstream.
 ## Decision
 
 - Use `iai-callgrind` 0.14.2 as a dev-dependency of the benchmark-only
-  crate `geist4-bench`, with `benches/iai.rs` measuring one
+  crate `zmark-bench`, with `benches/iai.rs` measuring one
   parse-to-HTML pass over the spec and the pinned corpus.
 - CI (ubuntu) installs `iai-callgrind-runner@0.14.2`, checked against
   `Cargo.lock`, runs the bench, and compares instruction counts against
@@ -28,7 +28,7 @@ known, no migration yet upstream.
 - Ignore RUSTSEC-2026-0173 (proc-macro-error2) and RUSTSEC-2025-0141
   (bincode 1.x, used by iai-callgrind to store saved baselines) in
   `deny.toml`: both are compile-time or benchmark-harness-only
-  dependencies, not part of any published geist4 artifact. Revisit both
+  dependencies, not part of any published zmark artifact. Revisit both
   when iai-callgrind migrates.
 - Wall-clock throughput comparisons (`benches/compare.rs`) stay
   local-only and are recorded in `docs/benchmarks.md`.

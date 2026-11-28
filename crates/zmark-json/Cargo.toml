@@ -1,0 +1,20 @@
+[package]
+name = "zmark-json"
+description = "The zMark JSON tree format: the parsed document tree as versioned, schema-described JSON"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+zmark-core = { path = "../zmark-core" }
+zmark-mdast = { path = "../zmark-mdast" }
+serde_json = "1"
+
+[dev-dependencies]
+jsonschema = "0.61"
+zmark-ext = { path = "../zmark-ext" }

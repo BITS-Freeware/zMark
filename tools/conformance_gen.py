@@ -8,7 +8,7 @@ The corpus is checked in; this script documents how it was produced
 and regenerates it after an intentional change to the loader's
 messages. It needs the CLI built first:
 
-    cargo build -p geist4-cli --features geist4-ext-loader/sandbox
+    cargo build -p zmark-cli --features zmark-ext-loader/sandbox
 """
 import pathlib, subprocess, sys
 
@@ -20,7 +20,7 @@ OUT = ROOT / "conformance" / "manifest"
 SPEC = """\
 # sample
 
-    geist4 ext manifest .
+    zmark ext manifest .
 
 ## Examples
 
@@ -92,9 +92,9 @@ CASES = {
 }
 
 def main():
-    binpath = ROOT / "target" / "debug" / "geist4"
+    binpath = ROOT / "target" / "debug" / "zmark"
     if not binpath.exists():
-        sys.exit("build the CLI first: cargo build -p geist4-cli")
+        sys.exit("build the CLI first: cargo build -p zmark-cli")
     for name, (text, token) in sorted(CASES.items()):
         d = OUT / name
         d.mkdir(parents=True, exist_ok=True)

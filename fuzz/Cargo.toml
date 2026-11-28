@@ -1,5 +1,5 @@
 [package]
-name = "geist4-core-fuzz"
+name = "zmark-core-fuzz"
 version = "0.0.0"
 publish = false
 edition = "2024"
@@ -10,14 +10,14 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 
-[dependencies.geist4-core]
-path = "../crates/geist4-core"
+[dependencies.zmark-core]
+path = "../crates/zmark-core"
 
-[dependencies.geist4-ext]
-path = "../crates/geist4-ext"
+[dependencies.zmark-ext]
+path = "../crates/zmark-ext"
 
-[dependencies.geist4-ext-loader]
-path = "../crates/geist4-ext-loader"
+[dependencies.zmark-ext-loader]
+path = "../crates/zmark-ext-loader"
 features = ["sandbox"]
 
 [[bin]]

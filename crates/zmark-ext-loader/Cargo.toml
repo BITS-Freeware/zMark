@@ -1,0 +1,27 @@
+[package]
+name = "zmark-ext-loader"
+description = "Loads zMark extensions in the standard format, including the WebAssembly sandbox"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# The WebAssembly sandbox (tier 2). Off by default so the core and the
+# bindings stay small; the CLI enables it.
+sandbox = ["dep:wasmtime"]
+
+[dependencies]
+zmark-core = { path = "../zmark-core" }
+toml = "1.2.1"
+serde = { version = "1", features = ["derive"] }
+wasmtime = { version = "50.0.2", optional = true, default-features = false, features = [
+    "runtime",
+    "component-model",
+    "cranelift",
+] }

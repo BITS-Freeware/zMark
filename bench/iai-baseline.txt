@@ -1,4 +1,4 @@
-# Instruction counts from `cargo bench -p geist4-bench --bench iai` (iai-callgrind, Linux).
+# Instruction counts from `cargo bench -p zmark-bench --bench iai` (iai-callgrind, Linux).
 # Update with tools/update_iai_baseline.py after a deliberate, reviewed performance change.
 # Decision 0038: the block-side TextMap (0036) and the reference-correct span
 # ends raise the counted work; the quadratic anchor lookup and the per-line

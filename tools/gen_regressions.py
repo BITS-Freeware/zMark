@@ -12,7 +12,7 @@ import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-CRATE = HERE.parent / "crates" / "geist4-core"
+CRATE = HERE.parent / "crates" / "zmark-core"
 
 
 def strip_header(text: str) -> str:

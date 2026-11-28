@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds static geist4-ffi libraries with cargo and assembles them, with
-# the current generated header, into bindings/swift/CGeist4.xcframework.
+# Builds static zmark-ffi libraries with cargo and assembles them, with
+# the current generated header, into bindings/swift/CZMark.xcframework.
 #
 # The libraries are built with `cargo rustc --crate-type staticlib`: a
 # static library is archived, never linked, so no Apple SDK is needed —
@@ -12,7 +12,7 @@
 # written directly.
 #
 # With no arguments it builds the host triple only, which is what the
-# gate and `swift run Geist4Contract` on macOS need. Pass iOS triples for
+# gate and `swift run ZMarkContract` on macOS need. Pass iOS triples for
 # a full framework:
 #   make-xcframework.sh aarch64-apple-ios aarch64-apple-ios-sim \
 #                       x86_64-apple-ios
@@ -20,8 +20,8 @@ set -eu
 
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
-dest="$here/CGeist4.xcframework"
-libname=libgeist4_ffi.a
+dest="$here/CZMark.xcframework"
+libname=libzmark_ffi.a
 
 # The triple the local toolchain reports; the default slice.
 host=$(rustc -vV | sed -n 's/^host: //p')
@@ -53,7 +53,7 @@ arch_of() {
 # the iOS triples, only the rustup std for each target.
 for triple in $targets; do
     rustup target add "$triple" >/dev/null 2>&1 || true
-    (cd "$root" && cargo rustc -p geist4-ffi --lib --release --target "$triple" \
+    (cd "$root" && cargo rustc -p zmark-ffi --lib --release --target "$triple" \
         --crate-type staticlib)
 done
 
@@ -102,11 +102,11 @@ for slice in $slices; do
         fi
     done
     # The header is the generated, checked-in one; the module map
-    # exposes it to Swift as CGeist4.
-    cp "$root/crates/geist4-ffi/include/geist4.h" "$dest/$dir/Headers/"
+    # exposes it to Swift as CZMark.
+    cp "$root/crates/zmark-ffi/include/zmark.h" "$dest/$dir/Headers/"
     cat >"$dest/$dir/Headers/module.modulemap" <<'EOF'
-module CGeist4 {
-    header "geist4.h"
+module CZMark {
+    header "zmark.h"
     export *
 }
 EOF

@@ -9,6 +9,6 @@ use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let src = String::from_utf8_lossy(data);
-    let document = geist4_core::parser::parse_document(&src);
-    let _ = geist4_core::basic_html::render(&document);
+    let document = zmark_core::parser::parse_document(&src);
+    let _ = zmark_core::basic_html::render(&document);
 });

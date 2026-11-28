@@ -15,7 +15,7 @@ on them — so they must not leak the operating system's own wording.
 
 ## Decision
 
-`geist4-ext-loader` maps the common `std::io::ErrorKind` values to
+`zmark-ext-loader` maps the common `std::io::ErrorKind` values to
 fixed lowercase messages (`NotFound` → "no such file or directory",
 `PermissionDenied` → "permission denied") through `error::io_message`,
 and formats both file-reading failures — the manifest read in

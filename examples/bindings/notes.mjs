@@ -3,7 +3,7 @@
 // `TODO:` list items.
 //
 // Run with Node against the pkg/ glue wasm-bindgen emits (this example
-// is repo-relative; a package user imports "geist4" instead):
+// is repo-relative; a package user imports "zmark" instead):
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -14,13 +14,13 @@ const pkgDir = join(
   "..",
   "..",
   "crates",
-  "geist4-wasm",
+  "zmark-wasm",
   "pkg",
 );
-const glue = await import(pathToFileURL(join(pkgDir, "geist4.js")).href);
+const glue = await import(pathToFileURL(join(pkgDir, "zmark.js")).href);
 const init = glue.default;
 await init({
-  module_or_path: readFileSync(join(pkgDir, "geist4_bg.wasm")),
+  module_or_path: readFileSync(join(pkgDir, "zmark_bg.wasm")),
 });
 
 const { Document, Options, HostExtension } = glue;

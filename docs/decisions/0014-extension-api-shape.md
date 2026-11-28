@@ -16,11 +16,11 @@ byte-for-byte unchanged (spec stays 652 of 652).
 The core today is a hand-written block state machine (`process_line`
 with open frames in `OpenKind`) and an inline scanner with a per-byte
 dispatch loop (`run`), feeding an arena of `Node` variants rendered by
-`geist4-html`. Both are closed over Rust enums.
+`zmark-html`. Both are closed over Rust enums.
 
 ## Decision
 
-- The API lives in `geist4-core` under `pub mod extension`. An
+- The API lives in `zmark-core` under `pub mod extension`. An
   extension is a value of a trait object, `dyn Extension`, registered
   through `Options::extension`, in registration order.
 

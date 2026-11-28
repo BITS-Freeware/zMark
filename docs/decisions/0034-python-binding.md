@@ -8,28 +8,28 @@ M7 ("Bindings Everywhere") calls for Python bindings (PyO3 with
 `maturin`), tested in CI. The bindings built so far — the C ABI
 (decision 0028), the WebAssembly binding (decision 0029), and the
 Swift binding (decision 0033) — all rest on one boundary:
-`geist4-ffi`'s `safe` module, so no binding needs `unsafe` of its own
+`zmark-ffi`'s `safe` module, so no binding needs `unsafe` of its own
 and all the surfaces stay method-for-method identical.
 
 ## Decision
 
-`crates/geist4-python` is a PyO3 extension module over the `safe`
-module, packaged as a wheel named `geist4` with maturin:
+`crates/zmark-python` is a PyO3 extension module over the `safe`
+module, packaged as a wheel named `zmark` with maturin:
 
-- The module imports as `geist4._geist4`; a thin `geist4/__init__.py`
-  re-exports the public names, so users `import geist4` and never see
+- The module imports as `zmark._zmark`; a thin `zmark/__init__.py`
+  re-exports the public names, so users `import zmark` and never see
   the underscore module.
 - The surface mirrors the JavaScript binding one for one: `version()`,
   `render_html(source, options=None)`, `Options` with
   `enable_builtin`, `Document(source, options=None)` with `html()` and
   `problems()`, and `Problem` with `message`, `start`, `end`. One
-  exception type, `Geist4Error`, for unknown extension names and
+  exception type, `ZMarkError`, for unknown extension names and
   engine panics alike.
 - `pyo3` 0.30.1 is pinned; the `abi3-py39` feature builds against the
   stable Python ABI (pyo3 0.30 dropped 3.8, EOL since 2024-10), so one
   wheel serves every Python 3.9 and newer, with no per-version wheels
   to build or test. maturin builds the wheel from `pyproject.toml`,
-  which sets `module-name = "geist4._geist4"` and
+  which sets `module-name = "zmark._zmark"` and
   `python-source = "python"`.
 - The crate is a workspace member with the standard lint set;
   `pyo3/extension-module` is enabled only by maturin at wheel-build

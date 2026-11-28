@@ -1,0 +1,29 @@
+[package]
+name = "zmark-bench"
+description = "Throughput comparisons between zmark and the other CommonMark implementations"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+zmark-core = { path = "../zmark-core" }
+pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
+comrak = { version = "0.39", default-features = false }
+
+[dev-dependencies]
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+iai-callgrind = "0.14"
+
+[[bench]]
+name = "compare"
+harness = false
+
+[[bench]]
+name = "iai"
+harness = false
