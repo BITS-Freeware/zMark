@@ -3,7 +3,7 @@
 - **Current milestone:** M12 (0.3.0, "editor-ready"). Every part has landed on the audit pull request (#10), which is waiting for review and merge.
 - **Last done:** the audit follow-ups. URL safety for wiki links and mixed-case schemes; one built-in registry for every binding and the CLI (decision 0049); incremental updates with extensions (0050); smart typography matching `cmark --smart` (0051); the micromark differential with all 188 differences labeled (0052); the MSRV job fixed to really test 1.85.0, with the CLI and the sandbox following wasmtime (0053); read-only CI permissions; all five fuzz targets in CI; the pending dependency updates; and a documentation refresh.
 - **Next step:** merge #10, then check M12's done-when line against `main`. After that, the raw HTML policy options (M13), which wait on Mahler's go-ahead.
-- **Blocked on:** review of #10. Publishing to crates.io, npm or PyPI waits for a real beta, and the npm name (`zmark` is taken) is still Mahler's choice.
+- **Blocked on:** review of #10. Publishing to crates.io, npm or PyPI waits for a real beta; the npm package will be `@bits-freeware/zmark`, because `zmark` is taken.
 
 ## Log
 
