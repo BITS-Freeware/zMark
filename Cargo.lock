@@ -3470,6 +3470,7 @@ dependencies = [
  "clap",
  "serde_json",
  "zmark-core",
+ "zmark-ext",
  "zmark-ext-loader",
  "zmark-highlight",
  "zmark-json",

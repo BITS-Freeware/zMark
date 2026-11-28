@@ -30,9 +30,11 @@ documentation when a mapping matters to you.
   `zmark check`, `zmark format` (M8), `zmark ext check`.
 
 Built-in extensions, enabled by name everywhere (`Options.enable_builtin`
-in the bindings, `Options::extension` in Rust): `strikethrough`,
-`autolink`, `tables`, `tasklist`, `tagfilter`, `footnotes`,
-`front_matter`, `heading_identifiers`, `description_lists`.
+in the bindings, `--builtin` on the CLI, `zmark_ext::by_name` or
+`Options::extension` in Rust): `strikethrough`, `autolink`, `tables`,
+`tasklist`, `tagfilter`, `footnotes`, `front_matter`,
+`heading_identifiers`, `description_lists`, `math`, `wiki_links`,
+`highlight`, and the bundles `gfm` and `all`.
 
 ## From markdown-it
 

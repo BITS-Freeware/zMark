@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use zmark_core::extension::Options;
 use zmark_core::parser::parse_with;
 
 /// Runs `zmark check FILE [--ext PATH]...`.
@@ -14,7 +13,7 @@ use zmark_core::parser::parse_with;
 /// message and position, then each extension's latched error in load
 /// order. Nothing found prints `ok` and exits zero; anything found
 /// prints to stderr and exits one.
-pub(crate) fn run(file: &Path, extra: &[PathBuf]) -> ExitCode {
+pub(crate) fn run(file: &Path, extra: &[PathBuf], builtins: &[String]) -> ExitCode {
     let packages = match crate::packages::load(extra) {
         Ok(packages) => packages,
         Err((path, message)) => {
@@ -22,10 +21,13 @@ pub(crate) fn run(file: &Path, extra: &[PathBuf]) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let mut options = Options::new();
-    for package in &packages {
-        options.extension(package.extension().clone());
-    }
+    let options = match crate::packages::options(builtins, &packages) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) => {

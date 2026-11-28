@@ -2,6 +2,7 @@
 //! the loaded set must pass before any of it runs.
 
 use std::path::{Path, PathBuf};
+use zmark_core::extension::Options;
 use zmark_ext_loader::package::Package;
 
 /// Loads each path as an extension package, in order, stopping at the
@@ -62,4 +63,42 @@ pub(crate) fn check_names(packages: &[Package]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// The parse options for `--builtin NAME` flags and loaded packages:
+/// the named built-ins first, in flag order (each name resolved through
+/// the shared registry in `zmark-ext`, a bundle's members in its own
+/// order, a member already registered skipped), then every package.
+///
+/// # Errors
+///
+/// Returns a one-line message for a name no built-in answers to, or
+/// for a package whose name is also the name of an enabled built-in
+/// (two extensions under one name would make `Options::by_name`
+/// ambiguous).
+pub(crate) fn options(builtins: &[String], packages: &[Package]) -> Result<Options, String> {
+    let mut options = Options::new();
+    for name in builtins {
+        let Some(added) = zmark_ext::by_name(name) else {
+            return Err(format!(
+                "unknown built-in '{name}'; valid names: {}",
+                zmark_ext::BUILTIN_NAMES.join(", ")
+            ));
+        };
+        for extension in added {
+            if options.by_name(extension.name()).is_none() {
+                options.extension(extension);
+            }
+        }
+    }
+    for package in packages {
+        let name = &package.manifest().extension.name;
+        if options.by_name(name).is_some() {
+            return Err(format!(
+                "extension '{name}' has the name of an enabled built-in"
+            ));
+        }
+        options.extension(package.extension().clone());
+    }
+    Ok(options)
 }

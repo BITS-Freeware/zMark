@@ -50,7 +50,7 @@ silent corruption. The safe module's `catch_unwind` compiles unchanged;
 on WebAssembly it simply never fires, and host tests keep covering it.
 
 Size budget, enforced by `scripts/check.sh` on every run and in CI: the
-checked-in `zmark_bg.wasm` stays under 512 KiB raw and 176 KiB after
+checked-in `zmark_bg.wasm` stays under 512 KiB raw and 192 KiB after
 `gzip -9`. The artifact measured by the budget is post-processed with
 `wasm-opt -Oz --enable-bulk-memory --strip-debug` (binaryen, installed
 with `brew install binaryen` or `apt-get install binaryen` on macOS and
@@ -78,6 +78,19 @@ budget is therefore amended 160 → 176 KiB (~5% headroom over the
 measured artifact) rather than trip on every following binding change.
 Transfer size is what an editor's page load pays; the raw bound covers
 uncompressed local loads.
+
+Amended in 0.3.0 (decision 0049): registering the math, wiki-link
+and highlight-mark built-ins in the shared registry made them reachable
+from the wasm module, which until then dead-code-eliminated them. The
+module grew from 435,547 raw / 178,171 gzipped (the rename commit,
+`00d8a604`) to 444,117 raw / 180,468 gzipped, 244 bytes over the
+176 KiB gzip line, with smart typography still to come in M12. The
+gzip budget is therefore amended 176 → 192 KiB (196,608 bytes), about
+16 KiB of headroom for the rest of 0.3.0 and the raw-HTML policy
+options planned after it; the 512 KiB raw budget is unchanged and
+still has 78 KiB to spare. Both numbers were measured with the exact
+`check.sh` pipeline (no-default-features release build,
+wasm-bindgen 0.2.130, wasm-opt version_133 `-Oz --strip-debug`).
 
 ## Consequences
 

@@ -43,6 +43,10 @@ enum Command {
         /// Extension packages to load and register for the parse.
         #[arg(long = "ext")]
         ext: Vec<PathBuf>,
+        /// Built-in extensions to enable by name (`gfm`, `all`, `math`,
+        /// ...); repeatable, applied before any `--ext` package.
+        #[arg(long = "builtin", value_name = "NAME")]
+        builtin: Vec<String>,
         /// Highlight fenced code blocks in HTML output (off by
         /// default, so plain output stays byte-identical).
         #[arg(long)]
@@ -58,6 +62,10 @@ enum Command {
         /// Extension packages to load and register for the parse.
         #[arg(long = "ext")]
         ext: Vec<PathBuf>,
+        /// Built-in extensions to enable by name (`gfm`, `all`, `math`,
+        /// ...); repeatable, applied before any `--ext` package.
+        #[arg(long = "builtin", value_name = "NAME")]
+        builtin: Vec<String>,
     },
     /// Check a Markdown document for problems.
     Check {
@@ -66,6 +74,10 @@ enum Command {
         /// Extension packages to load and register for the parse.
         #[arg(long = "ext")]
         ext: Vec<PathBuf>,
+        /// Built-in extensions to enable by name (`gfm`, `all`, `math`,
+        /// ...); repeatable, applied before any `--ext` package.
+        #[arg(long = "builtin", value_name = "NAME")]
+        builtin: Vec<String>,
     },
 }
 
@@ -101,10 +113,13 @@ fn main() -> ExitCode {
             file,
             format,
             ext,
+            builtin,
             highlight,
             pretty,
-        } => render::run(&file, format, pretty, &ext, highlight),
-        Command::Ast { file, ext } => render::run(&file, render::Format::Json, true, &ext, false),
-        Command::Check { file, ext } => check::run(&file, &ext),
+        } => render::run(&file, format, pretty, &ext, &builtin, highlight),
+        Command::Ast { file, ext, builtin } => {
+            render::run(&file, render::Format::Json, true, &ext, &builtin, false)
+        }
+        Command::Check { file, ext, builtin } => check::run(&file, &ext, &builtin),
     }
 }

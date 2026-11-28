@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 zmark-core = { path = "../zmark-core" }
+zmark-ext = { path = "../zmark-ext" }
 zmark-ext-loader = { path = "../zmark-ext-loader", features = ["sandbox"] }
 zmark-highlight = { path = "../zmark-highlight" }
 zmark-json = { path = "../zmark-json" }

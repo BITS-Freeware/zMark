@@ -221,6 +221,9 @@ fn every_bundle_name_enables_something() {
         "front_matter",
         "heading_identifiers",
         "description_lists",
+        "math",
+        "wiki_links",
+        "highlight",
         "gfm",
         "all",
     ] {

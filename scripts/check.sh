@@ -107,17 +107,17 @@ done
     exit 1
 }
 # The size budget from decision 0029: the .wasm stays under 512 KiB raw
-# and 176 KiB gzipped (amended in m7-5 when the host-extension callback
-# surface joined the module; see decision 0029), the transfer size an
-# editor's page load pays.
+# and 192 KiB gzipped (amended in m7-5 when the host-extension callback
+# surface joined the module, and in 0.3.0 when the editor built-ins
+# did; see decision 0029), the transfer size an editor's page load pays.
 wasm_bytes=$(wc -c < "$pkg_tmp/zmark_bg.wasm" | tr -d ' ')
 gzip_bytes=$(gzip -9 -c "$pkg_tmp/zmark_bg.wasm" | wc -c | tr -d ' ')
 [ "$wasm_bytes" -le 524288 ] || {
     echo "the wasm is $wasm_bytes bytes; decision 0029's budget is 524288 raw" >&2
     exit 1
 }
-[ "$gzip_bytes" -le 180224 ] || {
-    echo "the gzipped wasm is $gzip_bytes bytes; decision 0029's budget is 180224" >&2
+[ "$gzip_bytes" -le 196608 ] || {
+    echo "the gzipped wasm is $gzip_bytes bytes; decision 0029's budget is 196608" >&2
     exit 1
 }
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs

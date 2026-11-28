@@ -198,7 +198,8 @@ if (Symbol.dispose) HostExtension.prototype[Symbol.dispose] = HostExtension.prot
  * `new` is plain CommonMark; `enable_builtin` registers built-ins by
  * name — `tables`, `strikethrough`, `autolink`, `tasklist`,
  * `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`,
- * `description_lists`, or the bundles `gfm` and `all`. An unknown name
+ * `description_lists`, `math`, `wiki_links`, `highlight`, or the
+ * bundles `gfm` and `all`. An unknown name
  * throws with the valid names listed; a name registered twice does
  * nothing, so bundles and single names compose freely.
  */
