@@ -34,7 +34,7 @@ in the bindings, `--builtin` on the CLI, `zmark_ext::by_name` or
 `Options::extension` in Rust): `strikethrough`, `autolink`, `tables`,
 `tasklist`, `tagfilter`, `footnotes`, `front_matter`,
 `heading_identifiers`, `description_lists`, `math`, `wiki_links`,
-`highlight`, and the bundles `gfm` and `all`.
+`highlight`, `smart_typography`, and the bundles `gfm` and `all`.
 
 ## From markdown-it
 
@@ -42,7 +42,7 @@ in the bindings, `--builtin` on the CLI, `zmark_ext::by_name` or
 | --- | --- |
 | `html: true` (default) | Raw HTML always renders, as in cmark; nothing to enable. GFM's disallowed-raw-HTML filter is the `tagfilter` extension, not a global switch. |
 | `linkify: true` | The `autolink` extension (cmark-gfm's www/email/scheme rules, not markdown-it's linkify-it defaults). |
-| `typographer: true` | No equivalent. Smart quotes and dashes change text and are out of scope. |
+| `typographer: true` | The `smart_typography` extension: curly quotes, en and em dashes, and ellipses with cmark's `--smart` rules. markdown-it's `(c)`, `(tm)` and `+-` replacements have no equivalent. |
 | `breaks: true` | No equivalent. Geist is CommonMark: a single newline is a soft break. Render soft breaks yourself from the tree if you need the behavior. |
 | `highlight` | No built-in equivalent; syntax highlighting is not the renderer's job. |
 | `xhtmlOut` | No equivalent; output is cmark-shaped. |
@@ -97,7 +97,7 @@ means behavioral review, not just option mapping.
 | `extensions=['extra']` (tables, fenced_code, footnotes, attr_list, def_list, ...) | `tables` and `description_lists` map directly; `footnotes` exists but its numbering and output shape follow comrak, not python-markdown's; `attr_list` has no equivalent; fenced code is core. |
 | `extensions=['toc']` | The `heading_identifiers` extension — different slugger (GitHub's, not slugify), different id placement. |
 | `extensions=['nl2br']` | No equivalent (soft breaks stay soft). |
-| `extensions=['smarty']` | No equivalent. |
+| `extensions=['smarty']` | The `smart_typography` extension, with cmark's `--smart` rules rather than smarty's (no `<<`/`>>` angle quotes). |
 | `extensions=['meta']`/`pymdownx.frontmatter` | The `front_matter` extension captures the raw block; parsing YAML is your step. |
 
 Output differences: list handling, inline HTML, entities and emphasis
@@ -112,7 +112,8 @@ the contract Geist gives you instead.
 | `AutolinkExtension`, `StrikethroughExtension`, `TableExtension`, `TaskListListItemExtension` | The same four as part of the GFM set above. |
 | `FootnoteExtension` (community) | The `footnotes` built-in, comrak-shaped. |
 | `AttributesExtension` (`{#id}`) | No equivalent. |
-| `DefaultAttributesExtension`, `HeadingPermalinkExtension`, `SmartPunctExtension` | `heading_identifiers` covers the permalink case (GitHub slug semantics); smart punctuation has no equivalent. |
+| `DefaultAttributesExtension`, `HeadingPermalinkExtension` | `heading_identifiers` covers the permalink case (GitHub slug semantics). |
+| `SmartPunctExtension` | The `smart_typography` extension (cmark's `--smart` rules). |
 | custom renderers / event listeners | The extension API (`docs/extensions/api.md`) covers render overrides per node kind and host hooks in C, Swift, Python and wasm. |
 
 ## From cmark / cmark-gfm
@@ -128,6 +129,7 @@ regressions).
 | `CMARK_OPT_HARDBREAKS`, `CMARK_OPT_NOBREAKS` | No equivalent; break semantics are CommonMark's. |
 | `CMARK_OPT_SAFE` | Not equivalent: Geist renders raw HTML and all link schemes per CommonMark (the URL filter rule only, `docs/security-model.md`); sanitization stays the caller's job. |
 | `CMARK_OPT_GITHUB_TAGFILTER` | The `tagfilter` extension. |
+| `CMARK_OPT_SMART` | The `smart_typography` extension, with the same output. |
 | `--extension strikethrough/table/autolink/tasklist` | The same four built-ins by name. |
 | cmark-gfm's `--extension footnote` | The `footnotes` built-in (comrak 0.51.0 is the oracle; cmark-gfm's fork semantics match where they exist). |
 | `CMARK_OPT_VALIDATE_UTF8`, `CMARK_OPT_LIBHTML_HTML` | No equivalent; input is Rust `&str` (always UTF-8), and the full HTML document shell is not part of the engine. |
@@ -147,7 +149,7 @@ regressions).
    (decisions 0018 and 0022).
 5. **Front matter** follows comrak's split rules while keeping spans
    true to the source (decision 0020); the block renders as nothing.
-6. **No typographer, no `breaks`/`nl2br`, no syntax highlighting, no
+6. **No `breaks`/`nl2br`, no syntax highlighting, no
    sanitizer, no email mangling** — each is either outside a Markdown
    engine's correctness contract or is the caller's security decision
    (`docs/security-model.md`).

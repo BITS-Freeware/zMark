@@ -244,6 +244,17 @@ pub trait Extension: Send + Sync {
         &[]
     }
 
+    /// The bytes the emphasis flanking rules step over when they look
+    /// at the characters around a delimiter run, as the reference
+    /// steps over the special characters of an emphasis-like
+    /// extension. The default is [`inline_triggers`](Extension::inline_triggers);
+    /// an extension whose trigger bytes are ordinary punctuation, as
+    /// smart typography's quotes, dashes and periods are, returns none,
+    /// so emphasis next to them keeps its plain CommonMark flanking.
+    fn inline_skip_bytes(&self) -> &[u8] {
+        self.inline_triggers()
+    }
+
     /// Runs when the inline parser reaches one of this extension's
     /// trigger bytes. The hook may scan a delimiter run — which the
     /// emphasis machinery then pairs with a matching run — or emit
@@ -463,6 +474,8 @@ pub struct TreeCtx<'ctx, 'doc, 'opts, 'problems> {
     pub arena: &'ctx mut crate::arena::Arena<'doc>,
     /// The tree root.
     pub root: crate::arena::NodeId,
+    /// The source the tree's spans index into.
+    pub source: &'doc str,
     /// The options the parse runs with; hooks may read other
     /// extensions' declarations, but never their private state.
     pub options: &'opts Options,

@@ -41,6 +41,7 @@ EXTENSION_SPECS = [
     "math",
     "wiki_links",
     "highlight",
+    "smart_typography",
 ]
 
 

@@ -63,7 +63,7 @@ fn version() -> &'static str {
 /// built-ins by name — `tables`, `strikethrough`, `autolink`,
 /// `tasklist`, `tagfilter`, `footnotes`, `front_matter`,
 /// `heading_identifiers`, `description_lists`, `math`, `wiki_links`,
-/// `highlight`, or the bundles `gfm` and `all`.
+/// `highlight`, `smart_typography`, or the bundles `gfm` and `all`.
 #[pyclass]
 struct Options {
     inner: SafeOptions,

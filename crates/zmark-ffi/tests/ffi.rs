@@ -224,6 +224,7 @@ fn every_bundle_name_enables_something() {
         "math",
         "wiki_links",
         "highlight",
+        "smart_typography",
         "gfm",
         "all",
     ] {

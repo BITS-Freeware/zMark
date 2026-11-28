@@ -263,13 +263,15 @@ impl Editor {
     }
 
     /// Runs the post-processing passes of the extensions at `passes`
-    /// over `document`, in registration order.
-    fn run_passes(&self, document: &mut Document<'_>, passes: &[usize]) {
+    /// over `document`, whose spans index into `source`, in
+    /// registration order.
+    fn run_passes<'doc>(&self, document: &mut Document<'doc>, source: &'doc str, passes: &[usize]) {
         let extensions = self.options.extensions();
         for &index in passes {
             extensions[index].post_process(&mut TreeCtx {
                 arena: &mut document.arena,
                 root: document.root,
+                source,
                 options: &self.options,
                 problems: &mut document.problems,
             });
@@ -386,7 +388,7 @@ impl Editor {
             .blocks
             .partition_point(|block| block.span.start < region.old_end);
         let new_bytes = new_source.as_bytes();
-        let mut chosen: Option<(Document<'doc>, usize, usize)> = None;
+        let mut chosen: Option<(Document<'doc>, &'doc str, usize, usize)> = None;
         let mut attempts = 0usize;
         for index in start..checkpoint.blocks.len() {
             let candidate_old = checkpoint.blocks[index].span.start;
@@ -418,16 +420,17 @@ impl Editor {
                 break;
             }
             let overlap_end = line_end(new_bytes, candidate_new);
-            let parsed = self.fragment(&new_source[prefix_end..overlap_end]);
+            let overlap = &new_source[prefix_end..overlap_end];
+            let parsed = self.fragment(overlap);
             let boundary = candidate_new - prefix_end;
             if !closes_at(&parsed, boundary) {
                 continue;
             }
-            chosen = Some((parsed, boundary, index));
+            chosen = Some((parsed, overlap, boundary, index));
             break;
         }
-        let (mut fragment, window_len, tail) = match chosen {
-            Some((parsed, boundary, index)) => (parsed, boundary, Some(index)),
+        let (mut fragment, fragment_source, window_len, tail) = match chosen {
+            Some((parsed, overlap, boundary, index)) => (parsed, overlap, boundary, Some(index)),
             None => {
                 // No qualifying window: the end-of-document window is
                 // always correct about the tail (there is none),
@@ -436,7 +439,7 @@ impl Editor {
                 if !brackets_allowed && rest.contains('[') {
                     return None;
                 }
-                (self.fragment(rest), rest.len(), None)
+                (self.fragment(rest), rest, rest.len(), None)
             }
         };
         // Guard: the window defines nothing. A new definition could
@@ -444,7 +447,7 @@ impl Editor {
         if !fragment.defs.is_empty() {
             return None;
         }
-        self.run_passes(&mut fragment, &plan.window_passes);
+        self.run_passes(&mut fragment, fragment_source, &plan.window_passes);
         // The window's blocks: every top-level child before the
         // overlap line's block. Problems follow them; one straddling
         // the boundary would be neither kept nor dropped whole.
@@ -495,7 +498,7 @@ impl Editor {
         zmark_core::parser::sort_problems(&mut document.problems);
         if !plan.whole_passes.is_empty() {
             let problems = document.problems.len();
-            self.run_passes(&mut document, &plan.whole_passes);
+            self.run_passes(&mut document, new_source, &plan.whole_passes);
             if document.problems.len() != problems {
                 return None;
             }

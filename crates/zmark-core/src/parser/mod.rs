@@ -157,6 +157,7 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
             ext.post_process(&mut crate::extension::TreeCtx {
                 arena: &mut arena,
                 root,
+                source: src,
                 options,
                 problems: &mut problems,
             });

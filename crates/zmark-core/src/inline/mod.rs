@@ -96,6 +96,9 @@ pub(crate) struct DelimCell {
     /// pairs wrap their content in. `None` for the built-in emphasis
     /// delimiters, whose pairing the engine owns.
     ext_kind: Option<String>,
+    /// For a quote an extension pushed: the texts its text node takes
+    /// when it opens and when it closes a matched pair.
+    quote: Option<(&'static str, &'static str)>,
     prev: Option<u32>,
     next: Option<u32>,
 }
@@ -186,6 +189,9 @@ struct Parser<'defs, 'a, 'ext> {
     /// The distinct trigger bytes; text runs stop at them so their
     /// hooks can fire. Empty on the plain path.
     trigger_bytes: Vec<u8>,
+    /// The extension bytes the flanking walk steps over (see
+    /// `Extension::inline_skip_bytes`).
+    skip_bytes: Vec<u8>,
     /// Positions of backtick runs seen while scanning for code-span
     /// closers, as in the reference parser's memo table, with the
     /// recording call's generation in the high bits. Entries persist
@@ -293,6 +299,16 @@ pub(crate) fn parse_inlines_into(
         }
         bytes
     };
+    let mut skip_bytes: Vec<u8> = Vec::new();
+    if let Some(extensions) = extensions {
+        for ext in extensions.iter() {
+            for byte in ext.inline_skip_bytes() {
+                if !skip_bytes.contains(byte) {
+                    skip_bytes.push(*byte);
+                }
+            }
+        }
+    }
     let mut parser = Parser {
         input: text,
         bytes: text.as_bytes(),
@@ -310,6 +326,7 @@ pub(crate) fn parse_inlines_into(
         extensions,
         triggers,
         trigger_bytes,
+        skip_bytes,
         backticks_memo: std::mem::take(&mut session.backticks_memo),
         memo_gen: session.memo_gen.wrapping_add(1),
         scanned_for_backticks: false,
@@ -672,6 +689,78 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         }
     }
 
+    /// Scans exactly one byte, the trigger byte, as a delimiter run of
+    /// length one: the byte is consumed, its text node is pushed, and
+    /// the flanking rules are applied to it alone, the way the
+    /// reference scans a quote. The run stays pending, as after
+    /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run).
+    pub fn scan_one(&mut self) -> crate::extension::Run {
+        let (can_open, can_close) = self.inner.parser.scan_one_delim();
+        let end = self.inner.parser.pos;
+        let text = self.inner.parser.input[end - 1..end].to_string();
+        let node = self
+            .inner
+            .parser
+            .push_spanned(Kind::Text(text), end - 1, end);
+        self.inner.pending = Some((node, end));
+        crate::extension::Run {
+            length: 1,
+            can_open,
+            can_close,
+        }
+    }
+
+    /// Turns the pending one-byte run from
+    /// [`scan_one`](crate::extension::InlineTriggerCtx::scan_one) into
+    /// a quote: its text becomes `unmatched`, and when the run may open
+    /// or close it joins the delimiter stack. A later quote of the same
+    /// byte that closes against it turns the opener's text into `open`
+    /// and its own into `close`; the content between them is left
+    /// where it is, so emphasis may cross a quote pair, as in the
+    /// reference's smart punctuation. A closing quote that finds no
+    /// opener takes `close` anyway.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no run is pending.
+    pub fn push_quote(
+        &mut self,
+        run: &crate::extension::Run,
+        open: &'static str,
+        close: &'static str,
+        unmatched: &'static str,
+    ) {
+        let Some((node, position)) = self.inner.pending.take() else {
+            panic!("push_quote without a pending scan_one");
+        };
+        self.inner.parser.pool[node as usize].kind = Kind::Text(unmatched.to_owned());
+        if run.can_open || run.can_close {
+            self.inner.parser.delims.push(DelimCell {
+                alive: true,
+                ch: self.inner.byte,
+                can_open: run.can_open,
+                can_close: run.can_close,
+                length: 1,
+                position,
+                node,
+                ext_kind: None,
+                quote: Some((open, close)),
+                prev: None,
+                next: None,
+            });
+        }
+    }
+
+    /// Consumes the next `take` bytes from the cursor and emits a text
+    /// node holding `text` in their place, spanning the consumed bytes:
+    /// a replacement such as a dash for a run of hyphens.
+    pub fn emit_text(&mut self, take: usize, text: String) {
+        let start = self.inner.parser.pos;
+        let end = (start + take).min(self.inner.parser.bytes.len());
+        self.inner.parser.pos = end;
+        self.inner.parser.push_spanned(Kind::Text(text), start, end);
+    }
+
     /// Puts the pending run from
     /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run) on
     /// the delimiter stack, tagged with `kind`. When a later run of the
@@ -695,6 +784,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             position,
             node,
             ext_kind: Some(kind.to_owned()),
+            quote: None,
             prev: None,
             next: None,
         });
@@ -1329,6 +1419,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 position: self.pos,
                 node: id,
                 ext_kind: None,
+                quote: None,
                 prev: None,
                 next: None,
             });
@@ -1370,12 +1461,34 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         (numdelims, can_open, can_close)
     }
 
+    /// Scans the one byte at the cursor as a quote delimiter, as the
+    /// reference scans `'` and `"`: it may open when left-flanking and
+    /// either not right-flanking or right after `(` or `[`, never right
+    /// after `]` or `)`, and it may close when right-flanking.
+    fn scan_one_delim(&mut self) -> (bool, bool) {
+        let before_char = self.char_before(self.pos);
+        self.pos += 1;
+        let after_char = self.char_at(self.pos);
+        let left_flanking = !after_char.is_some_and(is_space)
+            && (!after_char.is_some_and(is_punct_or_symbol)
+                || before_char.is_some_and(is_space)
+                || before_char.is_some_and(is_punct_or_symbol));
+        let right_flanking = !before_char.is_some_and(is_space)
+            && (!before_char.is_some_and(is_punct_or_symbol)
+                || after_char.is_some_and(is_space)
+                || after_char.is_some_and(is_punct_or_symbol));
+        let can_open = left_flanking
+            && (!right_flanking || matches!(before_char, Some('(' | '[')))
+            && before_char != Some(']')
+            && before_char != Some(')');
+        (can_open, right_flanking)
+    }
+
     /// Whether a byte is transparent in the flanking walk: a UTF-8
     /// continuation byte, or an extension trigger byte on the
     /// extension path.
     fn is_walk_through(&self, byte: u8) -> bool {
-        byte & 0xC0 == 0x80
-            || (!self.trigger_bytes.is_empty() && self.trigger_bytes.contains(&byte))
+        byte & 0xC0 == 0x80 || (!self.skip_bytes.is_empty() && self.skip_bytes.contains(&byte))
     }
 
     /// The character before `pos`, or a newline stand-in at the start.
@@ -1847,6 +1960,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 closer_cell.position,
             );
             let closer_ext_kind = closer_cell.ext_kind.clone();
+            let closer_quote = closer_cell.quote;
             let next_of = |parser: &Self, id: u32| parser.delims.cells[id as usize].next;
             if !closer_can_close {
                 closer = next_of(self, closer_id);
@@ -1879,6 +1993,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 if cell.can_open
                     && cell.ch == closer_ch
                     && cell.ext_kind == closer_ext_kind
+                    && cell.quote.is_some() == closer_quote.is_some()
                     && (!(closer_can_open || cell.can_close)
                         || closer_len % 3 == 0
                         || (cell.length + closer_len) % 3 != 0)
@@ -1890,7 +2005,19 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 opener = cell.prev;
             }
             let old_closer = closer_id;
-            if let Some(kind) = closer_ext_kind {
+            if let Some((open, close)) = closer_quote {
+                // A closing quote takes its closing text whether or not
+                // it found an opener; a pair also turns the opener's.
+                let closer_node = self.delims.cells[closer_id as usize].node;
+                self.pool[closer_node as usize].kind = Kind::Text(close.to_owned());
+                closer = next_of(self, closer_id);
+                if let Some(opener_id) = opener_id {
+                    let opener_node = self.delims.cells[opener_id as usize].node;
+                    self.pool[opener_node as usize].kind = Kind::Text(open.to_owned());
+                    self.delims.remove(opener_id);
+                    self.delims.remove(closer_id);
+                }
+            } else if let Some(kind) = closer_ext_kind {
                 if opener_found {
                     let opener_id = opener_id.expect("checked above");
                     closer = self.insert_extension(opener_id, closer_id, &kind);

@@ -1192,3 +1192,17 @@
 {"name": "highlight 6", "options": ["highlight"], "source": "*==bold highlight==* and ==*highlight bold*==.\n"}
 {"name": "highlight 7", "options": ["highlight"], "source": "==a\nb==\n"}
 {"name": "highlight 8", "options": ["highlight"], "source": "==a\n\nb\n"}
+{"name": "smart_typography 1", "options": ["smart_typography"], "source": "\"Hello,\" she said.\n"}
+{"name": "smart_typography 2", "options": ["smart_typography"], "source": "'Twas the night. Don't 'quote' me.\n"}
+{"name": "smart_typography 3", "options": ["smart_typography"], "source": "\"A 'nested' quote\" and (\".dotted\") and ['.x']\n"}
+{"name": "smart_typography 4", "options": ["smart_typography"], "source": "[link](/url)\"s and (a)'b\n"}
+{"name": "smart_typography 5", "options": ["smart_typography"], "source": "He said \"hi and 'bye\n"}
+{"name": "smart_typography 6", "options": ["smart_typography"], "source": "pages 10--20 and wait---what\n"}
+{"name": "smart_typography 7", "options": ["smart_typography"], "source": "a----b a-----b a------b a-------b\n"}
+{"name": "smart_typography 8", "options": ["smart_typography"], "source": "well-known... and . . .\n"}
+{"name": "smart_typography 9", "options": ["smart_typography"], "source": "`\"code\" -- ...` and <https://example.com/a--b> and <span title=\"x\">\n\n    \"indented\" --\n"}
+{"name": "smart_typography 10", "options": ["smart_typography"], "source": "\\\"not curly\\\" and a\\--b and \\...\n"}
+{"name": "smart_typography 11", "options": ["smart_typography"], "source": "[\"quoted\" -- text](/a--b \"t--itle\")\n"}
+{"name": "smart_typography 12", "options": ["smart_typography"], "source": "*\"emphasis\"* and \"*inside*\" and **'strong'**\n"}
+{"name": "smart_typography 13", "options": ["smart_typography"], "source": "\"open\n\nclose\"\n"}
+{"name": "smart_typography 14", "options": ["smart_typography"], "source": "\"first line\nsecond line\"\n"}

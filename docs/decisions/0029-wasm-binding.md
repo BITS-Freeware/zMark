@@ -97,6 +97,9 @@ module to 452,093 raw / 185,017 gzipped, measured the same way. The
 problem sort it needs is a small merge sort rather than the standard
 library's, which alone would have cost another 2.2 KiB gzipped.
 
+Smart typography (decision 0051) then took it to 459,166 raw /
+187,037 gzipped, the same way, leaving 9,571 bytes of gzip headroom.
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

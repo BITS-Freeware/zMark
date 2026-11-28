@@ -50,7 +50,9 @@ add cases the tier does not cover.
 
 Smart typography cannot be declarative replacements: opening quotes
 depend on surrounding context and replacements must not rewrite code
-spans. It is a `post_process` hook that walks text nodes and rewrites
+spans. (Amended by decision 0051: smart typography runs on the core
+delimiter stack, not as a post-process rewrite.) It was planned as a
+`post_process` hook that walks text nodes and rewrites
 their content, skipping anything inside code spans, inline code and
 extension subtrees (loaded extensions own their content semantics).
 

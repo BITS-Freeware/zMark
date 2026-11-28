@@ -151,6 +151,14 @@ pub fn highlight() -> std::sync::Arc<dyn Extension> {
     highlight::Highlight::extension()
 }
 
+/// Smart typography: curly quotes, en and em dashes, and ellipses, as
+/// the reference's smart punctuation produces them. See
+/// [`smart_typography`](mod@smart_typography).
+#[must_use]
+pub fn smart_typography() -> std::sync::Arc<dyn Extension> {
+    smart_typography::SmartTypography::extension()
+}
+
 pub mod autolink;
 pub mod deflists;
 pub mod footnotes;
@@ -160,6 +168,7 @@ pub mod highlight;
 pub mod math;
 pub mod slug_table;
 pub mod slugger;
+pub mod smart_typography;
 pub mod tables;
 pub mod tagfilter;
 pub mod tasklist;
@@ -186,6 +195,7 @@ pub const BUILTIN_NAMES: &[&str] = &[
     "math",
     "wiki_links",
     "highlight",
+    "smart_typography",
     "gfm",
     "all",
 ];
@@ -216,6 +226,7 @@ pub fn by_name(name: &str) -> Option<Vec<std::sync::Arc<dyn Extension>>> {
         "math" => Some(one(math)),
         "wiki_links" => Some(one(wiki_links)),
         "highlight" => Some(one(highlight)),
+        "smart_typography" => Some(one(smart_typography)),
         "gfm" => Some(vec![
             tables(),
             strikethrough(),
@@ -232,6 +243,7 @@ pub fn by_name(name: &str) -> Option<Vec<std::sync::Arc<dyn Extension>>> {
             math(),
             wiki_links(),
             highlight(),
+            smart_typography(),
             tagfilter(),
             footnotes(),
             heading_identifiers(),
