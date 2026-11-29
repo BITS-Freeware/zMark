@@ -193,3 +193,90 @@ fn highlighting_on_unknown_language_stays_plain() {
         "<pre><code class=\"language-notalanguage\">&lt;a&gt;&amp;b\n</code></pre>\n"
     );
 }
+
+// ---------------------------------------------------------------------------
+// The raw HTML policy and the limits (decision 0054).
+// ---------------------------------------------------------------------------
+
+use zmark_ffi::safe::{InputTooLarge, ParseError, RawHtml};
+
+#[test]
+fn the_raw_html_policy_applies_by_value_and_by_name() {
+    let source = "<b>x</b>\n";
+    let mut options = Options::new();
+    assert_eq!(options.raw_html(), RawHtml::Allow);
+    assert_eq!(
+        render_html(source, Some(&options)).unwrap(),
+        "<p><b>x</b></p>\n"
+    );
+    options.set_raw_html(RawHtml::Escape);
+    assert_eq!(
+        render_html(source, Some(&options)).unwrap(),
+        "<p>&lt;b&gt;x&lt;/b&gt;</p>\n"
+    );
+    options
+        .set_raw_html_named("omit")
+        .expect("omit is a policy");
+    assert_eq!(options.raw_html(), RawHtml::Omit);
+    assert_eq!(
+        render_html(source, Some(&options)).unwrap(),
+        "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n"
+    );
+    let error = options.set_raw_html_named("strip").unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "unknown raw HTML policy `strip`; valid policies: allow, escape, omit"
+    );
+    assert_eq!(
+        options.raw_html(),
+        RawHtml::Omit,
+        "a bad name changes nothing"
+    );
+}
+
+#[test]
+fn the_safe_preset_omits_and_limits() {
+    let options = Options::safe();
+    assert_eq!(options.raw_html(), RawHtml::Omit);
+    assert_eq!(options.max_nesting(), Some(100));
+    assert_eq!(options.max_input_bytes(), None);
+}
+
+#[test]
+fn the_nesting_limit_reaches_the_parse() {
+    let mut options = Options::new();
+    assert_eq!(options.max_nesting(), None);
+    options.set_max_nesting(1);
+    assert_eq!(
+        render_html("> > x\n", Some(&options)).unwrap(),
+        "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n"
+    );
+}
+
+#[test]
+fn parse_update_and_render_refuse_input_over_the_limit() {
+    let mut options = Options::new();
+    options.set_max_input_bytes(4);
+    assert_eq!(options.max_input_bytes(), Some(4));
+    let too_large = |result: Result<String, ParseError>| match result {
+        Err(ParseError::TooLarge(InputTooLarge { len, limit })) => (len, limit),
+        other => panic!("expected the size limit, got {other:?}"),
+    };
+    assert_eq!(too_large(render_html("hello", Some(&options))), (5, 4));
+    let Err(error) = OwnedDocument::parse("hello", Some(&options)) else {
+        panic!("the parse must refuse the source");
+    };
+    assert_eq!(
+        error.to_string(),
+        "the input is 5 bytes, over the limit of 4 bytes"
+    );
+    let document = OwnedDocument::parse("hey\n", Some(&options)).expect("four bytes fit");
+    let Err(ParseError::TooLarge(_)) = document.update("hello") else {
+        panic!("the update must refuse the new source");
+    };
+    let updated = document.update("hi\n").expect("three bytes fit");
+    assert_eq!(
+        updated.into_document().render_html().unwrap(),
+        "<p>hi</p>\n"
+    );
+}

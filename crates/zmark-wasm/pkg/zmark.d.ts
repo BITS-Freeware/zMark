@@ -24,7 +24,8 @@ export class Document {
      * Parses `source` with the given options.
      *
      * # Errors
-     * Only an engine bug would throw here; valid input parses.
+     * A source over the options' input limit; otherwise only an
+     * engine bug would throw here.
      */
     static parseWith(source: string, options: Options): Document;
     /**
@@ -33,7 +34,8 @@ export class Document {
      * identical documents when no extension is registered.
      *
      * # Errors
-     * Only an engine bug would throw here; valid input parses.
+     * A source over the options' input limit; otherwise only an
+     * engine bug would throw here.
      */
     static parse(source: string): Document;
     /**
@@ -55,7 +57,8 @@ export class Document {
      * the real edit, never as a minimal diff.
      *
      * # Errors
-     * Only an engine bug would throw here; valid input updates.
+     * A new source over the options' input limit; otherwise only an
+     * engine bug would throw here.
      */
     update(new_source: string): UpdatedDocument;
 }
@@ -136,6 +139,32 @@ export class Options {
      * Plain CommonMark, no extensions registered.
      */
     constructor();
+    /**
+     * The preset for untrusted Markdown: raw HTML omitted and
+     * container nesting limited to 100, with no extension registered
+     * and no input size limit.
+     */
+    static safe(): Options;
+    /**
+     * Limits the input to `bytes` bytes of UTF-8: parsing, updating
+     * or rendering a longer source throws.
+     */
+    setMaxInputBytes(bytes: number): void;
+    /**
+     * Limits container nesting to `depth` block quotes, list items
+     * and block-holding extension blocks; a marker past the limit
+     * stays text.
+     */
+    setMaxNesting(depth: number): void;
+    /**
+     * Sets what the renderer does with raw HTML: `"allow"` (the
+     * default) passes it through, `"escape"` shows it as text,
+     * `"omit"` replaces it with `<!-- raw HTML omitted -->`.
+     *
+     * # Errors
+     * Any other name, with the valid names in the message.
+     */
+    setRawHtml(policy: string): void;
 }
 
 /**
@@ -217,7 +246,8 @@ export function renderHtml(source: string): string;
  * Parses and renders in one call with the given options.
  *
  * # Errors
- * Only an engine bug would throw here.
+ * A source over the options' input limit; otherwise only an engine
+ * bug would throw here.
  */
 export function renderHtmlWith(source: string, options: Options): string;
 
@@ -246,6 +276,10 @@ export interface InitOutput {
     readonly options_enableHost: (a: number, b: number) => [number, number];
     readonly options_enable_builtin: (a: number, b: number, c: number) => [number, number];
     readonly options_new: () => number;
+    readonly options_safe: () => number;
+    readonly options_setMaxInputBytes: (a: number, b: number) => void;
+    readonly options_setMaxNesting: (a: number, b: number) => void;
+    readonly options_setRawHtml: (a: number, b: number, c: number) => [number, number];
     readonly problem_end: (a: number) => number;
     readonly problem_message: (a: number) => [number, number];
     readonly problem_start: (a: number) => number;
@@ -261,10 +295,14 @@ export interface InitOutput {
     readonly zmark_document_problems: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_document_spans: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_create: () => number;
+    readonly zmark_options_create_safe: () => number;
     readonly zmark_options_enable_builtin: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_options_enable_highlighting: (a: number, b: number, c: number) => number;
     readonly zmark_options_enable_host: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_free: (a: number) => void;
+    readonly zmark_options_set_max_input_bytes: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_options_set_max_nesting: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_options_set_raw_html: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_parse: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_render_html: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zmark_string_free: (a: number) => void;

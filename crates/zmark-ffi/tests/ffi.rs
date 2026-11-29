@@ -449,3 +449,160 @@ fn documents_keep_working_across_many_renders() {
     unsafe { zmark_ffi::zmark_document_free(document) };
     unsafe { zmark_ffi::zmark_options_free(options) };
 }
+
+// ---------------------------------------------------------------------------
+// The raw HTML policy and the limits (decision 0054).
+// ---------------------------------------------------------------------------
+
+/// Renders `source` through `zmark_render_html` with `options`,
+/// returning the status, the HTML and the error message.
+fn render_one_shot(
+    options: *const zmark_ffi::OptionsHandle,
+    source: &str,
+) -> (Status, Option<String>, Option<String>) {
+    let mut out = ZMarkString {
+        data: std::ptr::null_mut(),
+        len: 0,
+    };
+    let mut err = ErrBuf::new();
+    let status = unsafe {
+        zmark_ffi::zmark_render_html(
+            options,
+            source.as_ptr().cast(),
+            source.len(),
+            &raw mut out,
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    let html = if status == Status::ZMARK_OK {
+        let bytes = unsafe { std::slice::from_raw_parts(out.data.cast::<u8>(), out.len) };
+        let html = String::from_utf8(bytes.to_vec()).expect("UTF-8 output");
+        unsafe { zmark_ffi::zmark_string_free(out) };
+        Some(html)
+    } else {
+        None
+    };
+    (status, html, err.message())
+}
+
+#[test]
+fn the_raw_html_policy_is_set_through_the_abi() {
+    let options = zmark_ffi::zmark_options_create();
+    let mut err = ErrBuf::new();
+    for (policy, expected) in [
+        (zmark_ffi::ZMARK_RAW_HTML_ALLOW, "<p><b>x</b></p>\n"),
+        (
+            zmark_ffi::ZMARK_RAW_HTML_ESCAPE,
+            "<p>&lt;b&gt;x&lt;/b&gt;</p>\n",
+        ),
+        (
+            zmark_ffi::ZMARK_RAW_HTML_OMIT,
+            "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n",
+        ),
+    ] {
+        let status =
+            unsafe { zmark_ffi::zmark_options_set_raw_html(options, policy, err.ptr(), ERR_CAP) };
+        assert_eq!(status, Status::ZMARK_OK);
+        assert_eq!(
+            render_one_shot(options, "<b>x</b>\n").1.as_deref(),
+            Some(expected)
+        );
+    }
+    let status = unsafe { zmark_ffi::zmark_options_set_raw_html(options, 3, err.ptr(), ERR_CAP) };
+    assert_eq!(status, Status::ZMARK_ERR_INVALID);
+    assert_eq!(err.message().as_deref(), Some("unknown raw HTML policy 3"));
+    let status = unsafe {
+        zmark_ffi::zmark_options_set_raw_html(std::ptr::null_mut(), 0, err.ptr(), ERR_CAP)
+    };
+    assert_eq!(status, Status::ZMARK_ERR_NULL);
+    unsafe { zmark_ffi::zmark_options_free(options) };
+}
+
+#[test]
+fn the_safe_preset_and_the_nesting_limit_through_the_abi() {
+    let options = zmark_ffi::zmark_options_create_safe();
+    assert_eq!(
+        render_one_shot(options, "<b>x</b>\n").1.as_deref(),
+        Some("<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n")
+    );
+    let mut err = ErrBuf::new();
+    let status =
+        unsafe { zmark_ffi::zmark_options_set_max_nesting(options, 1, err.ptr(), ERR_CAP) };
+    assert_eq!(status, Status::ZMARK_OK);
+    assert_eq!(
+        render_one_shot(options, "> > x\n").1.as_deref(),
+        Some("<blockquote>\n<p>&gt; x</p>\n</blockquote>\n")
+    );
+    let status = unsafe {
+        zmark_ffi::zmark_options_set_max_nesting(std::ptr::null_mut(), 1, err.ptr(), ERR_CAP)
+    };
+    assert_eq!(status, Status::ZMARK_ERR_NULL);
+    unsafe { zmark_ffi::zmark_options_free(options) };
+}
+
+#[test]
+fn input_over_the_limit_is_refused_by_every_entry_point() {
+    let options = zmark_ffi::zmark_options_create();
+    let mut err = ErrBuf::new();
+    let status =
+        unsafe { zmark_ffi::zmark_options_set_max_input_bytes(options, 4, err.ptr(), ERR_CAP) };
+    assert_eq!(status, Status::ZMARK_OK);
+    let (status, html, message) = render_one_shot(options, "hello");
+    assert_eq!(status, Status::ZMARK_ERR_TOO_LARGE);
+    assert_eq!(html, None);
+    assert_eq!(
+        message.as_deref(),
+        Some("the input is 5 bytes, over the limit of 4 bytes")
+    );
+    let source = "hello";
+    let mut err = ErrBuf::new();
+    let document = unsafe {
+        zmark_ffi::zmark_parse(
+            options,
+            source.as_ptr().cast(),
+            source.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert!(document.is_null());
+    assert_eq!(
+        err.message().as_deref(),
+        Some("the input is 5 bytes, over the limit of 4 bytes")
+    );
+    let fits = "hey\n";
+    let document = unsafe {
+        zmark_ffi::zmark_parse(
+            options,
+            fits.as_ptr().cast(),
+            fits.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert!(!document.is_null());
+    let mut err = ErrBuf::new();
+    let updated = unsafe {
+        zmark_ffi::zmark_update(
+            document,
+            source.as_ptr().cast(),
+            source.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert!(updated.is_null());
+    assert!(
+        err.message()
+            .is_some_and(|message| message.contains("over the limit"))
+    );
+    let status = unsafe {
+        zmark_ffi::zmark_options_set_max_input_bytes(std::ptr::null_mut(), 1, err.ptr(), ERR_CAP)
+    };
+    assert_eq!(status, Status::ZMARK_ERR_NULL);
+    unsafe {
+        zmark_ffi::zmark_document_free(document);
+        zmark_ffi::zmark_options_free(options);
+    }
+}

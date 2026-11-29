@@ -18,11 +18,15 @@ import zmark
 options_cache: dict[tuple, object] = {}
 
 
-def options_for(names):
-    key = tuple(names)
+def options_for(names, settings):
+    key = (tuple(names), json.dumps(settings, sort_keys=True))
     options = options_cache.get(key)
     if options is None:
-        options = zmark.Options()
+        options = zmark.Options.safe() if settings.get("safe") else zmark.Options()
+        if "raw_html" in settings:
+            options.set_raw_html(settings["raw_html"])
+        if "max_nesting" in settings:
+            options.set_max_nesting(settings["max_nesting"])
         for name in names:
             options.enable_builtin(name)
         options_cache[key] = options
@@ -45,7 +49,7 @@ def main() -> int:
                 continue
             case = json.loads(line)
             try:
-                html = zmark.render_html(case["source"], options_for(case.get("options", [])))
+                html = zmark.render_html(case["source"], options_for(case.get("options", []), case.get("settings", {})))
             except Exception as error:
                 failures.append(f"{case['name']}: {error}")
                 html = None

@@ -134,7 +134,9 @@ pub fn parse_document(src: &str) -> Document<'_> {
 
 /// Parses `src` with the given options: the registered extensions add
 /// hooks to the parse, and their post-processing passes run once the
-/// tree is complete.
+/// tree is complete. The nesting limit applies; the input size limit
+/// does not, since this entry point cannot fail — [`try_parse_with`]
+/// checks it.
 pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Document<'a> {
     let extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]> =
         if options.is_empty() {
@@ -150,8 +152,9 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
             ext.begin_parse();
         }
     }
-    let (mut arena, root, link_defs, mut problems, defs) =
-        Parser::new(src).extensions(extensions).run();
+    let mut parser = Parser::new(src).extensions(extensions);
+    parser.max_nesting = options.nesting_limit();
+    let (mut arena, root, link_defs, mut problems, defs) = parser.run();
     if !options.is_empty() {
         for ext in options.extensions() {
             ext.post_process(&mut crate::extension::TreeCtx {
@@ -171,6 +174,56 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
         problems,
         defs,
     }
+}
+
+/// A source longer than the options' input limit
+/// ([`crate::extension::Options::max_input_bytes`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InputTooLarge {
+    /// The source's length in bytes.
+    pub len: usize,
+    /// The limit it passed, in bytes.
+    pub limit: usize,
+}
+
+impl std::fmt::Display for InputTooLarge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the input is {} bytes, over the limit of {} bytes",
+            self.len, self.limit
+        )
+    }
+}
+
+impl std::error::Error for InputTooLarge {}
+
+/// Checks `src` against the options' input limit: `Ok` when no limit
+/// is set or the source fits.
+///
+/// # Errors
+/// [`InputTooLarge`] when the source is longer than the limit.
+pub fn check_input(src: &str, options: &crate::extension::Options) -> Result<(), InputTooLarge> {
+    match options.input_limit() {
+        Some(limit) if src.len() > limit => Err(InputTooLarge {
+            len: src.len(),
+            limit,
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Parses `src` like [`parse_with`] after checking it against the
+/// options' input limit; a source over the limit is not parsed at all.
+///
+/// # Errors
+/// [`InputTooLarge`] when the source is longer than the limit.
+pub fn try_parse_with<'a>(
+    src: &'a str,
+    options: &crate::extension::Options,
+) -> Result<Document<'a>, InputTooLarge> {
+    check_input(src, options)?;
+    Ok(parse_with(src, options))
 }
 
 /// Puts problems in document order: by span start, then span end,
@@ -251,6 +304,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         };
     let mut parser = Parser::new(src).extensions(extensions);
     parser.claim_prologue = false;
+    parser.max_nesting = options.nesting_limit();
     let (arena, root, link_defs, problems, defs) = parser.run();
     Document {
         arena,
@@ -361,6 +415,9 @@ struct Parser<'a, 'ext> {
     /// The registered extensions, or `None` on the plain path; passed
     /// through to the inline phase's hook sites.
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
+    /// The deepest container nesting the parse opens, `None` when
+    /// unlimited ([`crate::extension::Options::max_nesting`]).
+    max_nesting: Option<usize>,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -740,6 +797,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             line_is_src: true,
             text_maps: Vec::new(),
             extensions: None,
+            max_nesting: None,
             visited_paragraphs: Vec::new(),
             problems: Vec::new(),
             line_consumed: false,
@@ -900,10 +958,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // The failed containers stay open.
                 if self.deepest_is_paragraph()
                     && !cursor.blank_from_here()
-                    && !self.block_start_matches(&cursor)
+                    && !self.block_start_matches(&cursor, depth)
                     && !self.extension_block_start_looks(
                         &cursor,
                         depth.checked_sub(1).map(|d| self.open[d].id),
+                        depth,
                     )
                 {
                     // The line's leading whitespace stays in the buffer;
@@ -1094,7 +1153,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// continue — the same container the block-start phase would see
     /// once the failed blocks close — so the hook's answer matches
     /// what its `try_start` will do.
-    fn extension_block_start_looks(&self, cursor: &Cursor<'_>, container: Option<NodeId>) -> bool {
+    fn extension_block_start_looks(
+        &self,
+        cursor: &Cursor<'_>,
+        container: Option<NodeId>,
+        frames: usize,
+    ) -> bool {
         let Some(extensions) = self.extensions else {
             return false;
         };
@@ -1114,8 +1178,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             arena: &self.arena,
             container,
         };
+        // At the nesting limit a block-holding extension would open
+        // nothing, so it does not interrupt the lazy continuation.
+        let container_fits = self.may_open_container(frames);
         extensions
             .iter()
+            .filter(|extension| container_fits || !extension.contains_blocks())
             .any(|extension| extension.block_start_looks(&ctx))
     }
 
@@ -1145,7 +1213,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// need an open paragraph in the matched chain, indented code blocks are
     /// excluded because they cannot break a lazy continuation, and HTML kind
     /// 7 is excluded because it cannot interrupt a paragraph.
-    fn block_start_matches(&self, cursor: &Cursor<'_>) -> bool {
+    fn block_start_matches(&self, cursor: &Cursor<'_>, frames: usize) -> bool {
+        let container_fits = self.may_open_container(frames);
         let (pos, col) = cursor.find_nonspace();
         if pos >= cursor.line().len() {
             return false;
@@ -1155,12 +1224,35 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         let mut at = cursor.clone();
         at.set_pos_col(pos, col);
-        at.peek() == Some(b'>')
+        (container_fits && at.peek() == Some(b'>'))
             || leaf::atx_heading(&at).is_some()
             || leaf::fence_start(&at).is_some()
             || leaf::html_block_start(&at, false).is_some()
             || leaf::thematic_break(&at)
-            || self.item_start(&at, false).is_some()
+            || (container_fits && self.item_start(&at, false).is_some())
+    }
+
+    /// The containers among the first `frames` open frames: block
+    /// quotes, list items and extension blocks that hold blocks. Lists
+    /// themselves do not count; their items do.
+    fn containers_in(&self, frames: usize) -> usize {
+        self.open[..frames]
+            .iter()
+            .filter(|frame| match &frame.kind {
+                OpenKind::BlockQuote | OpenKind::Item { .. } => true,
+                OpenKind::Extension { index, .. } => self
+                    .extensions
+                    .is_some_and(|extensions| extensions[*index].contains_blocks()),
+                _ => false,
+            })
+            .count()
+    }
+
+    /// Whether a new container may open under the first `frames` open
+    /// frames without passing the nesting limit.
+    fn may_open_container(&self, frames: usize) -> bool {
+        self.max_nesting
+            .is_none_or(|limit| self.containers_in(frames) < limit)
     }
 
     /// Opens every new block the line starts, consuming their prefixes.
@@ -1193,7 +1285,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
 
             // Block quote. Four or more spaces of indentation form an
             // indented code block instead.
-            if indent < 4 && at.peek() == Some(b'>') {
+            if indent < 4 && at.peek() == Some(b'>') && self.may_open_container(self.open.len()) {
                 self.interrupt_paragraph();
                 self.close_until_can_contain();
                 let id = self.open_block_quote(line_offset + pos, line_stop);
@@ -1280,7 +1372,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
 
             // List item.
-            if indent < 4 {
+            if indent < 4 && self.may_open_container(self.open.len()) {
                 if let Some(marker) = self.item_start(&at, scan_is_para) {
                     cursor.set_pos_col(pos, col);
                     self.open_list_item(&marker, cursor, indent, line_offset);
@@ -1348,9 +1440,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             && self
                 .visited_paragraphs
                 .contains(&self.open.last().unwrap().id);
+        let container_fits = self.may_open_container(self.open.len());
         for (index, extension) in extensions.iter().enumerate() {
             if visited {
                 break;
+            }
+            // At the nesting limit a block-holding extension opens
+            // nothing, like a block quote or list item there.
+            if !container_fits && extension.contains_blocks() {
+                continue;
             }
             let inner = StartInner {
                 parser: self,

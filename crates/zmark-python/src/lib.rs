@@ -28,15 +28,15 @@ use zmark_ffi::safe::{
     self, AttrValue, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
     ContinueHook, CoreNode, Extension, HostError, HostExtension as SafeHostExtension, HostHooks,
     InitHook, KindDecl, LookHook, Options as SafeOptions, OverrideHook, OwnedDocument, PanicReport,
-    PostHook, ProblemReport, RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook,
-    UnknownBuiltin,
+    ParseError, PostHook, ProblemReport, RenderNodeHook, StartConsume, StartDecision, StartHook,
+    TriggerHook, UnknownBuiltin, UnknownPolicy,
 };
 
 create_exception!(
     zmark,
     ZMarkError,
     PyException,
-    "An error from the zMark engine: an unknown extension name, or an\nengine panic (always a bug)."
+    "An error from the zMark engine: an unknown extension or raw HTML policy\nname, a source over the input limit, or an engine panic (always a bug)."
 );
 
 /// Maps an [`UnknownBuiltin`] onto the binding's one exception type,
@@ -48,6 +48,18 @@ fn unknown_error(error: UnknownBuiltin) -> PyErr {
 /// Maps a [`PanicReport`] onto the binding's one exception type. The
 /// engine must never panic, so this is always a bug.
 fn panic_error(error: PanicReport) -> PyErr {
+    ZMarkError::new_err(error.to_string())
+}
+
+/// Maps a [`ParseError`] onto the binding's one exception type: a
+/// source over the input limit, or an engine panic.
+fn parse_error(error: ParseError) -> PyErr {
+    ZMarkError::new_err(error.to_string())
+}
+
+/// Maps an [`UnknownPolicy`] onto the binding's one exception type,
+/// with the valid policies in the message.
+fn policy_error(error: UnknownPolicy) -> PyErr {
     ZMarkError::new_err(error.to_string())
 }
 
@@ -104,6 +116,59 @@ impl Options {
     fn enable_highlighting(&mut self) {
         self.inner.enable_highlighting();
     }
+
+    /// The preset for untrusted Markdown: raw HTML omitted and
+    /// container nesting limited to 100, with no extension registered
+    /// and no input size limit.
+    #[staticmethod]
+    fn safe() -> Self {
+        Self {
+            inner: SafeOptions::safe(),
+        }
+    }
+
+    /// Sets what the renderer does with raw HTML: `"allow"` (the
+    /// default) passes it through, `"escape"` shows it as text,
+    /// `"omit"` replaces it with `<!-- raw HTML omitted -->`.
+    ///
+    /// Raises `ZMarkError` on any other name.
+    fn set_raw_html(&mut self, policy: &str) -> PyResult<()> {
+        self.inner
+            .set_raw_html_named(policy)
+            .map_err(policy_error)?;
+        Ok(())
+    }
+
+    /// The raw HTML policy's name.
+    #[getter]
+    fn raw_html(&self) -> &'static str {
+        self.inner.raw_html().name()
+    }
+
+    /// Limits container nesting to `depth` block quotes, list items
+    /// and block-holding extension blocks; a marker past the limit
+    /// stays text.
+    fn set_max_nesting(&mut self, depth: usize) {
+        self.inner.set_max_nesting(depth);
+    }
+
+    /// The nesting limit, or `None` when unlimited.
+    #[getter]
+    fn max_nesting(&self) -> Option<usize> {
+        self.inner.max_nesting()
+    }
+
+    /// Limits the input to `size` bytes of UTF-8: parsing or rendering
+    /// a longer source raises `ZMarkError`.
+    fn set_max_input_bytes(&mut self, size: usize) {
+        self.inner.set_max_input_bytes(size);
+    }
+
+    /// The input size limit in bytes, or `None` when unlimited.
+    #[getter]
+    fn max_input_bytes(&self) -> Option<usize> {
+        self.inner.max_input_bytes()
+    }
 }
 
 /// A parsed document: parse once, render or inspect many times.
@@ -127,7 +192,7 @@ impl Document {
         let options = options.map(|options| &options.inner);
         OwnedDocument::parse(source, options)
             .map(|inner| Self { inner })
-            .map_err(panic_error)
+            .map_err(parse_error)
     }
 
     /// The document's HTML, byte for byte as the Rust core renders it.
@@ -778,7 +843,7 @@ impl HostExtension {
 #[pyo3(signature = (source, options=None))]
 fn render_html(source: &str, options: Option<&Options>) -> PyResult<String> {
     let options = options.map(|options| &options.inner);
-    safe::render_html(source, options).map_err(panic_error)
+    safe::render_html(source, options).map_err(parse_error)
 }
 
 /// The extension module Python imports as `zmark._zmark`.

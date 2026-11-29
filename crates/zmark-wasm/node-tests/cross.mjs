@@ -32,11 +32,13 @@ const { Options, renderHtmlWith } = glue;
 
 const optionsCache = new Map();
 
-function optionsFor(names) {
-  const key = names.join("\u0000");
+function optionsFor(names, settings) {
+  const key = names.join("\u0000") + "\u0001" + JSON.stringify(settings);
   let options = optionsCache.get(key);
   if (!options) {
-    options = new Options();
+    options = settings.safe ? Options.safe() : new Options();
+    if (settings.raw_html !== undefined) options.setRawHtml(settings.raw_html);
+    if (settings.max_nesting !== undefined) options.setMaxNesting(settings.max_nesting);
     for (const name of names) {
       options.enable_builtin(name);
     }
@@ -53,7 +55,10 @@ const out = lines.map((line) => {
   const testCase = JSON.parse(line);
   let html;
   try {
-    html = renderHtmlWith(testCase.source, optionsFor(testCase.options ?? []));
+    html = renderHtmlWith(
+      testCase.source,
+      optionsFor(testCase.options ?? [], testCase.settings ?? {}),
+    );
   } catch (error) {
     failures.push(`${testCase.name}: ${error.message ?? error}`);
     html = null;

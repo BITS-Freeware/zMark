@@ -475,4 +475,84 @@ check(
   );
 }
 
+// The raw HTML policy and the limits (decision 0054).
+{
+  check(
+    "raw HTML passes through by default",
+    renderHtml("a <b>c</b>\n") === "<p>a <b>c</b></p>\n",
+  );
+
+  const escape = new Options();
+  escape.setRawHtml("escape");
+  const escaped = renderHtmlWith("a <b>c</b>\n", escape);
+  check(
+    "escape renders raw HTML as text",
+    escaped === "<p>a &lt;b&gt;c&lt;/b&gt;</p>\n",
+    JSON.stringify(escaped),
+  );
+
+  const omit = new Options();
+  omit.setRawHtml("omit");
+  const omitted = renderHtmlWith("<div>\nx\n</div>\n", omit);
+  check(
+    "omit replaces raw HTML with a comment",
+    omitted === "<!-- raw HTML omitted -->\n",
+    JSON.stringify(omitted),
+  );
+
+  let policyError = "";
+  try {
+    new Options().setRawHtml("strip");
+  } catch (error) {
+    policyError = String(error);
+  }
+  check(
+    "an unknown policy lists the valid policies",
+    policyError.includes("allow, escape, omit"),
+    policyError,
+  );
+
+  const safe = Options.safe();
+  const deep = renderHtmlWith(">".repeat(101) + " x\n", safe);
+  check(
+    "the safe preset limits nesting to 100",
+    deep.split("<blockquote>").length - 1 === 100 && deep.includes("<p>&gt; x</p>"),
+  );
+  check(
+    "the safe preset omits raw HTML",
+    renderHtmlWith("<i>x</i>\n", safe) ===
+      "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n",
+  );
+
+  const nesting = new Options();
+  nesting.setMaxNesting(1);
+  check(
+    "a marker past the nesting limit stays text",
+    renderHtmlWith("> > x\n", nesting) ===
+      "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n",
+  );
+
+  const small = new Options();
+  small.setMaxInputBytes(4);
+  check("a source within the size limit renders", renderHtmlWith("abc\n", small) === "<p>abc</p>\n");
+  let sizeError = "";
+  try {
+    renderHtmlWith("abcd\n", small);
+  } catch (error) {
+    sizeError = String(error);
+  }
+  check(
+    "the size limit refuses a longer source",
+    sizeError.includes("over the limit of 4 bytes"),
+    sizeError,
+  );
+  let documentRefused = false;
+  try {
+    Document.parseWith("abcd\n", small);
+  } catch {
+    documentRefused = true;
+  }
+  check("Document.parseWith honors the size limit", documentRefused);
+}
+
 process.exit(failures.length);

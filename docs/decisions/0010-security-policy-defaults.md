@@ -48,3 +48,8 @@ untrusted input to render without script execution.
   fuel budget (the WASM milestone already plans fuel and memory limits
   at the *binding* layer, which is the right place for caps that must
   not alter conformant output on other platforms).
+
+Amended by decision 0054: the `escape` and `omit` policies, an
+optional nesting limit and an optional input size limit now exist, with
+`Options::safe()` as the preset for untrusted Markdown. Every default
+is unchanged.

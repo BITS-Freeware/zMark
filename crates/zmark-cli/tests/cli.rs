@@ -545,3 +545,81 @@ fn a_package_cannot_share_an_enabled_built_in_name() {
     ]);
     assert_eq!(alone.status.code(), Some(0), "{}", stderr_of(&alone));
 }
+
+// ---------------------------------------------------------------------------
+// The raw HTML policy and the limits (decision 0054).
+// ---------------------------------------------------------------------------
+
+/// Renders `markdown` with `flags` and returns the exit code and the
+/// standard output.
+fn render_with_flags(tag: &str, markdown: &str, flags: &[&str]) -> (Option<i32>, String, String) {
+    let temp = TempDir::new(tag);
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, markdown).expect("the document is written");
+    let mut args = vec!["render", file.to_str().unwrap()];
+    args.extend_from_slice(flags);
+    let output = run_cli(args);
+    (output.status.code(), stdout_of(&output), stderr_of(&output))
+}
+
+#[test]
+fn render_raw_html_policies() {
+    let source = "<div>x</div>\n\na <b>c</b>\n";
+    let (code, allow, _) = render_with_flags("raw-allow", source, &[]);
+    assert_eq!(code, Some(0));
+    assert_eq!(allow, "<div>x</div>\n<p>a <b>c</b></p>\n\n");
+    let (_, escape, _) = render_with_flags("raw-escape", source, &["--raw-html", "escape"]);
+    assert_eq!(
+        escape,
+        "&lt;div&gt;x&lt;/div&gt;\n<p>a &lt;b&gt;c&lt;/b&gt;</p>\n\n"
+    );
+    let (_, omit, _) = render_with_flags("raw-omit", source, &["--raw-html", "omit"]);
+    assert_eq!(
+        omit,
+        "<!-- raw HTML omitted -->\n<p>a <!-- raw HTML omitted -->c<!-- raw HTML omitted --></p>\n\n"
+    );
+    let (code, _, stderr) = render_with_flags("raw-bad", source, &["--raw-html", "strip"]);
+    assert_eq!(code, Some(2));
+    assert!(stderr.contains("allow"), "{stderr}");
+}
+
+#[test]
+fn render_safe_preset_and_its_overrides() {
+    let source = "<b>x</b>\n\n>>> deep\n";
+    let (_, safe, _) = render_with_flags("safe", source, &["--safe"]);
+    assert!(safe.starts_with("<p><!-- raw HTML omitted -->x"), "{safe}");
+    assert_eq!(safe.matches("<blockquote>").count(), 3);
+    let (_, overridden, _) = render_with_flags(
+        "safe-override",
+        source,
+        &["--safe", "--raw-html", "allow", "--max-nesting", "1"],
+    );
+    assert_eq!(
+        overridden,
+        "<p><b>x</b></p>\n<blockquote>\n<p>&gt;&gt; deep</p>\n</blockquote>\n\n"
+    );
+}
+
+#[test]
+fn render_refuses_a_file_over_the_size_limit() {
+    let (code, stdout, stderr) =
+        render_with_flags("too-large", "0123456789\n", &["--max-input-bytes", "10"]);
+    assert_eq!(code, Some(2));
+    assert_eq!(stdout, "");
+    assert!(stderr.contains("over the limit of 10 bytes"), "{stderr}");
+    let (code, _, _) = render_with_flags("fits", "0123456789\n", &["--max-input-bytes", "11"]);
+    assert_eq!(code, Some(0));
+}
+
+#[test]
+fn the_nesting_limit_shapes_every_format() {
+    let (_, json, _) = render_with_flags(
+        "nest-json",
+        "> > x\n",
+        &["--format", "json", "--max-nesting", "1"],
+    );
+    let value: serde_json::Value = serde_json::from_str(&json).expect("the tree output is JSON");
+    let quote = &value["root"]["children"][0];
+    assert_eq!(quote["type"], "block_quote");
+    assert_eq!(quote["children"][0]["type"], "paragraph");
+}

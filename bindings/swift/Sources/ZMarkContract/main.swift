@@ -335,6 +335,52 @@ run("a duplicate host extension name is rejected") {
     }
 }
 
+run("the raw HTML policy applies") {
+    let options = try ZMarkOptions()
+    try options.setRawHTML(.escape)
+    try requireEqual(
+        try renderHTML("<b>x</b>\n", options: options),
+        "<p>&lt;b&gt;x&lt;/b&gt;</p>\n", "escape")
+    try options.setRawHTML(.omit)
+    try requireEqual(
+        try renderHTML("<b>x</b>\n", options: options),
+        "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n", "omit")
+}
+
+run("the safe preset omits raw HTML and limits nesting") {
+    let options = try ZMarkOptions.safe()
+    try requireEqual(
+        try renderHTML("<b>x</b>\n", options: options),
+        "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n", "safe")
+    try options.setMaxNesting(1)
+    try requireEqual(
+        try renderHTML("> > x\n", options: options),
+        "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n", "nesting")
+}
+
+run("a source over the input limit throws") {
+    let options = try ZMarkOptions()
+    try options.setMaxInputBytes(4)
+    do {
+        _ = try renderHTML("hello", options: options)
+        throw ContractFailure(description: "no error thrown for the size limit")
+    } catch let error as ZMarkError {
+        try require(
+            error.status == Int32(ZMARK_ERR_TOO_LARGE.rawValue),
+            "status \(String(describing: error.status)) is ZMARK_ERR_TOO_LARGE")
+        try require(
+            error.message.contains("over the limit of 4 bytes"),
+            "'\(error.message)' names the limit")
+    }
+    do {
+        _ = try ZMarkDocument("hello", options: options)
+        throw ContractFailure(description: "the parse did not throw")
+    } catch let error as ZMarkError {
+        try require(error.status == nil, "a refused parse carries no status")
+        try require(error.message.contains("over the limit"), "'\(error.message)' names the limit")
+    }
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 {
     exit(1)

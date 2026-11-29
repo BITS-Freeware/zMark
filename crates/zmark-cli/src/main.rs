@@ -54,6 +54,9 @@ enum Command {
         /// Pretty-print JSON output.
         #[arg(long)]
         pretty: bool,
+        /// The limits and the raw HTML policy.
+        #[command(flatten)]
+        safety: render::Safety,
     },
     /// Print the document's tree as pretty JSON, the JSON tree format.
     Ast {
@@ -116,10 +119,17 @@ fn main() -> ExitCode {
             builtin,
             highlight,
             pretty,
-        } => render::run(&file, format, pretty, &ext, &builtin, highlight),
-        Command::Ast { file, ext, builtin } => {
-            render::run(&file, render::Format::Json, true, &ext, &builtin, false)
-        }
+            safety,
+        } => render::run(&file, format, pretty, &ext, &builtin, highlight, &safety),
+        Command::Ast { file, ext, builtin } => render::run(
+            &file,
+            render::Format::Json,
+            true,
+            &ext,
+            &builtin,
+            false,
+            &render::Safety::default(),
+        ),
         Command::Check { file, ext, builtin } => check::run(&file, &ext, &builtin),
     }
 }

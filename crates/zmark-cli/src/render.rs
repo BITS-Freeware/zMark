@@ -3,7 +3,65 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use zmark_core::parser::parse_with;
+use zmark_core::extension::{Options, RawHtml, SAFE_MAX_NESTING};
+use zmark_core::parser::try_parse_with;
+
+/// The raw HTML policies `--raw-html` takes (decision 0054).
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+pub(crate) enum RawHtmlFlag {
+    /// Pass raw HTML through byte for byte (the default).
+    Allow,
+    /// Render raw HTML as visible text.
+    Escape,
+    /// Replace raw HTML with `<!-- raw HTML omitted -->`.
+    Omit,
+}
+
+/// The safety flags `render` takes: the raw HTML policy and the input
+/// limits.
+#[derive(Debug, Default, clap::Args)]
+pub(crate) struct Safety {
+    /// Use the preset for untrusted Markdown: raw HTML omitted and
+    /// nesting limited to 100. `--raw-html` and `--max-nesting`
+    /// override its parts.
+    #[arg(long)]
+    pub(crate) safe: bool,
+    /// What to do with raw HTML in HTML output.
+    #[arg(long = "raw-html", value_enum, value_name = "POLICY")]
+    pub(crate) raw_html: Option<RawHtmlFlag>,
+    /// The deepest nesting of block quotes, list items and
+    /// block-holding extension blocks; a marker past it stays text.
+    #[arg(long = "max-nesting", value_name = "DEPTH")]
+    pub(crate) max_nesting: Option<usize>,
+    /// Refuse a file larger than this many bytes (exit code 2).
+    #[arg(long = "max-input-bytes", value_name = "BYTES")]
+    pub(crate) max_input_bytes: Option<usize>,
+}
+
+impl Safety {
+    /// Applies the flags to `options`: the preset first, then each
+    /// explicit flag.
+    pub(crate) fn apply(&self, options: &mut Options) {
+        if self.safe {
+            options
+                .raw_html(RawHtml::Omit)
+                .max_nesting(SAFE_MAX_NESTING);
+        }
+        if let Some(flag) = self.raw_html {
+            options.raw_html(match flag {
+                RawHtmlFlag::Allow => RawHtml::Allow,
+                RawHtmlFlag::Escape => RawHtml::Escape,
+                RawHtmlFlag::Omit => RawHtml::Omit,
+            });
+        }
+        if let Some(depth) = self.max_nesting {
+            options.max_nesting(depth);
+        }
+        if let Some(bytes) = self.max_input_bytes {
+            options.max_input_bytes(bytes);
+        }
+    }
+}
 
 /// The formats `render` writes.
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -17,13 +75,17 @@ pub(crate) enum Format {
 }
 
 /// Runs `zmark render FILE --format html|json|mdast [--highlight]
-/// [--pretty]`.
+/// [--pretty] [--safe] [--raw-html POLICY] [--max-nesting DEPTH]
+/// [--max-input-bytes BYTES]`.
 ///
 /// The file is parsed with every `--ext` extension registered, then
 /// serialized in the chosen format to standard output. Loading a
 /// package that cannot load exits two; reading the file that cannot be
-/// read exits two. A parse never fails. `highlight` enables fenced-code
-/// highlighting for HTML output only; the other formats ignore it.
+/// read exits two, and so does a file over `--max-input-bytes`.
+/// `highlight` and the raw HTML policy apply to HTML output only; the
+/// other formats ignore them. The nesting limit shapes the tree, so
+/// every format sees it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn run(
     file: &Path,
     format: Format,
@@ -31,6 +93,7 @@ pub(crate) fn run(
     extra: &[PathBuf],
     builtins: &[String],
     highlight: bool,
+    safety: &Safety,
 ) -> ExitCode {
     let packages = match crate::packages::load(extra) {
         Ok(packages) => packages,
@@ -49,6 +112,7 @@ pub(crate) fn run(
     if highlight {
         options.highlighter(std::sync::Arc::new(zmark_highlight::SyntaxHighlighter));
     }
+    safety.apply(&mut options);
     let text = match std::fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) => {
@@ -57,7 +121,13 @@ pub(crate) fn run(
         }
     };
 
-    let document = parse_with(&text, &options);
+    let document = match try_parse_with(&text, &options) {
+        Ok(document) => document,
+        Err(too_large) => {
+            eprintln!("cannot render {}: {too_large}", file.display());
+            return ExitCode::from(2);
+        }
+    };
     let output = match format {
         Format::Html => zmark_core::basic_html::render_with(&document, &options),
         Format::Json => zmark_json::to_json(&document, &text, pretty),
