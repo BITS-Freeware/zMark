@@ -1,0 +1,1 @@
+{"name":"ext-strikethrough-35","extension":"strikethrough","input":"~~~x~~~\n","expected":{"type":"root","children":[{"type":"code","lang":"x~~~","meta":null,"value":"","position":{"start":{"line":1,"column":1,"offset":0},"end":{"line":2,"column":1,"offset":8}}}],"position":{"start":{"line":1,"column":1,"offset":0},"end":{"line":2,"column":1,"offset":8}}}}

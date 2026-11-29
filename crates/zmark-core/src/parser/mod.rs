@@ -566,6 +566,29 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
 
     /// The source span of the open paragraph text's buffer range
     /// `[start, end)`, through the paragraph's text map.
+    /// Gives `node`'s text child a source offset for each of its bytes,
+    /// so the inline phase maps the nodes it parses from that text back
+    /// to the source exactly.
+    pub(crate) fn set_text_offsets(&mut self, node: NodeId, offsets: Vec<usize>) {
+        let Some(&src_start) = offsets.first() else {
+            return;
+        };
+        let src_end = offsets.last().map_or(src_start, |last| last + 1);
+        let mut map = TextMap::default();
+        map.record(
+            offsets.len(),
+            LineAnchor {
+                buf_start: 0,
+                src_start,
+                lin_start: src_start,
+                tab_span: 0,
+                src_end,
+                nul_map: Some(offsets.into()),
+            },
+        );
+        *self.parser.text_map_slot(node) = Some(map);
+    }
+
     pub(crate) fn paragraph_span(&self, start: usize, end: usize) -> Option<Span> {
         let frame = self.parser.open.last().unwrap();
         if !matches!(frame.kind, OpenKind::Paragraph { .. }) {

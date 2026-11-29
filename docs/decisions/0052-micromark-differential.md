@@ -78,3 +78,8 @@ line ending style, the final line ending, and alt text line endings.
   extension cases, with differences recorded the same way.
 - Bumping micromark means regenerating the corpus and reviewing the
   difference list in the same change.
+
+Amended by decision 0055: the mdast export carries extension nodes,
+and the mdast fixtures compare remark's trees for the GFM, footnotes,
+front matter and math spec files, with the differences listed the
+same way.

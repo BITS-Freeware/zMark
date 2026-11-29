@@ -101,9 +101,11 @@ for glue_file in zmark.js zmark.d.ts zmark_bg.wasm.d.ts; do
     cmp "crates/zmark-wasm/pkg/$glue_file" "$pkg_tmp/$glue_file" || pkg_stale=1
 done
 [ "$pkg_stale" -eq 0 ] || {
-    echo 'crates/zmark-wasm/pkg/ is stale; regenerate it with:' >&2
-    echo '  cargo build -p zmark-wasm --target wasm32-unknown-unknown --release' >&2
+    echo 'crates/zmark-wasm/pkg/ is stale; regenerate it with (the remap keeps' >&2
+    echo 'the build machine'"'"'s paths out of the committed module):' >&2
+    echo '  RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src/=/cargo/" cargo build -p zmark-wasm --target wasm32-unknown-unknown --release --no-default-features' >&2
     echo '  wasm-bindgen --target web --typescript --out-dir crates/zmark-wasm/pkg --out-name zmark target/wasm32-unknown-unknown/release/zmark_wasm.wasm' >&2
+    echo '  wasm-opt -Oz --enable-bulk-memory --strip-debug -o crates/zmark-wasm/pkg/zmark_bg.wasm crates/zmark-wasm/pkg/zmark_bg.wasm' >&2
     exit 1
 }
 # The size budget from decision 0029: the .wasm stays under 512 KiB raw

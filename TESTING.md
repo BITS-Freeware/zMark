@@ -30,7 +30,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI | `crates/zmark-wasm/node-tests/` | every CI run |
 | Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
 | Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/zmark-python/tests/` | every CI run |
-| mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe | `crates/zmark-mdast/tests/` | every CI run |
+| mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe, and on the GFM, footnotes, front matter and math spec files except differences listed with a label and a reason | `crates/zmark-mdast/tests/` | every CI run |
 | micromark differential | zMark's HTML equals micromark's on the spec examples, the mdast probes and the GFM and front matter spec files, except differences listed with a label and a reason | `crates/zmark-ext/tests/micromark.rs`, `crates/zmark-ext/tests/micromark/` | every CI run |
 | Host extensions from the bindings | The Rust battery, and its mirrors in Python, JavaScript and Swift, exercise the same host-extension contract (fenced blocks, claim+override, inline triggers, latched errors, validation) through each binding's callback surface | `crates/zmark-ffi/tests/host_extension.rs`, `crates/zmark-python/tests/test_host_extensions.py`, `crates/zmark-wasm/node-tests/run.mjs`, `bindings/swift` (`ZMarkContract`) | every CI run |
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
@@ -256,6 +256,11 @@ it runs on every CI run as part of `scripts/check.sh`:
   definitions, the definition map and problems compared node for
   node, never arena sizes (a full parse legitimately keeps
   unreachable block-phase text nodes an assembled tree drops).
+- `extensions.rs` — the same comparison with extensions registered
+  (decisions 0050 and 0056): every single edit of eight seed
+  documents, and 24-step edit chains, under 18 option sets, every
+  built-in alone, the GFM and `all` bundles and footnotes among them.
+  At least a third of the 52,200 updates must take the fast path.
 - `regressions.rs` — 3 tests for the two arithmetic bugs the
   property battery found on its first run (the `blocks[first - 1]`
   underflow with leading blank lines, the unbounded
@@ -402,9 +407,12 @@ cargo test -p zmark-mdast
 ```
 
 The fixtures under `tests/fixtures/` cover every CommonMark 0.31.2
-spec example plus boundary probes (667 files), and their expected
-trees were generated from `mdast-util-from-markdown@2.1.0` by the
-checked-in generator:
+spec example plus boundary probes (667 files), and the examples of the
+tables, strikethrough, autolink, task list, footnotes, front matter
+and math spec files (392 `ext-*` files, decision 0055). Their expected
+trees were generated from `mdast-util-from-markdown@2.1.0`, with
+remark's matching micromark and mdast extensions for the `ext-*`
+files, by the checked-in generator:
 
 ```sh
 cd crates/zmark-mdast/tools && npm ci && node gen-mdast-fixtures.mjs
@@ -417,8 +425,10 @@ together with the fixtures. A legitimate, understood difference must
 be recorded in `tests/differences.json` with a reason — the test
 asserts both directions (a differing fixture must be listed there, and
 every listed fixture must actually differ), so the list can neither
-hide drift nor survive drift that is gone. The suite is empty today:
-the export matches the reference byte for byte on every fixture.
+hide drift nor survive drift that is gone. Each listed case names a
+group with a label and a reason, in the micromark differential's
+format. Every CommonMark fixture matches byte for byte; 49 of the
+extension fixtures are listed, none labeled `zmark-bug`.
 
 ### The micromark differential
 

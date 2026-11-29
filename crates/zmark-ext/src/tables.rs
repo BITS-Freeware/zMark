@@ -225,6 +225,18 @@ impl Tables {
                     .unwrap_or(row_span)
             })
             .collect();
+        // Each header text byte's source offset, through the paragraph's
+        // line anchors, before the
+        // conversion consumes them.
+        let header_offsets: Vec<Vec<usize>> = header_cells
+            .iter()
+            .map(|cell| {
+                cell.offsets
+                    .iter()
+                    .filter_map(|&at| ctx.paragraph_span(at, at + 1).map(|span| span.start))
+                    .collect()
+            })
+            .collect();
         let table = ctx.convert_paragraph(
             Self::KIND.to_owned(),
             pre_len,
@@ -234,6 +246,7 @@ impl Tables {
             }),
         );
         // The header row and its cells join the table node.
+        let mut cell_ids = Vec::with_capacity(header_cells.len());
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(ExtNode {
@@ -262,6 +275,16 @@ impl Tables {
             arena.push_child(row, cell_id);
             let text_id = arena.alloc(Node::Text(Cow::Owned(cell.text.clone())), span);
             arena.push_child(cell_id, text_id);
+            cell_ids.push(cell_id);
+        }
+        for ((cell_id, offsets), cell) in
+            cell_ids.into_iter().zip(header_offsets).zip(&header_cells)
+        {
+            // Every byte maps while the paragraph is open; a partial map
+            // would misplace the rest, so it falls back to the linear one.
+            if offsets.len() == cell.offsets.len() {
+                ctx.set_text_offsets(cell_id, offsets);
+            }
         }
     }
 
@@ -290,6 +313,7 @@ impl Tables {
         );
         arena.push_child(table, row);
         // Extra cells are dropped, missing cells padded empty.
+        let mut cell_offsets = Vec::with_capacity(columns);
         for index in 0..columns {
             // A padded cell sits, empty, at the row's end.
             let (content, span) = match cells.get(index) {
@@ -316,6 +340,13 @@ impl Tables {
             arena.push_child(row, cell_id);
             let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
+            if let Some(cell) = cells.get(index) {
+                let offsets = cell.offsets.iter().map(|at| line_start + at).collect();
+                cell_offsets.push((cell_id, offsets));
+            }
+        }
+        for (cell_id, offsets) in cell_offsets {
+            ctx.set_text_offsets(cell_id, offsets);
         }
         ctx.absorb_line();
     }
@@ -337,34 +368,41 @@ fn is_trim_space(byte: u8) -> bool {
 }
 
 /// `\|` unescapes to `|` inside a cell.
-fn unescape_pipes(raw: &[u8]) -> String {
-    let mut out = String::with_capacity(raw.len());
+fn unescape_pipes(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
+    let mut out = Vec::with_capacity(raw.len());
+    let mut offsets = Vec::with_capacity(raw.len());
     let mut index = 0;
     while index < raw.len() {
         if raw[index] == b'\\' && raw.get(index + 1) == Some(&b'|') {
-            out.push('|');
+            out.push(b'|');
+            offsets.push(index + 1);
             index += 2;
         } else {
-            out.push(raw[index] as char);
+            out.push(raw[index]);
+            offsets.push(index);
             index += 1;
         }
     }
-    out
+    (out, offsets)
 }
 
-/// Builds a cell's text: pipe unescaping, then trimming.
-fn cell_text(raw: &[u8]) -> String {
-    let text = unescape_pipes(raw);
-    let start = text
-        .bytes()
-        .position(|byte| !is_trim_space(byte))
-        .unwrap_or(text.len());
-    let trimmed = &text[start..];
-    let end = trimmed
-        .bytes()
-        .rposition(|byte| !is_trim_space(byte))
-        .map_or(0, |position| position + 1);
-    trimmed[..end].to_owned()
+/// Builds a cell's text: pipe unescaping, then trimming. Returns the
+/// text and, for each of its bytes, the byte's index in `raw`.
+fn cell_text(raw: &[u8]) -> (String, Vec<usize>) {
+    let (bytes, offsets) = unescape_pipes(raw);
+    let start = bytes
+        .iter()
+        .position(|&byte| !is_trim_space(byte))
+        .unwrap_or(bytes.len());
+    let end = bytes
+        .iter()
+        .rposition(|&byte| !is_trim_space(byte))
+        .map_or(start, |position| position + 1)
+        .max(start);
+    // The row is a slice of a `str` cut at ASCII bytes, so the text is
+    // UTF-8; a lossy conversion only guards the impossible case.
+    let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
+    (text, offsets[start..end].to_vec())
 }
 
 /// The delimiter row's shape: an optional leading pipe, one or more
@@ -471,6 +509,8 @@ fn scan_row_end(input: &[u8], offset: usize) -> usize {
 /// the trimmed content's byte range in the scanned input.
 struct Cell {
     text: String,
+    /// The input index of each byte of `text`.
+    offsets: Vec<usize>,
     start: usize,
     end: usize,
 }
@@ -500,8 +540,10 @@ fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
                 .rev()
                 .take_while(|&&byte| is_trim_space(byte))
                 .count();
+            let (text, offsets) = cell_text(raw);
             cells.push(Cell {
-                text: cell_text(raw),
+                text,
+                offsets: offsets.iter().map(|index| offset + index).collect(),
                 start: offset + lead,
                 end: offset + cell_matched - trail,
             });

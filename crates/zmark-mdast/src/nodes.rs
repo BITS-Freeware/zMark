@@ -3,6 +3,7 @@
 //! byte for byte.
 
 use serde::Serialize;
+use serde_json::Value;
 
 use crate::Position;
 
@@ -50,14 +51,21 @@ mdast_struct!(
         ["position"] position: Position
     }
 );
-mdast_struct!(
-    /// An ATX or setext heading.
-    Heading {
-        ["depth"] depth: u8,
-        ["children"] children: Vec<Mdast>,
-        ["position"] position: Position
-    }
-);
+/// An ATX or setext heading. `data` carries the `id` the heading
+/// identifiers extension assigns, as `hProperties`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Heading {
+    #[serde(rename = "type")]
+    pub type_: &'static str,
+    #[serde(rename = "depth")]
+    pub depth: u8,
+    #[serde(rename = "children")]
+    pub children: Vec<Mdast>,
+    #[serde(rename = "data", skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
+    #[serde(rename = "position")]
+    pub position: Position,
+}
 mdast_struct!(
     /// A `---`, `***` or `___` rule.
     ThematicBreak { ["position"] position: Position }
@@ -147,6 +155,120 @@ mdast_struct!(
         ["position"] position: Position
     }
 );
+mdast_struct!(
+    /// A GFM table; `align` holds one entry per column: `"left"`,
+    /// `"right"`, `"center"` or null.
+    Table {
+        ["align"] align: Vec<Option<&'static str>>,
+        ["children"] children: Vec<Mdast>,
+        ["position"] position: Position
+    }
+);
+mdast_struct!(
+    /// One table row; `children` are table cells.
+    TableRow { ["children"] children: Vec<Mdast>, ["position"] position: Position }
+);
+mdast_struct!(
+    /// One table cell.
+    TableCell { ["children"] children: Vec<Mdast>, ["position"] position: Position }
+);
+mdast_struct!(
+    /// `~~strikethrough~~`.
+    Delete { ["children"] children: Vec<Mdast>, ["position"] position: Position }
+);
+mdast_struct!(
+    /// A `[^label]` footnote reference.
+    FootnoteReference {
+        ["identifier"] identifier: String,
+        ["label"] label: String,
+        ["position"] position: Position
+    }
+);
+mdast_struct!(
+    /// A `[^label]:` footnote definition.
+    FootnoteDefinition {
+        ["identifier"] identifier: String,
+        ["label"] label: String,
+        ["children"] children: Vec<Mdast>,
+        ["position"] position: Position
+    }
+);
+mdast_struct!(
+    /// A YAML front matter block, without its fences.
+    Yaml { ["value"] value: String, ["position"] position: Position }
+);
+mdast_struct!(
+    /// A math span; `data` says how it renders to HTML.
+    InlineMath {
+        ["value"] value: String,
+        ["data"] data: MathData,
+        ["position"] position: Position
+    }
+);
+
+/// A math span's HTML, in the shape remark's math extension writes it:
+/// a `code` element with the math classes, holding the value as text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MathData {
+    #[serde(rename = "hName")]
+    pub h_name: &'static str,
+    #[serde(rename = "hProperties")]
+    pub h_properties: MathProperties,
+    #[serde(rename = "hChildren")]
+    pub h_children: Vec<MathText>,
+}
+
+/// The classes of a math span's element.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MathProperties {
+    #[serde(rename = "className")]
+    pub class_name: Vec<&'static str>,
+}
+
+/// The text inside a math span's element, without a position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MathText {
+    #[serde(rename = "type")]
+    pub type_: &'static str,
+    #[serde(rename = "value")]
+    pub value: String,
+}
+mdast_struct!(
+    /// A node of a zMark extension that remark has no node for: the
+    /// highlight mark, the wiki link and the description list parts.
+    /// `data` names the HTML element (`hName`) and its attributes
+    /// (`hProperties`), so mdast-to-HTML tools render what zMark does.
+    Element {
+        ["children"] children: Vec<Mdast>,
+        ["data"] data: Value,
+        ["position"] position: Position
+    }
+);
+mdast_struct!(
+    /// A `[[target|label]]` wiki link: the target as written, the label
+    /// as a text child, and in `data` the link zMark renders.
+    WikiLink {
+        ["target"] target: String,
+        ["children"] children: Vec<Mdast>,
+        ["data"] data: Value,
+        ["position"] position: Position
+    }
+);
+
+/// A node of an extension the export has no mapping for, such as a host
+/// or loadable extension's: its kind name as the `type`, its attributes
+/// in declaration order, and its children.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Unknown {
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(rename = "attributes")]
+    pub attributes: Value,
+    #[serde(rename = "children")]
+    pub children: Vec<Mdast>,
+    #[serde(rename = "position")]
+    pub position: Position,
+}
 
 /// One mdast node: any of the types the export produces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -190,6 +312,28 @@ pub enum Mdast {
     ImageReference(ImageReference),
     /// A link reference definition.
     Definition(Definition),
+    /// A GFM table.
+    Table(Table),
+    /// One table row.
+    TableRow(TableRow),
+    /// One table cell.
+    TableCell(TableCell),
+    /// `~~strikethrough~~`.
+    Delete(Delete),
+    /// A footnote reference.
+    FootnoteReference(FootnoteReference),
+    /// A footnote definition.
+    FootnoteDefinition(FootnoteDefinition),
+    /// YAML front matter.
+    Yaml(Yaml),
+    /// A math span.
+    InlineMath(InlineMath),
+    /// A zMark extension node with its HTML element in `data`.
+    Element(Element),
+    /// A wiki link.
+    WikiLink(WikiLink),
+    /// An extension node the export has no mapping for.
+    Unknown(Unknown),
 }
 
 /// The `referenceType` value for a full reference: `[text][label]`.

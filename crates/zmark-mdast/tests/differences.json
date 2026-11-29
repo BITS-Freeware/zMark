@@ -1,2 +1,119 @@
 {
+  "groups": {
+    "autolink-schemes": {
+      "label": "extension",
+      "reason": "cmark-gfm also links `ftp:`, `mailto:` and `xmpp:` literals, which the GFM spec text does not list, and links the whole literal; remark follows the spec text and links only the email part. zMark follows cmark-gfm, and its HTML differs from micromark's on the same cases (group `autolink-schemes` of the micromark differential)."
+    },
+    "autolink-transform": {
+      "label": "extension",
+      "reason": "remark finds `www.` and email literals with its own tree transform, whose rules differ from cmark-gfm's (it links a literal after `//`, and an email address whose domain has a `_` label). zMark follows cmark-gfm."
+    },
+    "footnote-reference-rules": {
+      "label": "interpretation",
+      "reason": "zMark follows cmark-gfm's rules for what a footnote reference is, and remark follows micromark's. They differ at the edges: cmark-gfm leaves an unmatched label as literal text where micromark parses emphasis inside it, matches a label holding a character reference differently, and reads a label followed by `(` as an inline link."
+    },
+    "front-matter": {
+      "label": "extension",
+      "reason": "Front matter rules differ between implementations. zMark follows comrak (decision 0020): no empty block, and no trailing spaces on a delimiter line. remark's front matter extension accepts both."
+    },
+    "math-display": {
+      "label": "extension",
+      "reason": "zMark renders a `$$…$$` span as display math and marks it `math-display`; remark has no inline display math and marks every inline span `math-inline`."
+    },
+    "math-block": {
+      "label": "extension",
+      "reason": "remark opens a math block at a line that starts with `$$`; zMark has math spans only, so the same source is a display math span inside a paragraph."
+    },
+    "math-rules": {
+      "label": "extension",
+      "reason": "zMark's math spans follow GitHub's rules: the opening `$` must not be followed by a space, the closing one must not follow one, and a backslash escapes a dollar sign. remark's math spans follow the code span rules instead."
+    },
+    "table-extra-cells": {
+      "label": "extension",
+      "reason": "cmark-gfm drops the cells of a body row past the header's count, and zMark does the same, so the tree has no node for them; remark keeps them in the tree and drops them only when it renders HTML."
+    },
+    "table-escaped-pipe": {
+      "label": "interpretation",
+      "reason": "An escaped pipe in a table cell: zMark takes the backslash out before it parses the cell, as cmark-gfm does, so a text node that starts with the pipe starts at the pipe; remark parses `\\|` as an escape, so the text node starts at the backslash."
+    },
+    "task-spaces": {
+      "label": "interpretation",
+      "reason": "The spaces after a task box: zMark's tree keeps none of them (its HTML writes one space, as cmark-gfm's does); remark keeps every space after the first."
+    },
+    "task-empty": {
+      "label": "extension",
+      "reason": "A box with nothing after it on the line: cmark-gfm and zMark make a task item, remark leaves the text literal."
+    },
+    "task-vt": {
+      "label": "reference-quirk",
+      "reason": "cmark-gfm's task box scanner counts a vertical tab or form feed as the required whitespace after the box; remark does not. zMark follows cmark-gfm."
+    },
+    "task-first-line": {
+      "label": "reference-quirk",
+      "reason": "cmark-gfm recognizes the box only on the line that starts the list item, and only with whitespace after it on that line; remark makes a task item. zMark follows cmark-gfm."
+    },
+    "task-blockquote": {
+      "label": "reference-quirk",
+      "reason": "cmark-gfm scans for the box from the start of the whole line, block quote marker included, so a task list inside a block quote is not a task list; remark makes a task item. zMark follows cmark-gfm."
+    },
+    "task-checked": {
+      "label": "reference-quirk",
+      "reason": "cmark-gfm takes the checked state from a substring search over the whole line, so `- [ ] [x] foo` is checked; remark reads the box itself. zMark follows cmark-gfm."
+    },
+    "task-definition": {
+      "label": "extension",
+      "reason": "After the task box, cmark-gfm parses the rest of the item as a link reference definition; remark keeps it as text. zMark follows cmark-gfm."
+    }
+  },
+  "cases": {
+    "ext-autolink-8": "autolink-schemes",
+    "ext-autolink-20": "autolink-schemes",
+    "ext-autolink-26": "autolink-transform",
+    "ext-autolink-39": "autolink-schemes",
+    "ext-autolink-41": "autolink-schemes",
+    "ext-autolink-42": "autolink-schemes",
+    "ext-autolink-43": "autolink-schemes",
+    "ext-autolink-44": "autolink-schemes",
+    "ext-autolink-68": "autolink-transform",
+    "ext-autolink-81": "autolink-schemes",
+    "ext-autolink-83": "autolink-schemes",
+    "ext-autolink-84": "autolink-schemes",
+    "ext-autolink-85": "autolink-schemes",
+    "ext-autolink-88": "autolink-schemes",
+    "ext-autolink-89": "autolink-schemes",
+    "ext-footnotes-68": "footnote-reference-rules",
+    "ext-footnotes-87": "footnote-reference-rules",
+    "ext-footnotes-91": "footnote-reference-rules",
+    "ext-front_matter-6": "front-matter",
+    "ext-front_matter-8": "front-matter",
+    "ext-front_matter-12": "front-matter",
+    "ext-front_matter-19": "front-matter",
+    "ext-math-1": "math-display",
+    "ext-math-2": "math-rules",
+    "ext-math-3": "math-display",
+    "ext-math-4": "math-display",
+    "ext-math-5": "math-rules",
+    "ext-math-6": "math-rules",
+    "ext-math-9": "math-rules",
+    "ext-math-10": "math-display",
+    "ext-math-11": "math-block",
+    "ext-tables-3": "table-escaped-pipe",
+    "ext-tables-7": "table-extra-cells",
+    "ext-tasklist-24": "task-spaces",
+    "ext-tasklist-25": "task-spaces",
+    "ext-tasklist-27": "task-empty",
+    "ext-tasklist-28": "task-empty",
+    "ext-tasklist-29": "task-vt",
+    "ext-tasklist-30": "task-vt",
+    "ext-tasklist-37": "task-first-line",
+    "ext-tasklist-38": "task-blockquote",
+    "ext-tasklist-44": "task-checked",
+    "ext-tasklist-45": "task-checked",
+    "ext-tasklist-46": "task-checked",
+    "ext-tasklist-47": "task-checked",
+    "ext-tasklist-57": "task-blockquote",
+    "ext-tasklist-80": "task-first-line",
+    "ext-tasklist-97": "task-definition",
+    "ext-tasklist-103": "task-spaces"
+  }
 }

@@ -6,6 +6,8 @@
 //! or setext underline, a code block through its closing fence, and list
 //! items and block quotes end with their last child.
 
+mod ext;
+
 use zmark_core::Document;
 use zmark_core::arena::NodeId;
 use zmark_core::node::{
@@ -74,14 +76,6 @@ impl<'a> Cx<'a> {
         self.doc.arena.kind(id)
     }
 
-    /// Whether the kind splices into its parent's children, dropping the
-    /// node itself: the document root and transparent extension nodes.
-    /// Block quotes, lists and items wrap their children and keep their
-    /// own nodes.
-    fn is_splice(kind: &Node<'a>) -> bool {
-        matches!(kind, Node::Document | Node::Extension(_))
-    }
-
     /// Whether the kind can hold block children, and so can be a link
     /// reference definition's home: the document root, block quotes,
     /// lists, items and transparent extension nodes.
@@ -95,23 +89,23 @@ impl<'a> Cx<'a> {
     /// Exports one container's children, interleaving the link reference
     /// definitions homed here among them in source order.
     fn block_children(&self, id: NodeId) -> Vec<Mdast> {
-        let defs = self.defs_homed_at(id);
+        let homed = self.defs_homed_at(id);
         let kids = self.doc.arena.children(id);
-        let mut out = Vec::with_capacity(kids.len() + defs.len());
+        let mut out = Vec::with_capacity(kids.len() + homed.len());
         let mut next = 0usize;
         for &kid in kids {
             let kid_start = self.span(kid).start;
-            while next < defs.len() && defs[next].span.start <= kid_start {
-                out.push(self.def_node(defs[next]));
+            while next < homed.len() && homed[next].span.start <= kid_start {
+                out.push(self.def_node(homed[next]));
                 next += 1;
             }
-            if Self::is_splice(self.kind(kid)) {
-                out.extend(self.block_children(kid));
-            } else {
-                out.push(self.block_entry(kid));
+            match self.kind(kid) {
+                Node::Document => out.extend(self.block_children(kid)),
+                Node::Extension(node) => out.extend(self.ext_block(kid, node)),
+                _ => out.push(self.block_entry(kid)),
             }
         }
-        for &def in &defs[next..] {
+        for def in &homed[next..] {
             out.push(self.def_node(def));
         }
         out
@@ -132,6 +126,7 @@ impl<'a> Cx<'a> {
     /// The container a definition belongs under, walking down from the
     /// root through the containers whose spans enclose the definition.
     fn def_home(&self, def: &SpannedDef<'a>) -> NodeId {
+        let target = def.span;
         let mut current = self.doc.root;
         loop {
             let mut best: Option<(NodeId, usize)> = None;
@@ -140,8 +135,8 @@ impl<'a> Cx<'a> {
                     continue;
                 }
                 let span = self.span(kid);
-                if span.start <= def.span.start
-                    && def.span.end <= span.end
+                if span.start <= target.start
+                    && target.end <= span.end
                     && best.is_none_or(|(_, start)| span.start > start)
                 {
                     best = Some((kid, span.start));
@@ -224,7 +219,7 @@ impl<'a> Cx<'a> {
     }
 
     /// A list item: `spread` from the blank lines between its children,
-    /// `checked` always `None` (task lists land with their extension),
+    /// `checked` from a task list box, or `None` without one,
     /// spanning the item's own span: its marker through its last
     /// consumed content.
     fn item(&self, id: NodeId) -> Mdast {
@@ -233,10 +228,18 @@ impl<'a> Cx<'a> {
             Node::Item(data) => data,
             _ => unreachable!("item kind checked"),
         };
+        // A task list item carries its box's state as an attribute.
+        let checked = match self.doc.arena.extension_of(id) {
+            Some(_) => match self.doc.arena.attr(id, "checked") {
+                Some(zmark_core::extension::AttrValue::Bool(checked)) => Some(*checked),
+                _ => None,
+            },
+            None => None,
+        };
         Mdast::ListItem(ListItem {
             type_: "listItem",
             spread: self.item_spread(id),
-            checked: None,
+            checked,
             children: self.block_children(id),
             position: self.position(span.start, span.end),
         })
@@ -273,32 +276,38 @@ impl<'a> Cx<'a> {
     /// prefixes and whitespace (the `>`s of enclosing block quotes) is
     /// blank at the item's own level.
     fn item_spread(&self, id: NodeId) -> bool {
-        let kids = self.doc.arena.children(id);
-        let defs = self.defs_homed_at(id);
         let mut prev_end: Option<usize> = None;
-        let mut next_def = 0usize;
-        for &kid in kids {
-            let kid_start = self.span(kid).start;
-            while next_def < defs.len() && defs[next_def].span.start <= kid_start {
-                let def = &defs[next_def];
-                if self.spread_gap(prev_end, def.span.start) {
-                    return true;
-                }
-                prev_end = Some(def.span.end);
-                next_def += 1;
-            }
-            if self.spread_gap(prev_end, kid_start) {
+        for (start, end) in self.ordered_extents(id) {
+            if self.spread_gap(prev_end, start) {
                 return true;
             }
-            prev_end = Some(self.subtree_end(kid).unwrap_or_else(|| self.span(kid).end));
-        }
-        for &def in &defs[next_def..] {
-            if self.spread_gap(prev_end, def.span.start) {
-                return true;
-            }
-            prev_end = Some(def.span.end);
+            prev_end = Some(end);
         }
         false
+    }
+
+    /// The source extents of a container's mdast children in output
+    /// order: its own children, with the definitions homed here spliced
+    /// in by start, as `block_children` orders them.
+    fn ordered_extents(&self, id: NodeId) -> Vec<(usize, usize)> {
+        let homed: Vec<(usize, usize)> = self
+            .defs_homed_at(id)
+            .into_iter()
+            .map(|def| (def.span.start, def.span.end))
+            .collect();
+        let mut out = Vec::new();
+        let mut next = 0usize;
+        for &kid in self.doc.arena.children(id) {
+            let kid_start = self.span(kid).start;
+            while next < homed.len() && homed[next].0 <= kid_start {
+                out.push(homed[next]);
+                next += 1;
+            }
+            let end = self.subtree_end(kid).unwrap_or_else(|| self.span(kid).end);
+            out.push((kid_start, end));
+        }
+        out.extend_from_slice(&homed[next..]);
+        out
     }
 
     /// Whether the gap between two children's extents holds a blank line
@@ -342,7 +351,25 @@ impl<'a> Cx<'a> {
     fn paragraph(&self, id: NodeId) -> Mdast {
         let span = self.span(id);
         let inl = self.inlines(id);
-        let start = inl.first.unwrap_or(span.start);
+        let mut start = inl.first.unwrap_or(span.start);
+        // A task list item's first paragraph starts after its box when its
+        // first child is text and at the box otherwise: the reference
+        // takes the box out of a leading text node and moves the
+        // paragraph's start with it, and leaves the start alone when
+        // there is no text to take it from.
+        if let Some(parent) = self.doc.arena.parent(id) {
+            if !matches!(inl.nodes.first(), Some(Mdast::Text(_)))
+                && self.doc.arena.children(parent).first() == Some(&id)
+                && self.doc.arena.extension_of(parent).is_some()
+                && self.doc.arena.attr(parent, "checked").is_some()
+            {
+                let item_start = self.span(parent).start;
+                let line_end = self.line_content_end(item_start);
+                if let Some(at) = self.src[item_start..line_end].find('[') {
+                    start = start.min(item_start + at);
+                }
+            }
+        }
         let end = inl.last.map_or_else(
             || self.line_content_end(span.start),
             |last| self.line_content_end(last),
@@ -360,10 +387,21 @@ impl<'a> Cx<'a> {
     fn heading(&self, id: NodeId, data: &HeadingData) -> Mdast {
         let span = self.span(id);
         let inl = self.inlines(id);
+        // The heading identifiers extension sets the heading's `id`.
+        let ids = match self.doc.arena.extension_of(id) {
+            Some(_) => match self.doc.arena.attr(id, "id") {
+                Some(zmark_core::extension::AttrValue::Str(heading_id)) => {
+                    Some(serde_json::json!({ "hProperties": { "id": heading_id } }))
+                }
+                _ => None,
+            },
+            None => None,
+        };
         Mdast::Heading(crate::nodes::Heading {
             type_: "heading",
             depth: data.level,
             children: inl.nodes,
+            data: ids,
             position: self.position(span.start, span.end),
         })
     }
@@ -529,10 +567,26 @@ impl<'a> Cx<'a> {
         false
     }
 
+    /// A node's inline children, with each unresolved footnote
+    /// reference replaced by the literal text it holds: the reference
+    /// parses no reference there, so its text merges with the text
+    /// around it.
+    fn inline_kids(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        for &kid in self.doc.arena.children(id) {
+            if ext::is_unresolved_reference(self.kind(kid)) {
+                out.extend(self.inline_kids(kid));
+            } else {
+                out.push(kid);
+            }
+        }
+        out
+    }
+
     /// The source end of a leaf's last inline child, if any.
     fn inline_last_offset(&self, id: NodeId) -> Option<usize> {
         let mut last = None;
-        for &kid in self.doc.arena.children(id) {
+        for &kid in self.inline_kids(id).iter() {
             match self.kind(kid) {
                 Node::Text(_)
                 | Node::SoftBreak
@@ -545,7 +599,7 @@ impl<'a> Cx<'a> {
                     last = Some(self.span(kid).end);
                 }
                 Node::Extension(_) => {
-                    last = self.inline_last_offset(kid).or(last);
+                    last = Some(self.span(kid).end);
                 }
                 _ => {}
             }
@@ -566,7 +620,7 @@ impl<'a> Cx<'a> {
             }
             *last = Some(end);
         }
-        let kids = self.doc.arena.children(id);
+        let kids = self.inline_kids(id);
         let mut i = 0usize;
         while i < kids.len() {
             let kid = kids[i];
@@ -592,6 +646,12 @@ impl<'a> Cx<'a> {
                             _ => break,
                         }
                         i += 1;
+                    }
+                    // An extension can leave an empty text node behind
+                    // (an autolink's rewind empties the text before it);
+                    // mdast has no empty text.
+                    if value.is_empty() {
+                        continue;
                     }
                     track(start, end, &mut first, &mut last);
                     nodes.push(Mdast::Text(Text {
@@ -657,15 +717,10 @@ impl<'a> Cx<'a> {
                     nodes.push(self.link_node(kid, data, span));
                     i += 1;
                 }
-                Node::Extension(_) => {
-                    let sub = self.inlines(kid);
-                    if first.is_none() {
-                        first = sub.first;
-                    }
-                    if let Some(end) = sub.last {
-                        last = Some(end);
-                    }
-                    nodes.extend(sub.nodes);
+                Node::Extension(node) => {
+                    let span = self.span(kid);
+                    track(span.start, span.end, &mut first, &mut last);
+                    nodes.push(self.ext_inline(kid, node));
                     i += 1;
                 }
                 kind => unreachable!("unexpected inline kind {kind:?}"),
@@ -779,6 +834,21 @@ impl<'a> Cx<'a> {
         }
         end
     }
+}
+
+/// Whether the kind is inline content.
+fn is_inline_kind(kind: &Node<'_>) -> bool {
+    matches!(
+        kind,
+        Node::Text(_)
+            | Node::SoftBreak
+            | Node::HardBreak
+            | Node::CodeSpan(_)
+            | Node::InlineHtml(_)
+            | Node::Emphasis
+            | Node::Strong
+            | Node::Link(_)
+    )
 }
 
 /// A byte that makes a line blank: the spec's whitespace except the line

@@ -214,5 +214,77 @@ fn gfm_update_vs_full(criterion: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, update_vs_full, gfm_update_vs_full);
+/// The GFM document with footnotes: every section's first paragraph
+/// references the section's note, and the note's definition follows
+/// the section.
+fn build_footnotes(bytes: usize) -> String {
+    let mut out = String::new();
+    let mut index = 0;
+    while out.len() < bytes {
+        let mut section = String::new();
+        gfm_section(index, &mut section);
+        let section = section.replacen(
+            &format!("page{index}."),
+            &format!("page{index}.[^s{index}]"),
+            1,
+        );
+        out.push_str(&section);
+        out.push_str(&format!("[^s{index}]: The note for section {index}.\n\n"));
+        index += 1;
+    }
+    out
+}
+
+/// The footnote documents of 10 KiB, 100 KiB and 1 MiB (decision
+/// 0056): the GFM chains again, with footnotes registered, so every
+/// update runs the numbering pass over the assembled document.
+fn footnotes_update_vs_full(criterion: &mut Criterion) {
+    let mut options = Options::new();
+    for name in ["gfm", "footnotes"] {
+        for extension in zmark_ext::by_name(name).expect("a built-in name") {
+            options.extension(extension);
+        }
+    }
+    let editor = Editor::new(options.clone());
+    let steps = 16;
+    for (label, bytes) in [
+        ("10k", 10 * 1024),
+        ("100k", 100 * 1024),
+        ("1m", 1024 * 1024),
+    ] {
+        let sources = gfm_chain(&build_footnotes(bytes), steps);
+        let mut group = criterion.benchmark_group(format!("footnotes-{label}"));
+        if bytes >= 1024 * 1024 {
+            group.sample_size(20);
+        }
+        group.bench_function("update-chain", |bencher| {
+            bencher.iter(|| {
+                let mut previous = parse_with(&sources[0], &options);
+                for pair in sources.windows(2) {
+                    let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
+                    black_box(&changed);
+                    previous = document;
+                }
+                black_box(&previous);
+            });
+        });
+        group.bench_function("full-chain", |bencher| {
+            bencher.iter(|| {
+                let mut previous = parse_with(&sources[0], &options);
+                for source in &sources[1..] {
+                    previous = parse_with(source, &options);
+                }
+                black_box(&previous);
+            });
+        });
+        group.finish();
+    }
+}
+
+criterion_group!(
+    benches,
+    update_vs_full,
+    gfm_update_vs_full,
+    footnotes_update_vs_full
+);
 criterion_main!(benches);

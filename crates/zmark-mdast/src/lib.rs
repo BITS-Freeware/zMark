@@ -14,6 +14,14 @@
 //! `code` value's trailing newline, the definition and reference node
 //! shapes — are derived here from the tree and the source, and each is
 //! pinned by a fixture or a unit test.
+//!
+//! Extension nodes export as remark's nodes where remark has a utility
+//! for them (tables, strikethrough, task items, footnotes, front matter
+//! and math), and otherwise as nodes whose `data` names the HTML zMark
+//! renders (decision 0055). The fixtures compare the GFM, footnotes,
+//! front matter and math spec files with remark's trees, and
+//! `tests/differences.json` lists every case that differs, with a
+//! label and a reason.
 
 mod nodes;
 mod render;
@@ -113,10 +121,13 @@ impl LineIndex {
         };
         let line_start = self.starts[line];
         let column_units = utf16_len(&src[line_start..at]);
+        // The reference drops a leading byte order mark before it counts
+        // anything, so points past one sit one code unit earlier.
+        let bom = u32::from(src.starts_with('\u{feff}') && at >= '\u{feff}'.len_utf8());
         Point {
             line: line as u32 + 1,
-            column: column_units + 1,
-            offset: self.utf16_starts[line] + column_units,
+            column: column_units + 1 - if line == 0 { bom } else { 0 },
+            offset: self.utf16_starts[line] + column_units - bom,
         }
     }
 

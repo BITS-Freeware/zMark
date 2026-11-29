@@ -7,14 +7,18 @@
 //! their lines continue while indented four columns — exactly four are
 //! consumed, so a six-space continuation is a two-indented paragraph
 //! inside the definition — or blank. A post-processing pass then
-//! numbers the references in document order, moves each referenced
-//! definition to the end of the document in first-reference order,
-//! restores references whose label matches no definition back to
-//! literal text, and detaches definitions nobody referenced. A
-//! definition whose label a later definition of the same normalized
-//! label overwrote never enters the map: it stays where it was
-//! written and renders without backrefs, as the reference's renderer
-//! shows it.
+//! numbers the references in document order and gives each reference
+//! whose label matches no definition its literal text back.
+//!
+//! The tree keeps every definition where it was written (decision
+//! 0056), so the pass can run again over blocks an earlier run wrote
+//! to, which is what lets an incremental update reuse them. The
+//! renderer places them as the reference does: a referenced definition
+//! renders at the end of the document in first-reference order, and an
+//! unreferenced one renders nothing. A definition whose label a later
+//! definition of the same normalized label overwrote is an orphan: it
+//! renders where it was written, without backrefs, as the reference's
+//! renderer shows it.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -41,10 +45,10 @@ struct DefState {
     label: String,
 }
 
-/// One definition found in the tree.
+/// One mapped definition: the last of its normalized label.
 struct DefEntry {
-    node: NodeId,
-    parent: NodeId,
+    /// Its position among the collected definitions.
+    index: usize,
     /// The label with case preserved, after normalization.
     preserve: String,
     /// The number of the definition's first reference, assigned in
@@ -54,6 +58,9 @@ struct DefEntry {
     references: u32,
 }
 
+/// The start of a broken reference's problem message.
+const BROKEN: &str = "no footnote definition for footnote reference ";
+
 struct Footnotes {
     /// Per-render counters, behind a lock because the trait requires
     /// `Sync` while a render is single-threaded. `begin_render`
@@ -61,17 +68,47 @@ struct Footnotes {
     state: Mutex<RenderState>,
 }
 
-/// Per-render counters, shared because the extension object outlives
-/// any single render. `begin_render` resets them.
+/// Per-render state, shared because the extension object outlives
+/// any single render. `begin_render` resets it.
 #[derive(Default)]
 struct RenderState {
     /// How many definitions the render has entered.
     ix: u32,
+    /// The referenced definitions, rendered at the end of the
+    /// document, with their first-reference numbers.
+    deferred: Vec<(i64, Item)>,
+    /// The definitions nested in a referenced or unreferenced one,
+    /// which render only when the definition holding them does: each
+    /// left a [`placeholder`] in its parent's HTML.
+    nested: Vec<Option<Item>>,
+}
+
+/// One definition's rendering, kept until its place in the output.
+struct Item {
+    /// The name its `id` carries.
+    name: String,
+    /// How many references point at it.
+    total_references: i64,
+    /// Its children's HTML, each with its core kind.
+    children: Vec<(Option<&'static str>, String)>,
+}
+
+/// What a nested definition leaves in its parent's HTML. Rendered
+/// output never holds a NUL: the parser replaces every one in the
+/// source.
+fn placeholder(index: usize) -> String {
+    format!("\u{0}{index}\u{0}")
 }
 
 impl Extension for Footnotes {
     fn name(&self) -> &str {
         "footnotes"
+    }
+
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // The numbering reads the whole document, and the pass resets
+        // everything it writes before writing it again (decision 0056).
+        zmark_core::extension::Incremental::DocumentPass
     }
 
     fn kinds(&self) -> Vec<KindDecl> {
@@ -80,12 +117,20 @@ impl Extension for Footnotes {
                 kind: "footnote_definition".to_string(),
                 container: true,
                 inline_text: false,
-                attrs: vec!["label".to_string(), "total_references".to_string()],
+                attrs: vec![
+                    "label".to_string(),
+                    "name".to_string(),
+                    "total_references".to_string(),
+                    "ix".to_string(),
+                    "nested".to_string(),
+                ],
             },
             KindDecl {
                 kind: "footnote_reference".to_string(),
                 container: false,
-                inline_text: false,
+                // An unresolved reference holds its literal text, which
+                // renders as inline content.
+                inline_text: true,
                 attrs: vec![
                     "label".to_string(),
                     "name".to_string(),
@@ -172,35 +217,60 @@ impl Extension for Footnotes {
         let root = ctx.root;
         let problems = &mut *ctx.problems;
 
-        // The definitions, in document order. The walk does not
-        // descend into definitions, matching the reference's
-        // collection pass; a definition inside a definition belongs to
-        // the outer one's content.
-        let mut all_defs: Vec<(NodeId, NodeId)> = Vec::new();
-        let mut stack: Vec<(NodeId, NodeId)> = vec![(root, root)];
-        let mut order: Vec<NodeId> = Vec::new();
-        while let Some((id, parent)) = stack.pop() {
+        // One walk in document order finds the definitions the
+        // reference's collection pass sees (it does not descend into a
+        // definition: one inside another belongs to the outer one's
+        // content), the definitions nested inside those, and every
+        // reference (a reference inside a definition counts).
+        let mut all_defs: Vec<NodeId> = Vec::new();
+        let mut nested: Vec<(NodeId, usize)> = Vec::new();
+        let mut refs: Vec<(NodeId, NodeId)> = Vec::new();
+        // (node, parent, the index in `all_defs` of the definition
+        // holding it)
+        let mut stack: Vec<(NodeId, NodeId, Option<usize>)> = vec![(root, root, None)];
+        while let Some((id, parent, outer)) = stack.pop() {
+            let mut inside = outer;
             if is_definition(arena, id) {
-                all_defs.push((id, parent));
-                order.push(id);
-                continue;
+                match outer {
+                    None => {
+                        all_defs.push(id);
+                        inside = Some(all_defs.len() - 1);
+                    }
+                    Some(index) => nested.push((id, index)),
+                }
+            } else if is_reference(arena, id) {
+                refs.push((id, parent));
             }
-            for child in arena.children(id).to_vec() {
-                stack.push((child, id));
+            for &child in arena.children(id).iter().rev() {
+                stack.push((child, id, inside));
             }
         }
-        // `stack.pop` walks children in reverse; recover document order.
-        order.reverse();
-        all_defs.reverse();
 
+        // Every run starts from what the parse produced: an update
+        // runs this pass again over blocks an earlier run wrote to
+        // (decision 0056).
+        for &id in all_defs.iter().chain(nested.iter().map(|(id, _)| id)) {
+            for name in ["name", "total_references", "ix", "nested"] {
+                payload_remove(arena, id, name);
+            }
+        }
+        for &(id, _) in &refs {
+            for name in ["name", "ix", "ref_num"] {
+                payload_remove(arena, id, name);
+            }
+            arena.entry_mut(id).children.clear();
+        }
+
+        // The last definition of a label wins; an overwritten one stays
+        // an orphan that renders where it was written, without
+        // backrefs.
         let mut defs: HashMap<String, DefEntry> = HashMap::new();
-        for (id, parent) in &all_defs {
-            let label = payload_label(arena, *id);
+        for (index, &id) in all_defs.iter().enumerate() {
+            let label = payload_label(arena, id);
             defs.insert(
                 normalize_fold(&label),
                 DefEntry {
-                    node: *id,
-                    parent: *parent,
+                    index,
                     preserve: normalize_preserve(&label),
                     ix: None,
                     references: 0,
@@ -208,24 +278,9 @@ impl Extension for Footnotes {
             );
         }
 
-        // The references, in document order. The walk descends into
-        // definitions too: a reference inside a definition counts.
         let mut next_ix = 0u32;
-        let mut stack: Vec<(NodeId, NodeId)> = vec![(root, root)];
-        let mut refs: Vec<(NodeId, NodeId)> = Vec::new();
-        while let Some((id, parent)) = stack.pop() {
-            if is_reference(arena, id) {
-                refs.push((id, parent));
-            }
-            for child in arena.children(id).to_vec() {
-                stack.push((child, id));
-            }
-        }
-        refs.reverse();
-
-        let mut restorations: Vec<(NodeId, NodeId, String)> = Vec::new();
-        for (id, parent) in &refs {
-            let label = payload_label(arena, *id);
+        for &(id, parent) in &refs {
+            let label = payload_label(arena, id);
             if let Some(entry) = defs.get_mut(&normalize_fold(&label)) {
                 entry.references += 1;
                 let ref_num = entry.references;
@@ -234,77 +289,52 @@ impl Extension for Footnotes {
                     next_ix
                 });
                 let name = entry.preserve.clone();
-                payload_set(arena, *id, "name", AttrValue::Str(name));
-                payload_set(arena, *id, "ix", AttrValue::Int(i64::from(ix)));
-                payload_set(arena, *id, "ref_num", AttrValue::Int(i64::from(ref_num)));
+                payload_set(arena, id, "name", AttrValue::Str(name));
+                payload_set(arena, id, "ix", AttrValue::Int(i64::from(ix)));
+                payload_set(arena, id, "ref_num", AttrValue::Int(i64::from(ref_num)));
             } else {
-                restorations.push((*id, *parent, label));
+                // A reference whose label matches nothing renders as
+                // the literal text it was written as, which the node
+                // now holds. It is also a broken reference, recorded
+                // with the span of the node holding it.
+                let span = arena.span(id);
+                let text = arena.alloc(Node::Text(format!("[^{label}]").into()), span);
+                arena.push_child(id, text);
+                problems.push(zmark_core::problems::Problem::new(
+                    format!("{BROKEN}'[^{label}]'"),
+                    arena.span(parent),
+                ));
             }
         }
-        // A reference whose label matches nothing goes back to being
-        // the literal text it was written as. Each restoration is also
-        // a broken reference, recorded as a problem with its span for
-        // checkers to surface.
-        for (id, parent, label) in restorations {
-            let Some(index) = arena.children(parent).iter().position(|c| *c == id) else {
-                continue;
-            };
-            // The span of the block holding the reference: inline nodes
-            // keep no spans, so problems about them carry the block's.
-            let span = arena.span(parent);
-            let text = arena.alloc(Node::Text(format!("[^{label}]").into()), span);
-            arena.remove_child(parent, index);
-            arena.insert_child(parent, index, text);
-            problems.push(zmark_core::problems::Problem::new(
-                format!("no footnote definition for footnote reference '[^{label}]'"),
-                span,
-            ));
-        }
 
-        // Referenced definitions move to the end of the document in
-        // first-reference order; the rest detach and vanish. A
-        // definition whose label a later one overwrote is in neither
-        // group: it never entered the map, so it stays where it was
-        // written and still renders, without backrefs.
-        let mapped: Vec<NodeId> = defs.values().map(|entry| entry.node).collect();
-        let mut moved: Vec<DefEntry> = defs
-            .into_values()
-            .filter(|entry| entry.ix.is_some())
-            .collect();
-        moved.sort_unstable_by_key(|entry| entry.ix);
-        for entry in &moved {
+        // Every definition stays where it was written. A referenced one
+        // renders at the end of the document in first-reference order;
+        // an unreferenced one renders nothing, and neither do the
+        // definitions nested in it until it does.
+        let mut mapped = vec![false; all_defs.len()];
+        for entry in defs.values() {
+            let id = all_defs[entry.index];
+            mapped[entry.index] = true;
+            payload_set(arena, id, "name", AttrValue::Str(entry.preserve.clone()));
             payload_set(
                 arena,
-                entry.node,
-                "name",
-                AttrValue::Str(entry.preserve.clone()),
-            );
-            payload_set(
-                arena,
-                entry.node,
+                id,
                 "total_references",
                 AttrValue::Int(i64::from(entry.references)),
             );
-            if let Some(index) = arena
-                .children(entry.parent)
-                .iter()
-                .position(|c| *c == entry.node)
-            {
-                arena.remove_child(entry.parent, index);
-                arena.push_child(root, entry.node);
+            if let Some(ix) = entry.ix {
+                payload_set(arena, id, "ix", AttrValue::Int(i64::from(ix)));
             }
         }
-        // The moved definitions are already gone from their old
-        // parents; unreferenced ones vanish; orphans stay.
-        let moved_ids: Vec<NodeId> = moved.iter().map(|entry| entry.node).collect();
-        for (id, parent) in &all_defs {
-            if moved_ids.contains(id) || !mapped.contains(id) {
-                continue;
-            }
-            if let Some(index) = arena.children(*parent).iter().position(|c| *c == *id) {
-                arena.remove_child(*parent, index);
+        for &(id, outer) in &nested {
+            if mapped[outer] {
+                payload_set(arena, id, "nested", AttrValue::Bool(true));
             }
         }
+    }
+
+    fn owns_problem(&self, problem: &zmark_core::problems::Problem) -> bool {
+        problem.message.starts_with(BROKEN)
     }
 
     fn begin_render(&self) {
@@ -319,66 +349,46 @@ impl Extension for Footnotes {
     ) {
         match node.kind.as_str() {
             "footnote_definition" => {
-                // A referenced definition carries its normalized label
-                // in `name`, set by the post-processing pass; an
-                // orphaned one — its label overwritten by a later
-                // definition — keeps the raw label it was written with.
+                // A mapped definition carries its normalized label in
+                // `name`; an orphan, whose label a later definition
+                // overwrote, keeps the raw label it was written with.
                 let name = match attr_str(node, "name") {
                     Some(name) => name,
                     None => attr_str(node, "label").unwrap_or(""),
                 };
-                let total_references =
-                    match node.attrs.iter().find(|(key, _)| key == "total_references") {
-                        Some((_, AttrValue::Int(n))) => *n,
-                        _ => 0,
-                    };
+                let item = Item {
+                    name: name.to_owned(),
+                    total_references: attr_int(node, "total_references").unwrap_or(0),
+                    children: children
+                        .iter()
+                        .map(|child| (child.core_kind, child.html.clone()))
+                        .collect(),
+                };
                 let state = self.render_state();
                 let mut state = state.lock().unwrap();
-                if state.ix == 0 {
-                    out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+                if attr_bool(node, "nested") {
+                    state.nested.push(Some(item));
+                    out.push_str(&placeholder(state.nested.len() - 1));
+                    return;
                 }
-                state.ix += 1;
-                let fnix = state.ix;
-                out.push_str("<li id=\"fn-");
-                out.push_str(&escape_href(name));
-                out.push_str("\">");
-                // A definition's first block starts on its own line,
-                // exactly as any block after a mid-line tag does; with
-                // no children the backrefs follow the tag directly.
-                if !children.is_empty() {
-                    out.push('\n');
-                }
-                // A definition whose last child is a paragraph carries
-                // the backrefs inside that paragraph; after any other
-                // tail they go bare on their own line.
-                let last_para = children
-                    .last()
-                    .filter(|child| child.core_kind == Some("paragraph"))
-                    .map(|child| child.html.as_str());
-                match last_para {
-                    Some(html) if html.ends_with("</p>\n") => {
-                        for child in &children[..children.len() - 1] {
-                            out.push_str(&child.html);
-                        }
-                        let body = &html[..html.len() - "</p>\n".len()];
-                        out.push_str(body);
-                        out.push(' ');
-                        self.write_backrefs(out, name, total_references, fnix);
-                        out.push_str("</p>\n");
+                match attr_int(node, "total_references") {
+                    // Unreferenced: nothing, as if it were not there.
+                    Some(0) => {}
+                    // Referenced: at the end, in first-reference order.
+                    Some(_) => {
+                        let ix = attr_int(node, "ix").unwrap_or(0);
+                        state.deferred.push((ix, item));
                     }
-                    _ => {
-                        for child in children {
-                            out.push_str(&child.html);
-                        }
-                        if self.write_backrefs(out, name, total_references, fnix) {
-                            out.push('\n');
-                        }
-                    }
+                    // An orphan, or a definition nested in one: here.
+                    None => self.write_item(&mut state, item, out),
                 }
-                out.push_str("</li>\n");
             }
             "footnote_reference" => {
+                // An unresolved reference holds its literal text.
                 let Some(name) = attr_str(node, "name") else {
+                    for child in children {
+                        out.push_str(&child.html);
+                    }
                     return;
                 };
                 let Some(AttrValue::Int(ix)) = node
@@ -415,7 +425,14 @@ impl Extension for Footnotes {
     }
 
     fn document_suffix(&self, out: &mut String) {
-        if self.render_state().lock().unwrap().ix > 0 {
+        let state = self.render_state();
+        let mut state = state.lock().unwrap();
+        let mut deferred = std::mem::take(&mut state.deferred);
+        deferred.sort_by_key(|(ix, _)| *ix);
+        for (_, item) in deferred {
+            self.write_item(&mut state, item, out);
+        }
+        if state.ix > 0 {
             out.push_str("</ol>\n</section>\n");
         }
     }
@@ -424,6 +441,87 @@ impl Extension for Footnotes {
 impl Footnotes {
     fn render_state(&self) -> &Mutex<RenderState> {
         &self.state
+    }
+
+    /// Writes one definition's list item. The definitions nested in it
+    /// render first, in document order, exactly when a render that
+    /// meets them in its children would have entered them.
+    fn write_item(&self, state: &mut RenderState, item: Item, out: &mut String) {
+        let children: Vec<(Option<&'static str>, String)> = item
+            .children
+            .into_iter()
+            .map(|(kind, html)| (kind, self.fill_nested(state, &html)))
+            .collect();
+        let name = item.name.as_str();
+        if state.ix == 0 {
+            out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+        }
+        state.ix += 1;
+        let fnix = state.ix;
+        out.push_str("<li id=\"fn-");
+        out.push_str(&escape_href(name));
+        out.push_str("\">");
+        // A definition's first block starts on its own line, exactly as
+        // any block after a mid-line tag does; with no children the
+        // backrefs follow the tag directly.
+        if !children.is_empty() {
+            out.push('\n');
+        }
+        // A definition whose last child is a paragraph carries the
+        // backrefs inside that paragraph; after any other tail they go
+        // bare on their own line.
+        let last_para = children
+            .last()
+            .filter(|(kind, _)| *kind == Some("paragraph"))
+            .map(|(_, html)| html.as_str());
+        match last_para {
+            Some(html) if html.ends_with("</p>\n") => {
+                for (_, html) in &children[..children.len() - 1] {
+                    out.push_str(html);
+                }
+                out.push_str(&html[..html.len() - "</p>\n".len()]);
+                out.push(' ');
+                self.write_backrefs(out, name, item.total_references, fnix);
+                out.push_str("</p>\n");
+            }
+            _ => {
+                for (_, html) in &children {
+                    out.push_str(html);
+                }
+                if self.write_backrefs(out, name, item.total_references, fnix) {
+                    out.push('\n');
+                }
+            }
+        }
+        out.push_str("</li>\n");
+    }
+
+    /// Replaces each nested definition's placeholder in `html` with its
+    /// rendering, in order.
+    fn fill_nested(&self, state: &mut RenderState, html: &str) -> String {
+        if !html.contains('\u{0}') {
+            return html.to_owned();
+        }
+        let mut out = String::with_capacity(html.len());
+        let mut rest = html;
+        while let Some(at) = rest.find('\u{0}') {
+            out.push_str(&rest[..at]);
+            let after = &rest[at + 1..];
+            let Some(close) = after.find('\u{0}') else {
+                out.push_str(&rest[at..]);
+                return out;
+            };
+            let item = after[..close]
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| state.nested.get_mut(index)?.take());
+            if let Some(item) = item {
+                self.write_item(state, item, &mut out);
+            }
+            rest = &after[close + 1..];
+        }
+        out.push_str(rest);
+        out
     }
 
     /// Writes the definition's backrefs; returns whether any were
@@ -500,6 +598,36 @@ fn payload_set(arena: &mut Arena<'_>, id: NodeId, name: &str, value: AttrValue) 
             attrs.push((name.to_owned(), value));
         }
         arena.set_kind(id, Node::Extension(ExtNode { kind, attrs }));
+    }
+}
+
+fn attr_int(node: &ExtNode, name: &str) -> Option<i64> {
+    match node.attrs.iter().find(|(key, _)| key == name) {
+        Some((_, AttrValue::Int(value))) => Some(*value),
+        _ => None,
+    }
+}
+
+fn attr_bool(node: &ExtNode, name: &str) -> bool {
+    matches!(
+        node.attrs.iter().find(|(key, _)| key == name),
+        Some((_, AttrValue::Bool(true)))
+    )
+}
+
+/// Removes a payload attribute from an extension node, if it is there.
+fn payload_remove(arena: &mut Arena<'_>, id: NodeId, name: &str) {
+    if let Node::Extension(ext) = arena.kind(id) {
+        if ext.attrs.iter().any(|(key, _)| key == name) {
+            let kind = ext.kind.clone();
+            let attrs = ext
+                .attrs
+                .iter()
+                .filter(|(key, _)| key != name)
+                .cloned()
+                .collect();
+            arena.set_kind(id, Node::Extension(ExtNode { kind, attrs }));
+        }
     }
 }
 
