@@ -128,5 +128,91 @@ fn update_vs_full(criterion: &mut Criterion) {
     }
 }
 
-criterion_group!(benches, update_vs_full);
+/// One section of the GFM benchmark document: a heading, prose with
+/// inline GFM syntax, a task list, a table, a fenced code block and a
+/// quote — the block kinds an editor's notes hold — about 600 bytes.
+fn gfm_section(index: usize, out: &mut String) {
+    out.push_str(&format!("## Section {index}\n\n"));
+    out.push_str(&format!(
+        "Paragraph {index} has ~~struck~~ words, *emphasis*, `code` and a link to www.example.com/page{index}.\n\n"
+    ));
+    out.push_str("- [ ] an open task\n- [x] a finished task\n\n");
+    out.push_str("| name | value |\n|------|------:|\n| alpha | 1 |\n| beta | 22 |\n\n");
+    out.push_str("```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n");
+    out.push_str("> A quoted remark about the section.\n\n");
+    out.push_str(&format!("Closing paragraph {index} of the section.\n\n"));
+}
+
+/// A GFM document of about `bytes` bytes, built from sections.
+fn build_gfm(bytes: usize) -> String {
+    let mut out = String::new();
+    let mut index = 0;
+    while out.len() < bytes {
+        gfm_section(index, &mut out);
+        index += 1;
+    }
+    out
+}
+
+/// The GFM edit chain: `steps` sources after the first, each retyping
+/// the closing paragraph of one more section past the middle.
+fn gfm_chain(source: &str, steps: usize) -> Vec<String> {
+    let mut sources = vec![source.to_owned()];
+    let sections = source.matches("## Section ").count();
+    for step in 0..steps {
+        let index = sections / 2 + step;
+        let from = format!("Closing paragraph {index} of the section.");
+        let to = format!("Closing paragraph {index} of the section, retyped.");
+        let next = sources.last().expect("nonempty").replacen(&from, &to, 1);
+        sources.push(next);
+    }
+    sources
+}
+
+/// GFM documents of 10 KiB, 100 KiB and 1 MiB (decision 0050): each
+/// update of a 16-step chain against a full parse of the same source,
+/// with the GFM bundle registered. The chains are built outside the
+/// measurement.
+fn gfm_update_vs_full(criterion: &mut Criterion) {
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("gfm").expect("the gfm bundle") {
+        options.extension(extension);
+    }
+    let editor = Editor::new(options.clone());
+    let steps = 16;
+    for (label, bytes) in [
+        ("10k", 10 * 1024),
+        ("100k", 100 * 1024),
+        ("1m", 1024 * 1024),
+    ] {
+        let sources = gfm_chain(&build_gfm(bytes), steps);
+        let mut group = criterion.benchmark_group(format!("gfm-{label}"));
+        if bytes >= 1024 * 1024 {
+            group.sample_size(20);
+        }
+        group.bench_function("update-chain", |bencher| {
+            bencher.iter(|| {
+                let mut previous = parse_with(&sources[0], &options);
+                for pair in sources.windows(2) {
+                    let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
+                    black_box(&changed);
+                    previous = document;
+                }
+                black_box(&previous);
+            });
+        });
+        group.bench_function("full-chain", |bencher| {
+            bencher.iter(|| {
+                let mut previous = parse_with(&sources[0], &options);
+                for source in &sources[1..] {
+                    previous = parse_with(source, &options);
+                }
+                black_box(&previous);
+            });
+        });
+        group.finish();
+    }
+}
+
+criterion_group!(benches, update_vs_full, gfm_update_vs_full);
 criterion_main!(benches);

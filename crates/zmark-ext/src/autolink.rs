@@ -542,6 +542,12 @@ impl Autolink {
 }
 
 impl Extension for Autolink {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // The post-processing pass rewrites text inside each block from
+        // that block alone.
+        zmark_core::extension::Incremental::BlockLocalPass
+    }
+
     fn name(&self) -> &str {
         NAME
     }

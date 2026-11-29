@@ -212,9 +212,10 @@ impl BlockTier {
         if ctx.indent() <= 3
             && scan_open(rule, line).is_some()
             && !matches!(rule.marker.as_bytes()[0], b'>' | b'`' | b'~' | b'<' | b'#')
-            && let Some(state) = ctx.state::<ContainerState>()
         {
-            state.inner += 1;
+            if let Some(state) = ctx.state::<ContainerState>() {
+                state.inner += 1;
+            }
         }
         ContinueOutcome::Continue
     }
@@ -403,10 +404,10 @@ impl PostTier {
             }
             let mut spans = Vec::new();
             for id in walk_all(ctx.arena, ctx.root) {
-                if let Node::Extension(ext) = ctx.arena.kind(id)
-                    && self.span_kinds.contains(&ext.kind)
-                {
-                    spans.push(id);
+                if let Node::Extension(ext) = ctx.arena.kind(id) {
+                    if self.span_kinds.contains(&ext.kind) {
+                        spans.push(id);
+                    }
                 }
             }
             for span in spans {
@@ -640,10 +641,10 @@ fn attach_inline_attr_list(arena: &mut Arena<'_>, span: NodeId, rules: &[Attribu
 /// content does.
 fn parse_whole_list(rules: &[AttributeList], text: &str) -> Option<Vec<AttrItem>> {
     for rule in rules {
-        if let Some((items, rest)) = parse_one_list(rule, text)
-            && rest.is_empty()
-        {
-            return Some(items);
+        if let Some((items, rest)) = parse_one_list(rule, text) {
+            if rest.is_empty() {
+                return Some(items);
+            }
         }
     }
     None

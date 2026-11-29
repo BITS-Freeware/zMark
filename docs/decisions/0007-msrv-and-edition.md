@@ -13,3 +13,7 @@ the minimum supported Rust version.
 ## Consequences
 When the MSRV needs to be raised, it must be done via a decision record. The MSRV CI job will
 fail until the MSRV is updated in all three places.
+
+Amended by decision 0053: the MSRV job now really builds with 1.85.0,
+and the CLI and the wasmtime sandbox feature follow wasmtime's own
+minimum Rust version.

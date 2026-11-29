@@ -3,7 +3,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use zmark_core::extension::Options;
 use zmark_core::parser::parse_with;
 
 /// The formats `render` writes.
@@ -30,6 +29,7 @@ pub(crate) fn run(
     format: Format,
     pretty: bool,
     extra: &[PathBuf],
+    builtins: &[String],
     highlight: bool,
 ) -> ExitCode {
     let packages = match crate::packages::load(extra) {
@@ -39,10 +39,13 @@ pub(crate) fn run(
             return ExitCode::from(2);
         }
     };
-    let mut options = Options::new();
-    for package in &packages {
-        options.extension(package.extension().clone());
-    }
+    let mut options = match crate::packages::options(builtins, &packages) {
+        Ok(options) => options,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
     if highlight {
         options.highlighter(std::sync::Arc::new(zmark_highlight::SyntaxHighlighter));
     }

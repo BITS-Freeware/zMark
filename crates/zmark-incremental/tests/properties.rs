@@ -157,13 +157,67 @@ fn proplist(regex: &str, size: std::ops::Range<usize>) -> impl Strategy<Value = 
     proptest::collection::vec(regex, size)
 }
 
-/// A full parse of the new source with the editor's options, for the
-/// fallback path's options-must-match guard. Unused today (plain
-/// options only), kept for the extension property to come.
-#[allow(dead_code)]
-fn parse_with_options<'a>(
-    source: &'a str,
-    options: &'a Options,
-) -> zmark_core::parser::Document<'a> {
-    parse_with(source, options)
+/// The editor option set of `tests/extensions.rs`: every block-local
+/// built-in, both pass kinds included.
+fn editor_options() -> Options {
+    let mut options = Options::new();
+    for name in [
+        "front_matter",
+        "gfm",
+        "math",
+        "wiki_links",
+        "highlight",
+        "heading_identifiers",
+        "description_lists",
+    ] {
+        for extension in zmark_ext::by_name(name).expect("a built-in name") {
+            options.extension(extension);
+        }
+    }
+    options
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 256,
+        rng_seed: RngSeed::Fixed(PROPTEST_SEED),
+        ..ProptestConfig::default()
+    })]
+
+    /// Edit chains over block-structure syntax, with the editor's
+    /// extensions registered (decision 0050) and without: fences,
+    /// quotes, lists, table rows, math, wiki links, definitions and
+    /// headings in random lines, each step inserting or deleting one
+    /// line.
+    #[test]
+    fn a_syntax_edit_chain_matches_at_every_step(
+        lines in proplist("( {0,4}|\t)(```|~~~|\\$\\$|> |- |\\* |1\\. |- \\[ \\] |# |\\| |: |<div>|\\[x\\]: /u)?[a-c ~=|\\[\\]$*_<>:^-]{0,8}", 2..12),
+        steps in proptest::collection::vec((any::<usize>(), any::<bool>(), "(```|\\$\\$|<!--|-->|---|\\+\\+\\+|===|\\|---\\||\\| a \\||> x|- y|  - y|: z|# a|\\[\\[w\\]\\]|\\[y\\]: /v|\\[\\^1\\]: n|    code|<div>|)"), 1..8),
+    ) {
+        let mut current: Vec<String> = lines;
+        let mut sources = vec![current.join("\n") + "\n"];
+        for (at, insert, text) in steps {
+            if insert || current.is_empty() {
+                let at = at % (current.len() + 1);
+                current.insert(at, text);
+            } else {
+                let at = at % current.len();
+                current.remove(at);
+            }
+            sources.push(current.join("\n") + "\n");
+        }
+        // The same chain in plain CommonMark: the syntax-rich lines
+        // reach block-boundary cases the paragraph generators above
+        // never produce.
+        for options in [editor_options(), Options::new()] {
+            let editor = Editor::new(options.clone());
+            let mut previous = parse_with(&sources[0], &options);
+            for pair in sources.windows(2) {
+                let (document, _) = editor.update(&previous, &pair[0], &pair[1]);
+                assert_same(&document, &parse_with(&pair[1], &options));
+                // The next step builds on this update's own output.
+                previous = document;
+            }
+        }
+    }
 }

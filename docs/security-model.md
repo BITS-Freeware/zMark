@@ -76,25 +76,32 @@ Link and image destinations are filtered by the renderer
   embedded raster images are the one `data:` use with legitimate
   Markdown-document value and no script capability.
 
-Matching is byte-wise ASCII prefix comparison with no Unicode
-normalization and no case folding: a destination is dangerous only when
-it *literally* begins with one of the schemes above, so look-alike
-Unicode confusables, percent-encodings and case variants are not
-smugged past the filter — they are simply not matched, and are treated
-as relative URLs. This is deliberately more conservative than scheme
-normalization: anything that is not a known-safe absolute scheme
+Matching is a byte-wise ASCII prefix comparison that ignores ASCII
+case, as the reference implementation's does: URL schemes are
+case-insensitive (RFC 3986, section 3.1), and browsers run
+`JavaScript:alert(1)` exactly like `javascript:alert(1)`, so a
+case-sensitive match would let every case variant through. (Before
+0.3.0 the match was case-sensitive and this paragraph wrongly called
+case variants relative URLs; the regression corpus now pins the
+fix.) There is no Unicode normalization: look-alike confusables and
+percent-encodings do not form a scheme a browser runs, so they render
+as ordinary relative URLs. Anything that is not a dangerous scheme
 (including `https:` and `http:`, which are unconditionally allowed)
-renders as a relative link, and a host that wants scheme allow-listing
-can add it on top.
+renders as written, and a host that wants scheme allow-listing can
+add it on top.
 
 Relative URLs and fragments are allowed. URLs are percent-escaped for
 attribute context; `&` and `'` are entity-escaped, so attribute
 injection through a crafted URL is not possible.
 
 Dropping is silent (the URL renders empty), matching the reference
-ecosystem's behavior. The rule itself is not public API in 0.1.0: a
-host that needs user-visible stripping replicates the check on source
-destinations, or waits for the planned policy options.
+ecosystem's behavior. Since 0.3.0 the rule is public API
+(`basic_html::is_dangerous_url`), so extensions apply the same policy
+to URLs they render: the built-in wiki links and the declarative
+tier's `{target}` substitution both render a dangerous target as an
+empty `href`. Tier-2 (Wasm) and tier-3 (host) extensions write their
+own HTML and must call the same check, or an equivalent, on any URL
+they emit.
 
 ### Raw HTML
 

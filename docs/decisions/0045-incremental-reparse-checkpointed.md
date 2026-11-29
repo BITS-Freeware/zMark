@@ -283,3 +283,10 @@ missed; both are fixed and pinned in `tests/regressions.rs`:
 Binding exposure stays an open item, recorded as follow-up in
 ROADMAP.md "After M11": the C ABI and the JavaScript binding do not
 carry the update call in 0.2.0.
+
+## Amendment (0.3.0)
+
+Decision 0050 extends the fast path to documents parsed with
+block-local extensions and fixes two window bugs this design shipped
+with: a window that ended while a fence was still open, and a window
+that started after its first line's indentation.

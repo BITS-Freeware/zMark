@@ -1,13 +1,11 @@
-//! A block-level HTML renderer: milestone M1's bridge to the specification
-//! suite.
+//! The HTML renderer, with the URL safety policy.
 //!
-//! It renders the block tree with the reference implementation's exact
+//! It renders the document tree with the reference implementation's exact
 //! line-breaking conventions (`cr` writes a newline only when the output
 //! does not already end with one, and the closing tags of lists, items,
-//! headings and paragraphs carry their own newline), so block-structure
-//! examples compare byte for byte. Inline content is escaped and emitted as
-//! plain text; the full inline parser and the real HTML renderer arrive in
-//! milestone M2, when this module is replaced by `zmark-html`.
+//! headings and paragraphs carry their own newline), so every specification
+//! example compares byte for byte. The renderer stays in the core rather
+//! than in the `zmark-html` crate (decision 0039).
 //!
 //! The walk is explicit: both the block and the inline recursion are
 //! flattened into a work stack, so arbitrarily deep nesting cannot
@@ -575,16 +573,27 @@ impl Renderer<'_> {
 
 /// Whether a URL is one the default (safe) rendering suppresses: the
 /// `javascript:`, `vbscript:`, `file:` and `data:` schemes, except the
-/// image data schemes. Matching is by bytes so multi-byte characters in
-/// the URL cannot split a comparison.
-fn is_dangerous_url(url: &str) -> bool {
+/// image data schemes (`data:image/png`, `gif`, `jpeg` and `webp`).
+///
+/// Schemes are case-insensitive (RFC 3986, section 3.1), so the match
+/// ignores ASCII case exactly as the reference implementation does:
+/// `JavaScript:` is as dangerous as `javascript:`. Matching is by bytes
+/// so multi-byte characters in the URL cannot split a comparison.
+///
+/// The HTML renderer applies this to every link and image destination,
+/// rendering an empty `href` or `src` in place of a dangerous URL.
+/// Extensions that render URLs of their own call it the same way, so a
+/// link an extension creates is held to the same policy as a core one.
+#[must_use]
+pub fn is_dangerous_url(url: &str) -> bool {
     let bytes = url.as_bytes();
-    let has_prefix =
-        |prefix: &[u8]| bytes.len() >= prefix.len() && bytes[..prefix.len()] == *prefix;
+    let has_prefix = |prefix: &[u8]| {
+        bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
+    };
     if has_prefix(b"data:image/") {
         let rest = &bytes[11..];
         for ext in [&b"png"[..], &b"gif"[..], &b"jpeg"[..], &b"webp"[..]] {
-            if rest.len() >= ext.len() && rest[..ext.len()] == *ext {
+            if rest.len() >= ext.len() && rest[..ext.len()].eq_ignore_ascii_case(ext) {
                 return false;
             }
         }

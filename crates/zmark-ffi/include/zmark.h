@@ -599,8 +599,9 @@ void zmark_options_free(struct zmark_options *options);
  *
  * Names: `tables`, `strikethrough`, `autolink`, `tasklist`,
  * `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`,
- * `description_lists`, and the bundles `gfm` (the five GitHub Flavored
- * Markdown ones) and `all` (every built-in). Enabling an extension
+ * `description_lists`, `math`, `wiki_links`, `highlight`,
+ * `smart_typography`, and the bundles `gfm` (the five GitHub Flavored Markdown ones) and `all`
+ * (every built-in). Enabling an extension
  * that is already registered does nothing, so bundles and single names
  * compose freely. Registration order is run order; a bundle inserts
  * its members in the engine's canonical order.

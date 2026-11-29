@@ -1169,3 +1169,19 @@ fn shape_mismatches_are_rejected() {
     // A wrong-typed scalar is caught by the validator.
     assert!(parse(&("[wasm]\npath = 5\n\n".to_owned() + &header())).is_err());
 }
+
+/// Fuzz regression (parse_manifest): a declaration naming an unknown
+/// kind whose name holds a line ending must still fail with a one-line
+/// message, so the error is printable as one diagnostic line.
+#[test]
+fn an_unknown_kind_with_a_line_ending_in_its_name_errors_on_one_line() {
+    let src = format!(
+        "{}{}[[block_container]]\nkind = \"saample>\\n{{children}}</sample\"\ntemplate = \"<sample>\\n{{children}}</sample>\\n\"\n",
+        header(),
+        kind_decl("sample"),
+    );
+    let e = parse(&src).expect_err("an undeclared kind is rejected");
+    assert!(!e.message.contains('\n'), "{:?}", e.message);
+    let span = e.span.expect("the error points at the input");
+    assert!(span.start <= span.end && span.end <= src.len());
+}

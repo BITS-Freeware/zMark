@@ -71,6 +71,13 @@ impl HeadingIdentifiers {
 }
 
 impl Extension for HeadingIdentifiers {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // Slugs depend on every earlier heading, so the pass reruns over
+        // the whole assembled document; it overwrites the attributes and
+        // claims it sets and records no problems.
+        zmark_core::extension::Incremental::WholeTreePass
+    }
+
     fn name(&self) -> &str {
         "heading_identifiers"
     }

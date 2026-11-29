@@ -50,6 +50,12 @@ impl FrontMatterWith {
 }
 
 impl Extension for FrontMatterWith {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // The prologue is claimed only at the document's start, which
+        // an update reparses through a full parse (decision 0050).
+        zmark_core::extension::Incremental::BlockLocal
+    }
+
     fn name(&self) -> &str {
         "front_matter"
     }
@@ -81,6 +87,12 @@ impl Extension for FrontMatterWith {
 }
 
 impl Extension for FrontMatter {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // The prologue is claimed only at the document's start, which
+        // an update reparses through a full parse (decision 0050).
+        zmark_core::extension::Incremental::BlockLocal
+    }
+
     fn name(&self) -> &str {
         "front_matter"
     }

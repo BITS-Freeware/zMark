@@ -1,8 +1,5 @@
-//! The HTML renderer for the zMark document tree, including the URL and
-//! raw-HTML safety policy.
-//!
-//! This crate is a shell until milestone M2, when the renderer must match the
-//! CommonMark specification's HTML output byte for byte. See the repository
-//! roadmap and `STATUS.md` for where the work stands.
+//! Reserved for the HTML renderer. The renderer, with the URL safety
+//! policy, lives in `zmark_core::basic_html`, and this crate has no code
+//! (decision 0039).
 
 #![deny(missing_docs)]

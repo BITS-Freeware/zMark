@@ -79,6 +79,12 @@ struct TableState {
 }
 
 impl Extension for Tables {
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        // Each block parses from its own lines: nothing carries between
+        // blocks, and there is no post-processing pass.
+        zmark_core::extension::Incremental::BlockLocal
+    }
+
     fn name(&self) -> &str {
         "tables"
     }
@@ -204,7 +210,20 @@ impl Tables {
         }
         let aligns: Vec<Option<Align>> = delim_cells
             .iter()
-            .map(|cell| Align::from_cell(cell))
+            .map(|cell| Align::from_cell(&cell.text))
+            .collect();
+        // The header's spans come from the paragraph's line anchors,
+        // which the conversion below consumes.
+        let header_end = text.len();
+        let row_span = ctx
+            .paragraph_span(pre_len, header_end)
+            .unwrap_or_else(|| Span::empty(0));
+        let cell_spans: Vec<Span> = header_cells
+            .iter()
+            .map(|cell| {
+                ctx.paragraph_span(cell.start, cell.end.min(header_end))
+                    .unwrap_or(row_span)
+            })
             .collect();
         let table = ctx.convert_paragraph(
             Self::KIND.to_owned(),
@@ -221,10 +240,11 @@ impl Tables {
                 kind: Self::KIND_ROW.to_owned(),
                 attrs: vec![("head".to_owned(), AttrValue::Str("true".to_owned()))],
             }),
-            Span::empty(0),
+            row_span,
         );
         arena.push_child(table, row);
         for (index, cell) in header_cells.iter().enumerate() {
+            let span = cell_spans[index];
             let mut attrs = vec![("head".to_owned(), AttrValue::Str("true".to_owned()))];
             if let Some(align) = aligns.get(index).and_then(|align| *align) {
                 attrs.push((
@@ -237,10 +257,10 @@ impl Tables {
                     kind: Self::KIND_CELL.to_owned(),
                     attrs,
                 }),
-                Span::empty(0),
+                span,
             );
             arena.push_child(row, cell_id);
-            let text_id = arena.alloc(Node::Text(Cow::Owned(cell.clone())), Span::empty(0));
+            let text_id = arena.alloc(Node::Text(Cow::Owned(cell.text.clone())), span);
             arena.push_child(cell_id, text_id);
         }
     }
@@ -258,18 +278,27 @@ impl Tables {
         };
         let aligns = state.aligns.clone();
         let columns = aligns.len();
+        let line_start = ctx.line_offset();
+        let row_span = Span::new(line_start, line_start + ctx.line().len());
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(ExtNode {
                 kind: Self::KIND_ROW.to_owned(),
                 attrs: Vec::new(),
             }),
-            Span::empty(0),
+            row_span,
         );
         arena.push_child(table, row);
         // Extra cells are dropped, missing cells padded empty.
         for index in 0..columns {
-            let content = cells.get(index).cloned().unwrap_or_default();
+            // A padded cell sits, empty, at the row's end.
+            let (content, span) = match cells.get(index) {
+                Some(cell) => (
+                    cell.text.clone(),
+                    Span::new(line_start + cell.start, line_start + cell.end),
+                ),
+                None => (String::new(), Span::empty(row_span.end)),
+            };
             let mut attrs = Vec::new();
             if let Some(align) = aligns.get(index).and_then(|align| *align) {
                 attrs.push((
@@ -282,10 +311,10 @@ impl Tables {
                     kind: Self::KIND_CELL.to_owned(),
                     attrs,
                 }),
-                Span::empty(0),
+                span,
             );
             arena.push_child(row, cell_id);
-            let text_id = arena.alloc(Node::Text(Cow::Owned(content)), Span::empty(0));
+            let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
         }
         ctx.absorb_line();
@@ -438,6 +467,14 @@ fn scan_row_end(input: &[u8], offset: usize) -> usize {
     }
 }
 
+/// One scanned cell: its text, trimmed and with `\|` unescaped, and
+/// the trimmed content's byte range in the scanned input.
+struct Cell {
+    text: String,
+    start: usize,
+    end: usize,
+}
+
 /// Scans a row out of `input`, the reference's `row_from_string`.
 ///
 /// A row ends at a pipe-less cell's end or at the input's end. A row
@@ -445,10 +482,10 @@ fn scan_row_end(input: &[u8], offset: usize) -> usize {
 /// paragraph; the scan then restarts after it, so the returned cells
 /// are the input's last row-shaped line and the offset just before it.
 /// Returns the cells, trimmed, and that offset.
-fn scan_row(input: &[u8]) -> Option<(Vec<String>, usize)> {
+fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
     let len = input.len();
     let mut offset = scan_cell_end(input, 0);
-    let mut cells: Vec<String> = Vec::new();
+    let mut cells: Vec<Cell> = Vec::new();
     let mut paragraph_offset = 0;
     let mut expect_more = true;
     while offset < len && expect_more {
@@ -456,7 +493,18 @@ fn scan_row(input: &[u8]) -> Option<(Vec<String>, usize)> {
         let pipe_matched = scan_cell_end(input, offset + cell_matched);
         if cell_matched > 0 || pipe_matched > 0 {
             // Either cell content or an empty cell with its pipe.
-            cells.push(cell_text(&input[offset..offset + cell_matched]));
+            let raw = &input[offset..offset + cell_matched];
+            let lead = raw.iter().take_while(|&&byte| is_trim_space(byte)).count();
+            let trail = raw[lead..]
+                .iter()
+                .rev()
+                .take_while(|&&byte| is_trim_space(byte))
+                .count();
+            cells.push(Cell {
+                text: cell_text(raw),
+                start: offset + lead,
+                end: offset + cell_matched - trail,
+            });
         }
         offset += cell_matched + pipe_matched;
         if pipe_matched > 0 {

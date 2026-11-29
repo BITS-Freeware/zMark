@@ -10,7 +10,7 @@ The engine is meant to process untrusted Markdown safely. Any of these is a secu
 
 - a panic, crash, hang, or super-linear running time on any input;
 - unbounded memory use on any input;
-- output that lets script run in a page under the default safe settings (for example a `javascript:` link, or raw HTML passed through when the policy says to escape it);
+- a link or image whose destination the URL policy should drop, such as a `javascript:` link, reaching the output;
 - an extension escaping its sandbox, or exceeding its time or memory limits without being stopped.
 
-The threat model and the defaults are documented in `docs/security-model.md` (from milestone M3).
+Raw HTML in the source renders as written by default, as CommonMark requires, so that is not a bug in itself. A page that shows untrusted Markdown must sanitize the HTML zMark produces. The threat model and every default are documented in [`docs/security-model.md`](docs/security-model.md).

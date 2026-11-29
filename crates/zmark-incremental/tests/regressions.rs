@@ -1,4 +1,5 @@
-//! Regression tests for the two arithmetic bugs the property battery
+//! Regression tests for the bugs the property batteries found. The first
+//! two are the arithmetic bugs the property battery
 //! found on its first run (`tests/properties.rs`, seed 2026_1123):
 //! both crashed inside `update_region` before the oracle could judge
 //! the update, which is exactly the class of failure the corpus's
@@ -64,4 +65,104 @@ fn deleting_an_empty_first_paragraph_does_not_panic() {
         zmark_core::debug::print(&parse_document(new).arena, document.root),
         "tree must match a full parse"
     );
+}
+
+/// The comparison every regression below makes: the update against a
+/// full parse with the same options, tree and collections.
+fn assert_update_matches(old: &str, new: &str, options: &zmark_core::extension::Options) {
+    let editor = Editor::new(options.clone());
+    let previous = zmark_core::parser::parse_with(old, options);
+    let (document, _) = editor.update(&previous, old, new);
+    let full = zmark_core::parser::parse_with(new, options);
+    assert_eq!(
+        zmark_core::debug::print(&document.arena, document.root),
+        zmark_core::debug::print(&full.arena, full.root),
+        "tree must match a full parse"
+    );
+    assert_eq!(document.problems, full.problems, "problems must match");
+}
+
+/// The editor option set the property battery runs under.
+fn editor_options() -> zmark_core::extension::Options {
+    let mut options = zmark_core::extension::Options::new();
+    for name in [
+        "front_matter",
+        "gfm",
+        "math",
+        "wiki_links",
+        "highlight",
+        "heading_identifiers",
+        "description_lists",
+    ] {
+        for extension in zmark_ext::by_name(name).expect("a built-in name") {
+            options.extension(extension);
+        }
+    }
+    options
+}
+
+/// Typing an opening fence (or `<!--`) mid-document left the fence
+/// unclosed at the window's end: the window parsed alone closed it
+/// there, the tail after it was copied as is, and the update kept
+/// paragraphs a full parse swallows into the code block. The window
+/// is now parsed with the next block's first line, which an open block
+/// absorbs.
+#[test]
+fn an_unclosed_fence_typed_mid_document_swallows_the_tail() {
+    let plain = zmark_core::extension::Options::new();
+    assert_update_matches("a\n\nb\n\nc\n", "a\n\n```\nb\n\nc\n", &plain);
+    assert_update_matches("a\n\nb\n\nc\n", "a\n\n<!--\nb\n\nc\n", &plain);
+}
+
+/// A block whose span starts after its line's indentation put the
+/// window start mid-line: the fragment lost the indentation, and an
+/// indented code block reparsed as a list.
+#[test]
+fn a_window_starts_at_its_first_line_start() {
+    let plain = zmark_core::extension::Options::new();
+    assert_update_matches("# \n =\n    *\n\n\n\n", "# \n    *\n\n\n\n", &plain);
+}
+
+/// A table converted from a paragraph with text before its header
+/// row started at the paragraph's first byte, overlapping the kept
+/// paragraph; the update mounted that paragraph and reparsed it again.
+#[test]
+fn a_table_after_kept_paragraph_text_does_not_overlap_it() {
+    assert_update_matches("\n]\n$\n-|\n\n\n", "\n]\n-|\n\n\n", &editor_options());
+}
+
+/// A description item takes the paragraph before it as its term, even
+/// across blank lines, so the paragraph before the window belongs to
+/// the window's parse.
+#[test]
+fn a_description_item_takes_the_paragraph_before_the_window() {
+    assert_update_matches(
+        "~\n\n\n[\n: \n\n\n\n\n",
+        "~\n\n\n: \n\n\n\n\n",
+        &editor_options(),
+    );
+    assert_update_matches(
+        "|\n\n[\n: \n```\n\n\n\n",
+        "|\n\n[\n: \n```\n\n\n",
+        &editor_options(),
+    );
+}
+
+/// A description item joins the description list before it across
+/// blank lines, which its first line alone cannot show: a window that
+/// ends in an extension block cannot end there.
+#[test]
+fn a_description_item_after_the_window_joins_its_list() {
+    let old = "# a\n\na\n\n\n\n_\n: \n";
+    let new = "# a\n\na\n: z\n\n\n\n_\n: \n";
+    assert_update_matches(old, new, &editor_options());
+}
+
+/// A front matter prologue takes one blank line after its closer into
+/// itself: deleting the line after a prologue that had none grew it.
+#[test]
+fn a_prologue_grows_by_the_blank_line_an_edit_brings_up() {
+    let old = "---\n```\n\n\n\n\n---\n[\n\n```\n";
+    let new = "---\n```\n\n\n\n\n---\n\n```\n";
+    assert_update_matches(old, new, &editor_options());
 }

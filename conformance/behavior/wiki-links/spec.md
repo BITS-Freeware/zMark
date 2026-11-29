@@ -77,3 +77,26 @@ text.
 .
 <p>[[Page</p>
 ````````````````````````````````
+
+
+A target that is a dangerous URL under the core's policy renders an
+empty `href`, exactly as a core link with that destination does. The
+scheme match ignores ASCII case, and the label is unaffected.
+
+```````````````````````````````` example
+[[javascript:alert(1)]]
+.
+<p><a href="" class="wikilink">javascript:alert(1)</a></p>
+````````````````````````````````
+
+```````````````````````````````` example
+[[JavaScript:alert(1)|click]]
+.
+<p><a href="" class="wikilink">click</a></p>
+````````````````````````````````
+
+```````````````````````````````` example
+[[data:text/html,x|y]]
+.
+<p><a href="" class="wikilink">y</a></p>
+````````````````````````````````

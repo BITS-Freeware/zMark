@@ -1,4 +1,4 @@
-//! The exporter: the Geist tree in, mdast nodes out.
+//! The exporter: the zMark tree in, mdast nodes out.
 //!
 //! Positions come from the nodes' source spans plus small scans of the
 //! source, replicating the reference's token extents: a paragraph extends

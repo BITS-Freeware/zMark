@@ -21,6 +21,12 @@ allow = [
     "Zlib",
 ]
 confidence-threshold = 0.93
+# finl_unicode (comrak's grapheme tables, reached only by the benchmark
+# crate) adds the Unicode data license to MIT OR Apache-2.0. It is
+# OSI-approved and permissive, and no zmark artifact contains the crate.
+exceptions = [
+    { allow = ["Unicode-DFS-2016"], crate = "finl_unicode" },
+]
 
 [advisories]
 version = 2

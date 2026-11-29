@@ -16,15 +16,31 @@
 //! differential corpus in `tests/` compares every incremental result
 //! against `parse_with` node for node.
 //!
+//! ## Extensions
+//!
+//! Each registered extension declares how an update may treat it
+//! ([`Incremental`], decision 0050). The fast path runs only when
+//! every extension declares a block-local class, and no
+//! [`Incremental::BlockLocalPass`] extension is registered after an
+//! [`Incremental::WholeTreePass`] one. The update then signals
+//! `begin_parse` before each fragment parse, runs the block-local
+//! post-processing passes over the reparsed window, and runs the
+//! whole-tree passes again over the assembled document, in
+//! registration order. A whole-tree pass that records a problem makes
+//! the update take the full parse.
+//!
+//! A registered front matter delimiter adds one rule: an update whose
+//! window would start at the document's first byte, or whose previous
+//! document claimed no prologue although the new source starts with a
+//! delimiter, takes the full parse. A prologue's closer is searched
+//! for across the whole document, so no window can decide it.
+//!
 //! ## When the fast path runs
 //!
 //! Every guard must hold, or the update is a full parse (which is
 //! value-identical by construction):
 //!
-//! * no extensions are registered — `begin_parse` state and
-//!   document-wide `post_process` would have to be re-driven over the
-//!   assembled tree, and a fragment starting at a front-matter
-//!   delimiter could be mis-claimed;
+//! * the extensions allow it (above);
 //! * the line diff finds at most one region — a multi-site edit is
 //!   not split into regions yet;
 //! * the byte-identical prefix check passes — everything before the
@@ -37,42 +53,43 @@
 //!   starts at the document's first block, are whole blank lines —
 //!   anything else there is outside every block and takes the full
 //!   parse;
-//! * the boundary is hard: the update starts at the beginning of the
-//!   document, or the old source ends the prefix with a blank line
-//!   (which closes paragraphs and HTML blocks) and the last copied
-//!   block is neither a list (items continue across single blank
-//!   lines) nor an indented code block (blank lines are interior to
-//!   it). Without this, a fragment whose first line would continue
-//!   the last copied block parses differently in context than alone;
-//! * the reparse window holds no `[` at all, so it contains no link
-//!   reference definitions and no reference links or images: the
-//!   prefix's definition map carries over verbatim and the window
-//!   cannot disagree with the copy it replaces about resolution. A
-//!   later stage can narrow this guard by seeding the fragment parse
-//!   with the prefix's definitions, the way a full parse sees them in
-//!   document order.
+//! * the boundary is hard: the window starts at the beginning of the
+//!   document, or after a blank line that follows a block which cannot
+//!   continue across one. A
+//!   list, an indented code block or an extension block before the
+//!   window is not such a block, so the window starts at that block
+//!   instead, as many blocks back as it takes;
+//! * the reparse window defines no link reference definitions, and it
+//!   holds no `[` at all unless the previous document defines none:
+//!   either way no reference anywhere can resolve differently than in
+//!   the copy it replaces.
 //!
 //! ## The reparse window and the copied tail
 //!
 //! The window starts at the first changed top-level block. Its end is
 //! chosen among the block boundaries after the region: the first one
-//! where both sources end the boundary with a blank line and the
-//! blocks on both sides of it tolerate a following blank line (no
-//! list, no unfenced code block). A window that parses to such a
-//! boundary lets everything from the boundary on mount from the
-//! previous arena with every span shifted by one delta — the common
-//! suffix of the line diff is byte-identical, so the mounted values
-//! are the ones a full parse would produce. When no boundary
-//! qualifies, the window runs to end-of-document and the tail is
-//! empty; when the window would have to contain a `[`, the update
-//! falls back to a full parse.
+//! where both sources end the boundary with a blank line, the block
+//! before it in the previous document tolerates a following blank
+//! line, and the window, parsed together with the first line of the
+//! block after the boundary, has that line start a new top-level
+//! block after a window block that nothing can join across a blank
+//! line (no list, no unfenced code, no extension block). That check
+//! is what proves every block in the window closed: a block still
+//! open at the window's end — an unclosed fence, an HTML comment —
+//! absorbs the line instead. A window that ends at such a boundary lets everything from
+//! the boundary on mount from the previous arena with every span
+//! shifted by one delta — the common suffix of the line diff is
+//! byte-identical, so the mounted values are the ones a full parse
+//! would produce. When no boundary qualifies, the window runs to
+//! end-of-document and the tail is empty.
 
 #![forbid(unsafe_code)]
 
 use zmark_core::arena::{Arena, NodeId};
-use zmark_core::extension::Options;
+use zmark_core::extension::{Incremental, Options, TreeCtx};
 use zmark_core::node::{Node, SpannedDef};
 use zmark_core::parser::{Document, parse_with};
+use zmark_core::problems::Problem;
 use zmark_core::span::Span;
 
 /// Metadata for one top-level block, kept between updates.
@@ -84,10 +101,14 @@ struct BlockMeta {
     /// as the caller keeps the document alive — the update API takes
     /// the previous document by reference, so the borrow is checked.
     root: NodeId,
-    /// Whether the block kind continues across a blank line (a list)
-    /// or holds blank lines (an unfenced code block): a reparse must
-    /// not start or end right after such a block.
+    /// Whether the block may continue across a blank line (a list, an
+    /// extension block) or holds blank lines (an unfenced code block):
+    /// a reparse must not start right after such a block.
     tail_continues: bool,
+    /// Whether the block is a front matter prologue.
+    prologue: bool,
+    /// Whether the block is a paragraph.
+    paragraph: bool,
 }
 
 /// The checkpoint: per-top-level-block metadata for the next update.
@@ -97,6 +118,64 @@ struct BlockMeta {
 struct Checkpoint {
     /// The top-level blocks in document order.
     blocks: Vec<BlockMeta>,
+}
+
+/// How the registered extensions take part in an update.
+struct Plan {
+    /// The extensions whose post-processing pass runs over the window,
+    /// by registration index.
+    window_passes: Vec<usize>,
+    /// The extensions whose post-processing pass runs again over the
+    /// assembled document, by registration index.
+    whole_passes: Vec<usize>,
+    /// The front matter delimiters the extensions claim.
+    delimiters: Vec<String>,
+    /// Whether an extension's block may take the closed paragraph
+    /// before it into itself.
+    reaches_back: bool,
+}
+
+impl Plan {
+    /// The plan for `options`, or `None` when an extension requires
+    /// the full parse.
+    fn of(options: &Options) -> Option<Plan> {
+        let mut plan = Plan {
+            window_passes: Vec::new(),
+            whole_passes: Vec::new(),
+            delimiters: Vec::new(),
+            reaches_back: false,
+        };
+        for (index, extension) in options.extensions().iter().enumerate() {
+            match extension.incremental() {
+                Incremental::FullParse => return None,
+                Incremental::BlockLocal => {}
+                Incremental::BlockLocalPass => {
+                    // A window pass after a whole-tree pass would see
+                    // the whole-tree pass's output in a full parse but
+                    // not in the window.
+                    if !plan.whole_passes.is_empty() {
+                        return None;
+                    }
+                    plan.window_passes.push(index);
+                }
+                Incremental::WholeTreePass => plan.whole_passes.push(index),
+            }
+            if let Some(delimiter) = extension.front_matter_delimiter() {
+                plan.delimiters.push(delimiter.to_owned());
+            }
+            plan.reaches_back |= extension.takes_preceding_paragraph();
+        }
+        Some(plan)
+    }
+
+    /// Whether `source` starts with one of the front matter delimiters,
+    /// after an optional byte order mark: a prologue could begin there.
+    fn could_open_prologue(&self, source: &str) -> bool {
+        let source = source.strip_prefix('\u{feff}').unwrap_or(source);
+        self.delimiters
+            .iter()
+            .any(|delimiter| source.starts_with(delimiter.as_str()))
+    }
 }
 
 /// The editor state: the options every update runs with.
@@ -120,16 +199,18 @@ impl Editor {
     /// to a full parse whenever they do not.
     ///
     /// `old_source` must be the exact source `previous` was parsed
-    /// from; the crate cannot recover it from the document, because
-    /// the arena stores nodes, not text. Both sources must outlive the
-    /// returned document: the mounted prefix and tail borrow
-    /// `old_source`, the reparsed window borrows `new_source`.
+    /// from, with the same options; the crate cannot recover it from
+    /// the document, because the arena stores nodes, not text. Both
+    /// sources must outlive the returned document: the mounted prefix
+    /// and tail borrow `old_source`, the reparsed window borrows
+    /// `new_source`.
     ///
     /// The returned span list reports, in new-source coordinates, the
-    /// byte ranges that were reparsed or whose spans moved, so a
-    /// renderer can patch exactly those regions of its output. A
-    /// full-parse fallback reports the whole source; an update on an
-    /// unchanged source reports nothing.
+    /// byte ranges that were reparsed, whose spans moved, or whose
+    /// attributes a whole-tree pass changed, so a renderer can patch
+    /// exactly those regions of its output. A full-parse fallback
+    /// reports the whole source; an update on an unchanged source
+    /// reports nothing.
     #[must_use]
     pub fn update<'doc>(
         &self,
@@ -143,16 +224,10 @@ impl Editor {
                 vec![whole(new_source)],
             )
         };
-        // The fast path is plain CommonMark only, this stage: with
-        // extensions registered, per-parse `begin_parse` state and
-        // document-wide `post_process` would have to be re-driven over
-        // the assembled tree.
-        if !self.options.extensions().is_empty() {
-            return full();
-        }
-        let Some(checkpoint) = checkpoint_from(previous) else {
+        let Some(plan) = Plan::of(&self.options) else {
             return full();
         };
+        let checkpoint = checkpoint_from(previous);
         match diff_regions(old_source, new_source).as_slice() {
             // The sources are identical: mount the whole document at
             // shift zero. The result is value-identical to a full
@@ -165,50 +240,114 @@ impl Editor {
                     checkpoint.blocks.len(),
                     old_source.len(),
                     &empty_document(&self.options),
+                    0,
                     None,
                 ),
                 Vec::new(),
             ),
-            [region] => self.update_region(previous, checkpoint, old_source, new_source, region),
+            [region] => self
+                .update_region(previous, &checkpoint, &plan, old_source, new_source, region)
+                .unwrap_or_else(full),
             // A multi-site edit is not split into regions yet.
             _ => full(),
+        }
+    }
+
+    /// Parses one fragment with the update's extensions, signalling
+    /// the start of a parse first, as a full parse does.
+    fn fragment<'doc>(&self, source: &'doc str) -> Document<'doc> {
+        for extension in self.options.extensions() {
+            extension.begin_parse();
+        }
+        zmark_core::parser::parse_fragment(source, &self.options)
+    }
+
+    /// Runs the post-processing passes of the extensions at `passes`
+    /// over `document`, whose spans index into `source`, in
+    /// registration order.
+    fn run_passes<'doc>(&self, document: &mut Document<'doc>, source: &'doc str, passes: &[usize]) {
+        let extensions = self.options.extensions();
+        for &index in passes {
+            extensions[index].post_process(&mut TreeCtx {
+                arena: &mut document.arena,
+                root: document.root,
+                source,
+                options: &self.options,
+                problems: &mut document.problems,
+            });
         }
     }
 
     /// The one-region incremental path: mount the byte-identical
     /// prefix blocks, reparse the chosen window, mount the unchanged
     /// tail with shifted spans, and re-derive the document-wide
-    /// collections. The new checkpoint's metadata is built during
-    /// assembly: mounted blocks report their fresh root ids as they
-    /// are allocated.
+    /// collections. `None` means a guard failed and the caller takes
+    /// the full parse.
     fn update_region<'doc>(
         &self,
         previous: &Document<'doc>,
-        checkpoint: Checkpoint,
+        checkpoint: &Checkpoint,
+        plan: &Plan,
         old_source: &'doc str,
         new_source: &'doc str,
         region: &EditRegion,
-    ) -> (Document<'doc>, Vec<Span>) {
-        let full = || {
-            (
-                parse_with(new_source, &self.options),
-                vec![whole(new_source)],
-            )
-        };
-        let Some(first) = region_blocks(&checkpoint, region.old_start, region.old_end) else {
-            return full();
-        };
-        // The prefix through the first changed block's start is
+    ) -> Option<(Document<'doc>, Vec<Span>)> {
+        let mut first = region_blocks(checkpoint, region.old_start, region.old_end)?;
+        // A block that may continue across a blank line cannot end the
+        // prefix: the edited text after it could continue it. Start
+        // the window at that block instead, as far back as it takes.
+        // When an extension's block may take the paragraph before it
+        // (a description term), that paragraph joins the window too.
+        while first > 0 {
+            let before = &checkpoint.blocks[first - 1];
+            if before.tail_continues || (plan.reaches_back && before.paragraph) {
+                first -= 1;
+            } else {
+                break;
+            }
+        }
+        // The prefix through the first reparsed block's start is
         // byte-identical in both sources: the diff trimmed the common
         // prefix, and any block starting before the region ends at or
         // before it. The comment is a claim, not a mechanism: verify
         // it before slicing, and take the full parse otherwise.
-        let prefix_end = checkpoint.blocks[first].span.start;
+        let block_start = checkpoint.blocks[first].span.start;
+        if old_source.len() < block_start {
+            return None;
+        }
+        // A block's span starts at its first non-space byte; the
+        // window starts at that line's start, so the fragment sees the
+        // line's indentation as a full parse does. Anything other than
+        // spaces and tabs before the block on its line takes the full
+        // parse.
+        let line_begin = old_source[..block_start]
+            .rfind(['\n', '\r'])
+            .map_or(0, |at| at + 1);
+        if !old_source[line_begin..block_start]
+            .bytes()
+            .all(|byte| byte == b' ' || byte == b'\t')
+        {
+            return None;
+        }
+        let prefix_end = line_begin;
         if old_source.len() < prefix_end
             || new_source.len() < prefix_end
             || old_source[..prefix_end] != new_source[..prefix_end]
         {
-            return full();
+            return None;
+        }
+        // Guard: a front matter prologue is decided by the whole
+        // document (its closer is searched for everywhere), so a
+        // window from the first byte, or a document that claimed no
+        // prologue but may open one, takes the full parse.
+        if !plan.delimiters.is_empty() {
+            let claimed = checkpoint
+                .blocks
+                .first()
+                .is_some_and(|block| block.prologue);
+            if prefix_end == 0 || (!claimed && plan.could_open_prologue(new_source)) {
+                return None;
+            }
         }
         // Guard: bytes before the first reparsed block belong to no
         // block. They are droppable only as whole blank lines — a full
@@ -217,42 +356,44 @@ impl Editor {
         // other leading bytes (a block span starting inside its first
         // line, say) take the full parse.
         if first == 0 && prefix_end > 0 && !blank_prefix(&old_source[..prefix_end]) {
-            return full();
+            return None;
         }
         // Guard: every previous definition lies in the prefix, so no
         // prefix reference resolved against a definition the reparse
         // discards, and the copied tail cannot carry definitions
         // either (they would have been found here).
         if !previous.defs.iter().all(|def| def.span.end <= prefix_end) {
-            return full();
+            return None;
         }
+        // With no definitions anywhere, brackets in the window are
+        // harmless: no reference can resolve, before or after.
+        let brackets_allowed = previous.defs.is_empty();
         // Guard: the prefix boundary is hard (see the module
         // documentation).
-        if !hard_boundary(&checkpoint, first, prefix_end, old_source) {
-            return full();
+        if !hard_boundary(checkpoint, first, prefix_end, old_source) {
+            return None;
         }
         let delta = new_source.len() as isize - old_source.len() as isize;
 
         // Choose the window's end: the first block boundary at or
         // after the changed region where both sources end the boundary
-        // with a blank line, the block before it tolerates a following
-        // blank line, and the window's own last block does not
-        // continue across one. A candidate whose window contains a `[`
+        // with a blank line, the old block before it tolerates a
+        // following blank line, and the window parsed with the next
+        // block's first line has that line start a new top-level
+        // block. A candidate whose window contains a forbidden `[`
         // ends the search — the bracket guard is monotone in the
         // window size — and the end-of-document window decides it
         // then.
         let start = checkpoint
             .blocks
             .partition_point(|block| block.span.start < region.old_end);
-        let mut tail_from = checkpoint.blocks.len();
-        let mut window_end_old = old_source.len();
-        let mut window_end_new = new_source.len();
-        let mut fragment: Option<Document<'doc>> = None;
+        let new_bytes = new_source.as_bytes();
+        let mut chosen: Option<(Document<'doc>, &'doc str, usize, usize)> = None;
         let mut attempts = 0usize;
         for index in start..checkpoint.blocks.len() {
             let candidate_old = checkpoint.blocks[index].span.start;
             let candidate_new = (candidate_old as isize + delta) as usize;
-            if candidate_new > new_source.len() {
+            if candidate_new > new_source.len() || candidate_new <= prefix_end {
                 break;
             }
             // Index 0 has no block before it, and its boundary (the
@@ -266,8 +407,7 @@ impl Editor {
             {
                 continue;
             }
-            let candidate_fragment = &new_source[prefix_end..candidate_new];
-            if candidate_fragment.contains('[') {
+            if !brackets_allowed && new_source[prefix_end..candidate_new].contains('[') {
                 break;
             }
             // A cap on window parses: a document of many paragraphs
@@ -279,36 +419,55 @@ impl Editor {
             if attempts > 8 {
                 break;
             }
-            let parsed = zmark_core::parser::parse_fragment(candidate_fragment, &self.options);
-            let last_continues = parsed
-                .arena
-                .children(parsed.root)
-                .last()
-                .map(|&id| tail_continues_kind(parsed.arena.kind(id)))
-                .unwrap_or(false);
-            if last_continues {
+            let overlap_end = line_end(new_bytes, candidate_new);
+            let overlap = &new_source[prefix_end..overlap_end];
+            let parsed = self.fragment(overlap);
+            let boundary = candidate_new - prefix_end;
+            if !closes_at(&parsed, boundary) {
                 continue;
             }
-            tail_from = index;
-            window_end_old = candidate_old;
-            window_end_new = candidate_new;
-            fragment = Some(parsed);
+            chosen = Some((parsed, overlap, boundary, index));
             break;
         }
-        if fragment.is_none() {
-            // No qualifying window: the end-of-document window is
-            // always correct about the tail (there is none), subject
-            // only to the bracket guard.
-            let rest = &new_source[prefix_end..];
-            if rest.contains('[') {
-                return full();
+        let (mut fragment, fragment_source, window_len, tail) = match chosen {
+            Some((parsed, overlap, boundary, index)) => (parsed, overlap, boundary, Some(index)),
+            None => {
+                // No qualifying window: the end-of-document window is
+                // always correct about the tail (there is none),
+                // subject only to the bracket guard.
+                let rest = &new_source[prefix_end..];
+                if !brackets_allowed && rest.contains('[') {
+                    return None;
+                }
+                (self.fragment(rest), rest, rest.len(), None)
             }
-            tail_from = checkpoint.blocks.len();
-            window_end_old = old_source.len();
-            window_end_new = new_source.len();
-            fragment = Some(zmark_core::parser::parse_fragment(rest, &self.options));
+        };
+        // Guard: the window defines nothing. A new definition could
+        // resolve references outside it.
+        if !fragment.defs.is_empty() {
+            return None;
         }
-        let fragment = fragment.expect("set in both branches above");
+        self.run_passes(&mut fragment, fragment_source, &plan.window_passes);
+        // The window's blocks: every top-level child before the
+        // overlap line's block. Problems follow them; one straddling
+        // the boundary would be neither kept nor dropped whole.
+        let window_blocks = fragment
+            .arena
+            .children(fragment.root)
+            .iter()
+            .take_while(|&&id| fragment.arena.span(id).start < window_len)
+            .count();
+        if fragment
+            .problems
+            .iter()
+            .any(|problem| problem.span.start < window_len && problem.span.end > window_len)
+        {
+            return None;
+        }
+        let window_end_old = match tail {
+            Some(index) => checkpoint.blocks[index].span.start,
+            None => old_source.len(),
+        };
         // Guard: no previous problem straddles a partition boundary —
         // the prefix boundary or the tail boundary. A problem spanning
         // one would be neither carried nor regenerated whole.
@@ -318,21 +477,95 @@ impl Editor {
                 .iter()
                 .any(|&at| problem.span.start < at && at < problem.span.end)
         }) {
-            return full();
+            return None;
         }
+        let window_end_new = prefix_end + window_len;
         let tail_delta = window_end_new as isize - window_end_old as isize;
-        let document = assemble(
+        let mut document = assemble(
             previous,
-            &checkpoint,
+            checkpoint,
             new_source,
             first,
             prefix_end,
             &fragment,
-            Some((tail_from, window_end_old, tail_delta)),
+            window_blocks,
+            tail.map(|index| (index, window_end_old, tail_delta)),
         );
-        let changed = vec![Span::new(prefix_end, new_source.len())];
-        (document, changed)
+        let mut changed_from = prefix_end;
+        // Window passes may have recorded problems after the window's
+        // parse sorted its own; the parts are disjoint, so one sort
+        // restores document order.
+        zmark_core::parser::sort_problems(&mut document.problems);
+        if !plan.whole_passes.is_empty() {
+            let problems = document.problems.len();
+            self.run_passes(&mut document, new_source, &plan.whole_passes);
+            if document.problems.len() != problems {
+                return None;
+            }
+            // A whole-tree pass may rewrite prefix blocks too: report
+            // from the first one it changed.
+            if let Some(at) = first_changed_prefix_block(previous, checkpoint, &document, first) {
+                changed_from = at;
+            }
+        }
+        let changed = vec![Span::new(changed_from, new_source.len())];
+        Some((document, changed))
     }
+}
+
+/// Whether a window parsed together with the first line of the block
+/// after it (at `boundary`, in fragment coordinates) closed every
+/// window block: that line must start the fragment's last top-level
+/// block, every block before it must end at or before the boundary,
+/// and the window's own last block must be one that nothing after a
+/// blank line can join. A block left open at the window's end absorbs
+/// the line instead; a list or an extension block at the window's end
+/// could take in a later line of the block after it (a description
+/// item joins the description list before it), which one line cannot
+/// show.
+fn closes_at(fragment: &Document<'_>, boundary: usize) -> bool {
+    let children = fragment.arena.children(fragment.root);
+    let Some((&last, before)) = children.split_last() else {
+        return false;
+    };
+    fragment.arena.span(last).start == boundary
+        && before
+            .iter()
+            .all(|&id| fragment.arena.span(id).end <= boundary)
+        && before
+            .last()
+            .is_none_or(|&id| !tail_continues_kind(fragment.arena.kind(id)))
+}
+
+/// The start of the first prefix block whose attributes or claims a
+/// whole-tree pass changed, comparing the mounted prefix against the
+/// previous document node for node.
+fn first_changed_prefix_block(
+    previous: &Document<'_>,
+    checkpoint: &Checkpoint,
+    document: &Document<'_>,
+    first: usize,
+) -> Option<usize> {
+    let mounted = document.arena.children(document.root);
+    for (meta, &now) in checkpoint.blocks[..first].iter().zip(mounted) {
+        let mut stack = vec![(meta.root, now)];
+        while let Some((old, new)) = stack.pop() {
+            if previous.arena.attrs(old) != document.arena.attrs(new)
+                || previous.arena.extension_of(old) != document.arena.extension_of(new)
+            {
+                return Some(meta.span.start);
+            }
+            stack.extend(
+                previous
+                    .arena
+                    .children(old)
+                    .iter()
+                    .copied()
+                    .zip(document.arena.children(new).iter().copied()),
+            );
+        }
+    }
+    None
 }
 
 /// A span covering all of `source`.
@@ -340,20 +573,23 @@ fn whole(source: &str) -> Span {
     Span::new(0, source.len())
 }
 
-/// Whether a node kind continues across a blank line (a list) or
-/// holds blank lines (an unfenced code block).
+/// Whether a top-level block may continue across a blank line (a list,
+/// or an extension block other than a front matter prologue — an
+/// extension's continuation rules are its own) or holds blank lines
+/// (an unfenced code block).
 fn tail_continues_kind(kind: &Node<'_>) -> bool {
     match kind {
         Node::List(_) => true,
         Node::CodeBlock(data) => !data.fenced,
+        Node::Extension(node) => node.kind != "front_matter",
         _ => false,
     }
 }
 
 /// Whether the update can start a reparse at `prefix_end`: either the
 /// document begins there, or the old source ends the prefix with a
-/// blank line and the last copied block neither continues across
-/// blank lines (a list) nor contains them (an indented code block).
+/// blank line after a block that neither continues across blank lines
+/// nor contains them.
 fn hard_boundary(
     checkpoint: &Checkpoint,
     first: usize,
@@ -367,6 +603,9 @@ fn hard_boundary(
         // call site.
         return true;
     }
+    // A front matter prologue takes one blank line after its closer
+    // into itself, so it too must end with one: otherwise an edit that
+    // makes the next line blank would grow it.
     if checkpoint.blocks[first - 1].tail_continues {
         return false;
     }
@@ -422,15 +661,16 @@ fn region_blocks(checkpoint: &Checkpoint, start: usize, end: usize) -> Option<us
         .rposition(|block| block.span.end <= start)
 }
 
-/// Builds the new document: the mounted prefix blocks, the fragment's
-/// tree with spans shifted into document coordinates, and — when a
-/// tail qualifies — the mounted tail blocks with spans shifted by the
-/// tail's delta. The document-wide collections are re-derived from the
-/// parts.
+/// Builds the new document: the mounted prefix blocks, the first
+/// `window_blocks` top-level blocks of the fragment's tree with spans
+/// shifted into document coordinates, and — when a tail qualifies —
+/// the mounted tail blocks with spans shifted by the tail's delta.
+/// The document-wide collections are re-derived from the parts.
 ///
 /// With `first` equal to the block count, `prefix_end` equal to the
 /// old source's length and no tail this mounts the whole checkpoint —
 /// the identical-sources path.
+#[allow(clippy::too_many_arguments)]
 fn assemble<'doc>(
     previous: &Document<'doc>,
     checkpoint: &Checkpoint,
@@ -438,6 +678,7 @@ fn assemble<'doc>(
     first: usize,
     prefix_end: usize,
     fragment: &Document<'doc>,
+    window_blocks: usize,
     tail: Option<(usize, usize, isize)>,
 ) -> Document<'doc> {
     let delta = prefix_end as isize;
@@ -447,19 +688,18 @@ fn assemble<'doc>(
     for meta in &checkpoint.blocks[..first] {
         mount_subtree(&mut arena, &previous.arena, meta.root, root, 0);
     }
-    for top in fragment.arena.children(fragment.root).to_vec() {
+    for &top in &fragment.arena.children(fragment.root)[..window_blocks] {
         mount_subtree(&mut arena, &fragment.arena, top, root, delta);
     }
-    if let Some((from, window_end_old, tail_delta)) = tail {
+    if let Some((from, _, tail_delta)) = tail {
         for meta in &checkpoint.blocks[from..] {
             mount_subtree(&mut arena, &previous.arena, meta.root, root, tail_delta);
         }
-        let _ = window_end_old;
     }
 
     // Definitions: the prefix's carry verbatim (its bytes are
     // identical and its spans already sit at the same offsets in both
-    // sources). The bracket guard proves the window defines none, and
+    // sources). The window guard proves the window defines none, and
     // the definitions guard proves the discards held none — so the
     // map is the prefix's map. With `first` covering everything, this
     // is every definition of the previous document.
@@ -469,30 +709,36 @@ fn assemble<'doc>(
         .filter(|def| def.span.end <= prefix_end)
         .cloned()
         .collect();
-    // The map is the prefix's map, verbatim: the guards prove the
-    // reparsed parts hold no definitions of their own, so nothing is
-    // inserted and nothing shadows.
     let link_defs = previous.link_defs.clone();
     // Problems follow the same partition: the prefix's carry
-    // verbatim, the fragment's shift into document coordinates, the
-    // tail's shift by the tail's delta. The straddle guard proves
-    // every problem lands in exactly one part.
-    let mut problems: Vec<zmark_core::problems::Problem> = previous
+    // verbatim, the window's shift into document coordinates (the
+    // overlap line's are dropped with its block), the tail's shift by
+    // the tail's delta. The straddle guards prove every problem lands
+    // in exactly one part.
+    let window_len = match tail {
+        Some((_, window_end_old, tail_delta)) => {
+            (window_end_old as isize + tail_delta) as usize - prefix_end
+        }
+        None => 0,
+    };
+    let mut problems: Vec<Problem> = previous
         .problems
         .iter()
         .filter(|problem| problem.span.end <= prefix_end)
-        .map(|problem| zmark_core::problems::Problem::new(problem.message.clone(), problem.span))
+        .map(|problem| Problem::new(problem.message.clone(), problem.span))
         .collect();
     for problem in &fragment.problems {
-        problems.push(zmark_core::problems::Problem::new(
-            problem.message.clone(),
-            shift_span(problem.span, delta),
-        ));
+        if tail.is_none() || problem.span.start < window_len {
+            problems.push(Problem::new(
+                problem.message.clone(),
+                shift_span(problem.span, delta),
+            ));
+        }
     }
     if let Some((_, window_end_old, tail_delta)) = tail {
         for problem in &previous.problems {
             if problem.span.start >= window_end_old {
-                problems.push(zmark_core::problems::Problem::new(
+                problems.push(Problem::new(
                     problem.message.clone(),
                     shift_span(problem.span, tail_delta),
                 ));
@@ -536,23 +782,24 @@ fn mount_subtree<'doc>(
 }
 
 /// Extracts a checkpoint from a finished document: per-top-level-block
-/// metadata only. Always succeeds for a plain parse — with no
-/// extensions registered, no extension nodes can exist in the tree
-/// (only extension hooks create them), so there is nothing else to
-/// refuse.
-#[must_use]
-fn checkpoint_from(document: &Document<'_>) -> Option<Checkpoint> {
+/// metadata only, one walk of the root's children.
+fn checkpoint_from(document: &Document<'_>) -> Checkpoint {
     let blocks = document
         .arena
         .children(document.root)
         .iter()
-        .map(|&child| BlockMeta {
-            span: document.arena.span(child),
-            root: child,
-            tail_continues: tail_continues_kind(document.arena.kind(child)),
+        .map(|&child| {
+            let kind = document.arena.kind(child);
+            BlockMeta {
+                span: document.arena.span(child),
+                root: child,
+                tail_continues: tail_continues_kind(kind),
+                prologue: matches!(kind, Node::Extension(node) if node.kind == "front_matter"),
+                paragraph: matches!(kind, Node::Paragraph),
+            }
         })
         .collect();
-    Some(Checkpoint { blocks })
+    Checkpoint { blocks }
 }
 
 /// The end offset of the line starting at `start`: one past its

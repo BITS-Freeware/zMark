@@ -16,13 +16,13 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 
 | Suite | Proves | Where | Runs |
 | --- | --- | --- | --- |
-| CommonMark spec | Exact conformance: all 652 examples | `spec/`, harness in `crates/spec-harness` | every CI run |
+| CommonMark spec | Exact conformance: all 652 examples | `spec/spec.txt`, harness in `crates/zmark-spec-harness`, run by `crates/zmark-core/tests/spec.rs` | every CI run |
 | Extension specs | Each extension's own examples, plus examples showing plain Markdown is unchanged | `crates/zmark-ext/spec/*.md`, run by `crates/zmark-ext/tests/spec.rs` | every CI run |
-| GFM spec | GFM extensions conform to the GFM spec's examples | `spec/gfm/` | every CI run |
+| GFM spec | GFM extensions conform to the GFM spec's examples | `crates/zmark-ext/spec/` (the five GFM extension files include the GFM spec's examples) | every CI run |
 | Unit tests | Each scanner, rule and edge case on its own | next to the code | every CI run |
-| Property tests | No panic on any input; well-formed HTML; deterministic output; valid spans | `tests/properties/` (`proptest`) | every CI run, more cases locally |
-| Pathological inputs | Linear time on hostile input; limits behave as documented | `tests/pathological/` | every CI run |
-| Differential tests | Same output as the reference C implementation on generated input, except documented differences | `tests/differential/` | every CI run |
+| Property tests | No panic on any input; well-formed HTML; deterministic output; valid spans | `crates/zmark-core/tests/properties.rs`, `crates/zmark-incremental/tests/properties.rs` (`proptest`) | every CI run, more cases locally |
+| Pathological inputs | Linear time on hostile input; limits behave as documented | `crates/zmark-core/tests/pathological.rs` | every CI run |
+| Differential tests | Same output as the reference C implementation on generated input, except documented differences | `crates/zmark-core/tests/differential.rs`, `crates/zmark-incremental/tests/differential.rs` | every CI run |
 | Fuzzing | No crash, hang or limit breach on mutated input | `fuzz/` (`cargo-fuzz`) | a few minutes per target in CI; an hour per target locally per milestone |
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
 | C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
@@ -30,12 +30,13 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
 | Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/zmark-python/tests/` | every CI run |
 | mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe | `crates/zmark-mdast/tests/` | every CI run |
+| micromark differential | zMark's HTML equals micromark's on the spec examples, the mdast probes and the GFM and front matter spec files, except differences listed with a label and a reason | `crates/zmark-ext/tests/micromark.rs`, `crates/zmark-ext/tests/micromark/` | every CI run |
 | Host extensions from the bindings | The Rust battery, and its mirrors in Python, JavaScript and Swift, exercise the same host-extension contract (fenced blocks, claim+override, inline triggers, latched errors, validation) through each binding's callback surface | `crates/zmark-ffi/tests/host_extension.rs`, `crates/zmark-python/tests/test_host_extensions.py`, `crates/zmark-wasm/node-tests/run.mjs`, `bindings/swift` (`ZMarkContract`) | every CI run |
-| Extension tiers | An extension's `spec.md` passes whichever tier implements it | `tests/ext-conformance/` | every CI run |
-| Round trip | `format` is idempotent and keeps the rendered HTML the same | `tests/roundtrip/` | every CI run |
-| JSON schema | Every JSON tree validates against the published schema | `tests/json/` | every CI run |
-| Extension sandbox | Hostile extensions are stopped by fuel and memory limits | `tests/sandbox/` | every CI run |
-| Benchmarks | Speed against the corpus and other engines | `benches/` (`criterion`), instruction counts in CI | instruction counts every CI run; wall clock locally |
+| Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
+| Round trip | `format` is idempotent and keeps the rendered HTML the same | `crates/zmark-writer/tests/round_trip.rs` | every CI run |
+| JSON schema | Every JSON tree validates against the published schema | `crates/zmark-json/tests/schema.rs` | every CI run |
+| Extension sandbox | Hostile extensions are stopped by fuel and memory limits | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/tests/hostile.rs` | every CI run |
+| Benchmarks | Speed against the corpus and other engines | `crates/zmark-bench/benches/` (`criterion`, `iai-callgrind`), corpus and baseline in `bench/` | instruction counts every CI run; wall clock locally |
 | Mutation testing | The tests notice when the code is changed | `cargo-mutants` | before each release, results below |
 | Coverage | Which lines no test reaches | `cargo-llvm-cov` | every CI run, threshold enforced |
 
@@ -55,7 +56,9 @@ from inside `fuzz/`:
 cd fuzz
 cargo fuzz run to_html                 -- -max_total_time=3600  # the full pipeline
 cargo fuzz run parse_document          -- -max_total_time=3600  # parser only
-cargo fuzz run parse_with_extension    -- -max_total_time=3600  # extension hooks active
+cargo fuzz run parse_with_extension    -- -max_total_time=3600  # every built-in registered
+cargo fuzz run parse_manifest          -- -max_total_time=3600  # extension manifest parser
+cargo fuzz run load_component          -- -max_total_time=3600  # WebAssembly component loader
 cargo fuzz cmin to_html                                         # minimize the corpus
 ```
 
@@ -63,10 +66,12 @@ A three-minute run per target is what CI (`.github/workflows/fuzz.yml`)
 executes on every push; the hour-long runs are for after each milestone,
 with results recorded under Results below. The extension target
 (`parse_with_extension`) parses and renders with every built-in
-registered — tables, strikethrough, autolink, tasklist, tagfilter and
-footnotes — so the inline trigger dispatch, the extension delimiter
-machinery, the bracket claim, the output filter and the post-process
-tree surgery all get mutated input.
+registered (the `all` bundle), so the inline trigger dispatch, the
+extension delimiter machinery and quote cells, the bracket claim, the
+output filter and the post-process tree surgery all get mutated input.
+`parse_manifest` holds the manifest parser to its promise of a manifest
+or a one-line error with a span inside the input, and `load_component`
+holds the component loader to a working, capped sandbox or an error.
 
 The minimized corpus is not committed in full (it is tens of megabytes
 of near-duplicate files); instead a deterministic subset is checked in
@@ -386,7 +391,7 @@ platform CI runs the gate on.
 
 ### The mdast export fixtures
 
-`crates/zmark-mdast` exports the Geist tree as an mdast (unist) tree
+`crates/zmark-mdast` exports the zMark tree as an mdast (unist) tree
 (decision 0037). Its test parses every fixture's input, exports,
 serializes with `serde_json`, and requires the bytes to equal the
 reference implementation's tree:
@@ -413,6 +418,30 @@ asserts both directions (a differing fixture must be listed there, and
 every listed fixture must actually differ), so the list can neither
 hide drift nor survive drift that is gone. The suite is empty today:
 the export matches the reference byte for byte on every fixture.
+
+### The micromark differential
+
+micromark is the parser behind remark, and its HTML compiler is a
+direct function of its parse events, so its HTML stands in for the
+events (zMark has no event stream to compare). The corpus
+(`crates/zmark-ext/tests/micromark/cases.jsonl`, 1,755 cases) holds
+micromark's HTML for every CommonMark spec example, plain and with
+the GFM bundle, for the mdast probes, and for every example in the
+tables, strikethrough, autolink, task list, tag filter, footnotes and
+front matter spec files, each with the matching micromark extension.
+It is generated by the checked-in, pinned generator:
+
+```sh
+cd crates/zmark-ext/tools/micromark && npm ci && node gen-micromark-cases.mjs
+```
+
+`cargo test -p zmark-ext --test micromark` renders every case with
+zMark. Each difference is listed in `tests/micromark/differences.json`
+under a group whose label says what kind of difference it is
+(`interpretation`, `extension`, `reference-quirk`, `micromark-bug`,
+or `zmark-bug`, which fails the test until fixed) and whose reason
+says why. As with the mdast fixtures, the test holds both directions.
+Decision 0052 records the groups.
 
 ### Cross-binding
 

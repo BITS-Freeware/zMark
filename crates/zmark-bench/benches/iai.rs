@@ -18,7 +18,9 @@
 
 use std::path::Path;
 
-use iai_callgrind::{black_box, library_benchmark, library_benchmark_group, main};
+use std::hint::black_box;
+
+use iai_callgrind::{library_benchmark, library_benchmark_group, main};
 use zmark_core::basic_html::render;
 use zmark_core::parser::parse_document;
 

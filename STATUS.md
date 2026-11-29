@@ -1,12 +1,13 @@
 # Status
 
-- **Current milestone:** M12 (0.3.0, "editor-ready").
-- **Last done:** **Part 1c landed** (`786422e9`): decision 0046 records the wasm update surface against the 524,288-byte budget — 434,075 raw / 177,017 gzip with the surface, from a measured 414,870 / 170,529 baseline at the 0.2.0 commit, both via the exact check.sh pipeline. CI green on `786422e9` (all three workflows; the `973da5df`/`202bbf6e` red was the FFI crate's new wasm exports staling pkg/ before part 1b regenerated it).
-- **Next step:** Part 2 — built-in extensions math, wiki links, highlight marks, smart typography, each with a spec file in the `spec/*.md` shape.
-- **Blocked on:** nothing.
+- **Current milestone:** M12 (0.3.0, "editor-ready"). Every part has landed on the audit pull request (#10), which is waiting for review and merge.
+- **Last done:** the audit follow-ups. URL safety for wiki links and mixed-case schemes; one built-in registry for every binding and the CLI (decision 0049); incremental updates with extensions (0050); smart typography matching `cmark --smart` (0051); the micromark differential with all 188 differences labeled (0052); the MSRV job fixed to really test 1.85.0, with the CLI and the sandbox following wasmtime (0053); read-only CI permissions; all five fuzz targets in CI; the pending dependency updates; and a documentation refresh.
+- **Next step:** merge #10, then check M12's done-when line against `main`. After that, the raw HTML policy options (M13), which wait on Mahler's go-ahead.
+- **Blocked on:** review of #10. Publishing to crates.io, npm or PyPI waits for a real beta; the npm package will be `@bits-freeware/zmark`, because `zmark` is taken.
 
 ## Log
 
+- 2026-11-28: Audit follow-ups on #10 (decisions 0049 to 0053). Smart typography agrees with `cmark --smart` on 17,594 inputs; the micromark differential lists 188 differences in 24 labeled groups, none a zMark bug (cmark-gfm confirmed zMark's output where it mattered). The newly enabled `parse_manifest` fuzz target found a multi-line manifest error on its first CI run, fixed with a regression test. The MSRV job had been building with stable because `rust-toolchain.toml` overrides `rustup default`; with a real 1.85.0 the loader's five `let` chains and wasmtime failed, so the chains are rewritten and the CLI states its own minimum. Wasm module 459,166 raw / 187,037 gzip. Instruction counts within 0.4% of `main`.
 - 2026-11-28: Renamed Geist4 → zMark (decision 0048): crates `zmark-*`, binary `zmark`, `zmark_` C ABI and `zmark.h`, wasm/Python package `zmark`, Swift package `ZMark`, WIT `zmark:extension@1.0.0`; every checked-in component rebuilt against the renamed world (shout from its C source, the rest re-encoded), pkg/ regenerated. Repository moves to BITS-Freeware/zMark. `scripts/check.sh` green on Linux.
 
 - 2026-11-24: M12 part 1a (`973da5df`): zmark_update C ABI — previous handle + new source returns the new document; zmark_document_spans reports ZMarkChange lists (new-source byte ranges); safe OwnedDocument::update retains the previous input via Arc<str>; 13 Rust differential tests + C smoke section; cbindgen rename entries for zmark_change(ge_list); the two span tests now assert containment+bounds (the reparse window extends to block boundaries by design) and the failure-path test uses invalid UTF-8 (interior NUL is valid UTF-8 and parses via U+FFFD).

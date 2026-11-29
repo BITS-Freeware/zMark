@@ -5,7 +5,8 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-rust-version.workspace = true
+# The wasmtime sandbox sets this crate's minimum Rust version (decision 0053).
+rust-version = "1.97"
 
 [lints]
 workspace = true
@@ -17,6 +18,7 @@ path = "src/main.rs"
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 zmark-core = { path = "../zmark-core" }
+zmark-ext = { path = "../zmark-ext" }
 zmark-ext-loader = { path = "../zmark-ext-loader", features = ["sandbox"] }
 zmark-highlight = { path = "../zmark-highlight" }
 zmark-json = { path = "../zmark-json" }

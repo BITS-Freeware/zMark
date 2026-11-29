@@ -112,3 +112,44 @@ checkpoint change at 2000 paragraphs because the window stops the
 reparse at the first blank-line-bounded boundary after the edit while
 the prefix copy shrinks to the same span. The instruction-count CI
 gate (`benches/iai.rs`) is unchanged by this work.
+
+### 2026-11-28 — with extensions registered (decision 0050)
+
+- Machine: a shared Linux x86_64 virtual machine. Absolute times on
+  it are noisy, so compare the ratios.
+- Toolchain: stable rustc, bench profile, criterion 0.7
+- Design: the 0045 fast path, now also with block-local extensions
+  registered. The window is checked by parsing it with the next
+  block's first line.
+
+GFM documents built from sections of headings, prose with inline GFM
+syntax, task lists, tables, fenced code and quotes. Each chain is one
+full parse plus 16 updates, each retyping one paragraph past the
+middle. The baseline is 17 full parses. The GFM bundle is
+registered, and the chains are built outside the measurement.
+
+| benchmark             | median    |
+| --------------------- | --------- |
+| gfm-10k/update-chain  | 3.7933 ms |
+| gfm-10k/full-chain    | 9.3340 ms |
+| gfm-100k/update-chain | 45.247 ms |
+| gfm-100k/full-chain   | 130.77 ms |
+| gfm-1m/update-chain   | 756.06 ms |
+| gfm-1m/full-chain     | 2.6431 s  |
+
+Per update, after taking out the chain's first full parse:
+
+- 10 KiB: 0.20 ms against 0.55 ms for a full parse, 2.7x faster.
+- 100 KiB: 2.35 ms against 7.69 ms, 3.3x faster.
+- 1 MiB: 37.5 ms against 155.5 ms, 4.1x faster.
+
+What remains grows with the document: the line diff, and copying the
+unchanged blocks into the new arena.
+
+The plain-document chains, measured on the same machine before and
+after this change, did not regress:
+
+| benchmark         | before    | after     |
+| ----------------- | --------- | --------- |
+| update-chain-200  | 1.4291 ms | 1.1360 ms |
+| update-chain-2000 | 12.081 ms | 11.434 ms |

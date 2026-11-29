@@ -3,7 +3,7 @@
 //! Three layers of evidence: golden serializations pin the exact shape
 //! of every node kind, the schema validates them, and every cross-binding
 //! case — the full CommonMark spec plus every built-in extension's spec,
-//! 1158 documents — parses, serializes and validates. If the schema and
+//! 1194 documents — parses, serializes and validates. If the schema and
 //! the serializer drift apart, these tests fail.
 
 use serde_json::Value;
@@ -23,28 +23,15 @@ fn schema() -> jsonschema::Validator {
     jsonschema::validator_for(&value).expect("the published schema must compile")
 }
 
-/// The extension for one cross-binding option name, or `None` for the
-/// plain spec cases.
-fn extension_for(name: &str) -> std::sync::Arc<dyn zmark_core::extension::Extension> {
-    match name {
-        "autolink" => ext::autolink(),
-        "description_lists" => ext::deflists(),
-        "footnotes" => ext::footnotes(),
-        "front_matter" => ext::front_matter(),
-        "heading_identifiers" => ext::heading_identifiers(),
-        "strikethrough" => ext::strikethrough(),
-        "tables" => ext::tables(),
-        "tasklist" => ext::tasklist(),
-        "tagfilter" => ext::tagfilter(),
-        other => panic!("no built-in extension for the option {other}"),
-    }
-}
-
 /// Parses `source` with the given built-in extensions and serializes it.
 fn tree_with(source: &str, names: &[&str]) -> Value {
     let mut options = Options::new();
     for name in names {
-        options.extension(extension_for(name));
+        for extension in ext::by_name(name)
+            .unwrap_or_else(|| panic!("no built-in extension for the option {name}"))
+        {
+            options.extension(extension);
+        }
     }
     let document = parse_with(source, &options);
     to_value(&document, source)
@@ -248,7 +235,11 @@ fn every_span_stays_in_bounds_across_the_corpus() {
             .unwrap_or_default();
         let mut options = Options::new();
         for name in names {
-            options.extension(extension_for(name));
+            for extension in ext::by_name(name)
+                .unwrap_or_else(|| panic!("no built-in extension for the option {name}"))
+            {
+                options.extension(extension);
+            }
         }
         let document = parse_with(source, &options);
         let limit = source.len();

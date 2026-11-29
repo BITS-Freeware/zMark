@@ -136,10 +136,10 @@ impl InlineTier {
             .collect();
         let mut triggers: Vec<u8> = Vec::new();
         for span in &spans {
-            if let Some(byte) = span.open.as_bytes().first()
-                && !triggers.contains(byte)
-            {
-                triggers.push(*byte);
+            if let Some(byte) = span.open.as_bytes().first() {
+                if !triggers.contains(byte) {
+                    triggers.push(*byte);
+                }
             }
         }
         Self {
@@ -433,9 +433,10 @@ fn collect_violations(
                 if let Some(span) = spans
                     .iter()
                     .find(|span| !span.multiline && span.kind == ext.kind)
-                    && subtree_has_softbreak(arena, *child)
                 {
-                    out.push((*child, span.open.clone(), span.close.clone()));
+                    if subtree_has_softbreak(arena, *child) {
+                        out.push((*child, span.open.clone(), span.close.clone()));
+                    }
                 }
             }
             work.push(*child);
@@ -506,8 +507,14 @@ fn attr_value(node: &ExtNode, name: &str) -> Option<String> {
 }
 
 /// The wiki target for an `href`: the core's href escaping, with `#`
-/// and `?` encoded past it so a page name stays one page name.
+/// and `?` encoded past it so a page name stays one page name. A target
+/// the core's URL policy treats as dangerous (`javascript:` and the
+/// rest, in any case) substitutes as the empty string, exactly as a
+/// core link with that destination renders an empty `href`.
 fn encode_target(target: &str) -> String {
+    if zmark_core::basic_html::is_dangerous_url(target) {
+        return String::new();
+    }
     zmark_core::basic_html::escape_href(target)
         .replace('#', "%23")
         .replace('?', "%3F")

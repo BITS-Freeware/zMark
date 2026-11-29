@@ -451,3 +451,97 @@ fn render_reports_a_missing_file() {
     assert_eq!(output.status.code(), Some(2));
     assert!(stderr_of(&output).contains("cannot read"));
 }
+
+#[test]
+fn render_enables_built_ins_by_name() {
+    let temp = TempDir::new("render-builtin");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "$x$ [[Page]] ==m== ~~d~~\n").expect("the document is written");
+    let output = run_cli([
+        "render",
+        file.to_str().unwrap(),
+        "--builtin",
+        "gfm",
+        "--builtin",
+        "math",
+        "--builtin",
+        "wiki_links",
+        "--builtin",
+        "highlight",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(
+        stdout_of(&output),
+        "<p><span data-math-style=\"inline\">x</span> \
+         <a href=\"Page\" class=\"wikilink\">Page</a> \
+         <mark>m</mark> <del>d</del></p>\n\n"
+    );
+}
+
+#[test]
+fn render_without_built_ins_stays_plain_commonmark() {
+    let temp = TempDir::new("render-plain");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "$x$ ==m==\n").expect("the document is written");
+    let output = run_cli(["render", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(stdout_of(&output), "<p>$x$ ==m==</p>\n\n");
+}
+
+#[test]
+fn check_and_ast_accept_built_ins() {
+    let temp = TempDir::new("check-builtin");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "[^1]\n\n[^1]: note\n").expect("the document is written");
+    let check = run_cli(["check", file.to_str().unwrap(), "--builtin", "footnotes"]);
+    assert_eq!(check.status.code(), Some(0), "{}", stderr_of(&check));
+    let ast = run_cli(["ast", file.to_str().unwrap(), "--builtin", "all"]);
+    assert_eq!(ast.status.code(), Some(0), "{}", stderr_of(&ast));
+    assert!(stdout_of(&ast).contains("footnote"));
+}
+
+#[test]
+fn an_unknown_built_in_is_a_usage_error() {
+    let temp = TempDir::new("render-unknown-builtin");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "a\n").expect("the document is written");
+    let output = run_cli(["render", file.to_str().unwrap(), "--builtin", "nope"]);
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("unknown built-in 'nope'"), "{stderr}");
+    assert!(stderr.contains("wiki_links"), "{stderr}");
+}
+
+#[test]
+fn a_package_cannot_share_an_enabled_built_in_name() {
+    let temp = TempDir::new("render-builtin-clash");
+    let dir = package(
+        temp.path(),
+        "highlight",
+        &highlight_manifest("highlight", ""),
+        &spec(""),
+    );
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "==a==\n").expect("the document is written");
+    let output = run_cli([
+        "render",
+        file.to_str().unwrap(),
+        "--builtin",
+        "highlight",
+        "--ext",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr_of(&output).contains("has the name of an enabled built-in"),
+        "{}",
+        stderr_of(&output)
+    );
+    let alone = run_cli([
+        "render",
+        file.to_str().unwrap(),
+        "--ext",
+        dir.to_str().unwrap(),
+    ]);
+    assert_eq!(alone.status.code(), Some(0), "{}", stderr_of(&alone));
+}

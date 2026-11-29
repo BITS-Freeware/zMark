@@ -1156,3 +1156,53 @@
 {"name": "description_lists 29", "options": ["description_lists"], "source": "Term\n: def\n    indented 4\n"}
 {"name": "description_lists 30", "options": ["description_lists"], "source": "Term\n:\t def with tab\n"}
 {"name": "description_lists 31", "options": ["description_lists"], "source": "Term\n:\tdef tab after colon\n"}
+{"name": "math 1", "options": ["math"], "source": "$a+b$ and $$c+d$$\n"}
+{"name": "math 2", "options": ["math"], "source": "$a b$ and $ x$ and $5$ and 5$x$ and $x $.\n"}
+{"name": "math 3", "options": ["math"], "source": "$$$x$$$\n"}
+{"name": "math 4", "options": ["math"], "source": "$$a$b$$\n"}
+{"name": "math 5", "options": ["math"], "source": "$$ x $$ and $$a$$\n"}
+{"name": "math 6", "options": ["math"], "source": "\\$a$ and $a\\$b$\n"}
+{"name": "math 7", "options": ["math"], "source": "`$a$` and $`a`$\n"}
+{"name": "math 8", "options": ["math"], "source": "*$a$* and $*a*$\n"}
+{"name": "math 9", "options": ["math"], "source": "b $ c$\n"}
+{"name": "math 10", "options": ["math"], "source": "$a$$b$$\n"}
+{"name": "math 11", "options": ["math"], "source": "$$a\nb$$\n"}
+{"name": "math 12", "options": ["math"], "source": "$a\nb$\n"}
+{"name": "math 13", "options": ["math"], "source": "$a\n\nb\n"}
+{"name": "wiki_links 1", "options": ["wiki_links"], "source": "[[Page]]\n"}
+{"name": "wiki_links 2", "options": ["wiki_links"], "source": "[[Page|see the page]]\n"}
+{"name": "wiki_links 3", "options": ["wiki_links"], "source": "[[Page]](x)\n"}
+{"name": "wiki_links 4", "options": ["wiki_links"], "source": "[[Page name]]\n"}
+{"name": "wiki_links 5", "options": ["wiki_links"], "source": "[[a#b?c]]\n"}
+{"name": "wiki_links 6", "options": ["wiki_links"], "source": "[[a]b]\n"}
+{"name": "wiki_links 7", "options": ["wiki_links"], "source": "[[a *b* c]]\n"}
+{"name": "wiki_links 8", "options": ["wiki_links"], "source": "[[Page\n"}
+{"name": "wiki_links 9", "options": ["wiki_links"], "source": "[[a|<b>]]\n"}
+{"name": "wiki_links 10", "options": ["wiki_links"], "source": "*[[a]]*\n"}
+{"name": "wiki_links 11", "options": ["wiki_links"], "source": "[[|x]]\n"}
+{"name": "wiki_links 12", "options": ["wiki_links"], "source": "[[a|b|c]]\n"}
+{"name": "wiki_links 13", "options": ["wiki_links"], "source": "[[javascript:alert(1)]]\n"}
+{"name": "wiki_links 14", "options": ["wiki_links"], "source": "[[JavaScript:alert(1)|click]]\n"}
+{"name": "wiki_links 15", "options": ["wiki_links"], "source": "[[data:text/html,x|y]]\n"}
+{"name": "highlight 1", "options": ["highlight"], "source": "a == b and a ==b== c.\n"}
+{"name": "highlight 2", "options": ["highlight"], "source": "====x==== and =x= and ===x==\n"}
+{"name": "highlight 3", "options": ["highlight"], "source": "\\==x== and ==a\\==b==\n"}
+{"name": "highlight 4", "options": ["highlight"], "source": "==a==b==\n"}
+{"name": "highlight 5", "options": ["highlight"], "source": "`x ==y== z`\n"}
+{"name": "highlight 6", "options": ["highlight"], "source": "*==bold highlight==* and ==*highlight bold*==.\n"}
+{"name": "highlight 7", "options": ["highlight"], "source": "==a\nb==\n"}
+{"name": "highlight 8", "options": ["highlight"], "source": "==a\n\nb\n"}
+{"name": "smart_typography 1", "options": ["smart_typography"], "source": "\"Hello,\" she said.\n"}
+{"name": "smart_typography 2", "options": ["smart_typography"], "source": "'Twas the night. Don't 'quote' me.\n"}
+{"name": "smart_typography 3", "options": ["smart_typography"], "source": "\"A 'nested' quote\" and (\".dotted\") and ['.x']\n"}
+{"name": "smart_typography 4", "options": ["smart_typography"], "source": "[link](/url)\"s and (a)'b\n"}
+{"name": "smart_typography 5", "options": ["smart_typography"], "source": "He said \"hi and 'bye\n"}
+{"name": "smart_typography 6", "options": ["smart_typography"], "source": "pages 10--20 and wait---what\n"}
+{"name": "smart_typography 7", "options": ["smart_typography"], "source": "a----b a-----b a------b a-------b\n"}
+{"name": "smart_typography 8", "options": ["smart_typography"], "source": "well-known... and . . .\n"}
+{"name": "smart_typography 9", "options": ["smart_typography"], "source": "`\"code\" -- ...` and <https://example.com/a--b> and <span title=\"x\">\n\n    \"indented\" --\n"}
+{"name": "smart_typography 10", "options": ["smart_typography"], "source": "\\\"not curly\\\" and a\\--b and \\...\n"}
+{"name": "smart_typography 11", "options": ["smart_typography"], "source": "[\"quoted\" -- text](/a--b \"t--itle\")\n"}
+{"name": "smart_typography 12", "options": ["smart_typography"], "source": "*\"emphasis\"* and \"*inside*\" and **'strong'**\n"}
+{"name": "smart_typography 13", "options": ["smart_typography"], "source": "\"open\n\nclose\"\n"}
+{"name": "smart_typography 14", "options": ["smart_typography"], "source": "\"first line\nsecond line\"\n"}

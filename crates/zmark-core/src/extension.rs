@@ -174,6 +174,44 @@ pub struct LookCtx<'a, 'doc> {
     pub container: NodeId,
 }
 
+/// How an incremental update (the `zmark-incremental` crate) may treat
+/// a document parsed with this extension, as
+/// [`Extension::incremental`] declares it.
+///
+/// An update reuses the unchanged top-level blocks of the previous
+/// document and reparses only an edit window between them, so it is
+/// exact only for extensions whose effect on a block depends on that
+/// block alone. The declaration is a promise the update relies on; a
+/// wrong one makes updates disagree with a full parse. When in doubt,
+/// keep the default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Incremental {
+    /// Every update takes a full parse. The default, and the only safe
+    /// answer for an extension whose hooks keep state from one block to
+    /// the next or whose post-processing rewrites the document as a
+    /// whole (footnote numbering, say).
+    #[default]
+    FullParse,
+    /// The parse hooks keep no state from one top-level block to the
+    /// next, and [`Extension::post_process`] does nothing.
+    BlockLocal,
+    /// As [`BlockLocal`](Incremental::BlockLocal), and
+    /// [`Extension::post_process`] rewrites each top-level block from
+    /// that block alone, so the update runs it over the reparsed window
+    /// only.
+    BlockLocalPass,
+    /// As [`BlockLocal`](Incremental::BlockLocal), and
+    /// [`Extension::post_process`] reads the whole tree, overwrites
+    /// every attribute and claim it writes, and records no problems, so
+    /// running it again over the assembled document gives the result
+    /// of a full parse (heading identifiers, say, whose slugs depend on
+    /// the headings before them). An update with a
+    /// [`BlockLocalPass`](Incremental::BlockLocalPass) extension
+    /// registered after such an extension takes a full parse, because
+    /// that pass would see a different tree than in a full parse.
+    WholeTreePass,
+}
+
 /// An extension: hooks for block starts and continuation, inline
 /// triggers, post-processing passes, and renderers for its node kinds.
 ///
@@ -204,6 +242,17 @@ pub trait Extension: Send + Sync {
     /// `!`, `]`, line breaks) never reach the hook.
     fn inline_triggers(&self) -> &[u8] {
         &[]
+    }
+
+    /// The bytes the emphasis flanking rules step over when they look
+    /// at the characters around a delimiter run, as the reference
+    /// steps over the special characters of an emphasis-like
+    /// extension. The default is [`inline_triggers`](Extension::inline_triggers);
+    /// an extension whose trigger bytes are ordinary punctuation, as
+    /// smart typography's quotes, dashes and periods are, returns none,
+    /// so emphasis next to them keeps its plain CommonMark flanking.
+    fn inline_skip_bytes(&self) -> &[u8] {
+        self.inline_triggers()
     }
 
     /// Runs when the inline parser reaches one of this extension's
@@ -237,6 +286,22 @@ pub trait Extension: Send + Sync {
     /// sandboxed component's instance, say — so hooks never see state
     /// left over from a previous document.
     fn begin_parse(&self) {}
+
+    /// How an incremental update may treat documents parsed with this
+    /// extension; see [`Incremental`]. The default,
+    /// [`Incremental::FullParse`], is always correct.
+    fn incremental(&self) -> Incremental {
+        Incremental::FullParse
+    }
+
+    /// Whether this extension's blocks may take a closed paragraph
+    /// before them, across blank lines, into themselves, the way a
+    /// description list item takes the paragraph before its marker as
+    /// its term. An incremental update then reparses that paragraph
+    /// along with the edited block. Default false.
+    fn takes_preceding_paragraph(&self) -> bool {
+        false
+    }
 
     /// The extension's latched error, if one has occurred: a hook that
     /// cannot continue — a sandboxed component out of fuel, say —
@@ -409,6 +474,8 @@ pub struct TreeCtx<'ctx, 'doc, 'opts, 'problems> {
     pub arena: &'ctx mut crate::arena::Arena<'doc>,
     /// The tree root.
     pub root: crate::arena::NodeId,
+    /// The source the tree's spans index into.
+    pub source: &'doc str,
     /// The options the parse runs with; hooks may read other
     /// extensions' declarations, but never their private state.
     pub options: &'opts Options,
@@ -611,6 +678,23 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// [`convert_paragraph`](Self::convert_paragraph).
     pub fn paragraph_text(&self) -> Option<&str> {
         self.inner.paragraph_text()
+    }
+
+    /// The source byte offset of [`line`](Self::line)'s first byte, so
+    /// a hook that builds nodes out of the line can give them real
+    /// spans.
+    #[must_use]
+    pub fn line_offset(&self) -> usize {
+        self.inner.line_start_offset()
+    }
+
+    /// The source span of the byte range `[start, end)` of the open
+    /// paragraph's [`paragraph_text`](Self::paragraph_text), mapped
+    /// through the paragraph's line anchors (container prefixes and
+    /// line joins included), or `None` when no paragraph is open.
+    #[must_use]
+    pub fn paragraph_span(&self, start: usize, end: usize) -> Option<crate::span::Span> {
+        self.inner.paragraph_span(start, end)
     }
 
     /// Marks the open paragraph as having declined this extension's

@@ -222,8 +222,9 @@ pub unsafe extern "C" fn zmark_options_free(options: *mut OptionsHandle) {
 ///
 /// Names: `tables`, `strikethrough`, `autolink`, `tasklist`,
 /// `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`,
-/// `description_lists`, and the bundles `gfm` (the five GitHub Flavored
-/// Markdown ones) and `all` (every built-in). Enabling an extension
+/// `description_lists`, `math`, `wiki_links`, `highlight`,
+/// `smart_typography`, and the bundles `gfm` (the five GitHub Flavored Markdown ones) and `all`
+/// (every built-in). Enabling an extension
 /// that is already registered does nothing, so bundles and single names
 /// compose freely. Registration order is run order; a bundle inserts
 /// its members in the engine's canonical order.
@@ -260,13 +261,7 @@ pub unsafe extern "C" fn zmark_options_enable_builtin(
         return Status::ZMARK_ERR_UTF8;
     };
     let Some(added) = builtin_by_name(name_str) else {
-        set_error(
-            err,
-            err_cap,
-            "unknown extension; valid names: tables, strikethrough, autolink, \
-             tasklist, tagfilter, footnotes, front_matter, heading_identifiers, \
-             description_lists, gfm, all",
-        );
+        set_error(err, err_cap, &unknown_builtin_message());
         return Status::ZMARK_ERR_UNKNOWN_EXT;
     };
     for extension in added {
@@ -368,45 +363,20 @@ pub unsafe extern "C" fn zmark_options_enable_host(
     Status::ZMARK_OK
 }
 
-/// The built-ins one name stands for, in registration order.
+/// The built-ins one name stands for, in registration order: the
+/// shared registry in `zmark-ext`, so every binding accepts the same
+/// names.
 fn builtin_by_name(name: &str) -> Option<Vec<Arc<dyn Extension>>> {
-    let one = |make: fn() -> Arc<dyn Extension>| vec![make()];
-    match name {
-        "tables" => Some(one(zmark_ext::tables)),
-        "strikethrough" => Some(one(zmark_ext::strikethrough)),
-        "autolink" => Some(one(zmark_ext::autolink)),
-        "tasklist" => Some(one(zmark_ext::tasklist)),
-        "tagfilter" => Some(one(zmark_ext::tagfilter)),
-        "footnotes" => Some(one(zmark_ext::footnotes)),
-        "front_matter" => Some(one(zmark_ext::front_matter)),
-        "heading_identifiers" => Some(one(zmark_ext::heading_identifiers)),
-        "description_lists" => Some(one(zmark_ext::deflists)),
-        // The GitHub Flavored Markdown set, in the engine's canonical
-        // registration order: block structure first, then the inline
-        // triggers, then the output filter.
-        "gfm" => Some(vec![
-            zmark_ext::tables(),
-            zmark_ext::strikethrough(),
-            zmark_ext::autolink(),
-            zmark_ext::tasklist(),
-            zmark_ext::tagfilter(),
-        ]),
-        // Every built-in: front matter claims the prologue before block
-        // parsing; footnotes, heading identifiers and description lists
-        // post-process after it.
-        "all" => Some(vec![
-            zmark_ext::front_matter(),
-            zmark_ext::tables(),
-            zmark_ext::strikethrough(),
-            zmark_ext::autolink(),
-            zmark_ext::tasklist(),
-            zmark_ext::tagfilter(),
-            zmark_ext::footnotes(),
-            zmark_ext::heading_identifiers(),
-            zmark_ext::deflists(),
-        ]),
-        _ => None,
-    }
+    zmark_ext::by_name(name)
+}
+
+/// The unknown-name error every binding reports, listing the names
+/// the shared registry accepts.
+fn unknown_builtin_message() -> String {
+    format!(
+        "unknown extension; valid names: {}",
+        zmark_ext::BUILTIN_NAMES.join(", ")
+    )
 }
 
 /// Parses a document.
@@ -882,12 +852,6 @@ pub mod safe {
     };
     pub use zmark_core::extension::{AttrValue, CoreNode, Extension, KindDecl};
 
-    /// Every built-in name `Options::enable_builtin` accepts, for error
-    /// messages. One source of truth for the C path and this module.
-    pub(crate) const BUILTIN_NAMES: &str = "tables, strikethrough, autolink, \
-         tasklist, tagfilter, footnotes, front_matter, heading_identifiers, \
-         description_lists, gfm, all";
-
     /// A caught engine panic: always an engine bug, never an expected
     /// outcome. The C ABI reports it as `ZMARK_ERR_PANIC`; this module
     /// hands it to the caller as a value.
@@ -917,7 +881,8 @@ pub mod safe {
             write!(
                 f,
                 "unknown extension `{}`; valid names: {}",
-                self.name, BUILTIN_NAMES
+                self.name,
+                zmark_ext::BUILTIN_NAMES.join(", ")
             )
         }
     }

@@ -157,10 +157,12 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
             ext.post_process(&mut crate::extension::TreeCtx {
                 arena: &mut arena,
                 root,
+                source: src,
                 options,
                 problems: &mut problems,
             });
         }
+        sort_problems(&mut problems);
     }
     Document {
         arena,
@@ -171,13 +173,69 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
     }
 }
 
+/// Puts problems in document order: by span start, then span end,
+/// keeping the order problems with equal spans were recorded in.
+///
+/// The parse records problems in document order already; only
+/// post-processing passes can append out of order. A plain merge sort
+/// over indices keeps the wasm module small, where the standard
+/// library's sort would add kilobytes.
+pub fn sort_problems(problems: &mut Vec<crate::problems::Problem>) {
+    let key = |problem: &crate::problems::Problem| (problem.span.start, problem.span.end);
+    if problems
+        .windows(2)
+        .all(|pair| key(&pair[0]) <= key(&pair[1]))
+    {
+        return;
+    }
+    let count = problems.len();
+    let mut order: Vec<usize> = (0..count).collect();
+    let mut merged = vec![0usize; count];
+    let mut width = 1;
+    while width < count {
+        let mut start = 0;
+        while start < count {
+            let middle = (start + width).min(count);
+            let end = (start + 2 * width).min(count);
+            let (mut left, mut right, mut out) = (start, middle, start);
+            while left < middle && right < end {
+                // Ties take the left run first, which keeps the sort
+                // stable.
+                if key(&problems[order[right]]) < key(&problems[order[left]]) {
+                    merged[out] = order[right];
+                    right += 1;
+                } else {
+                    merged[out] = order[left];
+                    left += 1;
+                }
+                out += 1;
+            }
+            merged[out..out + (middle - left)].copy_from_slice(&order[left..middle]);
+            out += middle - left;
+            merged[out..out + (end - right)].copy_from_slice(&order[right..end]);
+            start = end;
+        }
+        std::mem::swap(&mut order, &mut merged);
+        width *= 2;
+    }
+    let mut slots: Vec<Option<crate::problems::Problem>> =
+        std::mem::take(problems).into_iter().map(Some).collect();
+    problems.extend(
+        order
+            .into_iter()
+            .map(|index| slots[index].take().expect("each index appears once")),
+    );
+}
+
 /// Parses a source *fragment* — a substring of a larger document — for
 /// incremental reparsing: the block and inline phases run exactly as
 /// [`parse_with`] runs them over a standalone source, except that the
 /// extensions' `begin_parse` and `post_process` hooks do not fire
-/// (those run once per assembled document, driven by the caller, over
-/// the finished tree). Spans stay in fragment coordinates: the caller
-/// shifts them into document coordinates.
+/// (the caller drives those, per decision 0050) and no front matter
+/// prologue is claimed: a prologue exists only at the very beginning
+/// of a document, and a fragment never begins one. Spans stay in
+/// fragment coordinates: the caller shifts them into document
+/// coordinates.
 ///
 /// The fragment must start at a line start; the caller guarantees it.
 /// `src` is any `&str` slice — the fragment parse borrows it the same
@@ -191,19 +249,9 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         } else {
             Some(options.extensions())
         };
-    // The front-matter claim reads only position zero; a fragment never
-    // begins a document, so it must not fire. The cheapest correct way
-    // to keep that guarantee is to hand the parser an options slice
-    // that has no front-matter delimiter: every built-in's delimiter is
-    // opt-in through the extension, so run the fragment through the
-    // plain options when the caller's options are empty, and otherwise
-    // trust the region choice — a fragment that happens to sit at a
-    // front-matter delimiter has a `---`/`+++` first line, which parses
-    // as a thematic break or a paragraph in a full parse; the
-    // incremental driver never selects such a region as a reparse
-    // boundary (its checkpoint rejects regions whose first line could
-    // be a prologue).
-    let (arena, root, link_defs, problems, defs) = Parser::new(src).extensions(extensions).run();
+    let mut parser = Parser::new(src).extensions(extensions);
+    parser.claim_prologue = false;
+    let (arena, root, link_defs, problems, defs) = parser.run();
     Document {
         arena,
         root,
@@ -327,6 +375,10 @@ struct Parser<'a, 'ext> {
     /// same text again and again; the cap ends that loop and keeps any
     /// hostile extension from spinning the parse.
     extension_opens: usize,
+    /// Whether a registered front matter delimiter may claim a
+    /// prologue at the source's start: true for a document, false for
+    /// a fragment (see [`parse_fragment`]).
+    claim_prologue: bool,
 }
 
 /// How many extension blocks one line may open. Legitimate chains are
@@ -450,6 +502,32 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         }
     }
 
+    /// The source offset of the line content's first byte.
+    pub(crate) fn line_start_offset(&self) -> usize {
+        self.line_offset + (self.cursor.line().len() - self.line.len())
+    }
+
+    /// The source span of the open paragraph text's buffer range
+    /// `[start, end)`, through the paragraph's text map.
+    pub(crate) fn paragraph_span(&self, start: usize, end: usize) -> Option<Span> {
+        let frame = self.parser.open.last().unwrap();
+        if !matches!(frame.kind, OpenKind::Paragraph { .. }) {
+            return None;
+        }
+        let fallback = frame.start_offset;
+        Some(
+            match self
+                .parser
+                .text_maps
+                .get(frame.id.index())
+                .and_then(Option::as_ref)
+            {
+                Some(map) => map.map_span(start, end, fallback),
+                None => Span::new(fallback + start, fallback + end),
+            },
+        )
+    }
+
     /// The open paragraph's accumulated text, if any.
     pub(crate) fn paragraph_text(&self) -> Option<&str> {
         match &self.parser.open.last().unwrap().kind {
@@ -490,14 +568,35 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 attrs: Vec::new(),
             }),
         );
+        // Source offsets through the paragraph's line anchors: the new
+        // block starts at its first line, after the text kept in front
+        // of it, so the two never overlap.
+        let map = self
+            .parser
+            .text_maps
+            .get(frame.id.index())
+            .and_then(Option::as_ref);
+        let map_range = |start: usize, end: usize| match map {
+            Some(map) => map.map_span(start, end, frame.start_offset),
+            None => Span::new(frame.start_offset + start, frame.start_offset + end),
+        };
+        let block_start = if pre_len > 0 && pre_len < text.len() {
+            map_range(pre_len, text.len()).start
+        } else {
+            frame.start_offset
+        };
+        self.parser
+            .arena
+            .set_span(frame.id, Span::empty(block_start));
         if pre_len > 0 && pre_len <= text.len() {
             let pre = unescape_pipes_trim(&text[..pre_len]);
             if !pre.is_empty() {
                 let parent = self.parser.open.last().unwrap().id;
-                let pre_id = self.parser.arena.alloc(
-                    Node::Paragraph,
-                    Span::new(frame.start_offset, frame.start_offset + pre_len),
-                );
+                let pre_end = text[..pre_len].trim_end().len();
+                let pre_id = self
+                    .parser
+                    .arena
+                    .alloc(Node::Paragraph, map_range(0, pre_end));
                 let text_id = self
                     .parser
                     .arena
@@ -527,7 +626,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 state: Some(state),
             },
             start_line: self.parser.line_number,
-            start_offset: frame.start_offset,
+            start_offset: block_start,
             end_offset: self.line_stop,
         });
         self.parser.line_consumed = true;
@@ -645,6 +744,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             problems: Vec::new(),
             line_consumed: false,
             extension_opens: 0,
+            claim_prologue: true,
         }
     }
 
@@ -663,6 +763,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// return value is the byte offset the line loop starts at, zero
     /// when nothing claimed a prologue.
     fn claim_front_matter(&mut self) -> usize {
+        if !self.claim_prologue {
+            return 0;
+        }
         let Some(extensions) = self.extensions else {
             return 0;
         };
@@ -1649,7 +1752,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
             }
         }
-        let mut stack: Vec<NodeId> = self.arena.children(root).to_vec();
+        // Leaves are visited in document order (children pushed in
+        // reverse), so the problems they record come out in document
+        // order too.
+        let mut stack: Vec<NodeId> = self.arena.children(root).iter().rev().copied().collect();
         while let Some(id) = stack.pop() {
             let is_leaf = match self.arena.kind(id) {
                 Node::Paragraph | Node::Heading(_) => true,
@@ -1680,7 +1786,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     span_map.as_ref(),
                 );
             } else {
-                stack.extend(self.arena.children(id).iter().copied());
+                stack.extend(self.arena.children(id).iter().rev().copied());
             }
         }
     }
@@ -2191,6 +2297,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// covers its last consumed descendant line.
     fn close_last(&mut self, line_stop: Option<usize>) {
         let mut frame = self.open.pop().expect("the document frame stays open");
+        // The span an extension's close hook left on its block, joined
+        // with the block's own lines below.
+        let mut widened: Option<Span> = None;
         if let Some(line_stop) = line_stop {
             frame.end_offset = line_stop.max(frame.end_offset);
         }
@@ -2312,6 +2421,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     end_offset: end,
                 };
                 extensions[*index].close(state.as_mut(), &mut ctx);
+                // A close hook may widen its block's span — a
+                // description item that took the paragraph before it
+                // as its term starts there — and the block's own lines
+                // join that.
+                widened = Some(self.arena.span(frame.id));
             }
             _ => {}
         }
@@ -2320,6 +2434,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         self.arena
             .set_span(frame.id, Span::new(frame.start_offset, end));
+        if let Some(span) = widened {
+            self.arena.extend_span(frame.id, span);
+        }
     }
 
     /// Removes a node from its parent's children (the parent is the frame
