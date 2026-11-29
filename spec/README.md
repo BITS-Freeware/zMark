@@ -15,6 +15,16 @@ which are the engine's conformance suite. The harness in
 `spec/progress.json` records the current pass count over these 652 examples;
 CI fails if the count ever goes down. See `TESTING.md`.
 
+## Raw HTML policies
+
+`raw_html/escape.md` and `raw_html/omit.md` hold the 72 examples from
+`spec.txt` that contain raw HTML, with the output the `escape` and
+`omit` policies give (decision 0054). Each example names the
+specification example it comes from. The expected outputs come from
+comrak 0.55 (`render.escape`, and its default safe output) and were
+checked against cmark's safe mode. They are adapted from the
+specification, so the license below covers them too.
+
 ## License
 
 The CommonMark specification is © 2014–2024 John MacFarlane and is licensed

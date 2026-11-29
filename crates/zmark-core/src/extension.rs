@@ -804,7 +804,56 @@ impl<'c, 's, 'l> BlockContinueCtx<'c, 's, 'l> {
     }
 }
 
-/// The parse and render options: the registered extensions, in order.
+/// What the HTML renderer does with raw HTML from the source: HTML
+/// blocks and inline HTML tags, comments, processing instructions,
+/// declarations and CDATA sections.
+///
+/// The policy covers markup the document's author wrote; markup the
+/// renderer or a registered extension generates is not raw HTML and
+/// renders as usual. Decision 0054 records the choice of outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RawHtml {
+    /// Byte-for-byte passthrough, as the CommonMark specification
+    /// requires. The default.
+    #[default]
+    Allow,
+    /// The markup renders as visible text: every `&`, `<`, `>` and `"`
+    /// is escaped, exactly as comrak's `escape` option does it.
+    Escape,
+    /// The markup is replaced by `<!-- raw HTML omitted -->`, exactly
+    /// as the reference implementation's default (safe) mode does it.
+    Omit,
+}
+
+impl RawHtml {
+    /// The policy's name: `allow`, `escape` or `omit`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            RawHtml::Allow => "allow",
+            RawHtml::Escape => "escape",
+            RawHtml::Omit => "omit",
+        }
+    }
+
+    /// The policy with the given name, or `None` for any other name.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<RawHtml> {
+        match name {
+            "allow" => Some(RawHtml::Allow),
+            "escape" => Some(RawHtml::Escape),
+            "omit" => Some(RawHtml::Omit),
+            _ => None,
+        }
+    }
+}
+
+/// The nesting limit [`Options::safe`] sets: the depth markdown-it's
+/// default preset allows.
+pub const SAFE_MAX_NESTING: usize = 100;
+
+/// The parse and render options: the registered extensions, in order,
+/// the raw HTML policy, and the optional input limits.
 ///
 /// Registration order is run order; extensions that must see another's
 /// output register after it.
@@ -813,6 +862,14 @@ pub struct Options {
     extensions: Vec<Arc<dyn Extension>>,
     /// The fenced-code highlighter, `None` (plain code) by default.
     highlighter: Option<Arc<dyn CodeHighlighter>>,
+    /// What the renderer does with raw HTML; `Allow` by default.
+    raw_html: RawHtml,
+    /// The deepest container nesting the parser opens; `None`
+    /// (unlimited) by default.
+    max_nesting: Option<usize>,
+    /// The largest input, in bytes, the checked parse entry points
+    /// accept; `None` (unlimited) by default.
+    max_input_bytes: Option<usize>,
 }
 
 /// Highlights one fenced code block's text, given the language token
@@ -836,6 +893,67 @@ impl Options {
     /// Empty options: plain CommonMark, no extensions.
     pub fn new() -> Self {
         Options::default()
+    }
+
+    /// The preset for rendering untrusted Markdown: raw HTML omitted
+    /// ([`RawHtml::Omit`]) and container nesting limited to
+    /// [`SAFE_MAX_NESTING`]. No extension is registered and no input
+    /// size limit is set, since a sensible size depends on the host.
+    /// The URL policy applies whatever the options.
+    #[must_use]
+    pub fn safe() -> Self {
+        let mut options = Options::new();
+        options
+            .raw_html(RawHtml::Omit)
+            .max_nesting(SAFE_MAX_NESTING);
+        options
+    }
+
+    /// Sets the raw HTML policy. Off the default `Allow`, the output
+    /// no longer matches the specification's examples wherever they
+    /// hold raw HTML; that is the point.
+    pub fn raw_html(&mut self, policy: RawHtml) -> &mut Self {
+        self.raw_html = policy;
+        self
+    }
+
+    /// The raw HTML policy.
+    #[must_use]
+    pub fn raw_html_policy(&self) -> RawHtml {
+        self.raw_html
+    }
+
+    /// Limits container nesting: the parser opens no block quote, list
+    /// item or block-holding extension block that would sit deeper than
+    /// `depth` containers. A marker that would go past the limit is
+    /// not a block start: it stays in the line as text, so `>>> x`
+    /// with a limit of 2 is a paragraph `> x` inside two block quotes.
+    /// A limit of zero opens no container at all.
+    pub fn max_nesting(&mut self, depth: usize) -> &mut Self {
+        self.max_nesting = Some(depth);
+        self
+    }
+
+    /// The container nesting limit, `None` when unlimited.
+    #[must_use]
+    pub fn nesting_limit(&self) -> Option<usize> {
+        self.max_nesting
+    }
+
+    /// Limits the input size: [`crate::parser::try_parse_with`] refuses
+    /// a source longer than `bytes` bytes with
+    /// [`crate::parser::InputTooLarge`], and every binding's parse
+    /// reports the same error. The unchecked [`crate::parser::parse_with`]
+    /// parses whatever it is given.
+    pub fn max_input_bytes(&mut self, bytes: usize) -> &mut Self {
+        self.max_input_bytes = Some(bytes);
+        self
+    }
+
+    /// The input size limit in bytes, `None` when unlimited.
+    #[must_use]
+    pub fn input_limit(&self) -> Option<usize> {
+        self.max_input_bytes
     }
 
     /// Registers an extension, keeping the existing registration
@@ -881,6 +999,9 @@ impl Clone for Options {
         Options {
             extensions: self.extensions.clone(),
             highlighter: self.highlighter.clone(),
+            raw_html: self.raw_html,
+            max_nesting: self.max_nesting,
+            max_input_bytes: self.max_input_bytes,
         }
     }
 }
@@ -897,6 +1018,9 @@ impl std::fmt::Debug for Options {
                     .collect::<Vec<_>>(),
             )
             .field("highlighter", &self.highlighter.is_some())
+            .field("raw_html", &self.raw_html)
+            .field("max_nesting", &self.max_nesting)
+            .field("max_input_bytes", &self.max_input_bytes)
             .finish()
     }
 }

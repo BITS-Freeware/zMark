@@ -40,13 +40,34 @@ for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
         fail("a case line is not a JSON object with name and source")
     }
     let names = testCase["options"] as? [String] ?? []
+    let settings = testCase["settings"] as? [String: Any] ?? [:]
+    let safe = settings["safe"] as? Bool ?? false
+    let rawHTML = settings["raw_html"] as? String
+    let maxNesting = settings["max_nesting"] as? Int
     let key = names.joined(separator: "\u{0}")
+        + "\u{1}\(safe)\u{1}\(rawHTML ?? "")\u{1}\(maxNesting.map(String.init) ?? "")"
     let options: ZMarkOptions
     if let cached = cache[key] {
         options = cached
     } else {
-        guard let fresh = try? ZMarkOptions() else {
+        guard let fresh = try? (safe ? ZMarkOptions.safe() : ZMarkOptions()) else {
             fail("the options object could not be created")
+        }
+        do {
+            if let rawHTML {
+                let policies: [String: ZMarkRawHTML] = [
+                    "allow": .allow, "escape": .escape, "omit": .omit,
+                ]
+                guard let policy = policies[rawHTML] else {
+                    fail("case \(name): unknown raw HTML policy \(rawHTML)")
+                }
+                try fresh.setRawHTML(policy)
+            }
+            if let maxNesting {
+                try fresh.setMaxNesting(maxNesting)
+            }
+        } catch {
+            fail("case \(name): \(error)")
         }
         for name in names {
             do {

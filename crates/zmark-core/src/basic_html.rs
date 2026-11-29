@@ -1,4 +1,4 @@
-//! The HTML renderer, with the URL safety policy.
+//! The HTML renderer, with the URL safety policy and the raw HTML policy.
 //!
 //! It renders the document tree with the reference implementation's exact
 //! line-breaking conventions (`cr` writes a newline only when the output
@@ -42,6 +42,7 @@ pub fn render_with(
             .cloned()
             .collect(),
         highlighter: options.code_highlighter().cloned(),
+        raw_html: options.raw_html_policy(),
         out: String::new(),
     };
     for extension in options.extensions() {
@@ -98,17 +99,37 @@ pub(crate) struct Renderer<'a> {
     /// The fenced-code highlighter, `None` by default: every fenced
     /// block then renders as plain escaped code.
     pub(crate) highlighter: Option<std::sync::Arc<dyn crate::extension::CodeHighlighter>>,
+    /// What raw HTML from the source becomes (decision 0054).
+    pub(crate) raw_html: crate::extension::RawHtml,
     pub(crate) out: String,
 }
 
+/// What [`RawHtml::Omit`](crate::extension::RawHtml::Omit) writes in
+/// place of each piece of raw HTML: the reference implementation's
+/// safe-mode marker, byte for byte.
+pub const RAW_HTML_OMITTED: &str = "<!-- raw HTML omitted -->";
+
 impl Renderer<'_> {
-    /// Emits a raw HTML literal, running each `<` past the filtering
-    /// extensions when any are registered. A literal that starts at
+    /// Emits a raw HTML literal under the raw HTML policy: escaped
+    /// under `Escape`, replaced by [`RAW_HTML_OMITTED`] under `Omit`,
+    /// and under `Allow` run each `<` past the filtering extensions
+    /// when any are registered. A literal that starts at
     /// (or holds) a disallowed tag start — tag name matched
     /// case-insensitively, followed by whitespace, `>` or `/>` — has
     /// that `<` replaced with `&lt;`; everything else passes through
     /// byte for byte.
     fn push_filtered(&mut self, literal: &str) {
+        match self.raw_html {
+            crate::extension::RawHtml::Allow => {}
+            crate::extension::RawHtml::Escape => {
+                self.out.push_str(&escape_html(literal));
+                return;
+            }
+            crate::extension::RawHtml::Omit => {
+                self.out.push_str(RAW_HTML_OMITTED);
+                return;
+            }
+        }
         if self.filters.is_empty() {
             self.out.push_str(literal);
             return;
@@ -140,6 +161,7 @@ impl Renderer<'_> {
             extensions: self.extensions,
             filters: self.filters.clone(),
             highlighter: self.highlighter.clone(),
+            raw_html: self.raw_html,
             out: String::new(),
         };
         let mut stack: Vec<Step> = Vec::new();

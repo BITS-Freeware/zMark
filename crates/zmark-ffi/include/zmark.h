@@ -7,6 +7,23 @@
 #include <stdlib.h>
 
 /**
+ * The raw HTML policy `allow`: raw HTML passes through byte for byte,
+ * as the specification requires. The default.
+ */
+#define ZMARK_RAW_HTML_ALLOW 0
+
+/**
+ * The raw HTML policy `escape`: raw HTML renders as visible text.
+ */
+#define ZMARK_RAW_HTML_ESCAPE 1
+
+/**
+ * The raw HTML policy `omit`: raw HTML is replaced by
+ * `<!-- raw HTML omitted -->`.
+ */
+#define ZMARK_RAW_HTML_OMIT 2
+
+/**
  * `block-start`: open with the whole line consumed.
  */
 #define ZMARK_START_WHOLE_LINE 0
@@ -130,6 +147,11 @@ enum zmark_status {
    * 0044). Nothing happened.
    */
   ZMARK_ERR_UNSUPPORTED = 7,
+  /**
+   * The source is longer than the options' input limit
+   * (`zmark_options_set_max_input_bytes`); nothing was parsed.
+   */
+  ZMARK_ERR_TOO_LARGE = 8,
 };
 typedef int32_t zmark_status;
 
@@ -582,6 +604,57 @@ const char *zmark_version(void);
  * is enabled.
  */
 struct zmark_options *zmark_options_create(void);
+
+/**
+ * Creates the options preset for untrusted Markdown: raw HTML
+ * omitted (`ZMARK_RAW_HTML_OMIT`) and container nesting limited to
+ * 100, with no extension registered and no input size limit. Release
+ * it with `zmark_options_free`; it configures like any other handle.
+ */
+struct zmark_options *zmark_options_create_safe(void);
+
+/**
+ * Sets the raw HTML policy: `ZMARK_RAW_HTML_ALLOW`,
+ * `ZMARK_RAW_HTML_ESCAPE` or `ZMARK_RAW_HTML_OMIT`. Any other value
+ * is rejected with `ZMARK_ERR_INVALID` and changes nothing.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_raw_html(struct zmark_options *options,
+                                        int32_t policy,
+                                        char *err,
+                                        size_t err_cap);
+
+/**
+ * Limits container nesting to `depth` block quotes, list items and
+ * block-holding extension blocks: a marker past the limit stays text.
+ * Unlimited until set.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_max_nesting(struct zmark_options *options,
+                                           size_t depth,
+                                           char *err,
+                                           size_t err_cap);
+
+/**
+ * Limits the input to `bytes` bytes: `zmark_parse`, `zmark_update`
+ * and `zmark_render_html` refuse a longer source, the first two by
+ * returning null and the third with `ZMARK_ERR_TOO_LARGE`. Unlimited
+ * until set.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_max_input_bytes(struct zmark_options *options,
+                                               size_t bytes,
+                                               char *err,
+                                               size_t err_cap);
 
 /**
  * Frees an options handle. Null is accepted and ignored, matching

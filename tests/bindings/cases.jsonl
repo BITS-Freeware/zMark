@@ -1206,3 +1206,155 @@
 {"name": "smart_typography 12", "options": ["smart_typography"], "source": "*\"emphasis\"* and \"*inside*\" and **'strong'**\n"}
 {"name": "smart_typography 13", "options": ["smart_typography"], "source": "\"open\n\nclose\"\n"}
 {"name": "smart_typography 14", "options": ["smart_typography"], "source": "\"first line\nsecond line\"\n"}
+{"name": "raw_html escape 1", "options": [], "settings": {"raw_html": "escape"}, "source": "<a href=\"/bar\\/)\">\n"}
+{"name": "raw_html escape 2", "options": [], "settings": {"raw_html": "escape"}, "source": "<a href=\"&ouml;&ouml;.html\">\n"}
+{"name": "raw_html escape 3", "options": [], "settings": {"raw_html": "escape"}, "source": "<table><tr><td>\n<pre>\n**Hello**,\n\n_world_.\n</pre>\n</td></tr></table>\n"}
+{"name": "raw_html escape 4", "options": [], "settings": {"raw_html": "escape"}, "source": "<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table>\n\nokay.\n"}
+{"name": "raw_html escape 5", "options": [], "settings": {"raw_html": "escape"}, "source": " <div>\n  *hello*\n         <foo><a>\n"}
+{"name": "raw_html escape 6", "options": [], "settings": {"raw_html": "escape"}, "source": "</div>\n*foo*\n"}
+{"name": "raw_html escape 7", "options": [], "settings": {"raw_html": "escape"}, "source": "<DIV CLASS=\"foo\">\n\n*Markdown*\n\n</DIV>\n"}
+{"name": "raw_html escape 8", "options": [], "settings": {"raw_html": "escape"}, "source": "<div id=\"foo\"\n  class=\"bar\">\n</div>\n"}
+{"name": "raw_html escape 9", "options": [], "settings": {"raw_html": "escape"}, "source": "<div id=\"foo\" class=\"bar\n  baz\">\n</div>\n"}
+{"name": "raw_html escape 10", "options": [], "settings": {"raw_html": "escape"}, "source": "<div>\n*foo*\n\n*bar*\n"}
+{"name": "raw_html escape 11", "options": [], "settings": {"raw_html": "escape"}, "source": "<div id=\"foo\"\n*hi*\n"}
+{"name": "raw_html escape 12", "options": [], "settings": {"raw_html": "escape"}, "source": "<div class\nfoo\n"}
+{"name": "raw_html escape 13", "options": [], "settings": {"raw_html": "escape"}, "source": "<div *???-&&&-<---\n*foo*\n"}
+{"name": "raw_html escape 14", "options": [], "settings": {"raw_html": "escape"}, "source": "<div><a href=\"bar\">*foo*</a></div>\n"}
+{"name": "raw_html escape 15", "options": [], "settings": {"raw_html": "escape"}, "source": "<table><tr><td>\nfoo\n</td></tr></table>\n"}
+{"name": "raw_html escape 16", "options": [], "settings": {"raw_html": "escape"}, "source": "<div></div>\n``` c\nint x = 33;\n```\n"}
+{"name": "raw_html escape 17", "options": [], "settings": {"raw_html": "escape"}, "source": "<a href=\"foo\">\n*bar*\n</a>\n"}
+{"name": "raw_html escape 18", "options": [], "settings": {"raw_html": "escape"}, "source": "<Warning>\n*bar*\n</Warning>\n"}
+{"name": "raw_html escape 19", "options": [], "settings": {"raw_html": "escape"}, "source": "<i class=\"foo\">\n*bar*\n</i>\n"}
+{"name": "raw_html escape 20", "options": [], "settings": {"raw_html": "escape"}, "source": "</ins>\n*bar*\n"}
+{"name": "raw_html escape 21", "options": [], "settings": {"raw_html": "escape"}, "source": "<del>\n*foo*\n</del>\n"}
+{"name": "raw_html escape 22", "options": [], "settings": {"raw_html": "escape"}, "source": "<del>\n\n*foo*\n\n</del>\n"}
+{"name": "raw_html escape 23", "options": [], "settings": {"raw_html": "escape"}, "source": "<del>*foo*</del>\n"}
+{"name": "raw_html escape 24", "options": [], "settings": {"raw_html": "escape"}, "source": "<pre language=\"haskell\"><code>\nimport Text.HTML.TagSoup\n\nmain :: IO ()\nmain = print $ parseTags tags\n</code></pre>\nokay\n"}
+{"name": "raw_html escape 25", "options": [], "settings": {"raw_html": "escape"}, "source": "<script type=\"text/javascript\">\n// JavaScript example\n\ndocument.getElementById(\"demo\").innerHTML = \"Hello JavaScript!\";\n</script>\nokay\n"}
+{"name": "raw_html escape 26", "options": [], "settings": {"raw_html": "escape"}, "source": "<textarea>\n\n*foo*\n\n_bar_\n\n</textarea>\n"}
+{"name": "raw_html escape 27", "options": [], "settings": {"raw_html": "escape"}, "source": "<style\n  type=\"text/css\">\nh1 {color:red;}\n\np {color:blue;}\n</style>\nokay\n"}
+{"name": "raw_html escape 28", "options": [], "settings": {"raw_html": "escape"}, "source": "<style\n  type=\"text/css\">\n\nfoo\n"}
+{"name": "raw_html escape 29", "options": [], "settings": {"raw_html": "escape"}, "source": "> <div>\n> foo\n\nbar\n"}
+{"name": "raw_html escape 30", "options": [], "settings": {"raw_html": "escape"}, "source": "- <div>\n- foo\n"}
+{"name": "raw_html escape 31", "options": [], "settings": {"raw_html": "escape"}, "source": "<style>p{color:red;}</style>\n*foo*\n"}
+{"name": "raw_html escape 32", "options": [], "settings": {"raw_html": "escape"}, "source": "<!-- foo -->*bar*\n*baz*\n"}
+{"name": "raw_html escape 33", "options": [], "settings": {"raw_html": "escape"}, "source": "<script>\nfoo\n</script>1. *bar*\n"}
+{"name": "raw_html escape 34", "options": [], "settings": {"raw_html": "escape"}, "source": "<!-- Foo\n\nbar\n   baz -->\nokay\n"}
+{"name": "raw_html escape 35", "options": [], "settings": {"raw_html": "escape"}, "source": "<?php\n\n  echo '>';\n\n?>\nokay\n"}
+{"name": "raw_html escape 36", "options": [], "settings": {"raw_html": "escape"}, "source": "<!DOCTYPE html>\n"}
+{"name": "raw_html escape 37", "options": [], "settings": {"raw_html": "escape"}, "source": "<![CDATA[\nfunction matchwo(a,b)\n{\n  if (a < b && a < 0) then {\n    return 1;\n\n  } else {\n\n    return 0;\n  }\n}\n]]>\nokay\n"}
+{"name": "raw_html escape 38", "options": [], "settings": {"raw_html": "escape"}, "source": "  <!-- foo -->\n\n    <!-- foo -->\n"}
+{"name": "raw_html escape 39", "options": [], "settings": {"raw_html": "escape"}, "source": "  <div>\n\n    <div>\n"}
+{"name": "raw_html escape 40", "options": [], "settings": {"raw_html": "escape"}, "source": "Foo\n<div>\nbar\n</div>\n"}
+{"name": "raw_html escape 41", "options": [], "settings": {"raw_html": "escape"}, "source": "<div>\nbar\n</div>\n*foo*\n"}
+{"name": "raw_html escape 42", "options": [], "settings": {"raw_html": "escape"}, "source": "Foo\n<a href=\"bar\">\nbaz\n"}
+{"name": "raw_html escape 43", "options": [], "settings": {"raw_html": "escape"}, "source": "<div>\n\n*Emphasized* text.\n\n</div>\n"}
+{"name": "raw_html escape 44", "options": [], "settings": {"raw_html": "escape"}, "source": "<div>\n*Emphasized* text.\n</div>\n"}
+{"name": "raw_html escape 45", "options": [], "settings": {"raw_html": "escape"}, "source": "<table>\n\n<tr>\n\n<td>\nHi\n</td>\n\n</tr>\n\n</table>\n"}
+{"name": "raw_html escape 46", "options": [], "settings": {"raw_html": "escape"}, "source": "<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>\n"}
+{"name": "raw_html escape 47", "options": [], "settings": {"raw_html": "escape"}, "source": "[foo]: <bar>(baz)\n\n[foo]\n"}
+{"name": "raw_html escape 48", "options": [], "settings": {"raw_html": "escape"}, "source": "- foo\n- bar\n\n<!-- -->\n\n- baz\n- bim\n"}
+{"name": "raw_html escape 49", "options": [], "settings": {"raw_html": "escape"}, "source": "-   foo\n\n    notcode\n\n-   foo\n\n<!-- -->\n\n    code\n"}
+{"name": "raw_html escape 50", "options": [], "settings": {"raw_html": "escape"}, "source": "<a href=\"`\">`\n"}
+{"name": "raw_html escape 51", "options": [], "settings": {"raw_html": "escape"}, "source": "*<img src=\"foo\" title=\"*\"/>\n"}
+{"name": "raw_html escape 52", "options": [], "settings": {"raw_html": "escape"}, "source": "**<a href=\"**\">\n"}
+{"name": "raw_html escape 53", "options": [], "settings": {"raw_html": "escape"}, "source": "__<a href=\"__\">\n"}
+{"name": "raw_html escape 54", "options": [], "settings": {"raw_html": "escape"}, "source": "[link](<foo\nbar>)\n"}
+{"name": "raw_html escape 55", "options": [], "settings": {"raw_html": "escape"}, "source": "[a](<b)c\n[a](<b)c>\n[a](<b>c)\n"}
+{"name": "raw_html escape 56", "options": [], "settings": {"raw_html": "escape"}, "source": "[foo <bar attr=\"](baz)\">\n"}
+{"name": "raw_html escape 57", "options": [], "settings": {"raw_html": "escape"}, "source": "[foo <bar attr=\"][ref]\">\n\n[ref]: /uri\n"}
+{"name": "raw_html escape 58", "options": [], "settings": {"raw_html": "escape"}, "source": "<a><bab><c2c>\n"}
+{"name": "raw_html escape 59", "options": [], "settings": {"raw_html": "escape"}, "source": "<a/><b2/>\n"}
+{"name": "raw_html escape 60", "options": [], "settings": {"raw_html": "escape"}, "source": "<a  /><b2\ndata=\"foo\" >\n"}
+{"name": "raw_html escape 61", "options": [], "settings": {"raw_html": "escape"}, "source": "<a foo=\"bar\" bam = 'baz <em>\"</em>'\n_boolean zoop:33=zoop:33 />\n"}
+{"name": "raw_html escape 62", "options": [], "settings": {"raw_html": "escape"}, "source": "Foo <responsive-image src=\"foo.jpg\" />\n"}
+{"name": "raw_html escape 63", "options": [], "settings": {"raw_html": "escape"}, "source": "</a></foo >\n"}
+{"name": "raw_html escape 64", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <!-- this is a --\ncomment - with hyphens -->\n"}
+{"name": "raw_html escape 65", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <!--> foo -->\n\nfoo <!---> foo -->\n"}
+{"name": "raw_html escape 66", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <?php echo $a; ?>\n"}
+{"name": "raw_html escape 67", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <!ELEMENT br EMPTY>\n"}
+{"name": "raw_html escape 68", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <![CDATA[>&<]]>\n"}
+{"name": "raw_html escape 69", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <a href=\"&ouml;\">\n"}
+{"name": "raw_html escape 70", "options": [], "settings": {"raw_html": "escape"}, "source": "foo <a href=\"\\*\">\n"}
+{"name": "raw_html escape 71", "options": [], "settings": {"raw_html": "escape"}, "source": "<a href=\"foo  \nbar\">\n"}
+{"name": "raw_html escape 72", "options": [], "settings": {"raw_html": "escape"}, "source": "<a href=\"foo\\\nbar\">\n"}
+{"name": "raw_html omit 1", "options": [], "settings": {"raw_html": "omit"}, "source": "<a href=\"/bar\\/)\">\n"}
+{"name": "raw_html omit 2", "options": [], "settings": {"raw_html": "omit"}, "source": "<a href=\"&ouml;&ouml;.html\">\n"}
+{"name": "raw_html omit 3", "options": [], "settings": {"raw_html": "omit"}, "source": "<table><tr><td>\n<pre>\n**Hello**,\n\n_world_.\n</pre>\n</td></tr></table>\n"}
+{"name": "raw_html omit 4", "options": [], "settings": {"raw_html": "omit"}, "source": "<table>\n  <tr>\n    <td>\n           hi\n    </td>\n  </tr>\n</table>\n\nokay.\n"}
+{"name": "raw_html omit 5", "options": [], "settings": {"raw_html": "omit"}, "source": " <div>\n  *hello*\n         <foo><a>\n"}
+{"name": "raw_html omit 6", "options": [], "settings": {"raw_html": "omit"}, "source": "</div>\n*foo*\n"}
+{"name": "raw_html omit 7", "options": [], "settings": {"raw_html": "omit"}, "source": "<DIV CLASS=\"foo\">\n\n*Markdown*\n\n</DIV>\n"}
+{"name": "raw_html omit 8", "options": [], "settings": {"raw_html": "omit"}, "source": "<div id=\"foo\"\n  class=\"bar\">\n</div>\n"}
+{"name": "raw_html omit 9", "options": [], "settings": {"raw_html": "omit"}, "source": "<div id=\"foo\" class=\"bar\n  baz\">\n</div>\n"}
+{"name": "raw_html omit 10", "options": [], "settings": {"raw_html": "omit"}, "source": "<div>\n*foo*\n\n*bar*\n"}
+{"name": "raw_html omit 11", "options": [], "settings": {"raw_html": "omit"}, "source": "<div id=\"foo\"\n*hi*\n"}
+{"name": "raw_html omit 12", "options": [], "settings": {"raw_html": "omit"}, "source": "<div class\nfoo\n"}
+{"name": "raw_html omit 13", "options": [], "settings": {"raw_html": "omit"}, "source": "<div *???-&&&-<---\n*foo*\n"}
+{"name": "raw_html omit 14", "options": [], "settings": {"raw_html": "omit"}, "source": "<div><a href=\"bar\">*foo*</a></div>\n"}
+{"name": "raw_html omit 15", "options": [], "settings": {"raw_html": "omit"}, "source": "<table><tr><td>\nfoo\n</td></tr></table>\n"}
+{"name": "raw_html omit 16", "options": [], "settings": {"raw_html": "omit"}, "source": "<div></div>\n``` c\nint x = 33;\n```\n"}
+{"name": "raw_html omit 17", "options": [], "settings": {"raw_html": "omit"}, "source": "<a href=\"foo\">\n*bar*\n</a>\n"}
+{"name": "raw_html omit 18", "options": [], "settings": {"raw_html": "omit"}, "source": "<Warning>\n*bar*\n</Warning>\n"}
+{"name": "raw_html omit 19", "options": [], "settings": {"raw_html": "omit"}, "source": "<i class=\"foo\">\n*bar*\n</i>\n"}
+{"name": "raw_html omit 20", "options": [], "settings": {"raw_html": "omit"}, "source": "</ins>\n*bar*\n"}
+{"name": "raw_html omit 21", "options": [], "settings": {"raw_html": "omit"}, "source": "<del>\n*foo*\n</del>\n"}
+{"name": "raw_html omit 22", "options": [], "settings": {"raw_html": "omit"}, "source": "<del>\n\n*foo*\n\n</del>\n"}
+{"name": "raw_html omit 23", "options": [], "settings": {"raw_html": "omit"}, "source": "<del>*foo*</del>\n"}
+{"name": "raw_html omit 24", "options": [], "settings": {"raw_html": "omit"}, "source": "<pre language=\"haskell\"><code>\nimport Text.HTML.TagSoup\n\nmain :: IO ()\nmain = print $ parseTags tags\n</code></pre>\nokay\n"}
+{"name": "raw_html omit 25", "options": [], "settings": {"raw_html": "omit"}, "source": "<script type=\"text/javascript\">\n// JavaScript example\n\ndocument.getElementById(\"demo\").innerHTML = \"Hello JavaScript!\";\n</script>\nokay\n"}
+{"name": "raw_html omit 26", "options": [], "settings": {"raw_html": "omit"}, "source": "<textarea>\n\n*foo*\n\n_bar_\n\n</textarea>\n"}
+{"name": "raw_html omit 27", "options": [], "settings": {"raw_html": "omit"}, "source": "<style\n  type=\"text/css\">\nh1 {color:red;}\n\np {color:blue;}\n</style>\nokay\n"}
+{"name": "raw_html omit 28", "options": [], "settings": {"raw_html": "omit"}, "source": "<style\n  type=\"text/css\">\n\nfoo\n"}
+{"name": "raw_html omit 29", "options": [], "settings": {"raw_html": "omit"}, "source": "> <div>\n> foo\n\nbar\n"}
+{"name": "raw_html omit 30", "options": [], "settings": {"raw_html": "omit"}, "source": "- <div>\n- foo\n"}
+{"name": "raw_html omit 31", "options": [], "settings": {"raw_html": "omit"}, "source": "<style>p{color:red;}</style>\n*foo*\n"}
+{"name": "raw_html omit 32", "options": [], "settings": {"raw_html": "omit"}, "source": "<!-- foo -->*bar*\n*baz*\n"}
+{"name": "raw_html omit 33", "options": [], "settings": {"raw_html": "omit"}, "source": "<script>\nfoo\n</script>1. *bar*\n"}
+{"name": "raw_html omit 34", "options": [], "settings": {"raw_html": "omit"}, "source": "<!-- Foo\n\nbar\n   baz -->\nokay\n"}
+{"name": "raw_html omit 35", "options": [], "settings": {"raw_html": "omit"}, "source": "<?php\n\n  echo '>';\n\n?>\nokay\n"}
+{"name": "raw_html omit 36", "options": [], "settings": {"raw_html": "omit"}, "source": "<!DOCTYPE html>\n"}
+{"name": "raw_html omit 37", "options": [], "settings": {"raw_html": "omit"}, "source": "<![CDATA[\nfunction matchwo(a,b)\n{\n  if (a < b && a < 0) then {\n    return 1;\n\n  } else {\n\n    return 0;\n  }\n}\n]]>\nokay\n"}
+{"name": "raw_html omit 38", "options": [], "settings": {"raw_html": "omit"}, "source": "  <!-- foo -->\n\n    <!-- foo -->\n"}
+{"name": "raw_html omit 39", "options": [], "settings": {"raw_html": "omit"}, "source": "  <div>\n\n    <div>\n"}
+{"name": "raw_html omit 40", "options": [], "settings": {"raw_html": "omit"}, "source": "Foo\n<div>\nbar\n</div>\n"}
+{"name": "raw_html omit 41", "options": [], "settings": {"raw_html": "omit"}, "source": "<div>\nbar\n</div>\n*foo*\n"}
+{"name": "raw_html omit 42", "options": [], "settings": {"raw_html": "omit"}, "source": "Foo\n<a href=\"bar\">\nbaz\n"}
+{"name": "raw_html omit 43", "options": [], "settings": {"raw_html": "omit"}, "source": "<div>\n\n*Emphasized* text.\n\n</div>\n"}
+{"name": "raw_html omit 44", "options": [], "settings": {"raw_html": "omit"}, "source": "<div>\n*Emphasized* text.\n</div>\n"}
+{"name": "raw_html omit 45", "options": [], "settings": {"raw_html": "omit"}, "source": "<table>\n\n<tr>\n\n<td>\nHi\n</td>\n\n</tr>\n\n</table>\n"}
+{"name": "raw_html omit 46", "options": [], "settings": {"raw_html": "omit"}, "source": "<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>\n"}
+{"name": "raw_html omit 47", "options": [], "settings": {"raw_html": "omit"}, "source": "[foo]: <bar>(baz)\n\n[foo]\n"}
+{"name": "raw_html omit 48", "options": [], "settings": {"raw_html": "omit"}, "source": "- foo\n- bar\n\n<!-- -->\n\n- baz\n- bim\n"}
+{"name": "raw_html omit 49", "options": [], "settings": {"raw_html": "omit"}, "source": "-   foo\n\n    notcode\n\n-   foo\n\n<!-- -->\n\n    code\n"}
+{"name": "raw_html omit 50", "options": [], "settings": {"raw_html": "omit"}, "source": "<a href=\"`\">`\n"}
+{"name": "raw_html omit 51", "options": [], "settings": {"raw_html": "omit"}, "source": "*<img src=\"foo\" title=\"*\"/>\n"}
+{"name": "raw_html omit 52", "options": [], "settings": {"raw_html": "omit"}, "source": "**<a href=\"**\">\n"}
+{"name": "raw_html omit 53", "options": [], "settings": {"raw_html": "omit"}, "source": "__<a href=\"__\">\n"}
+{"name": "raw_html omit 54", "options": [], "settings": {"raw_html": "omit"}, "source": "[link](<foo\nbar>)\n"}
+{"name": "raw_html omit 55", "options": [], "settings": {"raw_html": "omit"}, "source": "[a](<b)c\n[a](<b)c>\n[a](<b>c)\n"}
+{"name": "raw_html omit 56", "options": [], "settings": {"raw_html": "omit"}, "source": "[foo <bar attr=\"](baz)\">\n"}
+{"name": "raw_html omit 57", "options": [], "settings": {"raw_html": "omit"}, "source": "[foo <bar attr=\"][ref]\">\n\n[ref]: /uri\n"}
+{"name": "raw_html omit 58", "options": [], "settings": {"raw_html": "omit"}, "source": "<a><bab><c2c>\n"}
+{"name": "raw_html omit 59", "options": [], "settings": {"raw_html": "omit"}, "source": "<a/><b2/>\n"}
+{"name": "raw_html omit 60", "options": [], "settings": {"raw_html": "omit"}, "source": "<a  /><b2\ndata=\"foo\" >\n"}
+{"name": "raw_html omit 61", "options": [], "settings": {"raw_html": "omit"}, "source": "<a foo=\"bar\" bam = 'baz <em>\"</em>'\n_boolean zoop:33=zoop:33 />\n"}
+{"name": "raw_html omit 62", "options": [], "settings": {"raw_html": "omit"}, "source": "Foo <responsive-image src=\"foo.jpg\" />\n"}
+{"name": "raw_html omit 63", "options": [], "settings": {"raw_html": "omit"}, "source": "</a></foo >\n"}
+{"name": "raw_html omit 64", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <!-- this is a --\ncomment - with hyphens -->\n"}
+{"name": "raw_html omit 65", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <!--> foo -->\n\nfoo <!---> foo -->\n"}
+{"name": "raw_html omit 66", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <?php echo $a; ?>\n"}
+{"name": "raw_html omit 67", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <!ELEMENT br EMPTY>\n"}
+{"name": "raw_html omit 68", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <![CDATA[>&<]]>\n"}
+{"name": "raw_html omit 69", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <a href=\"&ouml;\">\n"}
+{"name": "raw_html omit 70", "options": [], "settings": {"raw_html": "omit"}, "source": "foo <a href=\"\\*\">\n"}
+{"name": "raw_html omit 71", "options": [], "settings": {"raw_html": "omit"}, "source": "<a href=\"foo  \nbar\">\n"}
+{"name": "raw_html omit 72", "options": [], "settings": {"raw_html": "omit"}, "source": "<a href=\"foo\\\nbar\">\n"}
+{"name": "limits 1", "options": [], "settings": {"safe": true}, "source": ">>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>>> deep\n"}
+{"name": "limits 2", "options": [], "settings": {"safe": true}, "source": "<div>\n*raw*\n</div>\n\na <b>c</b> <!-- x -->\n"}
+{"name": "limits 3", "options": ["gfm"], "settings": {"safe": true}, "source": "| <b>a</b> |\n|---|\n| <script>x</script> |\n"}
+{"name": "limits 4", "options": ["gfm"], "settings": {"safe": true, "raw_html": "escape"}, "source": "<script>x</script>\n\n~~<i>s</i>~~\n"}
+{"name": "limits 5", "options": [], "settings": {"max_nesting": 0}, "source": "> a\n- b\n1. c\n"}
+{"name": "limits 6", "options": [], "settings": {"max_nesting": 2}, "source": "- a\n  - b\n    - c\n      > d\n"}
+{"name": "limits 7", "options": [], "settings": {"max_nesting": 1}, "source": "> a\n>> b\n\n> - c\n"}
+{"name": "limits 8", "options": ["description_lists", "footnotes"], "settings": {"max_nesting": 1}, "source": "Term\n: > quoted\n\nx[^1]\n\n[^1]: > note\n"}

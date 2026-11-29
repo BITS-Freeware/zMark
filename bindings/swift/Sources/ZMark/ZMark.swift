@@ -23,6 +23,17 @@ public struct ZMarkProblem: Equatable {
     public let end: Int
 }
 
+/// What the renderer does with raw HTML from the source (decision 0054).
+public enum ZMarkRawHTML: Int32 {
+    /// Pass raw HTML through byte for byte, as CommonMark requires. The
+    /// default.
+    case allow = 0
+    /// Render raw HTML as visible text.
+    case escape = 1
+    /// Replace raw HTML with `<!-- raw HTML omitted -->`.
+    case omit = 2
+}
+
 /// The set of enabled extensions, held as a C options handle and freed
 /// when the object is released. A document keeps its own copy of the
 /// options, so the document renders after its options object is released.
@@ -32,6 +43,42 @@ public final class ZMarkOptions {
     public init() throws {
         handle = try callHandle { _ in
             zmark_options_create()
+        }
+    }
+
+    private init(handle: OpaquePointer?) {
+        self.handle = handle
+    }
+
+    /// The preset for untrusted Markdown: raw HTML omitted and container
+    /// nesting limited to 100, with no extension enabled and no input
+    /// size limit.
+    public static func safe() throws -> ZMarkOptions {
+        ZMarkOptions(handle: try callHandle { _ in
+            zmark_options_create_safe()
+        })
+    }
+
+    /// Sets what the renderer does with raw HTML from the source.
+    public func setRawHTML(_ policy: ZMarkRawHTML) throws {
+        try call { err in
+            zmark_options_set_raw_html(handle, policy.rawValue, err, errCapacity)
+        }
+    }
+
+    /// Limits container nesting to `depth` block quotes, list items and
+    /// block-holding extension blocks; a marker past the limit stays text.
+    public func setMaxNesting(_ depth: Int) throws {
+        try call { err in
+            zmark_options_set_max_nesting(handle, depth, err, errCapacity)
+        }
+    }
+
+    /// Limits the input to `bytes` bytes of UTF-8: parsing or rendering a
+    /// longer source throws.
+    public func setMaxInputBytes(_ bytes: Int) throws {
+        try call { err in
+            zmark_options_set_max_input_bytes(handle, bytes, err, errCapacity)
         }
     }
 

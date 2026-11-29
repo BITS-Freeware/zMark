@@ -79,6 +79,14 @@ fn option_sets() -> Vec<(&'static str, Options)> {
     .iter()
     .map(|name| (*name, options(&[name])))
     .collect();
+    // The nesting limit (decision 0054): a fragment parse counts
+    // containers the way a full parse does.
+    let mut nested = Options::new();
+    nested.max_nesting(1);
+    sets.push(("nesting 1", nested));
+    let mut nested_gfm = options(&["gfm", "description_lists"]);
+    nested_gfm.max_nesting(2);
+    sets.push(("gfm nesting 2", nested_gfm));
     sets.push((
         "editor",
         options(&[
@@ -102,6 +110,7 @@ const SEEDS: &[&str] = &[
     "- [ ] task one\n- [x] task two\n\nVisit www.example.com or mail alice@example.com.\n\n```rust\nlet a = 1;\n```\n\n<div>\nhtml\n</div>\n\nEnd.\n",
     "Para one.\n\n> quote\n> more\n\n    indented code\n\n1. first\n2. second\n\n## Heading\n\nClosing text.\n",
     "Alpha\n\nBeta\n\nGamma\n\nDelta\n\nEpsilon\n",
+    "> > deep\n> > more\n\n- a\n  - b\n    - c\n\nTerm\n: > nested\n\nEnd.\n",
 ];
 
 /// Lines the sweep inserts: each opens, closes or continues a block,

@@ -12,12 +12,10 @@ import unittest
 
 import zmark
 
-
 class VersionContract(unittest.TestCase):
     def test_version_is_a_nonempty_string(self):
         self.assertIsInstance(zmark.version(), str)
         self.assertNotEqual(zmark.version(), "")
-
 
 class RenderContract(unittest.TestCase):
     def test_heading_renders_byte_for_byte(self):
@@ -38,7 +36,6 @@ class RenderContract(unittest.TestCase):
             zmark.render_html("~~gone~~\n", options=options),
             "<p><del>gone</del></p>\n",
         )
-
 
 class OptionsContract(unittest.TestCase):
     def test_gfm_bundle_renders_strikethrough(self):
@@ -80,7 +77,6 @@ class OptionsContract(unittest.TestCase):
             zmark.render_html("~~gone~~\n", options), "<p><del>gone</del></p>\n"
         )
 
-
 class DocumentContract(unittest.TestCase):
     def test_document_renders_and_renders_identically(self):
         options = zmark.Options()
@@ -108,6 +104,64 @@ class DocumentContract(unittest.TestCase):
                 seen_missing = True
         self.assertTrue(seen_missing)
 
+class SafetyContract(unittest.TestCase):
+    """The raw HTML policy and the limits (decision 0054)."""
+
+    def test_raw_html_is_allowed_by_default(self):
+        self.assertEqual(zmark.Options().raw_html, "allow")
+        self.assertEqual(zmark.render_html("a <b>c</b>\n"), "<p>a <b>c</b></p>\n")
+
+    def test_escape_renders_raw_html_as_text(self):
+        options = zmark.Options()
+        options.set_raw_html("escape")
+        self.assertEqual(options.raw_html, "escape")
+        self.assertEqual(
+            zmark.render_html("a <b>c</b>\n", options),
+            "<p>a &lt;b&gt;c&lt;/b&gt;</p>\n",
+        )
+
+    def test_omit_replaces_raw_html_with_a_comment(self):
+        options = zmark.Options()
+        options.set_raw_html("omit")
+        self.assertEqual(
+            zmark.render_html("<div>\nx\n</div>\n", options),
+            "<!-- raw HTML omitted -->\n",
+        )
+
+    def test_an_unknown_policy_lists_the_valid_policies(self):
+        options = zmark.Options()
+        with self.assertRaises(zmark.ZMarkError) as caught:
+            options.set_raw_html("strip")
+        self.assertIn("allow, escape, omit", str(caught.exception))
+
+    def test_the_safe_preset_omits_raw_html_and_limits_nesting(self):
+        options = zmark.Options.safe()
+        self.assertEqual(options.raw_html, "omit")
+        self.assertEqual(options.max_nesting, 100)
+        self.assertIsNone(options.max_input_bytes)
+        html = zmark.render_html(">" * 101 + " x\n", options)
+        self.assertEqual(html.count("<blockquote>"), 100)
+        self.assertIn("<p>&gt; x</p>", html)
+
+    def test_a_marker_past_the_nesting_limit_stays_text(self):
+        options = zmark.Options()
+        options.set_max_nesting(1)
+        self.assertEqual(options.max_nesting, 1)
+        self.assertEqual(
+            zmark.render_html("> > x\n", options),
+            "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n",
+        )
+
+    def test_the_size_limit_refuses_a_longer_source(self):
+        options = zmark.Options()
+        options.set_max_input_bytes(4)
+        self.assertEqual(options.max_input_bytes, 4)
+        self.assertEqual(zmark.render_html("abc\n", options), "<p>abc</p>\n")
+        with self.assertRaises(zmark.ZMarkError) as caught:
+            zmark.render_html("abcd\n", options)
+        self.assertIn("over the limit of 4 bytes", str(caught.exception))
+        with self.assertRaises(zmark.ZMarkError):
+            zmark.Document("abcd\n", options)
 
 if __name__ == "__main__":
     unittest.main()

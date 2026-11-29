@@ -161,7 +161,7 @@ Later decisions are numbered on from there.
 
 ## After 0.1.0
 
-What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, and the editor surface is M12. Other language bindings and a language server are still unplanned (see "After M12").
+What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, the editor surface is M12, and the raw HTML policies and limits are M13. Other language bindings and a language server are still unplanned (see "After M13").
 
 ## M9+: Post-0.1.0 Roadmap
 
@@ -299,7 +299,34 @@ byte-identical when disabled, the differential corpus runs against the
 real tools in CI-adjacent form with every difference documented, and
 `scripts/check.sh` stays identical to CI and green.
 
-### After M12
+### M13: Raw HTML policy and limits
+
+Decision 0010 planned `escape` and `omit` raw HTML policies and left
+room for optional limits. This milestone delivers them without
+changing any default:
+
+- A raw HTML policy on the renderer: `allow` (the default, byte for
+  byte as the specification requires), `escape` (raw HTML as visible
+  text) and `omit` (each HTML block and inline literal replaced with
+  `<!-- raw HTML omitted -->`), checked against comrak's and cmark's
+  output for the same policies.
+- An optional nesting limit, under which a container marker past the
+  limit stays text, and an optional input size limit, which the
+  entry points that can fail enforce.
+- A one-call safe preset for untrusted Markdown.
+- All of it in the C ABI, the Python, JavaScript and Swift bindings
+  and the CLI, with spec files for both policies, property tests, a
+  differential test against cmark's safe mode and cross-binding cases.
+
+**Done when:** `spec/raw_html/escape.md` and `spec/raw_html/omit.md`
+pass, every other spec example is unchanged under every policy, the
+property tests show no raw tag survives `escape` or `omit` and the
+nesting limit bounds the depth, every binding passes the cross-binding
+cases for the policies and limits, the wasm size budget holds,
+decision 0054 records the design, `docs/security-model.md` describes
+it, and `scripts/check.sh` stays identical to CI and green.
+
+### After M13
 
 Other language bindings (PHP, Go, Ruby, Kotlin), a language server,
 and anything else go into a future revision of this file. Add them

@@ -16,7 +16,7 @@ use std::ffi::{CString, c_char};
 use std::ptr;
 use std::sync::{Arc, LazyLock};
 
-use zmark_core::extension::{Extension, Options};
+use zmark_core::extension::{Extension, Options, RawHtml};
 
 use crate::safe::OwnedDocument;
 
@@ -60,7 +60,19 @@ pub enum Status {
     /// behind it (the wasm build has no syntax highlighter; decision
     /// 0044). Nothing happened.
     ZMARK_ERR_UNSUPPORTED = 7,
+    /// The source is longer than the options' input limit
+    /// (`zmark_options_set_max_input_bytes`); nothing was parsed.
+    ZMARK_ERR_TOO_LARGE = 8,
 }
+
+/// The raw HTML policy `allow`: raw HTML passes through byte for byte,
+/// as the specification requires. The default.
+pub const ZMARK_RAW_HTML_ALLOW: i32 = 0;
+/// The raw HTML policy `escape`: raw HTML renders as visible text.
+pub const ZMARK_RAW_HTML_ESCAPE: i32 = 1;
+/// The raw HTML policy `omit`: raw HTML is replaced by
+/// `<!-- raw HTML omitted -->`.
+pub const ZMARK_RAW_HTML_OMIT: i32 = 2;
 
 /// An owned UTF-8 string the engine handed out.
 ///
@@ -199,6 +211,94 @@ pub extern "C" fn zmark_options_create() -> *mut OptionsHandle {
     Box::into_raw(Box::new(OptionsHandle {
         options: Options::new(),
     }))
+}
+
+/// Creates the options preset for untrusted Markdown: raw HTML
+/// omitted (`ZMARK_RAW_HTML_OMIT`) and container nesting limited to
+/// 100, with no extension registered and no input size limit. Release
+/// it with `zmark_options_free`; it configures like any other handle.
+#[must_use]
+#[unsafe(no_mangle)]
+pub extern "C" fn zmark_options_create_safe() -> *mut OptionsHandle {
+    Box::into_raw(Box::new(OptionsHandle {
+        options: Options::safe(),
+    }))
+}
+
+/// Sets the raw HTML policy: `ZMARK_RAW_HTML_ALLOW`,
+/// `ZMARK_RAW_HTML_ESCAPE` or `ZMARK_RAW_HTML_OMIT`. Any other value
+/// is rejected with `ZMARK_ERR_INVALID` and changes nothing.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_raw_html(
+    options: *mut OptionsHandle,
+    policy: i32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    let policy = match policy {
+        ZMARK_RAW_HTML_ALLOW => RawHtml::Allow,
+        ZMARK_RAW_HTML_ESCAPE => RawHtml::Escape,
+        ZMARK_RAW_HTML_OMIT => RawHtml::Omit,
+        _ => {
+            set_error(err, err_cap, &format!("unknown raw HTML policy {policy}"));
+            return Status::ZMARK_ERR_INVALID;
+        }
+    };
+    options.options.raw_html(policy);
+    Status::ZMARK_OK
+}
+
+/// Limits container nesting to `depth` block quotes, list items and
+/// block-holding extension blocks: a marker past the limit stays text.
+/// Unlimited until set.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_max_nesting(
+    options: *mut OptionsHandle,
+    depth: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    options.options.max_nesting(depth);
+    Status::ZMARK_OK
+}
+
+/// Limits the input to `bytes` bytes: `zmark_parse`, `zmark_update`
+/// and `zmark_render_html` refuse a longer source, the first two by
+/// returning null and the third with `ZMARK_ERR_TOO_LARGE`. Unlimited
+/// until set.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_max_input_bytes(
+    options: *mut OptionsHandle,
+    bytes: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    options.options.max_input_bytes(bytes);
+    Status::ZMARK_OK
 }
 
 /// Frees an options handle. Null is accepted and ignored, matching
@@ -422,8 +522,8 @@ fn build_handle(
 ) -> *mut DocumentHandle {
     let owned = match safe::OwnedDocument::parse_inner(source, options) {
         Ok(owned) => owned,
-        Err(panic) => {
-            set_error(err, err_cap, &panic.message);
+        Err(error) => {
+            set_error(err, err_cap, &parse_error_message(&error));
             return ptr::null_mut();
         }
     };
@@ -507,8 +607,8 @@ fn build_update_handle(
 ) -> *mut DocumentHandle {
     let updated = match previous.owned.update(source) {
         Ok(updated) => updated,
-        Err(panic) => {
-            set_error(err, err_cap, &panic.message);
+        Err(error) => {
+            set_error(err, err_cap, &parse_error_message(&error));
             return ptr::null_mut();
         }
     };
@@ -705,9 +805,17 @@ pub unsafe extern "C" fn zmark_render_html(
     };
     // The one-shot path parses and renders an owned document, so the
     // borrow of `source` never leaves this call.
-    let rendered = safe::OwnedDocument::parse_inner(source, options_ref)
-        .and_then(|document| document.render_html());
-    match rendered {
+    let document = match safe::OwnedDocument::parse_inner(source, options_ref) {
+        Ok(document) => document,
+        Err(error) => {
+            set_error(err, err_cap, &parse_error_message(&error));
+            return match error {
+                safe::ParseError::Panic(_) => Status::ZMARK_ERR_PANIC,
+                safe::ParseError::TooLarge(_) => Status::ZMARK_ERR_TOO_LARGE,
+            };
+        }
+    };
+    match document.render_html() {
         Ok(html) => write_string(html, out, err, err_cap),
         Err(panic) => {
             set_error(err, err_cap, &panic.message);
@@ -777,6 +885,15 @@ fn validate_input(
 /// Writes `message` into the caller's error buffer, truncated to fit
 /// and always NUL-terminated; a null buffer or zero capacity drops the
 /// message.
+/// The error buffer's text for a failed parse: a caught panic's own
+/// message, as before the input limit existed, or the limit's report.
+fn parse_error_message(error: &safe::ParseError) -> String {
+    match error {
+        safe::ParseError::Panic(panic) => panic.message.clone(),
+        safe::ParseError::TooLarge(too_large) => too_large.to_string(),
+    }
+}
+
 fn set_error(err: *mut c_char, err_cap: usize, message: &str) {
     if err.is_null() || err_cap == 0 {
         return;
@@ -832,7 +949,7 @@ pub mod safe {
     use std::sync::{Arc, Mutex};
     use zmark_core::basic_html;
     use zmark_core::extension::Options as CoreOptions;
-    use zmark_core::parser::{Document, parse_with};
+    use zmark_core::parser::{Document, check_input, parse_with};
 
     #[cfg(not(feature = "highlight"))]
     use super::panic_message;
@@ -850,7 +967,8 @@ pub mod safe {
         ZMarkHookClose, ZMarkHookContinue, ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess,
         ZMarkHookRender, ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger,
     };
-    pub use zmark_core::extension::{AttrValue, CoreNode, Extension, KindDecl};
+    pub use zmark_core::extension::{AttrValue, CoreNode, Extension, KindDecl, RawHtml};
+    pub use zmark_core::parser::InputTooLarge;
 
     /// A caught engine panic: always an engine bug, never an expected
     /// outcome. The C ABI reports it as `ZMARK_ERR_PANIC`; this module
@@ -868,6 +986,52 @@ pub mod safe {
     }
 
     impl std::error::Error for PanicReport {}
+
+    /// Why a parse or an update produced no document.
+    #[derive(Debug, Clone)]
+    pub enum ParseError {
+        /// The engine panicked: always an engine bug.
+        Panic(PanicReport),
+        /// The source is longer than the options' input limit
+        /// ([`Options::set_max_input_bytes`]); nothing was parsed.
+        TooLarge(InputTooLarge),
+    }
+
+    impl std::fmt::Display for ParseError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                ParseError::Panic(panic) => panic.fmt(f),
+                ParseError::TooLarge(too_large) => too_large.fmt(f),
+            }
+        }
+    }
+
+    impl std::error::Error for ParseError {}
+
+    impl From<PanicReport> for ParseError {
+        fn from(panic: PanicReport) -> Self {
+            ParseError::Panic(panic)
+        }
+    }
+
+    /// A raw HTML policy name that is not `allow`, `escape` or `omit`.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct UnknownPolicy {
+        /// The name that was rejected.
+        pub name: String,
+    }
+
+    impl std::fmt::Display for UnknownPolicy {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(
+                f,
+                "unknown raw HTML policy `{}`; valid policies: allow, escape, omit",
+                self.name
+            )
+        }
+    }
+
+    impl std::error::Error for UnknownPolicy {}
 
     /// An extension name no built-in answers to.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -991,6 +1155,72 @@ pub mod safe {
         pub fn enable_highlighting(&mut self) -> &mut Self {
             self
         }
+
+        /// The preset for untrusted Markdown: raw HTML omitted and
+        /// container nesting limited to 100, with no extension
+        /// registered and no input size limit (decision 0054).
+        #[must_use]
+        pub fn safe() -> Self {
+            Self {
+                inner: CoreOptions::safe(),
+            }
+        }
+
+        /// Sets what the renderer does with raw HTML from the source:
+        /// `Allow` (the default) passes it through, `Escape` shows it
+        /// as text, `Omit` replaces it with `<!-- raw HTML omitted -->`.
+        pub fn set_raw_html(&mut self, policy: RawHtml) -> &mut Self {
+            self.inner.raw_html(policy);
+            self
+        }
+
+        /// Sets the raw HTML policy by name: `allow`, `escape` or
+        /// `omit`.
+        ///
+        /// # Errors
+        /// [`UnknownPolicy`] for any other name; nothing changes.
+        pub fn set_raw_html_named(&mut self, name: &str) -> Result<&mut Self, UnknownPolicy> {
+            let Some(policy) = RawHtml::from_name(name) else {
+                return Err(UnknownPolicy {
+                    name: name.to_string(),
+                });
+            };
+            Ok(self.set_raw_html(policy))
+        }
+
+        /// The raw HTML policy.
+        #[must_use]
+        pub fn raw_html(&self) -> RawHtml {
+            self.inner.raw_html_policy()
+        }
+
+        /// Limits container nesting to `depth` block quotes, list
+        /// items and block-holding extension blocks; a marker past the
+        /// limit stays text. Unlimited by default.
+        pub fn set_max_nesting(&mut self, depth: usize) -> &mut Self {
+            self.inner.max_nesting(depth);
+            self
+        }
+
+        /// The nesting limit, `None` when unlimited.
+        #[must_use]
+        pub fn max_nesting(&self) -> Option<usize> {
+            self.inner.nesting_limit()
+        }
+
+        /// Limits the input to `bytes` bytes: a parse, an update or a
+        /// one-shot render of a longer source fails with
+        /// [`ParseError::TooLarge`]. Unlimited by default.
+        pub fn set_max_input_bytes(&mut self, bytes: usize) -> &mut Self {
+            self.inner.max_input_bytes(bytes);
+            self
+        }
+
+        /// The input size limit in bytes, `None` when unlimited.
+        #[must_use]
+        pub fn max_input_bytes(&self) -> Option<usize> {
+            self.inner.input_limit()
+        }
     }
 
     /// The result of [`OwnedDocument::update`]: the new document plus
@@ -1073,26 +1303,26 @@ pub mod safe {
         /// panic, caught and reported — always a bug.
         ///
         /// # Errors
-        /// [`PanicReport`] when the engine panicked.
-        pub fn parse(source: &str, options: Option<&Options>) -> Result<Self, PanicReport> {
+        /// [`ParseError::TooLarge`] when the source is over the
+        /// options' input limit, [`ParseError::Panic`] when the engine
+        /// panicked.
+        pub fn parse(source: &str, options: Option<&Options>) -> Result<Self, ParseError> {
             match options {
                 Some(options) => Self::parse_inner(source, &options.inner),
                 None => Self::parse_inner(source, &super::PLAIN),
             }
         }
 
-        pub(crate) fn parse_inner(
-            source: &str,
-            options: &CoreOptions,
-        ) -> Result<Self, PanicReport> {
+        pub(crate) fn parse_inner(source: &str, options: &CoreOptions) -> Result<Self, ParseError> {
+            check_input(source, options).map_err(ParseError::TooLarge)?;
             let input: Arc<str> = Arc::from(source);
             let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, options)));
             let document = match parsed {
                 Ok(document) => document,
                 Err(panic) => {
-                    return Err(PanicReport {
+                    return Err(ParseError::Panic(PanicReport {
                         message: panic_message(&panic),
-                    });
+                    }));
                 }
             };
             // SAFETY: the document's borrows point into the heap
@@ -1128,8 +1358,11 @@ pub mod safe {
         /// report nothing.
         ///
         /// # Errors
-        /// [`PanicReport`] when the engine panicked — always a bug.
-        pub fn update(&self, new_source: &str) -> Result<Updated, PanicReport> {
+        /// [`ParseError::TooLarge`] when the new source is over the
+        /// options' input limit, [`ParseError::Panic`] when the engine
+        /// panicked — always a bug.
+        pub fn update(&self, new_source: &str) -> Result<Updated, ParseError> {
+            check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
             // The previous document's input allocation, shared by
             // reference count: the update's assembled tree borrows it.
             // The allocation outlives the borrows as long as either
@@ -1143,9 +1376,9 @@ pub mod safe {
             let (document, spans) = match updated {
                 Ok(updated) => updated,
                 Err(panic) => {
-                    return Err(PanicReport {
+                    return Err(ParseError::Panic(PanicReport {
                         message: panic_message(&panic),
-                    });
+                    }));
                 }
             };
             // SAFETY: the new document's borrows point into two heap
@@ -1245,14 +1478,15 @@ pub mod safe {
     /// `None` parses plain `CommonMark`.
     ///
     /// # Errors
-    /// [`PanicReport`] when the engine panicked — always a bug.
-    pub fn render_html(source: &str, options: Option<&Options>) -> Result<String, PanicReport> {
-        match options {
-            Some(options) => OwnedDocument::parse_inner(source, &options.inner)
-                .and_then(|document| document.render_html()),
-            None => OwnedDocument::parse_inner(source, &super::PLAIN)
-                .and_then(|document| document.render_html()),
-        }
+    /// [`ParseError::TooLarge`] when the source is over the options'
+    /// input limit, [`ParseError::Panic`] when the engine panicked —
+    /// always a bug.
+    pub fn render_html(source: &str, options: Option<&Options>) -> Result<String, ParseError> {
+        let document = match options {
+            Some(options) => OwnedDocument::parse_inner(source, &options.inner)?,
+            None => OwnedDocument::parse_inner(source, &super::PLAIN)?,
+        };
+        Ok(document.render_html()?)
     }
 
     /// The version of the engine, as in the C header's `zmark_version`.

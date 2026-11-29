@@ -142,9 +142,23 @@ fn is_version_token(token: &str) -> bool {
 }
 
 fn reference_html(src: &str) -> String {
+    reference_html_with(src, true)
+}
+
+/// The reference's output in its default safe mode, which replaces
+/// raw HTML with a marker: the reference for the `omit` policy.
+fn reference_safe_html(src: &str) -> String {
+    reference_html_with(src, false)
+}
+
+fn reference_html_with(src: &str, allow_raw_html: bool) -> String {
     use std::io::Write;
+    let mut args = vec!["--to", "html", "--width", "0"];
+    if allow_raw_html {
+        args.push("--unsafe");
+    }
     let mut child = Command::new("cmark")
-        .args(["--to", "html", "--width", "0", "--unsafe"])
+        .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -206,6 +220,45 @@ fn differential_against_reference() {
     if let Some((input, ours, theirs)) = first_difference {
         panic!(
             "{failures} of 400 differential cases differ\ninput: {input:?}\nours:   {ours}\ntheirs: {theirs}"
+        );
+    }
+}
+
+/// The `omit` raw HTML policy against the reference's safe mode, on
+/// the same generated inputs: raw HTML of every kind becomes the same
+/// marker in both, and nothing else changes (decision 0054).
+#[test]
+fn omit_policy_against_reference_safe_mode() {
+    match cmark_version() {
+        Some(version) if version == "0.31.2" => {}
+        _ => {
+            eprintln!("skipping: cmark 0.31.2 is not installed");
+            return;
+        }
+    }
+    let mut options = zmark_core::extension::Options::new();
+    options.raw_html(zmark_core::extension::RawHtml::Omit);
+    let mut rng = Rng(SEED ^ 0x4f4d_4954); // "OMIT"
+    let mut failures = 0usize;
+    let mut first_difference: Option<(String, String, String)> = None;
+    for _case in 0..400 {
+        let token_count = 8 + rng.below(40);
+        let input = generate(&mut rng, token_count);
+        let theirs = reference_safe_html(&input);
+        let ours = zmark_core::basic_html::render_with(
+            &zmark_core::parser::parse_with(&input, &options),
+            &options,
+        );
+        if ours != theirs {
+            failures += 1;
+            if first_difference.is_none() {
+                first_difference = Some((input, ours, theirs));
+            }
+        }
+    }
+    if let Some((input, ours, theirs)) = first_difference {
+        panic!(
+            "{failures} of 400 omit cases differ\ninput: {input:?}\nours:   {ours}\ntheirs: {theirs}"
         );
     }
 }

@@ -8,9 +8,19 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
-The 0.3.0 milestone, M12 ("editor-ready").
+The 0.3.0 milestone, M12 ("editor-ready"), and M13 (the raw HTML
+policies and limits).
 
 ### Added
+
+- Raw HTML policies (decision 0054): `allow`, the default and the
+  specification's behavior, `escape`, which renders raw HTML as text,
+  and `omit`, which replaces it with `<!-- raw HTML omitted -->`.
+  An optional nesting limit and input size limit come with them, and
+  `Options::safe()` omits raw HTML and limits nesting to 100 in one
+  call. The C ABI, every binding and the CLI (`--safe`, `--raw-html`,
+  `--max-nesting`, `--max-input-bytes`) expose all of it. A source
+  over the size limit is the new C status `ZMARK_ERR_TOO_LARGE` (8).
 
 - Document updates through the C ABI (`zmark_update`, with the changed
   spans) and the JavaScript binding, within the wasm size budget
@@ -44,6 +54,9 @@ The 0.3.0 milestone, M12 ("editor-ready").
   follow wasmtime's, currently 1.97. The MSRV CI job had been building
   with stable and now really uses 1.85.0 (decision 0053).
 - Problems are reported in document order.
+- The safe Rust layer in `zmark-ffi` (`OwnedDocument::parse` and
+  `update`, and `render_html`) returns `ParseError`, a panic or a
+  source over the size limit, in place of `PanicReport`.
 - Dependencies: wasmtime 51, toml 1.2.3, jsonschema 0.63, and, for the
   benchmarks only, comrak 0.55 and iai-callgrind 0.16.
 

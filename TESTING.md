@@ -17,12 +17,13 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Suite | Proves | Where | Runs |
 | --- | --- | --- | --- |
 | CommonMark spec | Exact conformance: all 652 examples | `spec/spec.txt`, harness in `crates/zmark-spec-harness`, run by `crates/zmark-core/tests/spec.rs` | every CI run |
+| Raw HTML policies | The `escape` and `omit` policies on the 72 spec examples that hold raw HTML; no raw tag survives either on generated input; the nesting and size limits | `spec/raw_html/*.md`, run by `crates/zmark-core/tests/raw_html.rs`; `crates/zmark-ext/tests/raw_html_policy.rs` with extensions | every CI run |
 | Extension specs | Each extension's own examples, plus examples showing plain Markdown is unchanged | `crates/zmark-ext/spec/*.md`, run by `crates/zmark-ext/tests/spec.rs` | every CI run |
 | GFM spec | GFM extensions conform to the GFM spec's examples | `crates/zmark-ext/spec/` (the five GFM extension files include the GFM spec's examples) | every CI run |
 | Unit tests | Each scanner, rule and edge case on its own | next to the code | every CI run |
 | Property tests | No panic on any input; well-formed HTML; deterministic output; valid spans | `crates/zmark-core/tests/properties.rs`, `crates/zmark-incremental/tests/properties.rs` (`proptest`) | every CI run, more cases locally |
 | Pathological inputs | Linear time on hostile input; limits behave as documented | `crates/zmark-core/tests/pathological.rs` | every CI run |
-| Differential tests | Same output as the reference C implementation on generated input, except documented differences | `crates/zmark-core/tests/differential.rs`, `crates/zmark-incremental/tests/differential.rs` | every CI run |
+| Differential tests | Same output as the reference C implementation on generated input, except documented differences, and the `omit` policy the same as its safe mode | `crates/zmark-core/tests/differential.rs`, `crates/zmark-incremental/tests/differential.rs` | every CI run |
 | Fuzzing | No crash, hang or limit breach on mutated input | `fuzz/` (`cargo-fuzz`) | a few minutes per target in CI; an hour per target locally per milestone |
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
 | C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
@@ -447,14 +448,19 @@ Decision 0052 records the groups.
 
 Every binding must render the same documents byte for byte as the Rust
 core. The case list (`tests/bindings/cases.jsonl`) holds the CommonMark
-spec's 652 examples rendered plain and every built-in extension's spec
-file rendered with that one extension enabled — 1158 cases, generated
+spec's 652 examples rendered plain, every built-in extension's spec
+file rendered with that one extension enabled, the raw HTML spec files
+rendered with their policy, and a few cases for the safe preset and
+the nesting limit — 1360 cases, generated
 from the checked-in spec files by `tools/gen_cross_cases.py` (the gate
 regenerates in memory and requires the checked-in list to match, so a
 spec change cannot leave stale cases).
 
-The reference is `zmark-ffi`'s `cross_reference` binary, which renders
-each case through the same safe surface every binding calls. Each
+A case can carry `settings` (`safe`, `raw_html`, `max_nesting`), which
+every runner applies the same way: the safe preset first, then each
+explicit setting. The reference is `zmark-ffi`'s `cross_reference`
+binary, which renders each case through the same safe surface every
+binding calls. Each
 binding's runner reads the cases and writes one JSON line per case,
 and `tools/cross_binding.py` requires every binding's html for every
 case to equal the reference's:

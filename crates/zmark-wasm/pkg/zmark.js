@@ -54,7 +54,8 @@ export class Document {
      * Parses `source` with the given options.
      *
      * # Errors
-     * Only an engine bug would throw here; valid input parses.
+     * A source over the options' input limit; otherwise only an
+     * engine bug would throw here.
      * @param {string} source
      * @param {Options} options
      * @returns {Document}
@@ -75,7 +76,8 @@ export class Document {
      * identical documents when no extension is registered.
      *
      * # Errors
-     * Only an engine bug would throw here; valid input parses.
+     * A source over the options' input limit; otherwise only an
+     * engine bug would throw here.
      * @param {string} source
      * @returns {Document}
      */
@@ -113,7 +115,8 @@ export class Document {
      * the real edit, never as a minimal diff.
      *
      * # Errors
-     * Only an engine bug would throw here; valid input updates.
+     * A new source over the options' input limit; otherwise only an
+     * engine bug would throw here.
      * @param {string} new_source
      * @returns {UpdatedDocument}
      */
@@ -204,6 +207,12 @@ if (Symbol.dispose) HostExtension.prototype[Symbol.dispose] = HostExtension.prot
  * nothing, so bundles and single names compose freely.
  */
 export class Options {
+    static __wrap(ptr) {
+        const obj = Object.create(Options.prototype);
+        obj.__wbg_ptr = ptr;
+        OptionsFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
     __destroy_into_raw() {
         const ptr = this.__wbg_ptr;
         this.__wbg_ptr = 0;
@@ -264,6 +273,50 @@ export class Options {
         this.__wbg_ptr = ret;
         OptionsFinalization.register(this, this.__wbg_ptr, this);
         return this;
+    }
+    /**
+     * The preset for untrusted Markdown: raw HTML omitted and
+     * container nesting limited to 100, with no extension registered
+     * and no input size limit.
+     * @returns {Options}
+     */
+    static safe() {
+        const ret = wasm.options_safe();
+        return Options.__wrap(ret);
+    }
+    /**
+     * Limits the input to `bytes` bytes of UTF-8: parsing, updating
+     * or rendering a longer source throws.
+     * @param {number} bytes
+     */
+    setMaxInputBytes(bytes) {
+        wasm.options_setMaxInputBytes(this.__wbg_ptr, bytes);
+    }
+    /**
+     * Limits container nesting to `depth` block quotes, list items
+     * and block-holding extension blocks; a marker past the limit
+     * stays text.
+     * @param {number} depth
+     */
+    setMaxNesting(depth) {
+        wasm.options_setMaxNesting(this.__wbg_ptr, depth);
+    }
+    /**
+     * Sets what the renderer does with raw HTML: `"allow"` (the
+     * default) passes it through, `"escape"` shows it as text,
+     * `"omit"` replaces it with `<!-- raw HTML omitted -->`.
+     *
+     * # Errors
+     * Any other name, with the valid names in the message.
+     * @param {string} policy
+     */
+    setRawHtml(policy) {
+        const ptr0 = passStringToWasm0(policy, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.options_setRawHtml(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
 }
 if (Symbol.dispose) Options.prototype[Symbol.dispose] = Options.prototype.free;
@@ -456,7 +509,8 @@ export function renderHtml(source) {
  * Parses and renders in one call with the given options.
  *
  * # Errors
- * Only an engine bug would throw here.
+ * A source over the options' input limit; otherwise only an engine
+ * bug would throw here.
  * @param {string} source
  * @param {Options} options
  * @returns {string}

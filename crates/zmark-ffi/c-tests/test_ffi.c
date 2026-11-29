@@ -206,6 +206,45 @@ int main(void) {
     zmark_options_free(gfm);
     zmark_options_free(plain);
 
+    /* The raw HTML policy, the safe preset and the limits. */
+    {
+        const char *raw = "<b>x</b>\n";
+        zmark_options *policy = zmark_options_create();
+        err[0] = '\0';
+        status = zmark_options_set_raw_html(policy, ZMARK_RAW_HTML_ESCAPE, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "escape policy set: %s", err);
+        html = render_with(policy, raw, strlen(raw), err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<p>&lt;b&gt;x&lt;/b&gt;</p>\n") == 0,
+              "escape renders raw HTML as text");
+        status = zmark_options_set_raw_html(policy, 9, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID, "an unknown policy is rejected");
+        zmark_options_free(policy);
+
+        zmark_options *safe = zmark_options_create_safe();
+        html = render_with(safe, raw, strlen(raw), err, sizeof(err), &len);
+        CHECK(html != NULL &&
+                  strcmp(html, "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n") == 0,
+              "the safe preset omits raw HTML");
+        status = zmark_options_set_max_nesting(safe, 1, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "nesting limit set");
+        html = render_with(safe, "> > x\n", 6, err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n") == 0,
+              "a block quote past the limit stays text");
+        status = zmark_options_set_max_input_bytes(safe, 4, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "size limit set");
+        zmark_string out = {(char *)0x1, 99};
+        err[0] = '\0';
+        status = zmark_render_html(safe, "hello", 5, &out, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_TOO_LARGE, "a source over the limit is refused");
+        CHECK(out.data == (char *)0x1 && out.len == 99, "a refused render leaves out untouched");
+        CHECK(strstr(err, "over the limit of 4 bytes") != NULL, "the error names the limit: %s", err);
+        err[0] = '\0';
+        zmark_document *refused = zmark_parse(safe, "hello", 5, err, sizeof(err));
+        CHECK(refused == NULL && strstr(err, "over the limit") != NULL,
+              "a parse over the limit returns null");
+        zmark_options_free(safe);
+    }
+
     /* Updates: a document handle parses, updates, reports spans. */
     {
         err[0] = '\0';

@@ -89,6 +89,44 @@ impl Options {
     pub fn enable_highlighting(&mut self) {
         self.inner.enable_highlighting();
     }
+
+    /// The preset for untrusted Markdown: raw HTML omitted and
+    /// container nesting limited to 100, with no extension registered
+    /// and no input size limit.
+    pub fn safe() -> Options {
+        Options {
+            inner: SafeOptions::safe(),
+        }
+    }
+
+    /// Sets what the renderer does with raw HTML: `"allow"` (the
+    /// default) passes it through, `"escape"` shows it as text,
+    /// `"omit"` replaces it with `<!-- raw HTML omitted -->`.
+    ///
+    /// # Errors
+    /// Any other name, with the valid names in the message.
+    #[wasm_bindgen(js_name = setRawHtml)]
+    pub fn set_raw_html(&mut self, policy: &str) -> Result<(), JsError> {
+        self.inner
+            .set_raw_html_named(policy)
+            .map(|_| ())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Limits container nesting to `depth` block quotes, list items
+    /// and block-holding extension blocks; a marker past the limit
+    /// stays text.
+    #[wasm_bindgen(js_name = setMaxNesting)]
+    pub fn set_max_nesting(&mut self, depth: usize) {
+        self.inner.set_max_nesting(depth);
+    }
+
+    /// Limits the input to `bytes` bytes of UTF-8: parsing, updating
+    /// or rendering a longer source throws.
+    #[wasm_bindgen(js_name = setMaxInputBytes)]
+    pub fn set_max_input_bytes(&mut self, bytes: usize) {
+        self.inner.set_max_input_bytes(bytes);
+    }
 }
 
 impl Default for Options {
@@ -221,7 +259,8 @@ impl Document {
     /// identical documents when no extension is registered.
     ///
     /// # Errors
-    /// Only an engine bug would throw here; valid input parses.
+    /// A source over the options' input limit; otherwise only an
+    /// engine bug would throw here.
     #[wasm_bindgen(js_name = parse)]
     pub fn parse(source: &str) -> Result<Document, JsError> {
         Self::build(OwnedDocument::parse(source, None))
@@ -230,14 +269,15 @@ impl Document {
     /// Parses `source` with the given options.
     ///
     /// # Errors
-    /// Only an engine bug would throw here; valid input parses.
+    /// A source over the options' input limit; otherwise only an
+    /// engine bug would throw here.
     #[wasm_bindgen(js_name = parseWith)]
     pub fn parse_with(source: &str, options: &Options) -> Result<Document, JsError> {
         Self::build(OwnedDocument::parse(source, Some(&options.inner)))
     }
 
     fn build(
-        inner: Result<OwnedDocument, zmark_ffi::safe::PanicReport>,
+        inner: Result<OwnedDocument, zmark_ffi::safe::ParseError>,
     ) -> Result<Document, JsError> {
         inner
             .map(|inner| Document { inner })
@@ -256,7 +296,8 @@ impl Document {
     /// the real edit, never as a minimal diff.
     ///
     /// # Errors
-    /// Only an engine bug would throw here; valid input updates.
+    /// A new source over the options' input limit; otherwise only an
+    /// engine bug would throw here.
     pub fn update(&self, new_source: &str) -> Result<UpdatedDocument, JsError> {
         self.inner
             .update(new_source)
@@ -311,7 +352,8 @@ pub fn render_html(source: &str) -> Result<String, JsError> {
 /// Parses and renders in one call with the given options.
 ///
 /// # Errors
-/// Only an engine bug would throw here.
+/// A source over the options' input limit; otherwise only an engine
+/// bug would throw here.
 #[wasm_bindgen(js_name = renderHtmlWith)]
 pub fn render_html_with(source: &str, options: &Options) -> Result<String, JsError> {
     zmark_ffi::safe::render_html(source, Some(&options.inner))

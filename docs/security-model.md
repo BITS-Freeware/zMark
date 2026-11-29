@@ -113,28 +113,46 @@ dropped raw HTML could not pass the 652-example suite) and it is what
 hosts that want raw HTML expect.
 
 Because raw HTML is the classic script-execution vector, hosts
-rendering untrusted text must pair the engine with a sanitizer, or use
-a non-allow raw-HTML policy. Escape (render the markup as visible text)
-and omit (drop it silently) policies are planned as renderer options
-after 0.1.0; the *default stays* `allow` so that
-conformant output is what you get with no configuration. Until the
-policy options exist, the only shipped renderer is the conformant one —
-the safe-path instruction for untrusted input is: sanitize the output
-(or run a host-side filter) exactly as you would for any other
-CommonMark renderer.
+rendering untrusted text either choose another raw HTML policy or
+sanitize the output. Two other policies exist (decision 0054):
+
+- **escape** renders every HTML block and inline HTML literal as
+  visible text, escaping `&`, `<`, `>` and `"`, as comrak's
+  `render.escape` does;
+- **omit** replaces each one with `<!-- raw HTML omitted -->`, as
+  cmark's safe mode does.
+
+The policy covers raw HTML from the source only; the markup the
+renderer and the extensions generate is not raw HTML. It takes
+precedence over the GFM tag filter. The *default stays* `allow`, so
+conformant output is what you get with no configuration.
+
+`Options::safe()` (`zmark_options_create_safe` in C, `Options.safe()`
+in the bindings, `--safe` in the CLI) is the preset for untrusted
+Markdown: raw HTML omitted and nesting limited to 100. Explicit
+settings apply after it.
 
 ### Limits
 
-The engine imposes no nesting-depth or document-size limits of its own:
-limits that truncate structure change rendering output, and the project
-never trades a spec example for a limit. The guarantees instead are
-linearity (above) and the absence of recursion, so memory use is
-O(input) up to a constant factor and no input depth overflows the
-stack. Embeddings that need hard caps — for example a browser binding
-with a fixed fuel budget — should size-limit the input string
-themselves; the options surface carries extension selection only, with
-no depth or size option in 0.1.0. The
-decision to keep the default unlimited is recorded in decision 0010.
+By default the engine imposes no nesting-depth or document-size
+limits: limits that truncate structure change rendering output, and
+the project never trades a spec example for a limit. The guarantees
+instead are linearity (above) and the absence of recursion, so memory
+use is O(input) up to a constant factor and no input depth overflows
+the stack. The decision to keep the default unlimited is recorded in
+decision 0010.
+
+Two limits are available as options (decision 0054):
+
+- **A nesting limit** caps how deep block quotes, list items and
+  block-holding extension blocks nest. A marker past the limit is not
+  a block start and stays in the text it would have opened, so nothing
+  is dropped. The safe preset sets it to 100.
+- **An input size limit** makes the entry points that can report an
+  error refuse a longer source: `try_parse_with` and `check_input` in
+  Rust, `ZMARK_ERR_TOO_LARGE` or a null handle in C, and an error in
+  every binding and the CLI. `parse_with` cannot fail and ignores it.
+  The safe preset sets none, because only the host knows its budget.
 
 Two places do carry hard caps because they bound *engine-internal
 work*, not the host's document:
@@ -261,14 +279,16 @@ writes outside stdout.
 
 ## What a caller must still do
 
-- Sanitize raw HTML in the output (or filter the input) when the source
-  is untrusted. The engine's job is conformance plus a safe URL policy;
-  full sanitization to a host-specific policy is not.
+- When the source is untrusted, use the `escape` or `omit` policy (or
+  the safe preset), or sanitize raw HTML in the output. The engine's
+  job is conformance, a safe URL policy and these switches; full
+  sanitization to a host-specific policy is not.
 - Apply a Content-Security-Policy to the pages that show the output.
   CSP is the structural backstop for script execution; URL filtering
   alone is not.
-- Size-limit inputs before handing them to the engine if the host needs
-  a cap (a chat message is not a book).
+- Set the input size limit, or size-limit inputs before handing them
+  to the engine, if the host needs a cap (a chat message is not a
+  book).
 - Only load extension packages you chose to trust. The sandbox bounds
   compute and memory and removes all ambient authority, but it cannot
   judge whether a package's *output* is appropriate for your page.
@@ -284,6 +304,11 @@ writes outside stdout.
   per property.
 - `crates/zmark-core/tests/differential.rs` — 400 generated documents
   byte-identical to the reference implementation.
+- `crates/zmark-core/tests/raw_html.rs` — both raw HTML policies on
+  the 72 specification examples that hold raw HTML
+  (`spec/raw_html/`), no raw tag surviving either policy on generated
+  input, and the nesting and size limits; the differential suite
+  compares `omit` with cmark's safe mode.
 - `crates/zmark-core/tests/regressions/` — one file per bug found,
   with the reproducing input and the exact expected output.
 - `crates/zmark-ext-loader/tests/` — the hostile-fixture battery,

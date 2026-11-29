@@ -13,6 +13,10 @@ Output: `tests/bindings/cases.jsonl`, one JSON object per line:
 
 `options` lists the built-in extension names the case needs; the
 bindings enable them by name (the same names `enable_builtin` takes).
+A case may also carry `settings` (decision 0054): `"safe": true`
+starts from the safe preset, `"raw_html"` names the raw HTML policy
+and `"max_nesting"` sets the nesting limit. The raw HTML spec files
+(`spec/raw_html/`) run with their own policy.
 Regenerate with `python3 tools/gen_cross_cases.py` after changing a
 spec file; the output is checked in and must regenerate byte for byte
 (`--check` verifies that without writing, which the gate runs).
@@ -42,6 +46,23 @@ EXTENSION_SPECS = [
     "wiki_links",
     "highlight",
     "smart_typography",
+]
+
+
+# The raw HTML spec files, each run with its own policy.
+RAW_HTML_SPECS = ["escape", "omit"]
+
+# The safe preset and the nesting limit, alone and with extensions:
+# (settings, built-ins, source).
+LIMIT_CASES = [
+    ({"safe": True}, [], ">" * 101 + " deep\n"),
+    ({"safe": True}, [], "<div>\n*raw*\n</div>\n\na <b>c</b> <!-- x -->\n"),
+    ({"safe": True}, ["gfm"], "| <b>a</b> |\n|---|\n| <script>x</script> |\n"),
+    ({"safe": True, "raw_html": "escape"}, ["gfm"], "<script>x</script>\n\n~~<i>s</i>~~\n"),
+    ({"max_nesting": 0}, [], "> a\n- b\n1. c\n"),
+    ({"max_nesting": 2}, [], "- a\n  - b\n    - c\n      > d\n"),
+    ({"max_nesting": 1}, [], "> a\n>> b\n\n> - c\n"),
+    ({"max_nesting": 1}, ["description_lists", "footnotes"], "Term\n: > quoted\n\nx[^1]\n\n[^1]: > note\n"),
 ]
 
 
@@ -101,6 +122,21 @@ def build_cases() -> list[dict]:
                     "source": example["markdown"],
                 }
             )
+    for policy in RAW_HTML_SPECS:
+        text = (ROOT / "spec" / "raw_html" / f"{policy}.md").read_text(encoding="utf-8")
+        for index, example in enumerate(parse_examples(text), start=1):
+            cases.append(
+                {
+                    "name": f"raw_html {policy} {index}",
+                    "options": [],
+                    "settings": {"raw_html": policy},
+                    "source": example["markdown"],
+                }
+            )
+    for index, (settings, options, source) in enumerate(LIMIT_CASES, start=1):
+        cases.append(
+            {"name": f"limits {index}", "options": options, "settings": settings, "source": source}
+        )
     return cases
 
 

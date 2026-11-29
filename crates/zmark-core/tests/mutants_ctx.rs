@@ -79,7 +79,7 @@ fn options_is_empty_clone_and_debug_report_registrations() {
     assert!(empty.extensions().is_empty());
     assert_eq!(
         format!("{empty:?}"),
-        "Options { extensions: [], highlighter: false }"
+        "Options { extensions: [], highlighter: false, raw_html: Allow, max_nesting: None, max_input_bytes: None }"
     );
 
     let mut one = Options::new();
