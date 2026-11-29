@@ -366,7 +366,7 @@ run("a source over the input limit throws") {
         throw ContractFailure(description: "no error thrown for the size limit")
     } catch let error as ZMarkError {
         try require(
-            error.status == Int32(ZMARK_ERR_TOO_LARGE.rawValue),
+            error.status == 8,  // ZMARK_ERR_TOO_LARGE in zmark.h
             "status \(String(describing: error.status)) is ZMARK_ERR_TOO_LARGE")
         try require(
             error.message.contains("over the limit of 4 bytes"),
