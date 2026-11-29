@@ -341,16 +341,20 @@ fn a_multiline_first_block_edit_matches() {
     assert_same(&document, &parse_document(new));
 }
 
-/// An extension that keeps the default declaration (footnotes renumber
-/// the whole document) takes the full parse; block-local extensions
-/// have their own corpus in `tests/extensions.rs`.
+/// An extension that keeps the default declaration takes the full
+/// parse; the built-ins have their own corpus in `tests/extensions.rs`.
 #[test]
-fn a_whole_document_extension_takes_the_full_parse_path() {
-    use zmark_ext::footnotes;
-    let old = "text[^1]\n\n[^1]: note\n\nafter\n";
-    let new = "text[^1]\n\n[^1]: note\n\nCHANGED\n";
+fn an_extension_with_the_default_declaration_takes_the_full_parse_path() {
+    struct Plain;
+    impl zmark_core::extension::Extension for Plain {
+        fn name(&self) -> &str {
+            "plain"
+        }
+    }
+    let old = "text\n\nmore\n\nafter\n";
+    let new = "text\n\nmore\n\nCHANGED\n";
     let mut options = Options::new();
-    options.extension(footnotes());
+    options.extension(std::sync::Arc::new(Plain));
     let editor = Editor::new(options.clone());
     let previous = parse_with(old, &options);
     let (document, changed) = editor.update(&previous, old, new);

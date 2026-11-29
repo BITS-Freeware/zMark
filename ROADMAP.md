@@ -161,7 +161,7 @@ Later decisions are numbered on from there.
 
 ## After 0.1.0
 
-What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, the editor surface is M12, and the raw HTML policies and limits are M13. Other language bindings and a language server are still unplanned (see "After M13").
+What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, the editor surface is M12, the raw HTML policies and limits are M13, and the known gaps are M14. Other language bindings and a language server are still unplanned (see "After M14").
 
 ## M9+: Post-0.1.0 Roadmap
 
@@ -326,7 +326,30 @@ cases for the policies and limits, the wasm size budget holds,
 decision 0054 records the design, `docs/security-model.md` describes
 it, and `scripts/check.sh` stays identical to CI and green.
 
-### After M13
+### M14: Close the known gaps
+
+Two gaps remain from the earlier milestones. The mdast export knows
+only the core node kinds, so remark's GFM trees are not compared
+(decision 0052), and footnotes send every incremental update to a full
+parse (decision 0050). This milestone closes both:
+
+- Extension nodes in the mdast export, mapped to remark's nodes where
+  remark has them and to nodes that name their HTML where it does not.
+- The mdast fixtures extended with the GFM, footnotes, front matter
+  and math spec files run through remark, every difference listed
+  with a label and a reason, as the micromark differential lists them.
+- A fast incremental path for footnotes, proven against full parses by
+  the update sweep and the property battery, with the benchmark
+  measured.
+
+**Done when:** the mdast fixtures pass with every difference labeled
+and none labeled `zmark-bug`, the update sweep and property battery
+pass with footnotes registered, the benchmark shows footnote updates
+faster than a full parse, footnote HTML is unchanged, decisions 0055
+and 0056 record the design, and `scripts/check.sh` stays identical to
+CI and green.
+
+### After M14
 
 Other language bindings (PHP, Go, Ruby, Kotlin), a language server,
 and anything else go into a future revision of this file. Add them

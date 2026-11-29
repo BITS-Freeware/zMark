@@ -188,8 +188,7 @@ pub struct LookCtx<'a, 'doc> {
 pub enum Incremental {
     /// Every update takes a full parse. The default, and the only safe
     /// answer for an extension whose hooks keep state from one block to
-    /// the next or whose post-processing rewrites the document as a
-    /// whole (footnote numbering, say).
+    /// the next or whose post-processing moves or removes nodes.
     #[default]
     FullParse,
     /// The parse hooks keep no state from one top-level block to the
@@ -210,6 +209,18 @@ pub enum Incremental {
     /// registered after such an extension takes a full parse, because
     /// that pass would see a different tree than in a full parse.
     WholeTreePass,
+    /// As [`WholeTreePass`](Incremental::WholeTreePass), and the pass
+    /// may also replace the children of its own nodes and record
+    /// problems, provided every run first resets everything an earlier
+    /// run wrote and [`Extension::owns_problem`] claims exactly the
+    /// problems it records (footnotes, say, whose numbering is
+    /// document-wide and whose broken references get their text back).
+    /// The update drops the previous document's claimed problems and
+    /// runs the pass again over the assembled document. An update with
+    /// a [`WholeTreePass`](Incremental::WholeTreePass) extension
+    /// registered before such an extension takes a full parse, because
+    /// that pass would read what the previous run wrote.
+    DocumentPass,
 }
 
 /// An extension: hooks for block starts and continuation, inline
@@ -360,6 +371,16 @@ pub trait Extension: Send + Sync {
     /// work.
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
         let _ = ctx;
+    }
+
+    /// Whether `problem` is one this extension's
+    /// [`post_process`](Extension::post_process) records. Only a
+    /// [`DocumentPass`](Incremental::DocumentPass) extension needs it:
+    /// an update drops the claimed problems of the previous document
+    /// before running the pass again. Default false.
+    fn owns_problem(&self, problem: &crate::problems::Problem) -> bool {
+        let _ = problem;
+        false
     }
 
     /// Whether the HTML renderer must run raw HTML literals past this
@@ -614,6 +635,16 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// The arena, for hooks that build their block's children.
     pub fn arena(&mut self) -> &mut crate::arena::Arena<'a> {
         self.inner.arena_mut()
+    }
+
+    /// Gives the text child of `node`, a node of a kind that holds inline
+    /// text, the source offset of each of its bytes. A hook whose text is
+    /// not a plain slice of the source (a table cell with its escaped
+    /// pipes unescaped) uses this so the inline nodes parsed from the text
+    /// get exact source spans. Without it, the text maps linearly from
+    /// its node's span start.
+    pub fn set_text_offsets(&mut self, node: crate::arena::NodeId, offsets: Vec<usize>) {
+        self.inner.set_text_offsets(node, offsets);
     }
 
     /// The deepest open frame's node when it is an extension block.

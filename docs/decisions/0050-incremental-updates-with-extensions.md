@@ -110,3 +110,10 @@ with the block's lines instead of overwriting.
   0029's amended budget.
 - Footnotes still take the full parse, and so does every
   configuration that registers them (the `all` bundle included).
+
+Amended by decision 0055: inline spans after a `\|` escape in a table
+cell are exact, through `BlockStartCtx::set_text_offsets`.
+
+Amended by decision 0056: footnotes declare the new
+`Incremental::DocumentPass` and update incrementally, so the `all`
+bundle does too.

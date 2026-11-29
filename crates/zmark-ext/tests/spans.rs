@@ -105,3 +105,72 @@ fn table_cells_slice_their_content_from_the_source() {
     }
     assert_eq!(cells, ["a", "bb", "1", "22"]);
 }
+
+/// Collects the source slice and text of every node of one kind.
+fn texts_of<'s>(document: &Document<'_>, source: &'s str, kind: &str) -> Vec<(&'s str, String)> {
+    let mut found = Vec::new();
+    let mut stack = vec![document.root];
+    while let Some(id) = stack.pop() {
+        let name = match document.arena.kind(id) {
+            Node::Extension(node) => node.kind.to_string(),
+            Node::Text(_) => "text".to_owned(),
+            Node::Link(_) => "link".to_owned(),
+            _ => String::new(),
+        };
+        if name == kind {
+            let span = document.arena.span(id);
+            let text = match document.arena.kind(id) {
+                Node::Text(text) => text.to_string(),
+                _ => String::new(),
+            };
+            found.push((&source[span.start..span.end], text));
+        }
+        stack.extend(document.arena.children(id).iter().rev().copied());
+    }
+    found
+}
+
+#[test]
+fn table_cells_keep_non_ascii_text_intact() {
+    // Regression: unescaping pipes byte by byte turned `é` into `Ã©`.
+    let source = "| café | naïve \\| ü |\n|---|---|\n| 日本 | ö\\|ö |\n";
+    let mut options = Options::new();
+    options.extension(zmark_ext::tables());
+    let document = parse_with(source, &options);
+    let html = zmark_core::basic_html::render_with(&document, &options);
+    assert!(html.contains("<th>café</th>"), "{html}");
+    assert!(html.contains("<th>naïve | ü</th>"), "{html}");
+    assert!(html.contains("<td>日本</td>"), "{html}");
+    assert!(html.contains("<td>ö|ö</td>"), "{html}");
+}
+
+#[test]
+fn table_cell_text_maps_to_its_source_around_escaped_pipes() {
+    let source = "| a \\| b |\n|---|\n| c\\|d |\n";
+    let mut options = Options::new();
+    options.extension(zmark_ext::tables());
+    let document = parse_with(source, &options);
+    let texts = texts_of(&document, source, "text");
+    // Each text node's span covers its source, escape included.
+    assert_eq!(
+        texts,
+        [("a \\| b", "a | b".to_owned()), ("c\\|d", "c|d".to_owned())]
+    );
+}
+
+#[test]
+fn email_autolinks_get_their_own_spans() {
+    // Regression: every piece of a split text run kept the run's span.
+    let source = "write to alice@example.com or bob@example.com today\n";
+    let mut options = Options::new();
+    options.extension(zmark_ext::autolink());
+    let document = parse_with(source, &options);
+    let links = texts_of(&document, source, "link");
+    assert_eq!(
+        links.iter().map(|(slice, _)| *slice).collect::<Vec<_>>(),
+        ["alice@example.com", "bob@example.com"]
+    );
+    for (slice, text) in texts_of(&document, source, "text") {
+        assert_eq!(slice, text, "a text node's span must slice its text");
+    }
+}

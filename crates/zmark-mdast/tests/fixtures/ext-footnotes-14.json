@@ -1,0 +1,1 @@
+{"name":"ext-footnotes-14","extension":"footnotes","input":"[^1]:\n","expected":{"type":"root","children":[{"type":"footnoteDefinition","identifier":"1","label":"1","children":[],"position":{"start":{"line":1,"column":1,"offset":0},"end":{"line":1,"column":6,"offset":5}}}],"position":{"start":{"line":1,"column":1,"offset":0},"end":{"line":2,"column":1,"offset":6}}}}

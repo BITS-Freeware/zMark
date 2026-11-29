@@ -1,0 +1,1 @@
+{"name":"ext-tasklist-62","extension":"tasklist","input":"    - [x] foo\n","expected":{"type":"root","children":[{"type":"code","lang":null,"meta":null,"value":"- [x] foo","position":{"start":{"line":1,"column":1,"offset":0},"end":{"line":1,"column":14,"offset":13}}}],"position":{"start":{"line":1,"column":1,"offset":0},"end":{"line":2,"column":1,"offset":14}}}}

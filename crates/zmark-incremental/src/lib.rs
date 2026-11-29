@@ -128,6 +128,9 @@ struct Plan {
     /// The extensions whose post-processing pass runs again over the
     /// assembled document, by registration index.
     whole_passes: Vec<usize>,
+    /// The [`Incremental::DocumentPass`] extensions among them, whose
+    /// problems the update re-derives.
+    document_passes: Vec<usize>,
     /// The front matter delimiters the extensions claim.
     delimiters: Vec<String>,
     /// Whether an extension's block may take the closed paragraph
@@ -142,6 +145,7 @@ impl Plan {
         let mut plan = Plan {
             window_passes: Vec::new(),
             whole_passes: Vec::new(),
+            document_passes: Vec::new(),
             delimiters: Vec::new(),
             reaches_back: false,
         };
@@ -159,6 +163,16 @@ impl Plan {
                     plan.window_passes.push(index);
                 }
                 Incremental::WholeTreePass => plan.whole_passes.push(index),
+                Incremental::DocumentPass => {
+                    // A whole-tree pass before it would read what the
+                    // previous run of this one wrote to the copied
+                    // blocks.
+                    if plan.whole_passes.len() != plan.document_passes.len() {
+                        return None;
+                    }
+                    plan.whole_passes.push(index);
+                    plan.document_passes.push(index);
+                }
             }
             if let Some(delimiter) = extension.front_matter_delimiter() {
                 plan.delimiters.push(delimiter.to_owned());
@@ -497,11 +511,23 @@ impl Editor {
         // restores document order.
         zmark_core::parser::sort_problems(&mut document.problems);
         if !plan.whole_passes.is_empty() {
-            let problems = document.problems.len();
-            self.run_passes(&mut document, new_source, &plan.whole_passes);
-            if document.problems.len() != problems {
-                return None;
+            // A document pass records its problems afresh: the copied
+            // ones it recorded last time go first.
+            let extensions = self.options.extensions();
+            document.problems.retain(|problem| {
+                !plan
+                    .document_passes
+                    .iter()
+                    .any(|&index| extensions[index].owns_problem(problem))
+            });
+            for &index in &plan.whole_passes {
+                let problems = document.problems.len();
+                self.run_passes(&mut document, new_source, &[index]);
+                if document.problems.len() != problems && !plan.document_passes.contains(&index) {
+                    return None;
+                }
             }
+            zmark_core::parser::sort_problems(&mut document.problems);
             // A whole-tree pass may rewrite prefix blocks too: report
             // from the first one it changed.
             if let Some(at) = first_changed_prefix_block(previous, checkpoint, &document, first) {
@@ -537,8 +563,8 @@ fn closes_at(fragment: &Document<'_>, boundary: usize) -> bool {
             .is_none_or(|&id| !tail_continues_kind(fragment.arena.kind(id)))
 }
 
-/// The start of the first prefix block whose attributes or claims a
-/// whole-tree pass changed, comparing the mounted prefix against the
+/// The start of the first prefix block whose attributes, claims, kinds
+/// or children a whole-tree pass changed, comparing the mounted prefix against the
 /// previous document node for node.
 fn first_changed_prefix_block(
     previous: &Document<'_>,
@@ -552,6 +578,8 @@ fn first_changed_prefix_block(
         while let Some((old, new)) = stack.pop() {
             if previous.arena.attrs(old) != document.arena.attrs(new)
                 || previous.arena.extension_of(old) != document.arena.extension_of(new)
+                || previous.arena.kind(old) != document.arena.kind(new)
+                || previous.arena.children(old).len() != document.arena.children(new).len()
             {
                 return Some(meta.span.start);
             }

@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use zmark_core::arena::NodeId;
 use zmark_core::extension::{Extension, InlineTriggerCtx, TreeCtx};
 use zmark_core::node::{LinkData, Node};
+use zmark_core::span::Span;
 use zmark_core::unicode::{is_punct_or_symbol, is_space};
 
 /// The GFM autolinks extension.
@@ -454,6 +455,9 @@ impl Autolink {
             if let Some(joined) = merged {
                 ctx.arena
                     .set_kind(children[index], Node::Text(Cow::Owned(joined)));
+                // The merged node covers both runs' source.
+                let next = ctx.arena.span(children[index + 1]);
+                ctx.arena.extend_span(children[index], next);
                 ctx.arena.remove_child(id, index + 1);
                 children.remove(index + 1);
             } else {
@@ -499,8 +503,20 @@ impl Autolink {
         }
 
         let span = ctx.arena.span(id);
+        // Each piece gets its own source span when the text is the
+        // source byte for byte; text that escapes or character
+        // references changed keeps the whole run's span on every piece.
+        let exact = span.end - span.start == content.len();
+        let piece = |start: usize, end: usize| {
+            if exact {
+                Span::new(span.start + start, span.start + end)
+            } else {
+                span
+            }
+        };
         let prefix = content[..spans[0].start].to_owned();
         ctx.arena.set_kind(id, Node::Text(Cow::Owned(prefix)));
+        ctx.arena.set_span(id, piece(0, spans[0].start));
 
         let mut insert_at = ctx
             .arena
@@ -518,10 +534,12 @@ impl Autolink {
                     image: false,
                     reference: None,
                 }),
-                span,
+                piece(email.start, email.end),
             );
             let text = content[email.start..email.end].to_owned();
-            let text_id = ctx.arena.alloc(Node::Text(Cow::Owned(text)), span);
+            let text_id = ctx
+                .arena
+                .alloc(Node::Text(Cow::Owned(text)), piece(email.start, email.end));
             ctx.arena.push_child(link, text_id);
             ctx.arena.insert_child(parent, insert_at, link);
             insert_at += 1;
@@ -532,7 +550,7 @@ impl Autolink {
             if email.end < next_start {
                 let after = ctx.arena.alloc(
                     Node::Text(Cow::Owned(content[email.end..next_start].to_owned())),
-                    span,
+                    piece(email.end, next_start),
                 );
                 ctx.arena.insert_child(parent, insert_at, after);
                 insert_at += 1;

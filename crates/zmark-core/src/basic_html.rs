@@ -213,6 +213,10 @@ impl Renderer<'_> {
                     html: self.child_html(*child, inline),
                 }
             })
+            // An extension child that renders nothing here (a footnote
+            // definition, whose place is the end of the document) is
+            // not there for its parent's hook either.
+            .filter(|child| child.node.is_none() || !child.html.is_empty())
             .collect();
         for extension in self.extensions {
             extension.render(ext, &children, &mut self.out);
@@ -307,10 +311,18 @@ impl Renderer<'_> {
                 }
             }
             Node::Extension(ext) => {
-                self.cr();
                 // The hook emits its own line breaks; a table's rows
-                // and cells are placed by its hooks.
-                stack.push(Step::Extension(ext.clone(), id));
+                // and cells are placed by its hooks. A block that
+                // renders nothing here (a footnote definition, whose
+                // place is the end of the document) leaves no line
+                // break behind either.
+                let before = self.out.len();
+                self.cr();
+                let opened = self.out.len();
+                self.render_extension(&ext.clone(), id);
+                if self.out.len() == opened {
+                    self.out.truncate(before);
+                }
             }
             Node::CodeBlock(data) => {
                 self.cr();

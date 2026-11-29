@@ -8,10 +8,24 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
-The 0.3.0 milestone, M12 ("editor-ready"), and M13 (the raw HTML
-policies and limits).
+The 0.3.0 milestone, M12 ("editor-ready"), M13 (the raw HTML
+policies and limits) and M14 (the known gaps).
 
 ### Added
+
+- The mdast export carries extension nodes (decision 0055): tables,
+  strikethrough, task items, footnotes, front matter and math as
+  remark's nodes, and the highlight mark, wiki links, description
+  lists and heading identifiers as nodes whose `data` names the HTML
+  zMark renders. A host extension's node exports with its kind and
+  attributes. The mdast fixtures compare 392 GFM, footnote, front
+  matter and math examples with remark's trees; 343 match byte for
+  byte, and the other 49 are listed with a label and a reason.
+- Footnote documents update incrementally, 2.4x to 3.0x faster than a
+  full parse (decision 0056). The extension API gains
+  `Incremental::DocumentPass` and `Extension::owns_problem` for passes
+  like the footnotes' one, and `BlockStartCtx::set_text_offsets` for
+  blocks that rewrite their text before the inline phase.
 
 - Raw HTML policies (decision 0054): `allow`, the default and the
   specification's behavior, `escape`, which renders raw HTML as text,
@@ -44,6 +58,13 @@ policies and limits).
 
 ### Changed
 
+- The footnote tree keeps every definition where it was written
+  (decision 0056). The HTML is unchanged, but a tree walker now finds
+  definitions in source order, unreferenced ones included, and an
+  unresolved reference as a `footnote_reference` node holding its
+  literal text. `Incremental` has a new variant.
+- An extension block that renders nothing leaves no line break, and
+  is not passed to its parent's render hook.
 - Renamed from Geist4 to zMark (decision 0048): crates `zmark-*`, the
   `zmark` binary, the `zmark_` C ABI and `zmark.h`, the `zmark` wasm and
   Python packages, the `ZMark` Swift package, and the
@@ -71,6 +92,13 @@ policies and limits).
 
 ### Fixed
 
+- Tables no longer turn non-ASCII text in their cells into mojibake
+  (`é` had rendered as `Ã©`).
+- Inline spans after a `\|` escape in a table cell, and the spans of
+  the pieces an email autolink splits a text run into, point at their
+  own source bytes.
+- The mdast export's positions skip a leading byte order mark, as
+  remark's do.
 - Incremental updates no longer copy the rest of the document unchanged
   when an edit opens a fenced code block or an HTML comment that runs
   past the edited region.

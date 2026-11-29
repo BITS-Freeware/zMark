@@ -153,3 +153,36 @@ after this change, did not regress:
 | ----------------- | --------- | --------- |
 | update-chain-200  | 1.4291 ms | 1.1360 ms |
 | update-chain-2000 | 12.081 ms | 11.434 ms |
+
+### 2026-11-29 — footnote documents (decision 0056)
+
+- Machine: the same kind of shared Linux x86_64 virtual machine.
+  Compare the ratios.
+- Toolchain: stable rustc, bench profile, criterion 0.7
+- Design: footnotes declare `Incremental::DocumentPass`, so an update
+  copies the unchanged blocks and runs the footnote pass again over
+  the assembled document. Before this, every footnote update was a
+  full parse.
+
+The GFM documents above, with a footnote reference in each section's
+first paragraph and the note's definition after the section. The GFM
+bundle and footnotes are registered. The chains are the same: one
+full parse plus 16 updates, against 17 full parses.
+
+| benchmark                   | median    |
+| --------------------------- | --------- |
+| footnotes-10k/update-chain  | 5.2267 ms |
+| footnotes-10k/full-chain    | 14.063 ms |
+| footnotes-100k/update-chain | 75.930 ms |
+| footnotes-100k/full-chain   | 176.05 ms |
+| footnotes-1m/update-chain   | 1.4873 s  |
+| footnotes-1m/full-chain     | 3.3470 s  |
+
+Per update, after taking out the chain's first full parse:
+
+- 10 KiB: 0.28 ms against 0.83 ms for a full parse, 3.0x faster.
+- 100 KiB: 4.10 ms against 10.36 ms, 2.5x faster.
+- 1 MiB: 80.7 ms against 196.9 ms, 2.4x faster.
+
+The footnote pass walks the whole assembled tree on every update, so
+the gain is smaller than on GFM alone and shrinks with the document.

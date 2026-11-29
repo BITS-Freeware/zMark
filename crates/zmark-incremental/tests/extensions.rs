@@ -74,7 +74,9 @@ fn option_sets() -> Vec<(&'static str, Options)> {
         "math",
         "wiki_links",
         "highlight",
+        "footnotes",
         "gfm",
+        "all",
     ]
     .iter()
     .map(|name| (*name, options(&[name])))
@@ -99,6 +101,17 @@ fn option_sets() -> Vec<(&'static str, Options)> {
             "description_lists",
         ]),
     ));
+    // Footnotes with a whole-tree pass after them, the order the
+    // `all` bundle registers.
+    sets.push((
+        "footnotes then heading identifiers",
+        options(&[
+            "gfm",
+            "footnotes",
+            "heading_identifiers",
+            "description_lists",
+        ]),
+    ));
     sets
 }
 
@@ -111,6 +124,8 @@ const SEEDS: &[&str] = &[
     "Para one.\n\n> quote\n> more\n\n    indented code\n\n1. first\n2. second\n\n## Heading\n\nClosing text.\n",
     "Alpha\n\nBeta\n\nGamma\n\nDelta\n\nEpsilon\n",
     "> > deep\n> > more\n\n- a\n  - b\n    - c\n\nTerm\n: > nested\n\nEnd.\n",
+    "# Notes [^b]\n\nFirst[^a] and second[^b].\n\n[^a]: Alpha.\n\n    More alpha[^b].\n\n> [^b]: Beta.\n\nThird[^c] and again[^a].\n\n[^c]: Gamma.\n\nLast.\n",
+    "Broken[^x] here.\n\n- item[^y]\n\n  [^y]: In a list.\n\n[^z]: Unused.\n\n[^y]: Overwrites.\n\nTail.\n",
 ];
 
 /// Lines the sweep inserts: each opens, closes or continues a block,
@@ -135,6 +150,9 @@ const SNIPPETS: &[&str] = &[
     "[[Wiki]] ==hi== ~~no~~ $m$",
     "[ref]: /url",
     "[^1]: note",
+    "[^a]: new alpha",
+    "see[^c] and[^x]",
+    "    indented[^a]",
     "www.example.org",
     "",
     "plain words",
@@ -299,7 +317,7 @@ fn a_body_edit_after_a_prologue_runs_incrementally() {
 }
 
 #[test]
-fn footnotes_take_the_full_parse() {
+fn a_footnote_document_updates_incrementally() {
     let old = "text[^1]\n\n[^1]: note\n\nafter\n";
     let new = "text[^1]\n\n[^1]: note\n\nAFTER\n";
     let options = options(&["footnotes"]);
@@ -307,6 +325,61 @@ fn footnotes_take_the_full_parse() {
     let previous = parse_with(old, &options);
     let (document, changed) = editor.update(&previous, old, new);
     assert_same(&document, &parse_with(new, &options), "footnotes");
+    // A definition may continue across a blank line, so the window
+    // starts at it; the pass renumbered nothing before it.
+    assert_eq!(
+        changed,
+        vec![Span::new(new.find("[^1]:").unwrap(), new.len())]
+    );
+}
+
+#[test]
+fn a_new_first_reference_renumbers_the_copied_ones() {
+    let old = "intro\n\nmid\n\nlater[^b] and[^a]\n\nend\n\n[^a]: A.\n\n[^b]: B.\n";
+    let new = "intro\n\nmid[^a]\n\nlater[^b] and[^a]\n\nend\n\n[^a]: A.\n\n[^b]: B.\n";
+    let options = options(&["footnotes"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "renumbered");
+    // The window is the edited paragraph; the copied tail renumbers.
+    assert_eq!(
+        changed,
+        vec![Span::new(new.find("mid").unwrap(), new.len())]
+    );
+    let html = zmark_core::basic_html::render_with(&document, &options);
+    assert!(html.contains("<li id=\"fn-a\">"), "{html}");
+    assert!(html.find("fn-a\">").unwrap() < html.find("fn-b\">").unwrap());
+}
+
+#[test]
+fn a_definition_typed_later_resolves_a_copied_reference() {
+    // The copied first block held a broken reference, with its
+    // problem; the new definition resolves it, and the problem goes.
+    let old = "see[^n]\n\nmiddle\n\nend\n";
+    let new = "see[^n]\n\nmiddle\n\n[^n]: now defined\n";
+    let options = options(&["footnotes"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    assert_eq!(previous.problems.len(), 1);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "late definition");
+    assert!(document.problems.is_empty());
+    // The pass changed the copied first block.
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
+#[test]
+fn a_whole_tree_pass_before_footnotes_takes_the_full_parse() {
+    // Heading identifiers would read the literal text the previous run
+    // gave a broken reference in a copied heading.
+    let old = "# Title[^x]\n\nbody\n\nend\n";
+    let new = "# Title[^x]\n\nbody\n\nEND\n";
+    let options = options(&["heading_identifiers", "footnotes"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "heading ids first");
     assert_eq!(changed, vec![Span::new(0, new.len())]);
 }
 

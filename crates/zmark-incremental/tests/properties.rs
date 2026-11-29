@@ -157,13 +157,14 @@ fn proplist(regex: &str, size: std::ops::Range<usize>) -> impl Strategy<Value = 
     proptest::collection::vec(regex, size)
 }
 
-/// The editor option set of `tests/extensions.rs`: every block-local
-/// built-in, both pass kinds included.
+/// The editor option set of `tests/extensions.rs` with footnotes: every
+/// block-local built-in, every pass kind included.
 fn editor_options() -> Options {
     let mut options = Options::new();
     for name in [
         "front_matter",
         "gfm",
+        "footnotes",
         "math",
         "wiki_links",
         "highlight",
@@ -186,13 +187,13 @@ proptest! {
 
     /// Edit chains over block-structure syntax, with the editor's
     /// extensions registered (decision 0050) and without: fences,
-    /// quotes, lists, table rows, math, wiki links, definitions and
-    /// headings in random lines, each step inserting or deleting one
+    /// quotes, lists, table rows, math, wiki links, definitions,
+    /// footnotes and headings in random lines, each step inserting or deleting one
     /// line.
     #[test]
     fn a_syntax_edit_chain_matches_at_every_step(
         lines in proplist("( {0,4}|\t)(```|~~~|\\$\\$|> |- |\\* |1\\. |- \\[ \\] |# |\\| |: |<div>|\\[x\\]: /u)?[a-c ~=|\\[\\]$*_<>:^-]{0,8}", 2..12),
-        steps in proptest::collection::vec((any::<usize>(), any::<bool>(), "(```|\\$\\$|<!--|-->|---|\\+\\+\\+|===|\\|---\\||\\| a \\||> x|- y|  - y|: z|# a|\\[\\[w\\]\\]|\\[y\\]: /v|\\[\\^1\\]: n|    code|<div>|)"), 1..8),
+        steps in proptest::collection::vec((any::<usize>(), any::<bool>(), "(```|\\$\\$|<!--|-->|---|\\+\\+\\+|===|\\|---\\||\\| a \\||> x|- y|  - y|: z|# a|\\[\\[w\\]\\]|\\[y\\]: /v|\\[\\^1\\]: n|\\[\\^2\\]: m|x\\[\\^1\\] y\\[\\^2\\]|    code|<div>|)"), 1..8),
     ) {
         let mut current: Vec<String> = lines;
         let mut sources = vec![current.join("\n") + "\n"];
