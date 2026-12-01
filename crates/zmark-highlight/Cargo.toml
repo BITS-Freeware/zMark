@@ -1,6 +1,9 @@
 [package]
 name = "zmark-highlight"
 description = "Syntax highlighting for zMark fenced code blocks: syntect scopes mapped to CSS class tokens"
+readme = "README.md"
+keywords = ["markdown", "syntax-highlighting", "syntect"]
+categories = ["text-processing"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +14,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
+zmark-core.workspace = true
 syntect = { version = "5.3", default-features = false, features = [
     "parsing",
     "default-syntaxes",

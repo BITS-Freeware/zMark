@@ -1,6 +1,9 @@
 [package]
 name = "zmark-core"
 description = "The zMark CommonMark parser: block structure, inline content, options, limits, and the extension API"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "parser", "html"]
+categories = ["parser-implementations", "text-processing"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true

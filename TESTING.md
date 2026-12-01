@@ -333,7 +333,10 @@ HTML for plain and GFM rendering, one problem per author mistake,
 unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
 enforces the size budget from decision 0029: the `.wasm` stays under
-512 KiB raw and 160 KiB gzipped. There are no Rust unit tests inside
+512 KiB raw and 192 KiB (196,608 bytes) gzipped. It then packs the npm
+package from the same glue, installs the tarball into an empty project,
+imports it by name and runs the harness against the installed copy
+(`scripts/pack-npm.sh`, decision 0057). There are no Rust unit tests inside
 `zmark-wasm`: wasm-bindgen's shims for exported types cannot run off
 WebAssembly, so the contract is pinned where it actually runs.
 
@@ -531,11 +534,22 @@ demonstration.
 
 ## Known Differences
 
-List here every case where the output deliberately differs from the reference implementation in the differential suite, with the reason and a link to a decision record. The list starts empty and should stay short.
+Against cmark, the reference implementation for plain CommonMark, there is no difference: every spec example and every differential case matches byte for byte. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
+
+- micromark's HTML: 188 cases in 24 groups, in `crates/zmark-ext/tests/micromark/differences.json` (decision 0052).
+- remark's mdast trees for the GFM, footnote, front matter and math spec files: 49 cases in 16 groups, in `crates/zmark-mdast/tests/differences.json` (decision 0055).
+
+None of them is labeled a zMark bug. The built-in extensions' own choices of reference (cmark-gfm, comrak, GitHub's slugger) are listed in `docs/migration-guide.md`, "Known output differences".
 
 ## Results
 
-Latest long-run results (2026-11-13):
+Latest long-run results (2026-11-13). These hour-long runs cover the
+first two fuzz targets only. All five targets (`to_html`,
+`parse_document`, `parse_with_extension`, `parse_manifest`,
+`load_component`) run for three minutes each in the Fuzz workflow on
+every pull request and every push to `main`, from their committed
+seeds. Hour-long runs of the other
+three have not been recorded yet.
 
 - `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
   hangs, 0 OOMs. One real panic found in an earlier run (title

@@ -1,6 +1,9 @@
 [package]
 name = "zmark-ext-loader"
 description = "Loads zMark extensions in the standard format, including the WebAssembly sandbox"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "extension", "wasm", "sandbox"]
+categories = ["parser-implementations", "wasm"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -19,7 +22,7 @@ default = []
 sandbox = ["dep:wasmtime"]
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
+zmark-core.workspace = true
 toml = "1.2.3"
 serde = { version = "1", features = ["derive"] }
 wasmtime = { version = "51.0.0", optional = true, default-features = false, features = [
@@ -27,3 +30,6 @@ wasmtime = { version = "51.0.0", optional = true, default-features = false, feat
     "component-model",
     "cranelift",
 ] }
+
+[package.metadata.docs.rs]
+all-features = true

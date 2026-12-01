@@ -2,7 +2,20 @@
 
 A Markdown engine in Rust: a parser, renderer and checker that conforms exactly to [CommonMark](https://spec.commonmark.org/), with a standard, loadable format for extensions to the language.
 
-**Status:** pre-release. Versions 0.1.0 and 0.2.0 are tagged, but nothing is published to crates.io, npm or PyPI yet, and the API may still change. Progress is tracked in [STATUS.md](STATUS.md) and the plan is in [ROADMAP.md](ROADMAP.md).
+**Status:** beta. Version `0.3.0-beta.1` is ready to publish to crates.io, PyPI and npm. The HTML output is stable and matches the specification byte for byte, but the Rust, JavaScript and Python APIs may still change before 1.0 (decision 0057). Progress is tracked in [STATUS.md](STATUS.md) and the plan is in [ROADMAP.md](ROADMAP.md).
+
+## Install
+
+| Use it from | Install | Read |
+| --- | --- | --- |
+| Rust | `cargo add zmark-core@0.3.0-beta.1 zmark-ext@0.3.0-beta.1` | [zmark-core](crates/zmark-core/README.md), [zmark-ext](crates/zmark-ext/README.md) |
+| The command line | `cargo install zmark-cli --version 0.3.0-beta.1` | [zmark-cli](crates/zmark-cli/README.md) |
+| JavaScript and TypeScript | `npm install @bits-freeware/zmark@beta` | [the npm package](crates/zmark-wasm/npm/README.md) |
+| Python | `pip install --pre zmark` | [the Python package](crates/zmark-python/README.md) |
+| C | the header and libraries attached to each GitHub release | [zmark-ffi](crates/zmark-ffi/README.md) |
+| Swift | build the XCFramework with `bindings/swift/make-xcframework.sh` | [decision 0033](docs/decisions/0033-swift-binding.md) |
+
+The other crates are [`zmark-incremental`](crates/zmark-incremental/README.md) for editors, [`zmark-mdast`](crates/zmark-mdast/README.md) and [`zmark-json`](crates/zmark-json/README.md) for the tree exports, [`zmark-highlight`](crates/zmark-highlight/README.md) for code highlighting, [`zmark-ext-loader`](crates/zmark-ext-loader/README.md) for loading extensions, and [`zmark-spec-harness`](crates/zmark-spec-harness/README.md) for testing them.
 
 ## Goals
 
@@ -19,6 +32,7 @@ A Markdown engine in Rust: a parser, renderer and checker that conforms exactly 
 | `ROADMAP.md` | Milestones, each with a "Done when" line |
 | `STATUS.md` | Where the work stands now |
 | `TESTING.md` | How the engine is tested, and how to run every suite |
+| `RELEASING.md` | How a version is published |
 | `crates/` | The engine (`zmark-core`), the built-in extensions (`zmark-ext`), the extension loader, the exports, incremental updates, the CLI, and the C, Python and WebAssembly bindings |
 | `bindings/swift/` | The Swift package over the C ABI |
 | `conformance/` | The extension format's conformance kit |

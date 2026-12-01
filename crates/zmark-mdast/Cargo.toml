@@ -1,6 +1,11 @@
 [package]
 name = "zmark-mdast"
 description = "mdast (unist) export for the zMark document tree, with positions mapped from source spans"
+readme = "README.md"
+keywords = ["markdown", "mdast", "unist", "remark"]
+categories = ["parser-implementations", "text-processing"]
+# The fixture generators are Node projects that only the repository needs.
+exclude = ["/tools/"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +16,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
+zmark-core.workspace = true
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1", features = ["raw_value"] }
 

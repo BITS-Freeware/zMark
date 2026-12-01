@@ -1,6 +1,9 @@
 [package]
 name = "zmark-cli"
 description = "The zMark command-line tool: render, check, ast, format, ext check"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "cli"]
+categories = ["command-line-utilities", "text-processing"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,13 +20,13 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-zmark-core = { path = "../zmark-core" }
-zmark-ext = { path = "../zmark-ext" }
-zmark-ext-loader = { path = "../zmark-ext-loader", features = ["sandbox"] }
-zmark-highlight = { path = "../zmark-highlight" }
-zmark-json = { path = "../zmark-json" }
-zmark-mdast = { path = "../zmark-mdast" }
-zmark-spec-harness = { path = "../zmark-spec-harness" }
+zmark-core.workspace = true
+zmark-ext.workspace = true
+zmark-ext-loader = { workspace = true, features = ["sandbox"] }
+zmark-highlight.workspace = true
+zmark-json.workspace = true
+zmark-mdast.workspace = true
+zmark-spec-harness.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

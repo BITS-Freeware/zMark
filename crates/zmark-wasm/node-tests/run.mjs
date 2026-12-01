@@ -72,7 +72,7 @@ check(
   "an unknown extension throws with the valid names",
   (() => {
     try {
-      new Options().enable_builtin("nope");
+      new Options().enableBuiltin("nope");
       return false;
     } catch (error) {
       return (
@@ -84,10 +84,10 @@ check(
 );
 
 check(
-  "enable_builtin accepts a valid name twice",
+  "enableBuiltin accepts a valid name twice",
   (() => {
-    gfm.enable_builtin("gfm");
-    gfm.enable_builtin("gfm");
+    gfm.enableBuiltin("gfm");
+    gfm.enableBuiltin("gfm");
     return true;
   })(),
 );

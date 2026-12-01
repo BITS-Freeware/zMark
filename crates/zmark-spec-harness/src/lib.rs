@@ -469,3 +469,9 @@ mod tests {
         assert_eq!(failure.actual, "<p>actual</p>");
     }
 }
+
+// The README's examples run as doctests, so the page crates.io shows
+// cannot drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

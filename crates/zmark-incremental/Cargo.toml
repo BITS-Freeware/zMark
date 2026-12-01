@@ -1,6 +1,9 @@
 [package]
 name = "zmark-incremental"
 description = "Incremental reparsing for editor use: update a parsed document for an edited source, reusing the unchanged blocks"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "incremental", "editor"]
+categories = ["parser-implementations", "text-editors"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -20,4 +23,4 @@ name = "update"
 harness = false
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
+zmark-core.workspace = true

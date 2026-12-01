@@ -1,6 +1,9 @@
 [package]
 name = "zmark-ffi"
 description = "Stable C-compatible API for the zMark Markdown engine, the base for native bindings"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "ffi", "c"]
+categories = ["parser-implementations", "development-tools::ffi"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -23,11 +26,11 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
-zmark-ext = { path = "../zmark-ext" }
-zmark-incremental = { path = "../zmark-incremental" }
+zmark-core.workspace = true
+zmark-ext.workspace = true
+zmark-incremental.workspace = true
 serde_json = { version = "1", default-features = false, features = ["std"] }
-zmark-highlight = { path = "../zmark-highlight", optional = true }
+zmark-highlight = { workspace = true, optional = true }
 
 [features]
 default = ["highlight"]
@@ -36,3 +39,6 @@ default = ["highlight"]
 # decision 0044); the method stays and reports through the error path
 # when built without it.
 highlight = ["dep:zmark-highlight"]
+
+[package.metadata.docs.rs]
+all-features = true

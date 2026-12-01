@@ -33,3 +33,9 @@ pub use parser::{Document, parse_document};
 
 /// The version of this crate, from its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// The README's examples run as doctests, so the page crates.io shows
+// cannot drift from the API.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

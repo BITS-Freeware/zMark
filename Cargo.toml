@@ -23,11 +23,27 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0-beta.1"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/BITS-Freeware/zMark"
 rust-version = "1.85.0"
+
+# The crates published to crates.io depend on each other at the exact
+# workspace version, so a release is one consistent set (decision 0057).
+# Bump these together with `workspace.package.version`. Development
+# dependencies stay bare paths: cargo drops them from the published
+# manifest.
+[workspace.dependencies]
+zmark-core = { path = "crates/zmark-core", version = "=0.3.0-beta.1" }
+zmark-ext = { path = "crates/zmark-ext", version = "=0.3.0-beta.1" }
+zmark-ext-loader = { path = "crates/zmark-ext-loader", version = "=0.3.0-beta.1" }
+zmark-ffi = { path = "crates/zmark-ffi", version = "=0.3.0-beta.1" }
+zmark-highlight = { path = "crates/zmark-highlight", version = "=0.3.0-beta.1" }
+zmark-incremental = { path = "crates/zmark-incremental", version = "=0.3.0-beta.1" }
+zmark-json = { path = "crates/zmark-json", version = "=0.3.0-beta.1" }
+zmark-mdast = { path = "crates/zmark-mdast", version = "=0.3.0-beta.1" }
+zmark-spec-harness = { path = "crates/zmark-spec-harness", version = "=0.3.0-beta.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

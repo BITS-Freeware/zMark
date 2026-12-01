@@ -99,7 +99,7 @@ export class HostExtension {
 /**
  * The parse options: which built-in extensions are registered.
  *
- * `new` is plain CommonMark; `enable_builtin` registers built-ins by
+ * `new` is plain CommonMark; `enableBuiltin` registers built-ins by
  * name — `tables`, `strikethrough`, `autolink`, `tasklist`,
  * `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`,
  * `description_lists`, `math`, `wiki_links`, `highlight`,
@@ -110,6 +110,13 @@ export class HostExtension {
 export class Options {
     free(): void;
     [Symbol.dispose](): void;
+    /**
+     * Registers a built-in extension by name.
+     *
+     * # Errors
+     * An unknown name, with the valid names in the message.
+     */
+    enableBuiltin(name: string): void;
     /**
      * Enables built-in syntax highlighting for fenced code blocks in
      * HTML output. Off by default.
@@ -128,13 +135,6 @@ export class Options {
      * trigger that is not one byte — or a name already registered.
      */
     enableHost(extension: HostExtension): void;
-    /**
-     * Registers a built-in extension by name.
-     *
-     * # Errors
-     * An unknown name, with the valid names in the message.
-     */
-    enable_builtin(name: string): void;
     /**
      * Plain CommonMark, no extensions registered.
      */
@@ -272,9 +272,9 @@ export interface InitOutput {
     readonly document_update: (a: number, b: number, c: number) => [number, number, number];
     readonly hostextension_name: (a: number) => [number, number];
     readonly hostextension_new: (a: any) => [number, number, number];
+    readonly options_enableBuiltin: (a: number, b: number, c: number) => [number, number];
     readonly options_enableHighlighting: (a: number) => void;
     readonly options_enableHost: (a: number, b: number) => [number, number];
-    readonly options_enable_builtin: (a: number, b: number, c: number) => [number, number];
     readonly options_new: () => number;
     readonly options_safe: () => number;
     readonly options_setMaxInputBytes: (a: number, b: number) => void;

@@ -1,6 +1,9 @@
 [package]
 name = "zmark-json"
 description = "The zMark JSON tree format: the parsed document tree as versioned, schema-described JSON"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "json", "ast"]
+categories = ["parser-implementations", "text-processing"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,8 +14,8 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
-zmark-mdast = { path = "../zmark-mdast" }
+zmark-core.workspace = true
+zmark-mdast.workspace = true
 serde_json = "1"
 
 [dev-dependencies]
