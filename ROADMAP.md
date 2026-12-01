@@ -421,6 +421,8 @@ that syntax when it is written back.
   of the original, with the same extensions enabled.
 - A cargo-fuzz target for the round trip with extensions on (the
   writer's seeded token test covers the core only).
+- `zmark-writer` stays unpublished in the beta (M15) because of these
+  gaps; publish it with the other crates once this milestone lands.
 
 **Done when:** `format` and `render --format commonmark` run in the
 CLI, the round-trip tests pass for every spec file with extensions on
