@@ -595,6 +595,14 @@ three have not been recorded yet.
 - Seed subset committed: 490 files (`to_html`), 472 files
   (`parse_document`), one per coverage edge; all 962 pass the
   differential test.
+- M16 (2026-12-01): `round_trip` (the writer's round trip, every
+  built-in, the GFM set or none): 1 hour, 875,499 executions, 0
+  crashes, 0 hangs, 0 OOMs, on the final code. Earlier runs found four
+  bugs, each fixed with a regression test: a list item span past the
+  end of the input after a tab, a code span of spaces and a line
+  ending rendered two spaces short of cmark, a multi-line definition
+  label written over two lines, and a nested emphasis marker chosen
+  from the wrong neighbor.
 - M11 (2026-11-23): no fuzz-target additions; the edit-sequence
   fuzzing the incremental milestone needed is the proptest battery
   in `crates/zmark-incremental/tests/properties.rs` (see the
