@@ -447,10 +447,11 @@ that true, without giving the core any file system access.
   measurement.
 - Incremental updates with loaded extensions: declarative extensions
   declare the `Incremental` class their constructs allow (most are
-  block-local by construction), and host extensions can declare one
-  too, with full parse as the default. The update sweep and the
-  property battery run with a declarative package and a host
-  extension registered.
+  block-local by construction), and sandboxed components (in their
+  manifest) and host extensions can declare one too, with full parse
+  as the default. The update sweep and the property battery run with
+  a declarative package, a sandboxed component and a host extension
+  registered.
 - Option values for host extensions, which decision 0035 left for
   this point.
 - The conformance kit's six behavior packages run through every
@@ -459,8 +460,9 @@ that true, without giving the core any file system access.
 
 **Done when:** every binding loads the conformance kit's declarative
 packages from memory and passes their spec files byte for byte with
-the Rust output, incremental updates with a declarative and a host
-extension registered match full parses, the wasm size budget holds
+the Rust output, incremental updates with a declarative extension, a
+sandboxed component and a host extension registered match full
+parses, the wasm size budget holds
 (or is raised in a decision with the measurement), and
 `scripts/check.sh` stays identical to CI and green.
 
@@ -488,7 +490,8 @@ platform. Today the bindings reach only part of that API.
 
 **Done when:** every binding produces the HTML, JSON tree, mdast and
 CommonMark output for the full cross-binding suite byte for byte with
-the Rust core, a JavaScript test highlights a fenced block through the
+the Rust core (less any output a decision leaves out of the browser
+build for size), a JavaScript test highlights a fenced block through the
 callback, the parity check passes, and `scripts/check.sh` stays
 identical to CI and green.
 
@@ -507,8 +510,8 @@ native apps. Those runtimes, not Node alone, are what must pass.
 - Run the Swift contract suite on the iOS simulator, not only build
   for it.
 - Run the wasm suite in a runtime with no file system, no network and
-  no threads (Deno with no permissions granted), standing in for edge
-  runtimes.
+  no Node APIs (Deno with no permissions granted), standing in for
+  edge runtimes. The module never starts threads, so it needs none.
 
 **Done when:** the wasm suites pass in all three browser engines and
 in Deno without permissions, the JavaScriptCore question is answered
