@@ -1,12 +1,13 @@
 # Status
 
-- **Current milestone:** M15, prepare the beta release. Mahler chose it on 2026-12-01. Its pull request makes every package ready to publish as `0.3.0-beta.1` and publishes nothing (decision 0057).
-- **Last done:** ten crates package and build from their packages, the Python sdist and wheel build as `0.3.0b1`, and the npm tarball `@bits-freeware/zmark` installs into an empty project and passes the binding's contract test. `scripts/check.sh` checks all three, and the new Release workflow builds every artifact (crates, four wheels, the sdist, the npm tarball, the C libraries) without publishing. The JavaScript `enable_builtin` became `enableBuiltin`. `RELEASING.md` gives the publishing steps.
-- **Next step:** merge M15 once CI and the Release workflow pass. Then the release itself: tag `v0.3.0-beta.1` and publish, following `RELEASING.md`, once Mahler gives the go-ahead and the registry accounts are ready (crates.io, PyPI, and the npm organization `bits-freeware`).
-- **Blocked on:** nothing for M15. Publishing waits on Mahler's go-ahead and accounts.
+- **Current milestone:** M15 (prepare the beta release) is closed: its done-when line is met on `main`, and CI, Fuzz and the Release workflow passed on its pull request's final head. M16 (the CommonMark writer, finished) is next on the roadmap.
+- **Last done:** M15 closed. Every package is ready to publish as `0.3.0-beta.1` (decision 0057): ten crates package and build from their packages, the four Python wheels and the sdist build and pass the contract suite on their own platforms, and the npm tarball `@bits-freeware/zmark` passes the binding tests when installed. Nothing is published.
+- **Next step:** M16. Separately, the beta itself: tag `v0.3.0-beta.1` and publish following `RELEASING.md`, once Mahler gives the go-ahead and the registry accounts are ready (crates.io, PyPI, and the npm organization `bits-freeware`).
+- **Blocked on:** publishing waits on Mahler's go-ahead and accounts. Nothing blocks M16.
 
 ## Log
 
+- 2026-12-01: **M15 closed** (#17 squash-merged as `bf604ab7`; all 21 CI, Fuzz and Release checks green on its final head). The Release workflow's Linux aarch64 wheel job failed once on a crates.io download timeout and passed on its one re-run.
 - 2026-12-01: M15 built (decision 0057): crates.io, PyPI and npm packaging, `scripts/package-crates.sh` and `scripts/pack-npm.sh` in check.sh, the Release workflow, `RELEASING.md`, README install table, and the migration guide and TESTING brought up to date. The CLI's `format`, listed in M8, never shipped; it waits for the extension-aware writer (M16). Wasm module 467,880 raw / 192,774 gzip.
 - 2026-11-29: **M14 closed** (#14 squash-merged as `01077609`; all 11 CI and Fuzz checks green on its final head).
 - 2026-11-29: M14 built (decisions 0055 and 0056). The mdast fixtures gained 392 extension examples from remark; 49 differences in 16 labeled groups (32 extension, 10 reference-quirk, 7 interpretation). Footnotes declare the new `Incremental::DocumentPass`: the update sweep runs 52,200 updates under 18 option sets, and 120,000 random footnote updates matched full parses. Three bugs found and fixed: table cells mangled non-ASCII text, escaped-pipe cells and split email autolinks had wrong inline spans. Wasm module 467,916 raw / 192,795 gzip (+3,382 gzip, 3,813 under decision 0029's budget); the checked-in module is now built with the cargo registry path remapped, so it no longer carries the build machine's paths.
