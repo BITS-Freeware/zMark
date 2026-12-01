@@ -161,7 +161,7 @@ Later decisions are numbered on from there.
 
 ## After 0.1.0
 
-What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, the editor surface is M12, the raw HTML policies and limits are M13, and the known gaps are M14. Other language bindings and a language server are still unplanned (see "After M14").
+What was out of scope until 0.1.0 is now planned below: syntax highlighting is M10, incremental reparsing is M11, the editor surface is M12, the raw HTML policies and limits are M13, the known gaps are M14, and the beta release is M15. M16 to M22 complete what is already promised and lead to 1.0. A language server and any new language binding stay unplanned (see "After M22").
 
 ## M9+: Post-0.1.0 Roadmap
 
@@ -349,8 +349,265 @@ faster than a full parse, footnote HTML is unchanged, decisions 0055
 and 0056 record the design, and `scripts/check.sh` stays identical to
 CI and green.
 
-### After M14
+## M16+: Completing the Engine
 
-Other language bindings (PHP, Go, Ruby, Kotlin), a language server,
-and anything else go into a future revision of this file. Add them
-with the same milestone shape when their time comes.
+M15 makes the engine ready for a public beta. The milestones below
+complete what the Fixed Choices and the earlier milestones already
+promise, and then freeze the result as 1.0. They add no new syntax,
+no new output format and no new tool. Each one closes a gap that a
+2026-12-01 review of `main` found between what this file promises and
+what the code does:
+
+- The CommonMark writer (`zmark-writer`) exists, but the CLI has no
+  `format` command and no `render --format commonmark`, which M8
+  promised, and the writer drops the syntax of every extension node.
+- The Fixed Choices say an extension written once works in every
+  binding. Only Rust and the CLI can load an extension package today:
+  the C ABI, and so Swift, Python and JavaScript, can register
+  built-ins and host callbacks but not a declarative package.
+  Declarative, sandboxed and host extensions also send every
+  incremental update to a full parse (decision 0050).
+- The bindings expose HTML, problems, spans and updates. The JSON
+  tree, the mdast export and the CommonMark writer are reachable only
+  from Rust and the CLI, so an editor in the browser cannot read the
+  tree. Decision 0044 tells browser pages to highlight code through a
+  host hook against the `CodeHighlighter` contract, but no binding
+  exposes that hook.
+- M7 asked for the wasm binding to be tested in a headless browser.
+  It is tested in Node only, and never in JavaScriptCore, where the
+  main consumer's native apps run JavaScript. The Swift package is
+  built for the iOS simulator but its contract suite runs on macOS
+  only.
+- The linear-time tests cover the core only, not the built-in
+  extensions. No fuzz target covers the writer, incremental updates,
+  the two exports, the raw HTML policies or the host extension
+  boundary. The differential test on generated input runs against
+  cmark for the core only; the GFM extensions are checked against
+  their spec files and fixed batteries.
+- The engine runs about 2.6 times slower than pulldown-cmark, and
+  decision 0013 names where to start. The wasm module is 3,813 bytes
+  under its gzip budget, so every milestone above that adds to the
+  module will need the budget raised (decision 0029) unless the module
+  shrinks.
+
+Stale facts in the documentation (the migration guide, TESTING.md's
+known differences and budget figures) belong to M15's documentation
+review, not to these milestones.
+
+### M16: The CommonMark writer, finished
+
+M8 promised `format` and `render --format commonmark`, with round
+trips that are idempotent and keep the rendered HTML. The writer
+passes those tests for the seventeen core node kinds, but the CLI
+never wired it in, and a document with a table or a footnote loses
+that syntax when it is written back.
+
+- `zmark format FILE` (normalized CommonMark to standard output, or
+  `--write` to replace the file) and `zmark render --format
+  commonmark`, with the same `--builtin` and `--ext` options as
+  `render`.
+- The writer emits every built-in extension's own syntax: tables
+  (with alignment), strikethrough, task list items, footnote
+  references and definitions, front matter (verbatim), description
+  lists, math, wiki links and highlight marks. Autolinks, heading
+  identifiers and smart typography add no syntax and need no change.
+- For a loaded or host extension node the writer has no rule for, it
+  copies the node's source span verbatim, so no text is lost. Record
+  in a decision whether a declarative manifest may also describe how
+  its node is written.
+- Round-trip tests over the CommonMark spec, every built-in
+  extension's spec file and the fuzz seed corpus: `format` is
+  idempotent, and the HTML of the formatted document equals the HTML
+  of the original, with the same extensions enabled.
+- A cargo-fuzz target for the round trip with extensions on (the
+  writer's seeded token test covers the core only).
+- `zmark-writer` stays unpublished in the beta (M15) because of these
+  gaps; publish it with the other crates once this milestone lands.
+
+**Done when:** `format` and `render --format commonmark` run in the
+CLI, the round-trip tests pass for every spec file with extensions on
+and off, the round-trip fuzz target has run for an hour with no
+findings, and `scripts/check.sh` stays identical to CI and green.
+
+### M17: Portable extensions in every binding
+
+The Fixed Choices make the declarative tier the portable one: an
+extension written once in the standard format must work in every
+binding, including WebAssembly in a browser. This milestone makes
+that true, without giving the core any file system access.
+
+- Load an extension package from memory in the C ABI, Swift, Python
+  and JavaScript: the host passes the manifest and `spec.md` text,
+  and the binding registers the declarative extension it describes.
+  Wasm components stay native-only (the sandbox needs wasmtime).
+- Size in the browser: the manifest parser is the cost. Measure it,
+  and record in a decision whether the wasm module parses TOML or
+  takes a compiled form of the manifest that `zmark ext compile`
+  writes. Raise the budget per decision 0029 only with the
+  measurement.
+- Incremental updates with loaded extensions: declarative extensions
+  declare the `Incremental` class their constructs allow (most are
+  block-local by construction), and sandboxed components (in their
+  manifest) and host extensions can declare one too, with full parse
+  as the default. The update sweep and the property battery run with
+  a declarative package, a sandboxed component and a host extension
+  registered.
+- Option values for host extensions, which decision 0035 left for
+  this point.
+- The conformance kit's six behavior packages run through every
+  binding as cross-binding cases, so each binding is checked against
+  the same `spec.md` the Rust loader passes.
+
+**Done when:** every binding loads the conformance kit's declarative
+packages from memory and passes their spec files byte for byte with
+the Rust output, incremental updates with a declarative extension, a
+sandboxed component and a host extension registered match full
+parses, the wasm size budget holds
+(or is raised in a decision with the measurement), and
+`scripts/check.sh` stays identical to CI and green.
+
+### M18: One surface in every binding
+
+Bindings are thin layers over one API, and behavior never forks per
+platform. Today the bindings reach only part of that API.
+
+- The JSON tree, the mdast export and the CommonMark writer in the C
+  ABI, Swift, Python and JavaScript, each returning a string, with
+  the same options the CLI takes. Measure the wasm cost of the
+  exporters and record it; if they cannot fit the budget, record
+  which output the browser build leaves out and why.
+- A code-highlighter callback in every binding, implementing the
+  `CodeHighlighter` contract, so a browser page can highlight fenced
+  code with its own highlighter as decision 0044 says it can. Native
+  builds keep the built-in syntect engine.
+- Type information for Python (`.pyi` stubs and `py.typed`), checked
+  in CI against the compiled module, as the TypeScript types already
+  are against the wasm glue.
+- A parity check: a test that lists every C ABI entry point and fails
+  if a binding has no counterpart, and a table in the docs generated
+  from it.
+- The cross-binding suite compares every output, not only HTML.
+
+**Done when:** every binding produces the HTML, JSON tree, mdast and
+CommonMark output for the full cross-binding suite byte for byte with
+the Rust core (less any output a decision leaves out of the browser
+build for size), a JavaScript test highlights a fenced block through the
+callback, the parity check passes, and `scripts/check.sh` stays
+identical to CI and green.
+
+### M19: Tested where it runs
+
+The main consumer renders in browsers and in JavaScriptCore inside
+native apps. Those runtimes, not Node alone, are what must pass.
+
+- Run the wasm contract and cross-binding suites in Chromium, Firefox
+  and WebKit through Playwright, in CI.
+- Run them in JavaScriptCore as a native app embeds it (a small Swift
+  harness using `JSContext` on macOS, and on the iOS simulator).
+  Establish whether WebAssembly is available there. Where it is not,
+  record in a decision that native apps use the Swift binding, and
+  prove with the cross-binding suite that both give the same output.
+- Run the Swift contract suite on the iOS simulator, not only build
+  for it.
+- Run the wasm suite in a runtime with no file system, no network and
+  no Node APIs (Deno with no permissions granted), standing in for
+  edge runtimes. The module never starts threads, so it needs none.
+
+**Done when:** the wasm suites pass in all three browser engines and
+in Deno without permissions, the JavaScriptCore question is answered
+by a test and recorded in a decision, the Swift suite passes on the
+iOS simulator, all of it runs in CI, and `scripts/check.sh` stays
+identical to CI and green.
+
+### M20: Hardening the newer surfaces
+
+M3 hardened the core. The extensions, the incremental engine, the
+exports, the raw HTML policies and the binding boundaries came later
+and have not had the same treatment.
+
+- Linear-time tests for every built-in extension, with the same n and
+  10n rule as the core: wide and long tables, many footnote
+  references and definitions, long runs of autolink candidates,
+  quotes and dashes, dollar signs, `[[` and `==`, deep description
+  lists, and many headings with the same text.
+- Fuzz targets for incremental updates (random edit sequences checked
+  against full parses), the JSON and mdast exports, the safe preset
+  (no raw tag survives `escape` or `omit`), loading a package from
+  memory (M17) and the host extension boundary in the C ABI. Each runs
+  in the CI fuzz job and for an hour locally, with results recorded
+  in `TESTING.md`.
+- A differential test against cmark-gfm on generated and fuzzed input
+  with the GFM extensions on, as M3 did against cmark for the core,
+  with every difference labeled as decision 0052 labels them.
+- Mutation testing extended to the HTML renderer, `zmark-ext` and
+  `zmark-incremental`, with survivors explained in `TESTING.md`.
+- A security review of every surface added since 0.1.0, written into
+  `docs/security-model.md`.
+
+**Done when:** the linear-time tests pass for every built-in, every
+new fuzz target has run for an hour with no findings, the cmark-gfm
+differential passes with every difference labeled and none labeled
+`zmark-bug`, mutation results are recorded, the security model covers
+every surface, and `scripts/check.sh` stays identical to CI and green.
+
+### M21: Speed and size
+
+Speed is the third priority, and the editor pays for it on every
+keystroke. The wasm module pays for every byte on every page load.
+
+- Re-profile, then work from decision 0013's starting points: the
+  arena's node storage (kind, owned strings and child vectors per
+  node) and paragraph line joining. Aim to halve the gap to
+  pulldown-cmark, and record what remains and why.
+- Measure updates on large documents with heading identifiers, whose
+  whole-tree pass runs on every update, and with footnotes. Make them
+  proportional to the edit where the measurement shows it matters.
+- Shrink the wasm module without removing features, so it has room
+  under the gzip budget again after M17 and M18.
+- Every change keeps the spec suite at 652 of 652 and the
+  instruction-count baseline is refreshed to lock the gains in.
+
+**Done when:** `docs/benchmarks.md` shows the new throughput against
+pulldown-cmark, comrak and cmark on the same machine, update times on
+the large-document scenarios are recorded before and after, the wasm
+module has measurably more headroom than before M21, and
+`scripts/check.sh` stays identical to CI and green.
+
+### M22: 1.0
+
+The beta (M15) publishes the packages and says what may still change.
+1.0 promises that nothing will, until 2.0.
+
+- Review the public API of every published crate and binding once
+  more, using what beta users reported, and make the last breaking
+  changes before the freeze.
+- Stability promises, each in a decision: the Rust API (semver,
+  checked by `cargo-semver-checks` in CI), the C ABI (a versioned
+  header and an ABI check in CI), the JSON tree format
+  (`zmark/tree@1`), the extension format v1, and the MSRV policy
+  from decision 0053.
+- The C library as a release artifact: the header, static and shared
+  libraries for Linux, macOS and Windows, and a `pkg-config` file, so
+  other languages can bind to the C ABI without building from source.
+- The Swift package as a binary XCFramework release, and listing it
+  where Swift developers look for packages.
+- `RELEASING.md` extended with the release cadence, how security
+  fixes are released, and how long each release line is supported.
+
+**Done when:** the API review is recorded, every stability promise is
+checked in CI, the release workflow builds every artifact including
+the C library and the XCFramework, and the `v1.0.0` tag is pushed.
+Publishing 1.0 needs Mahler's go-ahead, as every release does.
+
+### After M22
+
+No new language binding is planned. The engine reaches Rust, C,
+Swift, Python and JavaScript, which covers the main consumer on every
+platform it runs on, and M22's C library lets any other language bind
+to the C ABI without one. A binding (Go, PHP, Ruby, Kotlin or another)
+is warranted when a named consumer needs it; add it then, with the
+same milestone shape, and run it through the cross-binding suite.
+Kotlin for Android is the first candidate if the editor ships there.
+
+A language server, new syntax, and new output formats are new
+features, not completion, and stay out of this roadmap.
