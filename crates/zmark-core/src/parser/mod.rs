@@ -1592,8 +1592,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             padding += 1;
         }
         // The padding the line actually carried, for the item's span: the
-        // rewind below changes the content offset, not the span.
-        let mut padding_span = padding;
+        // rewind below changes the content offset, not the span. It is
+        // counted in bytes, since a tab is one byte of several columns.
+        let mut padding_span = cursor.pos() - after_marker.pos();
         if !(1..5).contains(&padding) || cursor.blank_from_here() {
             // The padding the line actually carried, for the item's span.
             let consumed = cursor.pos() - after_marker.pos();

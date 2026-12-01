@@ -290,3 +290,22 @@ fn leading_whitespace_is_outside_the_first_text() {
     let (_, text) = find_child(src, &doc, p, &is_text("indented"));
     assert_eq!(text, "indented");
 }
+
+#[test]
+fn list_item_padding_with_a_tab_stays_inside_the_source() {
+    // A tab after the marker is one byte but several columns of
+    // padding; the item's span counts the byte.
+    for src in ["-\tx", "-\t\u{c}", "1.\tx", "- \tx", "-\t"] {
+        let doc = parse_document(src);
+        for id in doc.arena.iter() {
+            let span = doc.arena.span(id);
+            assert!(
+                span.start <= span.end && span.end <= src.len(),
+                "{:?} spans {span:?} in {src:?}",
+                doc.arena.kind(id)
+            );
+        }
+        let list = doc.arena.children(doc.root)[0];
+        assert_eq!(slice(src, &doc, list), src, "the list covers {src:?}");
+    }
+}

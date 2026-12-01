@@ -2422,17 +2422,16 @@ pub fn code_span_value(content: &str) -> String {
 pub fn normalize_code(content: &str) -> String {
     let mut out = String::with_capacity(content.len());
     let mut chars = content.chars().peekable();
-    let mut contains_nonspace = false;
     while let Some(c) = chars.next() {
         match c {
             '\r' if chars.peek() == Some(&'\n') => {}
             '\r' | '\n' => out.push(' '),
             other => out.push(other),
         }
-        if c != ' ' {
-            contains_nonspace = true;
-        }
     }
+    // Line endings are spaces by now, so content of spaces and line
+    // endings counts as all spaces and keeps every one.
+    let contains_nonspace = out.bytes().any(|byte| byte != b' ');
     if contains_nonspace && out.starts_with(' ') && out.ends_with(' ') && out.len() >= 2 {
         out.remove(0);
         out.pop();

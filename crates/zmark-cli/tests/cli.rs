@@ -623,3 +623,66 @@ fn the_nesting_limit_shapes_every_format() {
     assert_eq!(quote["type"], "block_quote");
     assert_eq!(quote["children"][0]["type"], "paragraph");
 }
+
+#[test]
+fn format_prints_normalized_markdown_with_extensions() {
+    let temp = TempDir::new("format");
+    let file = temp.path().join("doc.md");
+    let source = "Title\n=====\n\n* a ~~b~~\n\n|x|y|\n|:-|-:|\n|1|2|\n";
+    std::fs::write(&file, source).expect("the document is written");
+    let output = run_cli(["format", file.to_str().unwrap(), "--builtin", "gfm"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(
+        stdout_of(&output),
+        "# Title\n\n- a ~~b~~\n\n| x | y |\n| :-- | --: |\n| 1 | 2 |\n"
+    );
+    let unchanged = std::fs::read_to_string(&file).expect("the document is read");
+    assert_eq!(unchanged, source, "format without --write leaves the file");
+}
+
+#[test]
+fn format_write_replaces_the_file() {
+    let temp = TempDir::new("format-write");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "Title\n=====\n\nSee $x$.\n").expect("the document is written");
+    let output = run_cli([
+        "format",
+        file.to_str().unwrap(),
+        "--write",
+        "--builtin",
+        "math",
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr_of(&output));
+    assert_eq!(stdout_of(&output), "");
+    let written = std::fs::read_to_string(&file).expect("the document is read");
+    assert_eq!(written, "# Title\n\nSee $x$.\n");
+}
+
+#[test]
+fn render_commonmark_matches_format() {
+    let temp = TempDir::new("render-commonmark");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "Text[^n]\n\n[^n]: A *note*.\n").expect("the document is written");
+    let path = file.to_str().unwrap();
+    let render = run_cli([
+        "render",
+        path,
+        "--format",
+        "commonmark",
+        "--builtin",
+        "footnotes",
+    ]);
+    assert_eq!(render.status.code(), Some(0), "{}", stderr_of(&render));
+    let format = run_cli(["format", path, "--builtin", "footnotes"]);
+    assert_eq!(stdout_of(&render), stdout_of(&format));
+    assert_eq!(stdout_of(&render), "Text[^n]\n\n[^n]: A *note*.\n");
+}
+
+#[test]
+fn format_reports_a_missing_file() {
+    let temp = TempDir::new("format-missing");
+    let file = temp.path().join("absent.md");
+    let output = run_cli(["format", file.to_str().unwrap()]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(stderr_of(&output).contains("cannot read"));
+}

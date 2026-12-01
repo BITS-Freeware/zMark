@@ -1273,7 +1273,7 @@ dependencies = [
 
 [[package]]
 name = "zmark-core"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 
 [[package]]
 name = "zmark-core-fuzz"
@@ -1283,11 +1283,12 @@ dependencies = [
  "zmark-core",
  "zmark-ext",
  "zmark-ext-loader",
+ "zmark-writer",
 ]
 
 [[package]]
 name = "zmark-ext"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "caseless",
  "zmark-core",
@@ -1295,11 +1296,18 @@ dependencies = [
 
 [[package]]
 name = "zmark-ext-loader"
-version = "0.2.0"
+version = "0.3.0-beta.1"
 dependencies = [
  "serde",
  "toml",
  "wasmtime",
+ "zmark-core",
+]
+
+[[package]]
+name = "zmark-writer"
+version = "0.3.0-beta.1"
+dependencies = [
  "zmark-core",
 ]
 

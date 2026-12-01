@@ -1,12 +1,12 @@
-//! The zMark command-line tool: `render`, `check`, `ast`, `ext check`,
-//! `ext manifest`.
+//! The zMark command-line tool: `render`, `check`, `ast`, `format`,
+//! `ext check`, `ext manifest`.
 //!
-//! This milestone adds `check` and `ext check`. Loading files is the
-//! CLI's job: the core itself takes a `&str` and touches nothing
+//! Loading files is the CLI's job: the core itself takes a `&str` and touches nothing
 //! outside its caller.
 
 mod check;
 mod ext_check;
+mod format;
 mod manifest_check;
 mod packages;
 mod render;
@@ -33,7 +33,8 @@ enum Command {
         #[command(subcommand)]
         command: ExtCommand,
     },
-    /// Render a document as HTML, the JSON tree or mdast.
+    /// Render a document as HTML, the JSON tree, mdast or normalized
+    /// Markdown.
     Render {
         /// The Markdown file to render.
         file: PathBuf,
@@ -62,6 +63,23 @@ enum Command {
     Ast {
         /// The Markdown file to print.
         file: PathBuf,
+        /// Extension packages to load and register for the parse.
+        #[arg(long = "ext")]
+        ext: Vec<PathBuf>,
+        /// Built-in extensions to enable by name (`gfm`, `all`, `math`,
+        /// ...); repeatable, applied before any `--ext` package.
+        #[arg(long = "builtin", value_name = "NAME")]
+        builtin: Vec<String>,
+    },
+    /// Write a document back as normalized Markdown, keeping every
+    /// extension's syntax.
+    Format {
+        /// The Markdown file to format.
+        file: PathBuf,
+        /// Replace the file with the formatted text instead of printing
+        /// it.
+        #[arg(long)]
+        write: bool,
         /// Extension packages to load and register for the parse.
         #[arg(long = "ext")]
         ext: Vec<PathBuf>,
@@ -130,6 +148,12 @@ fn main() -> ExitCode {
             false,
             &render::Safety::default(),
         ),
+        Command::Format {
+            file,
+            write,
+            ext,
+            builtin,
+        } => format::run(&file, write, &ext, &builtin),
         Command::Check { file, ext, builtin } => check::run(&file, &ext, &builtin),
     }
 }

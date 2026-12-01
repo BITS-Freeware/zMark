@@ -206,6 +206,10 @@ fn stress_inputs_round_trip() {
         "h\u{e9}llo — em\u{2014}dash ✓\n",
         "a\\\nb\n",
         "- a\n  ---\n",
+        // A literal `*` kept raw by the space after it: that space must
+        // stay a space, even where the source split the text at an
+        // escape.
+        "&amp; \\*  =*%x=y***&#>=",
     ];
     for source in inputs {
         let doc1 = parse_document(source);

@@ -44,6 +44,7 @@ zmark-incremental = { path = "crates/zmark-incremental", version = "=0.3.0-beta.
 zmark-json = { path = "crates/zmark-json", version = "=0.3.0-beta.1" }
 zmark-mdast = { path = "crates/zmark-mdast", version = "=0.3.0-beta.1" }
 zmark-spec-harness = { path = "crates/zmark-spec-harness", version = "=0.3.0-beta.1" }
+zmark-writer = { path = "crates/zmark-writer", version = "=0.3.0-beta.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

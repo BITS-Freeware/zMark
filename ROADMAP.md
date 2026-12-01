@@ -39,7 +39,7 @@ Names below are placeholders. Pick the final product name in M0 (check that it i
 | `html` | HTML renderer and the URL and raw-HTML safety policy |
 | `ext` | Built-in extensions (GFM and the rest) |
 | `ext-loader` | Loading extensions in the standard format, including the WebAssembly sandbox (optional feature) |
-| `cli` | The command-line tool: `render`, `check`, `ast`, `ext check`, and `format` once the writer handles extensions |
+| `cli` | The command-line tool: `render`, `check`, `ast`, `format`, `ext check` |
 | `ffi` | A stable C-compatible API, the base for native bindings |
 | `wasm` | Bindings for JavaScript through WebAssembly, with TypeScript types |
 | `swift` (package) | A Swift package over `ffi`, shipped as an XCFramework for macOS and iOS |

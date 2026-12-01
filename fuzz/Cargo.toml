@@ -16,6 +16,9 @@ path = "../crates/zmark-core"
 [dependencies.zmark-ext]
 path = "../crates/zmark-ext"
 
+[dependencies.zmark-writer]
+path = "../crates/zmark-writer"
+
 [dependencies.zmark-ext-loader]
 path = "../crates/zmark-ext-loader"
 features = ["sandbox"]
@@ -51,6 +54,13 @@ bench = false
 [[bin]]
 name = "load_component"
 path = "fuzz_targets/load_component.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "round_trip"
+path = "fuzz_targets/round_trip.rs"
 test = false
 doc = false
 bench = false

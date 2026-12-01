@@ -1,5 +1,5 @@
-//! `zmark render`: a document as HTML, the JSON tree format or mdast,
-//! and `zmark ast`: the tree as pretty JSON.
+//! `zmark render`: a document as HTML, the JSON tree format, mdast or
+//! normalized Markdown, and `zmark ast`: the tree as pretty JSON.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -72,9 +72,12 @@ pub(crate) enum Format {
     Json,
     /// The mdast (unist) export.
     Mdast,
+    /// Normalized Markdown from the CommonMark writer, as `zmark
+    /// format` prints it.
+    Commonmark,
 }
 
-/// Runs `zmark render FILE --format html|json|mdast [--highlight]
+/// Runs `zmark render FILE --format html|json|mdast|commonmark [--highlight]
 /// [--pretty] [--safe] [--raw-html POLICY] [--max-nesting DEPTH]
 /// [--max-input-bytes BYTES]`.
 ///
@@ -134,6 +137,14 @@ pub(crate) fn run(
         Format::Mdast => {
             let mdast = zmark_mdast::to_mdast(&text, &document);
             zmark_mdast::to_json(&mdast, pretty)
+        }
+        Format::Commonmark => {
+            // The writer's output ends with its own line ending.
+            print!(
+                "{}",
+                zmark_writer::to_common_mark_with(&document, &text, &options)
+            );
+            return ExitCode::SUCCESS;
         }
     };
     println!("{output}");

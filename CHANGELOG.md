@@ -10,11 +10,24 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 To be published as `0.3.0-beta.1`, the first public release (decision
 0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and
-limits), M14 (the known gaps) and M15 (the beta release).
+limits), M14 (the known gaps), M15 (the beta release) and M16 (the
+CommonMark writer, finished).
 
 ### Added
 
-- Ten crates, the libraries with the CLI and the C ABI crate, are
+- `zmark format FILE` writes a document back as normalized Markdown
+  (`--write` replaces the file), and `zmark render --format
+  commonmark` does the same as a render format, both with `--builtin`
+  and `--ext` (M16, decision 0058). The CommonMark writer's new
+  `to_common_mark_with` keeps every built-in's syntax: tables,
+  strikethrough, task items, footnotes, front matter, description
+  lists, math, wiki links and highlight marks. It copies the nodes of
+  loaded and host extensions from the source, and it checks its output
+  by parsing it again, writing a block more cautiously or copying it
+  when it reads back differently. `to_common_mark_unverified` skips
+  the check. A `round_trip` fuzz target covers the writer.
+
+- Eleven crates, the libraries with the CLI and the C ABI crate, are
   ready for crates.io, the Python binding for PyPI as `zmark`, and the
   WebAssembly binding for npm as `@bits-freeware/zmark`, each with a
   README of its own (decision 0057). `scripts/check.sh` packages and
@@ -108,6 +121,12 @@ limits), M14 (the known gaps) and M15 (the beta release).
 
 ### Fixed
 
+- A code span holding only spaces and line endings keeps all its
+  spaces, as the reference does: a line ending had counted as content,
+  so one space came off each side.
+- A list item whose marker is followed by a tab no longer has a span
+  that runs past the end of the input: the padding is counted in
+  bytes, not columns.
 - Tables no longer turn non-ASCII text in their cells into mojibake
   (`é` had rendered as `Ã©`).
 - Inline spans after a `\|` escape in a table cell, and the spans of
