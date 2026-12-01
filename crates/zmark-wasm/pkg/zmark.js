@@ -198,7 +198,7 @@ if (Symbol.dispose) HostExtension.prototype[Symbol.dispose] = HostExtension.prot
 /**
  * The parse options: which built-in extensions are registered.
  *
- * `new` is plain CommonMark; `enable_builtin` registers built-ins by
+ * `new` is plain CommonMark; `enableBuiltin` registers built-ins by
  * name — `tables`, `strikethrough`, `autolink`, `tasklist`,
  * `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`,
  * `description_lists`, `math`, `wiki_links`, `highlight`,
@@ -224,6 +224,21 @@ export class Options {
         wasm.__wbg_options_free(ptr, 0);
     }
     /**
+     * Registers a built-in extension by name.
+     *
+     * # Errors
+     * An unknown name, with the valid names in the message.
+     * @param {string} name
+     */
+    enableBuiltin(name) {
+        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.options_enableBuiltin(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Enables built-in syntax highlighting for fenced code blocks in
      * HTML output. Off by default.
      */
@@ -246,21 +261,6 @@ export class Options {
     enableHost(extension) {
         _assertClass(extension, HostExtension);
         const ret = wasm.options_enableHost(this.__wbg_ptr, extension.__wbg_ptr);
-        if (ret[1]) {
-            throw takeFromExternrefTable0(ret[0]);
-        }
-    }
-    /**
-     * Registers a built-in extension by name.
-     *
-     * # Errors
-     * An unknown name, with the valid names in the message.
-     * @param {string} name
-     */
-    enable_builtin(name) {
-        const ptr0 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
-        const len0 = WASM_VECTOR_LEN;
-        const ret = wasm.options_enable_builtin(this.__wbg_ptr, ptr0, len0);
         if (ret[1]) {
             throw takeFromExternrefTable0(ret[0]);
         }

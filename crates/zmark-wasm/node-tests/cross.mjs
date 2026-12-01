@@ -40,7 +40,7 @@ function optionsFor(names, settings) {
     if (settings.raw_html !== undefined) options.setRawHtml(settings.raw_html);
     if (settings.max_nesting !== undefined) options.setMaxNesting(settings.max_nesting);
     for (const name of names) {
-      options.enable_builtin(name);
+      options.enableBuiltin(name);
     }
     optionsCache.set(key, options);
   }

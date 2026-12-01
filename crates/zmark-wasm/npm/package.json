@@ -1,0 +1,41 @@
+{
+  "name": "@bits-freeware/zmark",
+  "version": "0.3.0-beta.1",
+  "description": "zMark: a CommonMark-conformant Markdown engine, compiled to WebAssembly, with TypeScript types",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/BITS-Freeware/zMark.git",
+    "directory": "crates/zmark-wasm"
+  },
+  "homepage": "https://github.com/BITS-Freeware/zMark#readme",
+  "bugs": "https://github.com/BITS-Freeware/zMark/issues",
+  "keywords": [
+    "markdown",
+    "commonmark",
+    "gfm",
+    "wasm",
+    "parser"
+  ],
+  "type": "module",
+  "main": "./zmark.js",
+  "module": "./zmark.js",
+  "types": "./zmark.d.ts",
+  "exports": {
+    ".": {
+      "types": "./zmark.d.ts",
+      "default": "./zmark.js"
+    },
+    "./zmark_bg.wasm": "./zmark_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "zmark.js",
+    "zmark.d.ts",
+    "zmark_bg.wasm",
+    "zmark_bg.wasm.d.ts",
+    "LICENSE-APACHE",
+    "LICENSE-MIT"
+  ],
+  "sideEffects": false
+}

@@ -18,19 +18,22 @@ documentation when a mapping matters to you.
 - **Tree exports**: `zmark-mdast` (mdast/unist shape, the compatibility
   form) and `zmark-json` (the versioned `zmark/tree@1` format, with a
   published JSON Schema at `docs/schema/zmark-tree-v1.json`).
-- **JavaScript**: the `zmark` npm-style package built from
+- **JavaScript**: the npm package `@bits-freeware/zmark`, built from
   `zmark-wasm` (`Document`, `Options`, `renderHtml`).
-- **Python**: the `zmark` wheel built from `zmark-python`
+- **Python**: the PyPI package `zmark`, built from `zmark-python`
   (`render_html`, `Document`, `Options`).
 - **Swift**: the `ZMark` package (`bindings/swift`).
 - **C and everything else**: the C ABI in `zmark-ffi`
   (`zmark_parse`, `zmark_render_html`, options handles), which every
   binding above shares.
 - **CLI**: `zmark render --format html|json|mdast`, `zmark ast`,
-  `zmark check`, `zmark format` (M8), `zmark ext check`.
+  `zmark check`, `zmark ext check`, `zmark ext manifest`. There is no
+  `format` subcommand yet: the CommonMark writer behind it does not
+  write extension syntax back out.
 
-Built-in extensions, enabled by name everywhere (`Options.enable_builtin`
-in the bindings, `--builtin` on the CLI, `zmark_ext::by_name` or
+Built-in extensions, enabled by name everywhere (`enable_builtin` in
+the C ABI, Python and Swift, `enableBuiltin` in JavaScript, `--builtin`
+on the CLI, `zmark_ext::by_name` or
 `Options::extension` in Rust): `strikethrough`, `autolink`, `tables`,
 `tasklist`, `tagfilter`, `footnotes`, `front_matter`,
 `heading_identifiers`, `description_lists`, `math`, `wiki_links`,
@@ -40,11 +43,12 @@ in the bindings, `--builtin` on the CLI, `zmark_ext::by_name` or
 
 | markdown-it | zMark |
 | --- | --- |
-| `html: true` (default) | Raw HTML always renders, as in cmark; nothing to enable. GFM's disallowed-raw-HTML filter is the `tagfilter` extension, not a global switch. |
+| `html: true` | Raw HTML renders by default, as in cmark; nothing to enable. GFM's disallowed-raw-HTML filter is the `tagfilter` extension. |
+| `html: false` (markdown-it's default) | The raw HTML policy: `escape` renders raw HTML as text, which is what markdown-it does, and `omit` drops it. `Options.safe()` omits it and also limits nesting (decision 0054). |
 | `linkify: true` | The `autolink` extension (cmark-gfm's www/email/scheme rules, not markdown-it's linkify-it defaults). |
 | `typographer: true` | The `smart_typography` extension: curly quotes, en and em dashes, and ellipses with cmark's `--smart` rules. markdown-it's `(c)`, `(tm)` and `+-` replacements have no equivalent. |
 | `breaks: true` | No equivalent. zMark is CommonMark: a single newline is a soft break. Render soft breaks yourself from the tree if you need the behavior. |
-| `highlight` | No built-in equivalent; syntax highlighting is not the renderer's job. |
+| `highlight` | Highlighting is built in but off by default: `enable_highlighting` (`enableHighlighting` in JavaScript, `--highlight` on the CLI) highlights fenced code blocks with CSS classes and no inline colors (decision 0043). The wasm build leaves the engine out for size and takes a JavaScript highlighting hook instead (decision 0044). |
 | `xhtmlOut` | No equivalent; output is cmark-shaped. |
 | plugins: `markdown-it-footnote`, `markdown-it-task-lists`, `markdown-it-deflist`, `markdown-it-anchor`, `markdown-it-table-of-contents` | The built-ins `footnotes`, `tasklist`, `description_lists`, `heading_identifiers` cover the common core; their output follows the GFM/comrak reference shapes, not the plugins'. |
 
@@ -79,8 +83,8 @@ untrimmed strips) — the frozen oracle battery
 | `micromark-extension-gfm` | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, `tagfilter`. |
 | `micromark-extension-frontmatter` | The `front_matter` extension (comrak's split rules; YAML is not parsed, only captured raw in the `source` attribute). |
 | `remark-math` / `micromark-extension-math` | The `math` extension parses the same `$…$` and `$$…$$` syntax but renders comrak's `<span data-math-style="inline">` and `"display"` spans for a client-side renderer, not KaTeX output. |
-| `mdast-util-from-markdown` output | `zmark-mdast` matches the shape (decision 0037), including UTF-16 positions; extension nodes export transparently as their children in v1. |
-| remark's `dangerouslyAllowHTML` | Raw HTML is always allowed, as in cmark; the tree carries `html` nodes either way. |
+| `mdast-util-from-markdown` output | `zmark-mdast` matches the shape (decision 0037), including UTF-16 positions. Extension nodes export as remark's GFM, footnote, front matter and math nodes, and the others as nodes whose `data` names the HTML zMark renders (decision 0055). |
+| remark's `dangerouslyAllowHTML` | Raw HTML renders by default, as in cmark. The `escape` and `omit` raw HTML policies, or `Options.safe()`, turn it off (decision 0054). The tree carries `html` nodes either way. |
 
 Output differences: the remark ecosystem's `mdast` is the compatibility
 target — expect the same tree, with zMark's own tree (and its
@@ -135,7 +139,7 @@ regressions).
 | `CMARK_OPT_DEFAULT` | `parse_document` + `render` — byte-identical output. |
 | `CMARK_OPT_SOURCEPOS` | Positions are always in the tree (spans) and in both JSON exports; the HTML renderer never emits `data-sourcepos`. |
 | `CMARK_OPT_HARDBREAKS`, `CMARK_OPT_NOBREAKS` | No equivalent; break semantics are CommonMark's. |
-| `CMARK_OPT_SAFE` | Not equivalent: zMark renders raw HTML and all link schemes per CommonMark (the URL filter rule only, `docs/security-model.md`); sanitization stays the caller's job. |
+| `CMARK_OPT_SAFE` | The `omit` raw HTML policy, which renders `<!-- raw HTML omitted -->` exactly where cmark's safe mode does, or `Options::safe()`, which also limits nesting (decision 0054). Dangerous link destinations are dropped under every option (`docs/security-model.md`). |
 | `CMARK_OPT_GITHUB_TAGFILTER` | The `tagfilter` extension. |
 | `CMARK_OPT_SMART` | The `smart_typography` extension, with the same output. |
 | `--extension strikethrough/table/autolink/tasklist` | The same four built-ins by name. |
@@ -157,10 +161,10 @@ regressions).
    (decisions 0018 and 0022).
 5. **Front matter** follows comrak's split rules while keeping spans
    true to the source (decision 0020); the block renders as nothing.
-6. **No `breaks`/`nl2br`, no syntax highlighting, no
-   sanitizer, no email mangling** — each is either outside a Markdown
-   engine's correctness contract or is the caller's security decision
-   (`docs/security-model.md`).
+6. **No `breaks`/`nl2br`, no HTML sanitizer, no email mangling.**
+   Each is either outside a Markdown engine's correctness contract or
+   the caller's security decision (`docs/security-model.md`). Raw HTML
+   can be escaped or omitted, and highlighting is an opt-in.
 7. **Extensions are namespaced opt-ins**: plain `parse_document`/
    `render` never load them, so a document that rendered one way
    without an extension renders the same way with it, except where the

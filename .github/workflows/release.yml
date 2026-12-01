@@ -1,0 +1,186 @@
+name: Release
+
+# Builds every artifact a release publishes, and publishes none of them
+# (decision 0057). It runs on a version tag and on pull requests that
+# change the packaging, so the build is proven before a tag needs it.
+# Publishing is a maintainer's step with the maintainer's accounts; it
+# follows RELEASING.md and uses the artifacts this workflow uploads.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "Cargo.toml"
+      - "crates/*/Cargo.toml"
+      - "crates/zmark-python/pyproject.toml"
+      - "crates/zmark-python/README.md"
+      - "crates/zmark-wasm/npm/**"
+      - "scripts/pack-npm.sh"
+  workflow_dispatch:
+
+# Every job only reads the repository: artifacts upload without any
+# write permission.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # The tool versions CI pins; bump them together with ci.yml.
+  MATURIN_VERSION: "1.16.0"
+
+jobs:
+  crates:
+    name: Crates (cargo package)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Package and verify every published crate
+        # The same command check.sh runs: each crate is packaged, then
+        # built from its package against the others' packages.
+        run: sh scripts/package-crates.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: crates
+          path: target/package/*.crate
+          if-no-files-found: error
+
+  wheels:
+    name: Python wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Linux wheels link through zig so they need only glibc 2.17
+          # (manylinux2014), whatever the runner's own glibc is.
+          - name: linux-x86_64
+            os: ubuntu-latest
+            args: --zig --compatibility manylinux2014
+          - name: linux-aarch64
+            os: ubuntu-24.04-arm
+            args: --zig --compatibility manylinux2014
+          # One universal2 wheel serves Apple silicon and Intel Macs.
+          - name: macos-universal2
+            os: macos-latest
+            args: --target universal2-apple-darwin
+            targets: x86_64-apple-darwin aarch64-apple-darwin
+          - name: windows-x86_64
+            os: windows-latest
+            args: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          for target in ${{ matrix.targets }}; do rustup target add "$target"; done
+      # The virtual environments live in the workspace and are named by
+      # relative paths, which mean the same thing to Git Bash and to
+      # Windows' Python.
+      - name: Install maturin in a virtual environment
+        shell: bash
+        run: |
+          python3 -m venv .build-venv 2>/dev/null || python -m venv .build-venv
+          if [ -d .build-venv/bin ]; then . .build-venv/bin/activate; else . .build-venv/Scripts/activate; fi
+          python -m pip install --quiet "maturin==$MATURIN_VERSION"
+          if [ "$RUNNER_OS" = Linux ]; then python -m pip install --quiet ziglang; fi
+      - name: Build the wheel
+        shell: bash
+        run: |
+          if [ -d .build-venv/bin ]; then . .build-venv/bin/activate; else . .build-venv/Scripts/activate; fi
+          cd crates/zmark-python
+          maturin build --release --out ../../dist ${{ matrix.args }}
+      - name: Install the wheel and run the contract suite
+        shell: bash
+        run: |
+          python3 -m venv .test-venv 2>/dev/null || python -m venv .test-venv
+          if [ -d .test-venv/bin ]; then . .test-venv/bin/activate; else . .test-venv/Scripts/activate; fi
+          python -m pip install --quiet --no-index --find-links dist zmark
+          python -m unittest discover -s crates/zmark-python/tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.name }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    name: Python sdist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Build the sdist
+        run: |
+          python3 -m venv "$RUNNER_TEMP/build-venv"
+          "$RUNNER_TEMP/build-venv/bin/python" -m pip install --quiet "maturin==$MATURIN_VERSION"
+          cd crates/zmark-python
+          "$RUNNER_TEMP/build-venv/bin/maturin" sdist --out ../../dist
+      - name: Build from the sdist, install, and run the contract suite
+        # pip builds the sdist exactly as a user without a wheel for
+        # their platform would.
+        run: |
+          python3 -m venv "$RUNNER_TEMP/test-venv"
+          "$RUNNER_TEMP/test-venv/bin/python" -m pip install --quiet dist/*.tar.gz
+          "$RUNNER_TEMP/test-venv/bin/python" -m unittest discover -s crates/zmark-python/tests
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  npm:
+    name: npm package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Pack and test the npm package
+        # The package is made from the checked-in glue in
+        # crates/zmark-wasm/pkg, which check.sh proves current and
+        # within decision 0029's size budget on every CI run.
+        run: sh scripts/pack-npm.sh crates/zmark-wasm/pkg dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm
+          path: dist/*.tgz
+          if-no-files-found: error
+
+  c-library:
+    name: C library (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Build the static and dynamic libraries
+        run: cargo build --release -p zmark-ffi
+      - name: Collect the header, the libraries and the licenses
+        shell: bash
+        run: |
+          mkdir -p dist/include dist/lib
+          cp crates/zmark-ffi/include/zmark.h dist/include/
+          for lib in libzmark_ffi.a libzmark_ffi.so libzmark_ffi.dylib zmark_ffi.lib zmark_ffi.dll zmark_ffi.dll.lib; do
+            if [ -f "target/release/$lib" ]; then cp "target/release/$lib" dist/lib/; fi
+          done
+          cp LICENSE-APACHE LICENSE-MIT dist/
+          ls -R dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: c-library-${{ runner.os }}
+          path: dist/
+          if-no-files-found: error

@@ -1,0 +1,52 @@
+# @bits-freeware/zmark
+
+zMark is a Markdown engine that follows the [CommonMark](https://spec.commonmark.org/) specification exactly, compiled to WebAssembly, with TypeScript types. The module is about 190 KiB gzipped and has no dependencies.
+
+```sh
+npm install @bits-freeware/zmark
+```
+
+## Use
+
+Call the default export once to load the WebAssembly module. In a browser or with a bundler, it fetches `zmark_bg.wasm` from next to `zmark.js`:
+
+```js
+import init, { renderHtml, Options, Document } from "@bits-freeware/zmark";
+
+await init();
+
+renderHtml("Hello, *world*!"); // "<p>Hello, <em>world</em>!</p>\n"
+
+const options = new Options();
+options.enableBuiltin("gfm"); // tables, strikethrough, autolinks, task lists
+const document = Document.parseWith("| a |\n| - |\n| 1 |\n", options);
+document.html();
+document.problems(); // broken references and other problems, with their positions
+```
+
+In Node, pass the module's bytes instead:
+
+```js
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import init, { renderHtml } from "@bits-freeware/zmark";
+
+const require = createRequire(import.meta.url);
+await init({ module_or_path: readFileSync(require.resolve("@bits-freeware/zmark/zmark_bg.wasm")) });
+```
+
+## Untrusted Markdown
+
+Raw HTML in the source renders as written by default, as CommonMark requires. For Markdown from someone you do not trust, start from `Options.safe()`, which omits raw HTML and limits nesting. Or sanitize the HTML zMark produces. Dangerous link destinations, such as `javascript:` links, are dropped either way.
+
+## More
+
+- `Options.enableBuiltin(name)` takes `gfm`, `all`, or one built-in: `tables`, `strikethrough`, `autolink`, `tasklist`, `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`, `description_lists`, `math`, `wiki_links`, `highlight` or `smart_typography`.
+- `Document.update(source)` reparses an edited document, reusing the blocks the edit did not touch. `changedSpans()` on the result says which parts of the source changed.
+- `HostExtension` adds your own syntax with JavaScript callbacks.
+
+zMark is in beta. The HTML output is stable and matches the specification byte for byte, but the JavaScript API may still change before 1.0. The source, the Rust crates and the other bindings are at [github.com/BITS-Freeware/zMark](https://github.com/BITS-Freeware/zMark).
+
+## License
+
+Licensed under either of the Apache License, Version 2.0 or the MIT license, at your option.

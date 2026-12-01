@@ -1,6 +1,11 @@
 [package]
 name = "zmark-ext"
 description = "Built-in zMark extensions: GitHub Flavored Markdown, footnotes, front matter, heading identifiers, definition lists"
+readme = "README.md"
+keywords = ["markdown", "commonmark", "gfm", "footnotes"]
+categories = ["parser-implementations", "text-processing"]
+# The fixture generators are Node projects that only the repository needs.
+exclude = ["/tools/"]
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -11,7 +16,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-zmark-core = { path = "../zmark-core" }
+zmark-core.workspace = true
 caseless = "0.2"
 
 [dev-dependencies]

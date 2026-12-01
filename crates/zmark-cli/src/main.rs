@@ -1,5 +1,5 @@
-//! The zMark command-line tool: `render`, `check`, `ast`, `format`,
-//! `ext check`.
+//! The zMark command-line tool: `render`, `check`, `ast`, `ext check`,
+//! `ext manifest`.
 //!
 //! This milestone adds `check` and `ext check`. Loading files is the
 //! CLI's job: the core itself takes a `&str` and touches nothing

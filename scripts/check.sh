@@ -124,6 +124,11 @@ gzip_bytes=$(gzip -9 -c "$pkg_tmp/zmark_bg.wasm" | wc -c | tr -d ' ')
 }
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs
 node crates/zmark-wasm/node-tests/run.mjs
+# The npm package is made from the checked-in glue: pack it, install the
+# tarball into an empty project, import it by name and run the contract
+# test against it (decision 0057).
+rm -rf target/npm
+sh scripts/pack-npm.sh crates/zmark-wasm/pkg target/npm >/dev/null
 
 echo '== Python binding =='
 command -v maturin >/dev/null 2>&1 || {
@@ -146,6 +151,11 @@ fi
 # package — not a source-tree import (decision 0034).
 rm -rf target/wheels target/py-venv
 (cd crates/zmark-python && maturin build --release --out ../../target/wheels) >/dev/null
+# The sdist is what pip builds from where no wheel fits; making it checks
+# the package metadata and that every crate the binding needs is in it.
+# The release workflow builds from it and runs the contract suite.
+rm -rf target/sdist
+(cd crates/zmark-python && maturin sdist --out ../../target/sdist) >/dev/null
 "$PYTHON" -m venv target/py-venv
 if [ -x target/py-venv/Scripts/python.exe ]; then
     venv_python=target/py-venv/Scripts/python.exe
@@ -186,5 +196,8 @@ RUSTDOCFLAGS='-D warnings' cargo doc --workspace --all-features --no-deps
 
 echo '== cargo deny =='
 cargo deny check
+
+echo '== crates.io packages =='
+sh scripts/package-crates.sh
 
 echo 'all checks passed'

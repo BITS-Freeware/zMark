@@ -6,6 +6,8 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+# Published to PyPI as `zmark`, not to crates.io (decision 0057).
+publish = false
 
 [lints]
 workspace = true

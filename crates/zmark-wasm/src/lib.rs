@@ -30,7 +30,7 @@ pub fn version() -> String {
 
 /// The parse options: which built-in extensions are registered.
 ///
-/// `new` is plain CommonMark; `enable_builtin` registers built-ins by
+/// `new` is plain CommonMark; `enableBuiltin` registers built-ins by
 /// name — `tables`, `strikethrough`, `autolink`, `tasklist`,
 /// `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`,
 /// `description_lists`, `math`, `wiki_links`, `highlight`,
@@ -56,6 +56,7 @@ impl Options {
     ///
     /// # Errors
     /// An unknown name, with the valid names in the message.
+    #[wasm_bindgen(js_name = enableBuiltin)]
     pub fn enable_builtin(&mut self, name: &str) -> Result<(), JsError> {
         self.inner
             .enable_builtin(name)

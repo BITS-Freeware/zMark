@@ -39,7 +39,7 @@ Names below are placeholders. Pick the final product name in M0 (check that it i
 | `html` | HTML renderer and the URL and raw-HTML safety policy |
 | `ext` | Built-in extensions (GFM and the rest) |
 | `ext-loader` | Loading extensions in the standard format, including the WebAssembly sandbox (optional feature) |
-| `cli` | The command-line tool: `render`, `check`, `ast`, `format`, `ext check` |
+| `cli` | The command-line tool: `render`, `check`, `ast`, `ext check`, and `format` once the writer handles extensions |
 | `ffi` | A stable C-compatible API, the base for native bindings |
 | `wasm` | Bindings for JavaScript through WebAssembly, with TypeScript types |
 | `swift` (package) | A Swift package over `ffi`, shipped as an XCFramework for macOS and iOS |
@@ -348,6 +348,40 @@ pass with footnotes registered, the benchmark shows footnote updates
 faster than a full parse, footnote HTML is unchanged, decisions 0055
 and 0056 record the design, and `scripts/check.sh` stays identical to
 CI and green.
+
+### M15: Prepare the beta release
+
+Nothing has been published yet. Versions 0.1.0 and 0.2.0 are only
+tags. The first public release is a beta, `0.3.0-beta.1`, and this
+milestone makes every package ready to publish without publishing
+any, since publishing needs the maintainer's accounts and go-ahead.
+It covers:
+
+- A decision on the beta's version number in each registry and on
+  what the beta promises to keep stable.
+- Every published crate packages cleanly. That covers versioned
+  workspace dependencies, metadata, a README for each crate, the
+  license texts, docs.rs settings, and test fixtures and tooling left
+  out of the package. `cargo package` runs over the workspace in
+  `scripts/check.sh`.
+- The Python package `zmark`: metadata, an sdist, and wheels for
+  Linux, macOS and Windows.
+- The npm package `@bits-freeware/zmark`, made from the wasm glue,
+  with its own README and a test that loads it from the packed
+  tarball.
+- A release workflow that builds every artifact on a version tag and
+  on pull requests that change it. It publishes nothing and keeps
+  read-only permissions.
+- `RELEASING.md`, which gives the publishing steps in order.
+- README install instructions, and a CHANGELOG entry for the beta.
+
+**Done when:** `cargo package` succeeds for every published crate,
+the Python sdist and wheels build and pass the contract suite, the
+npm tarball passes the binding tests, and the release workflow is
+green on its pull request. The version is
+`0.3.0-beta.1` everywhere, decision 0057 records the release shape,
+and `scripts/check.sh` stays identical to CI and green. Publishing
+itself waits for Mahler.
 
 ### After M14
 

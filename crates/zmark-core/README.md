@@ -1,0 +1,22 @@
+# zmark-core
+
+The zMark CommonMark parser. It parses Markdown into an arena tree whose nodes carry source spans, renders that tree to HTML byte for byte as the CommonMark specification requires, and defines the extension API that every built-in and loaded extension uses.
+
+```rust
+use zmark_core::extension::Options;
+
+let options = Options::safe(); // raw HTML omitted, nesting limited
+let document = zmark_core::parser::parse_with("Hello, *world*!", &options);
+let html = zmark_core::basic_html::render_with(&document, &options);
+assert_eq!(html, "<p>Hello, <em>world</em>!</p>\n");
+```
+
+`Options::new()` gives plain CommonMark with raw HTML allowed, as the specification requires. Use `Options::safe()`, or sanitize the output, when the Markdown comes from someone you do not trust.
+
+For GitHub Flavored Markdown, footnotes and the other built-in extensions, add [`zmark-ext`](https://crates.io/crates/zmark-ext).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
+
+This crate is part of [zMark](https://github.com/BITS-Freeware/zMark). zMark is in beta: the HTML output follows the CommonMark specification exactly, but the Rust API may still change before 1.0.

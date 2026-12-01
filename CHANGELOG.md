@@ -8,10 +8,22 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
-The 0.3.0 milestone, M12 ("editor-ready"), M13 (the raw HTML
-policies and limits) and M14 (the known gaps).
+To be published as `0.3.0-beta.1`, the first public release (decision
+0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and
+limits), M14 (the known gaps) and M15 (the beta release).
 
 ### Added
+
+- Ten crates, the libraries with the CLI and the C ABI crate, are
+  ready for crates.io, the Python binding for PyPI as `zmark`, and the
+  WebAssembly binding for npm as `@bits-freeware/zmark`, each with a
+  README of its own (decision 0057). `scripts/check.sh` packages and
+  builds every crate as crates.io users will receive it, and installs
+  the npm tarball into an empty project to test it. A new Release
+  workflow builds the crates, Python wheels for Linux, macOS and
+  Windows, the sdist, the npm tarball and the C libraries, and tests
+  each one. It publishes nothing. `RELEASING.md` gives the publishing
+  steps.
 
 - The mdast export carries extension nodes (decision 0055): tables,
   strikethrough, task items, footnotes, front matter and math as
@@ -58,6 +70,10 @@ policies and limits) and M14 (the known gaps).
 
 ### Changed
 
+- The version is `0.3.0-beta.1`. The crates depend on each other at
+  that exact version.
+- The JavaScript binding's `Options.enable_builtin` is now
+  `enableBuiltin`, like the binding's other methods.
 - The footnote tree keeps every definition where it was written
   (decision 0056). The HTML is unchanged, but a tree walker now finds
   definitions in source order, unreferenced ones included, and an
