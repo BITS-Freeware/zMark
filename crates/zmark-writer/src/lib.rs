@@ -699,7 +699,12 @@ impl<'a, 's> Writer<'a, 's> {
             for position in 1..grandkids.len() {
                 let &d = &grandkids[position];
                 if matches!(self.arena.kind(d), Node::Emphasis | Node::Strong) {
-                    let (last, _) = self.boundary(grandkids[position - 1]);
+                    // The character right before the opener: the last one
+                    // of the nearest earlier sibling that renders any.
+                    let last = grandkids[..position]
+                        .iter()
+                        .rev()
+                        .find_map(|&before| self.boundary(before).1);
                     if let Some(last) = last {
                         if class_of(last) != Class::Ws && class_of(last) != Class::Edge {
                             return true;

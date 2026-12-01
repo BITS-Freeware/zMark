@@ -121,6 +121,10 @@ CommonMark writer, finished).
 
 ### Fixed
 
+- The CommonMark writer judged an emphasis opener nested two levels
+  down by the first character of the text before it instead of the
+  last, so how the source split that text could change the marker it
+  chose, and writing twice could differ.
 - A code span holding only spaces and line endings keeps all its
   spaces, as the reference does: a line ending had counted as content,
   so one space came off each side.
