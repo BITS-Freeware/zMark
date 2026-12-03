@@ -1,12 +1,13 @@
 # Status
 
-- **Current milestone:** M16, the CommonMark writer, finished. Built on its pull request; it closes when the PR merges with CI and Fuzz green. M15 (the beta release) is closed; publishing it waits on Mahler's go-ahead and the registry accounts.
-- **Last done:** M16 built (decision 0058). `zmark format` and `render --format commonmark` keep every built-in's syntax and copy loaded extension nodes from the source. The writer checks its output by parsing it again. Round trips pass for every spec file with extensions on and off, the conformance kit's packages and the fuzz seed corpus. The new `round_trip` fuzz target found two core bugs (a list item span past the input after a tab, and a code span of spaces and a line ending losing two spaces, unlike cmark) and two writer bugs (a multi-line definition label, and a nested emphasis marker chosen from the wrong neighbor), each fixed with a regression test.
-- **Next step:** merge M16, then M17 (portable extensions in every binding). The beta release itself (tag `v0.3.0-beta.1` and publish, per `RELEASING.md`) waits on Mahler.
-- **Blocked on:** nothing.
+- **Current milestone:** M16 (the CommonMark writer, finished) is closed: its done-when line is met on `main`, and CI, Fuzz and the Release workflow passed on its pull request's final head. M17 (portable extensions in every binding) is next on the roadmap.
+- **Last done:** M16 closed. `zmark format` and `render --format commonmark` keep every built-in's syntax, copy loaded extension nodes from the source, and check their own output (decision 0058). Round trips pass for every spec file with extensions on and off, and the `round_trip` fuzz target ran an hour clean on the final code. `zmark-writer` now publishes with the CLI.
+- **Next step:** M17. Separately, the beta itself: tag `v0.3.0-beta.1` and publish following `RELEASING.md`, once Mahler gives the go-ahead and the registry accounts are ready (crates.io, PyPI, and the npm organization `bits-freeware`).
+- **Blocked on:** publishing waits on Mahler's go-ahead and accounts. Nothing blocks M17.
 
 ## Log
 
+- 2026-12-03: **M16 closed** (#19 squash-merged as `7b70cb2c`; all 22 CI, Fuzz and Release checks green on its final head).
 - 2026-12-01: M16 built (decision 0058). The writer keeps extension syntax, copies loaded extension nodes and checks its own output, falling back block by block. Seeded runs of 420,000 and 3 x 280,000 generated documents round-trip; about one in 8,000 needs the check. The `round_trip` fuzz target found a list item span past the end of the input after a tab, a code span of spaces and a line ending rendered with two spaces too few (cmark keeps them all), a multi-line link definition label the writer wrote over two lines, and a nested emphasis opener the writer judged by the wrong neighbor; all fixed with regression tests. On the final code, `round_trip` ran an hour clean (875,499 executions).
 - 2026-12-01: **M15 closed** (#17 squash-merged as `bf604ab7`; all 21 CI, Fuzz and Release checks green on its final head). The Release workflow's Linux aarch64 wheel job failed once on a crates.io download timeout and passed on its one re-run.
 - 2026-12-01: M15 built (decision 0057): crates.io, PyPI and npm packaging, `scripts/package-crates.sh` and `scripts/pack-npm.sh` in check.sh, the Release workflow, `RELEASING.md`, README install table, and the migration guide and TESTING brought up to date. The CLI's `format`, listed in M8, never shipped; it waits for the extension-aware writer (M16). Wasm module 467,880 raw / 192,774 gzip.
