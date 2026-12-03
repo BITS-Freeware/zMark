@@ -8,8 +8,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
-To be published as `0.3.0-beta.1`, the first public release (decision
-0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and
+## [0.3.0-beta.1] - 2026-12-03
+
+The first public release, a beta (decision 0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and
 limits), M14 (the known gaps), M15 (the beta release) and M16 (the
 CommonMark writer, finished).
 
@@ -184,7 +185,8 @@ reparsing.
   document. Both regression-tested (`tests/regressions.rs`); existing
   tests were never weakened (decision 0040).
 
-[Unreleased]: https://github.com/BITS-Freeware/zMark/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/BITS-Freeware/zMark/compare/v0.3.0-beta.1...HEAD
+[0.3.0-beta.1]: https://github.com/BITS-Freeware/zMark/compare/v0.2.0...v0.3.0-beta.1
 [0.2.0]: https://github.com/BITS-Freeware/zMark/compare/v0.1.0...v0.2.0
 
 First release: the full engine per the roadmap's M0 through M8.
