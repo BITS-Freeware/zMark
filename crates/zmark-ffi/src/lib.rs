@@ -463,6 +463,165 @@ pub unsafe extern "C" fn zmark_options_enable_host(
     Status::ZMARK_OK
 }
 
+/// Loads an extension package from memory and registers it: the text
+/// of the package's `extension.toml` and of its `spec.md`, as a host
+/// with no file system holds them (decision 0059). Only declarative
+/// (tier-1) packages load this way; a tier-2 package runs a
+/// WebAssembly component and loads from a directory in the CLI and the
+/// Rust loader, and a tier-3 package registers through
+/// `zmark_options_enable_host`.
+///
+/// A manifest that fails validation, an empty spec, another tier, a
+/// name that is already registered or a package that conflicts with a
+/// registered extension is rejected with `ZMARK_ERR_INVALID` and the
+/// reason in the error buffer; nothing is registered. Both texts are
+/// copied, so the caller may free them when the call returns.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `manifest` and `spec` must be readable for their lengths for the
+/// duration of the call, or null when the length is zero; `err` must
+/// be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_enable_package(
+    options: *mut OptionsHandle,
+    manifest: *const c_char,
+    manifest_len: usize,
+    spec: *const c_char,
+    spec_len: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    // SAFETY: the caller promises both texts are readable for their
+    // lengths for the duration of the call.
+    let manifest = match unsafe { read_text(manifest, manifest_len, "manifest") } {
+        Ok(text) => text,
+        Err((status, message)) => {
+            set_error(err, err_cap, &message);
+            return status;
+        }
+    };
+    let spec = match unsafe { read_text(spec, spec_len, "spec") } {
+        Ok(text) => text,
+        Err((status, message)) => {
+            set_error(err, err_cap, &message);
+            return status;
+        }
+    };
+    // The loader parses text the host may not trust: a panic there is
+    // an engine bug, caught here and reported, never unwound into C.
+    // The registration runs on a copy so a failure changes nothing.
+    let mut safe_options = safe::Options {
+        inner: options.options.clone(),
+    };
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        safe_options
+            .enable_package(manifest, spec)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }));
+    match outcome {
+        Ok(Ok(())) => {
+            options.options = safe_options.inner;
+            Status::ZMARK_OK
+        }
+        Ok(Err(message)) => {
+            set_error(err, err_cap, &message);
+            Status::ZMARK_ERR_INVALID
+        }
+        Err(panic) => {
+            set_error(err, err_cap, &panic_message(&panic));
+            Status::ZMARK_ERR_PANIC
+        }
+    }
+}
+
+/// Sets an option of a registered extension (a loaded package or a
+/// host extension), replacing any value set before. The value must
+/// have the type of the option's declared default. Every parse with
+/// these options hands the value to the extension.
+///
+/// An unknown extension, an option the extension does not declare or
+/// a value of another type is rejected with `ZMARK_ERR_INVALID` and
+/// the reason in the error buffer; nothing changes.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `extension` must be readable for `extension_len` bytes; `value`
+/// must be a valid read whose spans are valid reads, for the duration
+/// of the call; `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_option(
+    options: *mut OptionsHandle,
+    extension: *const c_char,
+    extension_len: usize,
+    value: *const host::ZMarkOptionValue,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    let extension = match unsafe { read_text(extension, extension_len, "extension name") } {
+        Ok(text) => text,
+        Err((status, message)) => {
+            set_error(err, err_cap, &message);
+            return status;
+        }
+    };
+    let Some(value) = (unsafe { value.as_ref() }) else {
+        set_error(err, err_cap, "option value pointer is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    // SAFETY: the caller promises the value's spans are valid reads.
+    let (name, typed) = match unsafe { host::read_option(value) } {
+        Ok(pair) => pair,
+        Err(message) => {
+            set_error(err, err_cap, &message);
+            return Status::ZMARK_ERR_INVALID;
+        }
+    };
+    match options
+        .options
+        .set_extension_option(extension, &name, typed)
+    {
+        Ok(_) => Status::ZMARK_OK,
+        Err(error) => {
+            set_error(err, err_cap, &error.to_string());
+            Status::ZMARK_ERR_INVALID
+        }
+    }
+}
+
+/// Reads `len` bytes at `data` as UTF-8 text, naming `what` in the
+/// error: null with a length is `ZMARK_ERR_NULL`, invalid UTF-8 is
+/// `ZMARK_ERR_UTF8`.
+///
+/// # Safety
+/// `data` must be readable for `len` bytes, or null when `len` is
+/// zero.
+unsafe fn read_text<'a>(
+    data: *const c_char,
+    len: usize,
+    what: &str,
+) -> Result<&'a str, (Status, String)> {
+    if len == 0 {
+        return Ok("");
+    }
+    if data.is_null() {
+        return Err((Status::ZMARK_ERR_NULL, format!("{what} pointer is null")));
+    }
+    // SAFETY: the caller's contract.
+    let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
+    std::str::from_utf8(bytes)
+        .map_err(|_| (Status::ZMARK_ERR_UTF8, format!("{what} is not valid UTF-8")))
+}
+
 /// The built-ins one name stands for, in registration order: the
 /// shared registry in `zmark-ext`, so every binding accepts the same
 /// names.
@@ -966,8 +1125,12 @@ pub mod safe {
         RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook, ZMarkHookBracket,
         ZMarkHookClose, ZMarkHookContinue, ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess,
         ZMarkHookRender, ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger,
+        incremental_from_name,
     };
-    pub use zmark_core::extension::{AttrValue, CoreNode, Extension, KindDecl, RawHtml};
+    pub use zmark_core::extension::{
+        AttrValue, CoreNode, Extension, Incremental, KindDecl, OptionDecl, OptionError,
+        OptionValue, RawHtml,
+    };
     pub use zmark_core::parser::InputTooLarge;
 
     /// A caught engine panic: always an engine bug, never an expected
@@ -1032,6 +1195,22 @@ pub mod safe {
     }
 
     impl std::error::Error for UnknownPolicy {}
+
+    /// Why a package from memory was not registered: the loader's
+    /// one-line message, or the name or conflict rule it broke.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PackageError {
+        /// What failed, as one line.
+        pub message: String,
+    }
+
+    impl std::fmt::Display for PackageError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.message)
+        }
+    }
+
+    impl std::error::Error for PackageError {}
 
     /// An extension name no built-in answers to.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1126,6 +1305,96 @@ pub mod safe {
             }
             self.inner.extension(extension);
             Ok(self)
+        }
+
+        /// Loads a declarative extension package from memory and
+        /// registers it after the extensions already registered: the
+        /// text of its `extension.toml` and of its `spec.md`
+        /// (decision 0059). The same rules as the C ABI's
+        /// `zmark_options_enable_package`.
+        ///
+        /// # Errors
+        /// [`PackageError`] when the manifest fails validation, the
+        /// spec is empty, the package is not declarative, its name is
+        /// already registered, or it conflicts with a registered
+        /// extension; nothing is registered.
+        pub fn enable_package(
+            &mut self,
+            manifest: &str,
+            spec: &str,
+        ) -> Result<&mut Self, PackageError> {
+            let package =
+                zmark_ext_loader::package::load_from_memory(manifest, spec).map_err(|error| {
+                    PackageError {
+                        message: error.to_string(),
+                    }
+                })?;
+            let declared = &package.manifest().extension;
+            if self.inner.by_name(&declared.name).is_some() {
+                return Err(PackageError {
+                    message: format!(
+                        "extension: the name \"{}\" is already registered",
+                        declared.name
+                    ),
+                });
+            }
+            if let Some(conflict) = declared
+                .conflicts
+                .iter()
+                .find(|conflict| self.inner.by_name(conflict).is_some())
+            {
+                return Err(PackageError {
+                    message: format!(
+                        "extension \"{}\" conflicts with the registered extension \"{conflict}\"",
+                        declared.name
+                    ),
+                });
+            }
+            let registered: Vec<String> = self
+                .inner
+                .extensions()
+                .iter()
+                .flat_map(|extension| extension.kinds())
+                .map(|decl| decl.kind)
+                .collect();
+            if let Some(kind) = package
+                .manifest()
+                .kinds
+                .iter()
+                .find(|entry| registered.contains(&entry.kind))
+            {
+                return Err(PackageError {
+                    message: format!(
+                        "kinds: \"{}\" is already declared by a registered extension",
+                        kind.kind
+                    ),
+                });
+            }
+            self.inner.extension(Arc::clone(package.extension()));
+            Ok(self)
+        }
+
+        /// Sets an option of a registered extension, replacing any
+        /// value set before; the value must have the declared type.
+        ///
+        /// # Errors
+        /// [`OptionError`] for an unknown extension or option, or a
+        /// value of another type; nothing changes.
+        pub fn set_extension_option(
+            &mut self,
+            extension: &str,
+            name: &str,
+            value: OptionValue,
+        ) -> Result<&mut Self, OptionError> {
+            self.inner.set_extension_option(extension, name, value)?;
+            Ok(self)
+        }
+
+        /// The value of an extension's option: the one set, or the
+        /// declared default.
+        #[must_use]
+        pub fn extension_option(&self, extension: &str, name: &str) -> Option<OptionValue> {
+            self.inner.extension_option(extension, name)
         }
 
         /// Enables built-in syntax highlighting for fenced code blocks

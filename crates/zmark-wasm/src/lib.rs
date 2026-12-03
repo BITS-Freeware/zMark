@@ -17,9 +17,10 @@ use js_sys::{Array, Function, Object, Reflect};
 use wasm_bindgen::prelude::*;
 use zmark_ffi::safe::{
     AttrValue, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
-    ContinueHook, CoreNode, HostExtension as SafeHostExtension, HostHooks, InitHook, KindDecl,
-    LookHook, Options as SafeOptions, OverrideHook, OwnedDocument, PostHook, RenderNodeHook,
-    StartConsume, StartDecision, StartHook, TriggerHook,
+    ContinueHook, CoreNode, HostExtension as SafeHostExtension, HostHooks, Incremental, InitHook,
+    KindDecl, LookHook, OptionDecl, OptionValue, Options as SafeOptions, OverrideHook,
+    OwnedDocument, PostHook, RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook,
+    incremental_from_name,
 };
 
 /// The engine version, as in the C header's `zmark_version`.
@@ -80,6 +81,42 @@ impl Options {
             .map_err(|error| JsError::new(&error.to_string()))?;
         self.inner
             .enable_host(host)
+            .map(|_| ())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Loads a declarative extension package from memory and registers
+    /// it: the text of its `extension.toml` and of its `spec.md`, as a
+    /// page fetches or bundles them. The package renders exactly as it
+    /// does in the CLI and every other binding.
+    ///
+    /// # Errors
+    /// A manifest that fails validation, an empty spec, a package that
+    /// is not declarative, or a name or kind already registered.
+    #[wasm_bindgen(js_name = enablePackage)]
+    pub fn enable_package(&mut self, manifest: &str, spec: &str) -> Result<(), JsError> {
+        self.inner
+            .enable_package(manifest, spec)
+            .map(|_| ())
+            .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Sets an option of a registered extension (a loaded package or a
+    /// host extension): a string, boolean or number of the declared
+    /// type. The extension's `init` receives it on every parse.
+    ///
+    /// # Errors
+    /// An unknown extension or option, or a value of another type.
+    #[wasm_bindgen(js_name = setExtensionOption)]
+    pub fn set_extension_option(
+        &mut self,
+        extension: &str,
+        name: &str,
+        value: &JsValue,
+    ) -> Result<(), JsError> {
+        let value = option_from_js(value).map_err(|message| JsError::new(&message))?;
+        self.inner
+            .set_extension_option(extension, name, value)
             .map(|_| ())
             .map_err(|error| JsError::new(&error.to_string()))
     }
@@ -418,6 +455,54 @@ fn require_field(object: &Object, name: &str, owner: &str) -> Result<JsValue, St
         Some(value) => Ok(value),
         None => Err(format!("{owner} needs a `{name}`")),
     }
+}
+
+/// Reads an option value: a boolean, a number or a string.
+fn option_from_js(value: &JsValue) -> Result<OptionValue, String> {
+    if let Some(flag) = value.as_bool() {
+        return Ok(OptionValue::Bool(flag));
+    }
+    if let Some(number) = value.as_f64() {
+        return Ok(OptionValue::Number(number));
+    }
+    if let Some(text) = value.as_string() {
+        return Ok(OptionValue::String(text));
+    }
+    Err("an option value must be a string, a boolean or a number".to_string())
+}
+
+/// The option values as `init` receives them: a plain object from
+/// option name to value.
+fn options_to_js(values: &[(String, OptionValue)]) -> JsValue {
+    let object = Object::new();
+    for (name, value) in values {
+        let value = match value {
+            OptionValue::String(text) => JsValue::from(text.as_str()),
+            OptionValue::Bool(flag) => JsValue::from(*flag),
+            OptionValue::Number(number) => JsValue::from(*number),
+        };
+        // Setting a property on a fresh plain object cannot fail.
+        let _ = Reflect::set(&object, &JsValue::from(name.as_str()), &value);
+    }
+    object.into()
+}
+
+/// Reads the declared options: an object from option name to default.
+fn option_decls_from_js(value: &JsValue) -> Result<Vec<OptionDecl>, String> {
+    let object = Object::try_from(value)
+        .ok_or_else(|| "the extension's `options` must be an object".to_string())?;
+    let mut out = Vec::new();
+    for entry in Object::entries(object).iter() {
+        let pair = Array::from(&entry);
+        let name = pair
+            .get(0)
+            .as_string()
+            .ok_or_else(|| "every option name must be a string".to_string())?;
+        let default = option_from_js(&pair.get(1))
+            .map_err(|message| format!("option `{name}`: {message}"))?;
+        out.push(OptionDecl { name, default });
+    }
+    Ok(out)
 }
 
 /// Reads one attribute value: a boolean, an integral number, or a
@@ -817,10 +902,12 @@ impl JsHooks {
         let render_override = self.render_override.as_ref().map(table_index);
 
         HostHooks {
+            options: Vec::new(),
+            incremental: Incremental::FullParse,
             init: init.map(|index| -> InitHook {
-                Box::new(move || {
+                Box::new(move |values: &[(String, OptionValue)]| {
                     table_call(index)
-                        .call0(&JsValue::UNDEFINED)
+                        .call1(&JsValue::UNDEFINED, &options_to_js(values))
                         .map(|_| ())
                         .map_err(js_message)
                 })
@@ -1000,14 +1087,20 @@ impl JsHooks {
 /// extension points, the tier-3 counterpart of a built-in. Register
 /// it on `Options` with `enableHost`.
 ///
-/// The config is a plain object: `{ name, kinds?, triggers?, hooks? }`.
+/// The config is a plain object: `{ name, kinds?, triggers?, options?,
+/// incremental?, hooks? }`. `options` maps an option name to its
+/// default (a string, boolean or number); `Options.setExtensionOption`
+/// sets a value and `init` receives them all. `incremental` is
+/// `"block_local"` or `"block_local_pass"` when the hooks keep no state
+/// between top-level blocks, so editor updates stay incremental; the
+/// default, `"full_parse"`, is always correct.
 /// `kinds` maps a kind name to a shape — a mapping with optional
 /// `attrs` (attribute names), `container` and `inline_text` flags, or
 /// just a list of attribute names (an inline kind) — and `triggers`
 /// is a list of one-character strings. Both are validated when the
 /// extension is enabled, as a manifest would be.
 ///
-/// `hooks` is an object of optional functions: `init()`,
+/// `hooks` is an object of optional functions: `init(options)`,
 /// `blockStartLook(line, indented, column)`, `blockStart(line,
 /// indented, column, container)`, `blockContinue(line, indented,
 /// column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
@@ -1019,6 +1112,8 @@ pub struct HostExtension {
     name: String,
     kinds: Vec<KindDecl>,
     triggers: Vec<u8>,
+    options: Vec<OptionDecl>,
+    incremental: Incremental,
     hooks: JsHooks,
 }
 
@@ -1046,6 +1141,23 @@ impl HostExtension {
             }
             None => Vec::new(),
         };
+        let options = match field(config, "options") {
+            Some(value) => {
+                option_decls_from_js(&value).map_err(|message| JsValue::from_str(&message))?
+            }
+            None => Vec::new(),
+        };
+        let incremental = match field(config, "incremental") {
+            Some(value) => value
+                .as_string()
+                .and_then(|name| incremental_from_name(&name))
+                .ok_or_else(|| {
+                    JsValue::from_str(
+                        "the extension's `incremental` must be full_parse, block_local or block_local_pass",
+                    )
+                })?,
+            None => Incremental::FullParse,
+        };
         let hooks = match field(config, "hooks") {
             Some(value) => JsHooks::from_config(&value, &name)
                 .map_err(|message| JsValue::from_str(&message))?,
@@ -1055,6 +1167,8 @@ impl HostExtension {
             name,
             kinds,
             triggers,
+            options,
+            incremental,
             hooks,
         })
     }
@@ -1067,7 +1181,9 @@ impl HostExtension {
 
     /// Builds the shared extension the engine loads.
     fn to_extension(&self) -> Result<Arc<SafeHostExtension>, String> {
-        let hooks = self.hooks.to_hooks();
+        let mut hooks = self.hooks.to_hooks();
+        hooks.options = self.options.clone();
+        hooks.incremental = self.incremental;
         SafeHostExtension::from_hooks(
             self.name.clone(),
             self.kinds.clone(),

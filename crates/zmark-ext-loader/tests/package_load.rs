@@ -94,7 +94,7 @@ fn complete_package_loads() {
     let package = package::load(&dir).expect("a complete tier-1 package loads");
     remove(&dir);
     assert_eq!(package.manifest().extension.name, "sample");
-    assert_eq!(package.root(), Path::new(&dir));
+    assert_eq!(package.root(), Some(Path::new(&dir)));
     let debug = format!("{package:?}");
     assert!(
         debug.contains("sample") && debug.contains("Package"),

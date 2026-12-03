@@ -280,3 +280,129 @@ fn parse_update_and_render_refuse_input_over_the_limit() {
         "<p>hi</p>\n"
     );
 }
+
+/// A conformance package's two files, as a binding reads them.
+fn conformance_package(name: &str) -> (String, String) {
+    let dir = format!(
+        "{}/../../conformance/behavior/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    (
+        std::fs::read_to_string(format!("{dir}/extension.toml")).unwrap(),
+        std::fs::read_to_string(format!("{dir}/spec.md")).unwrap(),
+    )
+}
+
+#[test]
+fn a_package_from_memory_registers_once() {
+    let (manifest, spec) = conformance_package("wiki-links");
+    let mut options = zmark_ffi::safe::Options::new();
+    options.enable_package(&manifest, &spec).unwrap();
+    let html = zmark_ffi::safe::render_html("[[Page]]\n", Some(&options)).unwrap();
+    assert_eq!(
+        html,
+        "<p><a href=\"Page\" class=\"wikilink\">Page</a></p>\n"
+    );
+    let error = options.enable_package(&manifest, &spec).unwrap_err();
+    assert_eq!(
+        error.message,
+        "extension: the name \"wiki-links\" is already registered"
+    );
+}
+
+#[test]
+fn a_package_whose_kind_is_taken_is_refused() {
+    let (manifest, spec) = conformance_package("inline-spans");
+    let renamed = manifest.replace("name = \"inline-spans\"", "name = \"spans-two\"");
+    let mut options = zmark_ffi::safe::Options::new();
+    options.enable_package(&manifest, &spec).unwrap();
+    let error = options.enable_package(&renamed, &spec).unwrap_err();
+    assert!(
+        error
+            .message
+            .starts_with("kinds: \"mark\" is already declared"),
+        "{}",
+        error.message
+    );
+    assert_eq!(options_len(&options), 1, "nothing was registered");
+}
+
+#[test]
+fn a_package_that_conflicts_with_a_registered_extension_is_refused() {
+    let (manifest, spec) = conformance_package("replacements");
+    let conflicting = manifest.replace("[extension]\n", "[extension]\nconflicts = [\"tables\"]\n");
+    let mut options = zmark_ffi::safe::Options::new();
+    options.enable_builtin("tables").unwrap();
+    let error = options.enable_package(&conflicting, &spec).unwrap_err();
+    assert_eq!(
+        error.message,
+        "extension \"replacements\" conflicts with the registered extension \"tables\""
+    );
+}
+
+#[test]
+fn extension_options_round_trip_through_the_safe_surface() {
+    use zmark_ffi::safe::{HostExtension, HostHooks, OptionDecl, OptionValue};
+    let hooks = HostHooks {
+        options: vec![OptionDecl {
+            name: "ratio".to_string(),
+            default: OptionValue::Number(0.5),
+        }],
+        ..HostHooks::default()
+    };
+    let mut options = zmark_ffi::safe::Options::new();
+    options
+        .enable_host(std::sync::Arc::new(
+            HostExtension::from_hooks("ratios".to_string(), vec![], vec![], hooks).unwrap(),
+        ))
+        .unwrap();
+    assert_eq!(
+        options.extension_option("ratios", "ratio"),
+        Some(OptionValue::Number(0.5))
+    );
+    options
+        .set_extension_option("ratios", "ratio", OptionValue::Number(2.0))
+        .unwrap();
+    assert_eq!(
+        options.extension_option("ratios", "ratio"),
+        Some(OptionValue::Number(2.0))
+    );
+    assert!(
+        options
+            .set_extension_option("ratios", "ratio", OptionValue::Bool(true))
+            .is_err()
+    );
+}
+
+#[test]
+fn host_option_declarations_follow_the_manifest_rules() {
+    use zmark_ffi::safe::{HostError, HostExtension, HostHooks, OptionDecl, OptionValue};
+    let build = |names: &[&str]| {
+        let hooks = HostHooks {
+            options: names
+                .iter()
+                .map(|name| OptionDecl {
+                    name: (*name).to_string(),
+                    default: OptionValue::Bool(true),
+                })
+                .collect(),
+            ..HostHooks::default()
+        };
+        HostExtension::from_hooks("opts".to_string(), vec![], vec![], hooks).map(|_| ())
+    };
+    assert!(build(&["ok_name", "other-name"]).is_ok());
+    assert!(matches!(build(&["Bad"]), Err(HostError::Option { .. })));
+    assert!(matches!(
+        build(&["twice", "twice"]),
+        Err(HostError::Option { .. })
+    ));
+    let many: Vec<String> = (0..33).map(|i| format!("o{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    assert!(matches!(build(&many), Err(HostError::Option { .. })));
+}
+
+/// The number of registered extensions, read through the debug form.
+fn options_len(options: &zmark_ffi::safe::Options) -> usize {
+    let text = format!("{options:?}");
+    text.matches('"').count() / 2
+}

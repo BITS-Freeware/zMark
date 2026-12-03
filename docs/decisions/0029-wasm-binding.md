@@ -100,6 +100,11 @@ library's, which alone would have cost another 2.2 KiB gzipped.
 Smart typography (decision 0051) then took it to 459,166 raw /
 187,037 gzipped, the same way, leaving 9,571 bytes of gzip headroom.
 
+Loading declarative packages from memory (decision 0059) puts the
+manifest parser in the module: 739,923 raw / 307,834 gzipped, measured
+the same way after the parser dropped serde. The budget is amended to
+768 KiB raw (786,432 bytes) and 320 KiB gzipped (327,680 bytes).
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

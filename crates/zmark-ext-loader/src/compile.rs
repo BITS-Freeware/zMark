@@ -7,8 +7,8 @@
 use std::sync::Arc;
 
 use zmark_core::extension::{
-    BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, RenderedChild, TreeCtx,
+    BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, Incremental,
+    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl, RenderedChild, TreeCtx,
 };
 
 use crate::types::{Behavior, Manifest};
@@ -76,9 +76,51 @@ impl Compiled {
     }
 }
 
+/// The manifest's `[options.*]` declarations as the core declares
+/// options, in name order (the order the manifest map keeps).
+pub fn option_decls(manifest: &Manifest) -> Vec<OptionDecl> {
+    manifest
+        .options
+        .iter()
+        .map(|(name, decl)| OptionDecl {
+            name: name.clone(),
+            default: decl.default.clone(),
+        })
+        .collect()
+}
+
+/// The incremental class a declarative manifest allows, from its
+/// behavior entries (decision 0059). Each pattern is block-local by
+/// construction except the attribute list, whose block form attaches
+/// to the block before it and removes its own paragraph, across
+/// top-level blocks. Replacements and single-line spans run a pass
+/// that rewrites each block from that block alone.
+pub fn incremental_class(manifest: &Manifest) -> Incremental {
+    let mut class = Incremental::BlockLocal;
+    for entry in &manifest.behavior {
+        match entry {
+            Behavior::AttributeList(_) => return Incremental::FullParse,
+            Behavior::Replace(_) => class = Incremental::BlockLocalPass,
+            Behavior::InlineSpan(span) if !span.multiline => {
+                class = Incremental::BlockLocalPass;
+            }
+            _ => {}
+        }
+    }
+    class
+}
+
 impl Extension for Compiled {
     fn name(&self) -> &str {
         &self.manifest.extension.name
+    }
+
+    fn option_decls(&self) -> Vec<OptionDecl> {
+        option_decls(&self.manifest)
+    }
+
+    fn incremental(&self) -> Incremental {
+        incremental_class(&self.manifest)
     }
 
     fn kinds(&self) -> Vec<KindDecl> {

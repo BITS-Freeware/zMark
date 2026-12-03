@@ -265,6 +265,16 @@ it runs on every CI run as part of `scripts/check.sh`:
   documents, and 24-step edit chains, under 18 option sets, every
   built-in alone, the GFM and `all` bundles and footnotes among them.
   At least a third of the 52,200 updates must take the fast path.
+- `zmark-ffi/tests/incremental_loaded.rs` — the same comparison with
+  loaded extensions registered (decision 0059): each conformance
+  package loaded from memory, the `rot13` and `shout` example
+  components and a host extension with an option, alone and with
+  GFM. Every set that declares a block-local class must take the
+  fast path for at least a third of its single edits; the attribute
+  lists, which declare a full parse, must take none. A `proptest`
+  edit chain (64 cases, fixed seed) mixes the packages', components'
+  and host extension's syntax with CommonMark blocks, one line
+  inserted or deleted per step, under every one of those sets.
 - `regressions.rs` — 3 tests for the two arithmetic bugs the
   property battery found on its first run (the `blocks[first - 1]`
   underflow with leading blank lines, the unbounded
@@ -337,7 +347,8 @@ HTML for plain and GFM rendering, one problem per author mistake,
 unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
 enforces the size budget from decision 0029: the `.wasm` stays under
-512 KiB raw and 192 KiB (196,608 bytes) gzipped. It then packs the npm
+768 KiB raw and 320 KiB (327,680 bytes) gzipped (amended by decision
+0059 when the manifest parser joined the module). It then packs the npm
 package from the same glue, installs the tarball into an empty project,
 imports it by name and runs the harness against the installed copy
 (`scripts/pack-npm.sh`, decision 0057). There are no Rust unit tests inside
@@ -497,14 +508,21 @@ core. The case list (`tests/bindings/cases.jsonl`) holds the CommonMark
 spec's 652 examples rendered plain, every built-in extension's spec
 file rendered with that one extension enabled, the raw HTML spec files
 rendered with their policy, and a few cases for the safe preset and
-the nesting limit — 1360 cases, generated
+the nesting limit, and the conformance kit's six behavior packages
+(each example rendered with its package loaded from memory) — 1411
+cases, generated
 from the checked-in spec files by `tools/gen_cross_cases.py` (the gate
 regenerates in memory and requires the checked-in list to match, so a
 spec change cannot leave stale cases).
 
 A case can carry `settings` (`safe`, `raw_html`, `max_nesting`), which
 every runner applies the same way: the safe preset first, then each
-explicit setting. The reference is `zmark-ffi`'s `cross_reference`
+explicit setting. A case can also carry `packages`, the names of
+conformance packages under `conformance/behavior/`: each runner reads
+the package's `extension.toml` and `spec.md` and loads them from
+memory, and such a case carries `expected`, its example's HTML, which
+the driver requires the core's output to equal before comparing the
+bindings with the core (decision 0059). The reference is `zmark-ffi`'s `cross_reference`
 binary, which renders each case through the same safe surface every
 binding calls. Each
 binding's runner reads the cases and writes one JSON line per case,

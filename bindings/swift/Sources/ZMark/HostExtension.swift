@@ -109,9 +109,10 @@ public enum ZMarkInline: Equatable {
 /// parse — the C ABI carries no message channel, so the thrown error's
 /// text stays Swift-side.
 public struct ZMarkHostHooks {
-    /// Called once per parse before any other hook. A thrown error
-    /// rejects the parse — the extension latches and declines.
-    public var initHook: (() throws -> Void)?
+    /// Called once per parse before any other hook, with the value of
+    /// every option the extension declares. A thrown error rejects the
+    /// parse — the extension latches and declines.
+    public var initHook: ((_ options: [String: ZMarkExtensionValue]) throws -> Void)?
     /// Whether the extension would start a block on this line.
     public var blockStartLook: ((_ line: String, _ indented: Bool,
                                  _ column: Int) throws -> Bool)?
@@ -149,21 +150,54 @@ public struct ZMarkHostHooks {
     public init() {}
 }
 
+/// How editor updates may treat a host extension. A block-local class
+/// is a promise: a wrong one makes updates disagree with a full parse.
+public enum ZMarkIncremental: Int32 {
+    /// Every update takes a full parse. The default, always correct.
+    case fullParse = 0
+    /// The hooks keep no state from one top-level block to the next and
+    /// there is no post-process hook.
+    case blockLocal = 1
+    /// As `blockLocal`, and post-process rewrites each text node from
+    /// that text alone.
+    case blockLocalPass = 2
+}
+
+/// One declared option: its name and default value.
+public struct ZMarkOptionDeclaration: Equatable {
+    public let name: String
+    public let defaultValue: ZMarkExtensionValue
+
+    public init(name: String, defaultValue: ZMarkExtensionValue) {
+        self.name = name
+        self.defaultValue = defaultValue
+    }
+}
+
 /// A host extension built from Swift closures, ready to register on an
 /// options object with `ZMarkOptions.enableHost(_:)`.
 public final class ZMarkHostExtension {
     public let name: String
     public let kinds: [ZMarkKindSpec]
     public let triggers: [String]
+    /// The declared options, with their defaults, in declaration order.
+    public let options: [ZMarkOptionDeclaration]
+    /// How editor updates may treat the extension.
+    public let incremental: ZMarkIncremental
     /// Var so a caller can fill hooks after construction:
     /// `ext.hooks.blockStart = { ... }`.
     public var hooks: ZMarkHostHooks
 
     public init(name: String, kinds: [ZMarkKindSpec] = [],
-                triggers: [String] = [], hooks: ZMarkHostHooks = ZMarkHostHooks()) {
+                triggers: [String] = [],
+                options: [ZMarkOptionDeclaration] = [],
+                incremental: ZMarkIncremental = .fullParse,
+                hooks: ZMarkHostHooks = ZMarkHostHooks()) {
         self.name = name
         self.kinds = kinds
         self.triggers = triggers
+        self.options = options
+        self.incremental = incremental
         self.hooks = hooks
     }
 
@@ -236,13 +270,43 @@ extension ZMarkOptions {
             for (index, decl) in kindDecls.enumerated() { kinds[index] = decl }
         }
 
+        // The declared options, each with its default value.
+        var optionValues: [ZMarkOptionValue] = []
+        for declaration in host.options {
+            var value = ZMarkOptionValue(
+                name: pinText(declaration.name), tag: ZMARK_OPTION_STRING,
+                string: ZMarkSpan(data: nil, len: 0), boolean: 0, number: 0)
+            switch declaration.defaultValue {
+            case .string(let text):
+                value.string = pinText(text)
+            case .bool(let flag):
+                value.tag = ZMARK_OPTION_BOOL
+                value.boolean = flag ? 1 : 0
+            case .number(let number):
+                value.tag = ZMARK_OPTION_NUMBER
+                value.number = number
+            }
+            optionValues.append(value)
+        }
+        let options: UnsafeMutablePointer<ZMarkOptionValue>? = optionValues.isEmpty
+            ? nil
+            : UnsafeMutablePointer<ZMarkOptionValue>.allocate(capacity: optionValues.count)
+        if let options {
+            pinned.append(UnsafeMutableRawPointer(options))
+            for (index, value) in optionValues.enumerated() { options[index] = value }
+        }
+
         var vtable = ZMarkHostVTable(
             ctx: Unmanaged.passRetained(box).toOpaque(),
             free_ctx: { ctx in Unmanaged<HostBox>.fromOpaque(ctx!).release() },
             name: nameSpan,
             kinds: kinds, kinds_len: kindDecls.count,
             triggers: triggers, triggers_len: triggerBytes.count,
-            init: box.hooks.initHook == nil ? nil : { ctx in hostInit(ctx) },
+            options: options, options_len: optionValues.count,
+            incremental: host.incremental.rawValue,
+            init: box.hooks.initHook == nil ? nil : { ctx, values, count in
+                hostInit(ctx, values, count)
+            },
             block_start_look:
                 box.hooks.blockStartLook == nil ? nil : { ctx, line, len, indented, column in
                     hostBlockStartLook(ctx, line, len, indented, column)
@@ -415,11 +479,28 @@ private func fail(_ error: Error) -> Int32 {
     return -1
 }
 
-private func hostInit(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
+private func hostInit(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ values: UnsafePointer<ZMarkOptionValue>?, _ count: Int
+) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
     guard let hook = box.hooks.initHook else { return 0 }
-    do { try hook() } catch { return fail(error) }
+    var options: [String: ZMarkExtensionValue] = [:]
+    if let values {
+        for index in 0..<count {
+            let value = values[index]
+            switch value.tag {
+            case ZMARK_OPTION_BOOL:
+                options[text(value.name)] = .bool(value.boolean != 0)
+            case ZMARK_OPTION_NUMBER:
+                options[text(value.name)] = .number(value.number)
+            default:
+                options[text(value.name)] = .string(text(value.string))
+            }
+        }
+    }
+    do { try hook(options) } catch { return fail(error) }
     return 0
 }
 

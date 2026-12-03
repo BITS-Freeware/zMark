@@ -52,6 +52,7 @@ fn hostile_manifest() -> Manifest {
             fuel: None,
             memory_pages: None,
             inline_triggers: vec![],
+            incremental: zmark_core::extension::Incremental::FullParse,
         }),
         host: false,
     }

@@ -8,6 +8,49 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
+### Added
+
+- Every binding loads a declarative extension package from memory,
+  from the text of its `extension.toml` and `spec.md`:
+  `zmark_options_enable_package` in C,
+  `ZMarkOptions.enable(packageManifest:spec:)` in Swift,
+  `Options.enable_package` in Python and `Options.enablePackage` in
+  JavaScript, through the new `safe::Options::enable_package` and
+  `package::load_from_memory` (M17, decision 0059). The conformance
+  kit's six packages run through every binding in the cross-binding
+  suite.
+- Extension option values: `set_extension_option` on the parse
+  options in Rust and Python, `setExtensionOption` in JavaScript,
+  `setOption(_:ofExtension:to:)` in Swift and
+  `zmark_options_set_option` in C. A host extension declares options
+  with typed defaults, and its `init` receives every value. A tier-2
+  component's `init` receives the values set, not only the defaults.
+- Incremental updates with loaded extensions: declarative packages
+  derive their incremental class from their patterns, a tier-2
+  manifest declares one in `[wasm] incremental`, and a host extension
+  declares one when it is built (`full_parse`, `block_local` or
+  `block_local_pass`).
+- Python: `Document.update` and `Document.changed_spans`, which the
+  other bindings already had.
+
+### Changed
+
+- Breaking for host extensions: the C vtable gains `options`,
+  `options_len` and `incremental` ahead of `init`, and `init` takes the
+  option values. Python and JavaScript `init` callbacks receive them as
+  one argument, and the Swift `initHook` receives a dictionary.
+- `Package::root` returns an `Option`, `None` for a package loaded
+  from memory.
+- The manifest parser reads the TOML parse tree without serde, so its
+  messages for structural type errors are its own (`kinds: must be an
+  array of tables`). The wasm module's size budget is raised to 768 KiB
+  raw and 320 KiB gzipped for the parser (decisions 0029 and 0059).
+
+### Fixed
+
+- A host extension's `post-process` callback that declined one text
+  node ended the pass, so the text nodes after it were never offered.
+
 ## [0.3.0-beta.1] - 2026-12-03
 
 The first public release, a beta (decision 0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and

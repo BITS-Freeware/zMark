@@ -653,6 +653,7 @@ fn wasm_section_and_limits() {
             fuel: Some(1_000_000),
             memory_pages: Some(16),
             inline_triggers: vec![],
+            incremental: zmark_core::extension::Incremental::FullParse,
         })
     );
     // fuel and memory_pages are optional.
@@ -664,6 +665,7 @@ fn wasm_section_and_limits() {
             fuel: None,
             memory_pages: None,
             inline_triggers: vec![],
+            incremental: zmark_core::extension::Incremental::FullParse,
         })
     );
     assert_rejected(&(header() + "[wasm]\npath = \"\"\n\n"), "non-empty");

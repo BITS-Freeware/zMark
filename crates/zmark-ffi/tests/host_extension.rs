@@ -295,6 +295,31 @@ fn post_process_rewrites_text_only() {
     );
 }
 
+/// Regression: a post-process hook that declines one text node (returns
+/// `None`, "leave it unchanged") used to end the pass for the whole
+/// document, so text nodes visited after it were never offered.
+#[test]
+fn post_process_goes_on_after_a_declined_text_node() {
+    let hooks = HostHooks {
+        post_process: Some(Box::new(|text: &str| {
+            Ok(text.contains("GMT").then(|| text.replace("GMT", "UTC")))
+        })),
+        ..HostHooks::default()
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("zones", vec![], vec![], hooks))
+        .unwrap();
+    let html = OwnedDocument::parse("At GMT.\n\nNo zone.\n\nAgain GMT.\n", Some(&options))
+        .unwrap()
+        .render_html()
+        .unwrap();
+    assert_eq!(
+        html, "<p>At UTC.</p>\n<p>No zone.</p>\n<p>Again UTC.</p>\n",
+        "every text node is offered, whatever the hook answered before"
+    );
+}
+
 /// A callback failure latches: the extension declines for that parse,
 /// the document renders plain, and the latched message surfaces
 /// through `problems` exactly once (the first read drains it).

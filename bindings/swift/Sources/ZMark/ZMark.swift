@@ -34,6 +34,14 @@ public enum ZMarkRawHTML: Int32 {
     case omit = 2
 }
 
+/// An extension option's value: a string, a boolean or a number, of the
+/// type the extension declares.
+public enum ZMarkExtensionValue: Equatable {
+    case string(String)
+    case bool(Bool)
+    case number(Double)
+}
+
 /// The set of enabled extensions, held as a C options handle and freed
 /// when the object is released. A document keeps its own copy of the
 /// options, so the document renders after its options object is released.
@@ -89,6 +97,59 @@ public final class ZMarkOptions {
             withUTF8Pointer(name) { chars, count in
                 zmark_options_enable_builtin(
                     handle, chars, count, err, errCapacity)
+            }
+        }
+    }
+
+    /// Loads a declarative extension package from memory and enables
+    /// it: the text of the package's `extension.toml` and `spec.md`. The
+    /// package renders as it does in the CLI and every other binding.
+    /// Throws when the manifest fails validation, the spec is empty, the
+    /// package is not declarative, or its name or a kind is taken.
+    public func enable(packageManifest manifest: String, spec: String) throws {
+        try call { err in
+            withUTF8Pointer(manifest) { manifestChars, manifestCount in
+                withUTF8Pointer(spec) { specChars, specCount in
+                    zmark_options_enable_package(
+                        handle, manifestChars, manifestCount,
+                        specChars, specCount, err, errCapacity)
+                }
+            }
+        }
+    }
+
+    /// Sets an option of an enabled extension (a loaded package or a host
+    /// extension). The value must have the type the extension declares;
+    /// the extension's init hook receives it on every parse.
+    public func setOption(_ name: String, ofExtension extensionName: String,
+                          to value: ZMarkExtensionValue) throws {
+        let nameBytes = Array(name.utf8)
+        var textBytes: [UInt8] = []
+        if case .string(let text) = value { textBytes = Array(text.utf8) }
+        try call { err in
+            nameBytes.withUnsafeBufferPointer { (nameBuffer) -> Int32 in
+                textBytes.withUnsafeBufferPointer { (textBuffer) -> Int32 in
+                    var option = ZMarkOptionValue(
+                        name: ZMarkSpan(data: nameBuffer.baseAddress, len: nameBuffer.count),
+                        tag: ZMARK_OPTION_STRING,
+                        string: ZMarkSpan(data: textBuffer.baseAddress, len: textBuffer.count),
+                        boolean: 0,
+                        number: 0)
+                    switch value {
+                    case .string:
+                        option.tag = ZMARK_OPTION_STRING
+                    case .bool(let flag):
+                        option.tag = ZMARK_OPTION_BOOL
+                        option.boolean = flag ? 1 : 0
+                    case .number(let number):
+                        option.tag = ZMARK_OPTION_NUMBER
+                        option.number = number
+                    }
+                    return withUTF8Pointer(extensionName) { (extChars, extCount) -> Int32 in
+                        zmark_options_set_option(
+                            handle, extChars, extCount, &option, err, errCapacity)
+                    }
+                }
             }
         }
     }

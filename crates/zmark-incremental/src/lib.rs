@@ -270,9 +270,7 @@ impl Editor {
     /// Parses one fragment with the update's extensions, signalling
     /// the start of a parse first, as a full parse does.
     fn fragment<'doc>(&self, source: &'doc str) -> Document<'doc> {
-        for extension in self.options.extensions() {
-            extension.begin_parse();
-        }
+        self.options.begin_parse();
         zmark_core::parser::parse_fragment(source, &self.options)
     }
 

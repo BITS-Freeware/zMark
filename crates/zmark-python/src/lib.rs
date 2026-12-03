@@ -27,9 +27,9 @@ use std::sync::Arc;
 use zmark_ffi::safe::{
     self, AttrValue, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
     ContinueHook, CoreNode, Extension, HostError, HostExtension as SafeHostExtension, HostHooks,
-    InitHook, KindDecl, LookHook, Options as SafeOptions, OverrideHook, OwnedDocument, PanicReport,
-    ParseError, PostHook, ProblemReport, RenderNodeHook, StartConsume, StartDecision, StartHook,
-    TriggerHook, UnknownBuiltin, UnknownPolicy,
+    Incremental, InitHook, KindDecl, LookHook, OptionDecl, OptionValue, Options as SafeOptions,
+    OverrideHook, OwnedDocument, PanicReport, ParseError, PostHook, ProblemReport, RenderNodeHook,
+    StartConsume, StartDecision, StartHook, TriggerHook, UnknownBuiltin, UnknownPolicy,
 };
 
 create_exception!(
@@ -111,6 +111,39 @@ impl Options {
         Ok(())
     }
 
+    /// Loads a declarative extension package from memory and registers
+    /// it: the text of its `extension.toml` and of its `spec.md`. The
+    /// package works as it does in the CLI and every other binding.
+    ///
+    /// Raises `ZMarkError` when the manifest fails validation, the spec
+    /// is empty, the package is not declarative, or its name or a kind
+    /// is already registered.
+    fn enable_package(&mut self, manifest: &str, spec: &str) -> PyResult<()> {
+        self.inner
+            .enable_package(manifest, spec)
+            .map_err(|error| ZMarkError::new_err(error.to_string()))?;
+        Ok(())
+    }
+
+    /// Sets an option of a registered extension (a loaded package or a
+    /// host extension): a `str`, `bool` or number of the declared
+    /// type. The extension's `init` receives it on every parse.
+    ///
+    /// Raises `ZMarkError` for an unknown extension or option, or a
+    /// value of another type.
+    fn set_extension_option(
+        &mut self,
+        extension: &str,
+        name: &str,
+        value: &Bound<'_, PyAny>,
+    ) -> PyResult<()> {
+        let value = option_from_py(value)?;
+        self.inner
+            .set_extension_option(extension, name, value)
+            .map_err(|error| ZMarkError::new_err(error.to_string()))?;
+        Ok(())
+    }
+
     /// Enables built-in syntax highlighting for fenced code blocks in
     /// HTML output. Off by default.
     fn enable_highlighting(&mut self) {
@@ -180,6 +213,9 @@ impl Options {
 #[pyclass]
 struct Document {
     inner: OwnedDocument,
+    /// The byte ranges the update that made this document changed;
+    /// empty for a fresh parse.
+    changed: Vec<(usize, usize)>,
 }
 
 #[pymethods]
@@ -191,8 +227,36 @@ impl Document {
     fn parse(source: &str, options: Option<&Options>) -> PyResult<Self> {
         let options = options.map(|options| &options.inner);
         OwnedDocument::parse(source, options)
-            .map(|inner| Self { inner })
+            .map(|inner| Self {
+                inner,
+                changed: Vec::new(),
+            })
             .map_err(parse_error)
+    }
+
+    /// The document for `new_source`, reparsing only what the edit
+    /// changed, with the options this document was parsed with. The
+    /// result renders exactly as a fresh parse of `new_source` would;
+    /// `changed_spans` on it says which byte ranges to repaint.
+    ///
+    /// Raises `ZMarkError` for a source over the input limit, or on
+    /// an engine panic.
+    fn update(&self, new_source: &str) -> PyResult<Self> {
+        let updated = self.inner.update(new_source).map_err(parse_error)?;
+        let changed = updated.spans();
+        Ok(Self {
+            inner: updated.into_document(),
+            changed,
+        })
+    }
+
+    /// The byte ranges, in this document's source, that the update
+    /// that made it reparsed or moved, as `(start, end)` pairs; an
+    /// empty list for a fresh parse. The ranges extend to block
+    /// boundaries, and cover the whole source when the update fell
+    /// back to a full parse.
+    fn changed_spans(&self) -> Vec<(usize, usize)> {
+        self.changed.clone()
     }
 
     /// The document's HTML, byte for byte as the Rust core renders it.
@@ -545,6 +609,64 @@ fn optional_names(shape: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
     }
 }
 
+/// Reads an option value: a `bool` (checked first, since Python's
+/// `bool` is an `int`), a `str`, or an `int` or `float`.
+fn option_from_py(value: &Bound<'_, PyAny>) -> PyResult<OptionValue> {
+    if value.is_instance_of::<PyBool>() {
+        return Ok(OptionValue::Bool(value.extract::<bool>()?));
+    }
+    if let Ok(text) = value.extract::<String>() {
+        return Ok(OptionValue::String(text));
+    }
+    if let Ok(number) = value.extract::<f64>() {
+        return Ok(OptionValue::Number(number));
+    }
+    Err(ZMarkError::new_err(
+        "an option value must be a str, a bool or a number",
+    ))
+}
+
+/// The option values as the `init` callback receives them: a dict
+/// from option name to value.
+fn options_to_py<'py>(
+    py: Python<'py>,
+    values: &[(String, OptionValue)],
+) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    for (name, value) in values {
+        match value {
+            OptionValue::String(text) => dict.set_item(name, text)?,
+            OptionValue::Bool(flag) => dict.set_item(name, *flag)?,
+            OptionValue::Number(number) => dict.set_item(name, *number)?,
+        }
+    }
+    Ok(dict)
+}
+
+/// Reads the declared options: a mapping from option name to default.
+fn option_decls_from_py(options: Option<&Bound<'_, PyAny>>) -> PyResult<Vec<OptionDecl>> {
+    let mut out = Vec::new();
+    for (name, default) in entry_pairs(options, "option")? {
+        out.push(OptionDecl {
+            name,
+            default: option_from_py(&default)?,
+        });
+    }
+    Ok(out)
+}
+
+/// Reads the declared incremental class.
+fn incremental_from_py(incremental: Option<&str>) -> PyResult<Incremental> {
+    match incremental {
+        None => Ok(Incremental::FullParse),
+        Some(name) => safe::incremental_from_name(name).ok_or_else(|| {
+            ZMarkError::new_err(format!(
+                "unknown incremental class {name:?}; valid classes: full_parse, block_local, block_local_pass"
+            ))
+        }),
+    }
+}
+
 /// Reads the declared inline triggers: each one byte long.
 fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
     let mut out = Vec::new();
@@ -573,7 +695,15 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 ///
 /// Every callback is optional; an absent callback declines:
 ///
-/// - `init()` — called once per parse before any other hook.
+/// Declare options with `options`, a mapping from option name to its
+/// default (a `str`, `bool` or number); `Options.set_extension_option`
+/// sets a value, and `init` receives them all. Declare `incremental`
+/// as `"block_local"` or `"block_local_pass"` when the hooks keep no
+/// state between top-level blocks, so editor updates stay incremental;
+/// the default, `"full_parse"`, is always correct.
+///
+/// - `init(options)` — called once per parse before any other hook,
+///   with a dict of every declared option's value.
 /// - `block_start_look(line, indented, column)` — return whether the
 ///   extension might start a block on this line.
 /// - `block_start(line, indented, column, container)` — return a
@@ -615,6 +745,10 @@ struct HostExtension {
     kinds: Vec<KindDecl>,
     /// The declared inline trigger bytes.
     triggers: Vec<u8>,
+    /// The declared options, with their defaults.
+    options: Vec<OptionDecl>,
+    /// The declared incremental class.
+    incremental: Incremental,
     /// The optional Python callbacks, by hook.
     hooks: PyHooks,
 }
@@ -630,9 +764,17 @@ impl HostExtension {
             self.kinds.clone(),
             self.triggers.clone(),
             HostHooks {
+                options: self.options.clone(),
+                incremental: self.incremental,
                 init: hooks.init.clone().map(|hook| -> InitHook {
-                    Box::new(move || {
-                        Python::attach(|py| hook.bind(py).call0().map(|_| ()).map_err(py_message))
+                    Box::new(move |values: &[(String, OptionValue)]| {
+                        Python::attach(|py| {
+                            let options = options_to_py(py, values).map_err(py_message)?;
+                            hook.bind(py)
+                                .call1((options,))
+                                .map(|_| ())
+                                .map_err(py_message)
+                        })
                     })
                 }),
                 block_start_look: hooks.block_start_look.clone().map(|hook| -> LookHook {
@@ -787,6 +929,8 @@ impl HostExtension {
         kinds = None,
         triggers = None,
         *,
+        options = None,
+        incremental = None,
         init = None,
         block_start_look = None,
         block_start = None,
@@ -804,6 +948,8 @@ impl HostExtension {
         name: String,
         kinds: Option<&Bound<'_, PyAny>>,
         triggers: Option<Vec<String>>,
+        options: Option<&Bound<'_, PyAny>>,
+        incremental: Option<&str>,
         init: Option<Py<PyAny>>,
         block_start_look: Option<Py<PyAny>>,
         block_start: Option<Py<PyAny>>,
@@ -831,6 +977,8 @@ impl HostExtension {
             name,
             kinds: kinds_from_py(kinds)?,
             triggers: triggers_from_py(triggers)?,
+            options: option_decls_from_py(options)?,
+            incremental: incremental_from_py(incremental)?,
             hooks,
         })
     }

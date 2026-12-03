@@ -80,16 +80,9 @@ pub enum OptionType {
     Number,
 }
 
-/// An option or attribute value.
-#[derive(Debug, Clone, PartialEq)]
-pub enum OptionValue {
-    /// A string value.
-    String(String),
-    /// A boolean value.
-    Bool(bool),
-    /// A number value.
-    Number(f64),
-}
+/// An option or attribute value: the core's type, so a value a host
+/// sets on the parse options reaches the extension unchanged.
+pub use zmark_core::extension::OptionValue;
 
 /// One tier-1 behavior entry.
 #[derive(Debug, Clone, PartialEq)]
@@ -202,4 +195,8 @@ pub struct Wasm {
     /// component's `inline-trigger` hook, empty when the manifest
     /// declares none. Validated against the core's own trigger bytes.
     pub inline_triggers: Vec<u8>,
+    /// How incremental updates may treat the component, from
+    /// `[wasm] incremental`; a full parse unless the manifest declares
+    /// a block-local class (decision 0059).
+    pub incremental: zmark_core::extension::Incremental,
 }
