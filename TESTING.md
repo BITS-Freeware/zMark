@@ -34,7 +34,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | micromark differential | zMark's HTML equals micromark's on the spec examples, the mdast probes and the GFM and front matter spec files, except differences listed with a label and a reason | `crates/zmark-ext/tests/micromark.rs`, `crates/zmark-ext/tests/micromark/` | every CI run |
 | Host extensions from the bindings | The Rust battery, and its mirrors in Python, JavaScript and Swift, exercise the same host-extension contract (fenced blocks, claim+override, inline triggers, latched errors, validation) through each binding's callback surface | `crates/zmark-ffi/tests/host_extension.rs`, `crates/zmark-python/tests/test_host_extensions.py`, `crates/zmark-wasm/node-tests/run.mjs`, `bindings/swift` (`ZMarkContract`) | every CI run |
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
-| Round trip | `format` is idempotent and keeps the rendered HTML the same | `crates/zmark-writer/tests/round_trip.rs` | every CI run |
+| Round trip | `format` is idempotent and keeps the rendered HTML the same, for the core and with built-in and loaded extensions: every CommonMark and built-in spec example (with its own extension, the GFM set, every built-in and none), the conformance kit's behavior packages, the fuzz seed corpus, and seeded generated documents under seven extension sets | `crates/zmark-writer/tests/` | every CI run |
 | JSON schema | Every JSON tree validates against the published schema | `crates/zmark-json/tests/schema.rs` | every CI run |
 | Extension sandbox | Hostile extensions are stopped by fuel and memory limits | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/tests/hostile.rs` | every CI run |
 | Benchmarks | Speed against the corpus and other engines | `crates/zmark-bench/benches/` (`criterion`, `iai-callgrind`), corpus and baseline in `bench/` | instruction counts every CI run; wall clock locally |
@@ -60,6 +60,7 @@ cargo fuzz run parse_document          -- -max_total_time=3600  # parser only
 cargo fuzz run parse_with_extension    -- -max_total_time=3600  # every built-in registered
 cargo fuzz run parse_manifest          -- -max_total_time=3600  # extension manifest parser
 cargo fuzz run load_component          -- -max_total_time=3600  # WebAssembly component loader
+cargo fuzz run round_trip              -- -max_total_time=3600  # the writer's round trip
 cargo fuzz cmin to_html                                         # minimize the corpus
 ```
 
@@ -70,7 +71,10 @@ with results recorded under Results below. The extension target
 registered (the `all` bundle), so the inline trigger dispatch, the
 extension delimiter machinery and quote cells, the bracket claim, the
 output filter and the post-process tree surgery all get mutated input.
-`parse_manifest` holds the manifest parser to its promise of a manifest
+`round_trip` writes each input back with the CommonMark writer under
+every built-in, the GFM set or none (the first byte picks) and fails
+when the written text renders differently or writes differently a
+second time. `parse_manifest` holds the manifest parser to its promise of a manifest
 or a one-line error with a span inside the input, and `load_component`
 holds the component loader to a working, capped sandbox or an error.
 
@@ -457,6 +461,35 @@ or `zmark-bug`, which fails the test until fixed) and whose reason
 says why. As with the mdast fixtures, the test holds both directions.
 Decision 0052 records the groups.
 
+### The CommonMark writer (M16)
+
+`crates/zmark-writer/tests/` holds four suites. `round_trip.rs` and
+`fuzz.rs` cover the core-only writer, `to_common_mark`. The other two
+cover `to_common_mark_with`, the writer that keeps extension syntax
+(decision 0058):
+
+- `extensions.rs` runs every example of the CommonMark spec and of
+  every built-in's spec file with its own extension, the GFM set,
+  every built-in and none, through the unverified writer, so a spec
+  example never leans on the writer's check. It runs the fuzz seed
+  corpus through the checked writer, and generated documents from a
+  pool of extension and core tokens under seven extension sets.
+  `ZMARK_WRITER_FUZZ` sets how many documents each set gets (3,000 by
+  default), `ZMARK_WRITER_SEED` picks another seed, and
+  `ZMARK_WRITER_SHOW` prints the documents that needed the check. The
+  test reports how many did.
+- `loaded.rs` runs every example of the conformance kit's six
+  behavior packages, whose nodes the writer copies from the source.
+
+Each round trip renders the written text and compares it with the
+original's HTML, then writes it again and requires the same text. A
+long local run after changing the escaper:
+
+```sh
+ZMARK_WRITER_FUZZ=60000 ZMARK_WRITER_SEED=12345 \
+  cargo test --release -p zmark-writer --test extensions seeded
+```
+
 ### Cross-binding
 
 Every binding must render the same documents byte for byte as the Rust
@@ -562,6 +595,14 @@ three have not been recorded yet.
 - Seed subset committed: 490 files (`to_html`), 472 files
   (`parse_document`), one per coverage edge; all 962 pass the
   differential test.
+- M16 (2026-12-01): `round_trip` (the writer's round trip, every
+  built-in, the GFM set or none): 1 hour, 875,499 executions, 0
+  crashes, 0 hangs, 0 OOMs, on the final code. Earlier runs found four
+  bugs, each fixed with a regression test: a list item span past the
+  end of the input after a tab, a code span of spaces and a line
+  ending rendered two spaces short of cmark, a multi-line definition
+  label written over two lines, and a nested emphasis marker chosen
+  from the wrong neighbor.
 - M11 (2026-11-23): no fuzz-target additions; the edit-sequence
   fuzzing the incremental milestone needed is the proptest battery
   in `crates/zmark-incremental/tests/properties.rs` (see the

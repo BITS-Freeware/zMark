@@ -3515,6 +3515,7 @@ dependencies = [
  "zmark-json",
  "zmark-mdast",
  "zmark-spec-harness",
+ "zmark-writer",
 ]
 
 [[package]]
@@ -3626,6 +3627,8 @@ name = "zmark-writer"
 version = "0.3.0-beta.1"
 dependencies = [
  "zmark-core",
+ "zmark-ext",
+ "zmark-ext-loader",
  "zmark-spec-harness",
 ]
 

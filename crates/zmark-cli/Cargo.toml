@@ -27,6 +27,7 @@ zmark-highlight.workspace = true
 zmark-json.workspace = true
 zmark-mdast.workspace = true
 zmark-spec-harness.workspace = true
+zmark-writer.workspace = true
 
 [dev-dependencies]
 serde_json = "1"

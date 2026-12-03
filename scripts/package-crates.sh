@@ -13,5 +13,4 @@ cargo package --workspace --allow-dirty \
     --exclude zmark-bench \
     --exclude zmark-html \
     --exclude zmark-python \
-    --exclude zmark-wasm \
-    --exclude zmark-writer
+    --exclude zmark-wasm

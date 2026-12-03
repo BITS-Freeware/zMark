@@ -50,7 +50,7 @@ The artifacts are:
 
 | Artifact | What it holds |
 | --- | --- |
-| `crates` | the ten `.crate` files |
+| `crates` | the eleven `.crate` files |
 | `wheel-*` | one Python wheel each for Linux x86_64, Linux aarch64, macOS universal2 and Windows x86_64 |
 | `sdist` | the Python source distribution |
 | `npm` | the npm tarball |
@@ -66,10 +66,10 @@ Publish in this order. Each step reads the artifact the workflow built and teste
    git checkout v0.3.0-beta.1
    cargo publish --workspace --dry-run \
        --exclude zmark-bench --exclude zmark-html --exclude zmark-python \
-       --exclude zmark-wasm --exclude zmark-writer
+       --exclude zmark-wasm
    cargo publish --workspace \
        --exclude zmark-bench --exclude zmark-html --exclude zmark-python \
-       --exclude zmark-wasm --exclude zmark-writer
+       --exclude zmark-wasm
    ```
 
    The excluded crates are the ones `scripts/package-crates.sh` skips.
