@@ -1,12 +1,13 @@
 # Status
 
-- **Current milestone:** M16 (the CommonMark writer, finished) is closed: its done-when line is met on `main`, and CI, Fuzz and the Release workflow passed on its pull request's final head. The beta, `0.3.0-beta.1`, is being released (Mahler's go-ahead on 2026-12-03). M17 (portable extensions in every binding) is next on the roadmap.
-- **Last done:** M16 closed. `zmark format` and `render --format commonmark` keep every built-in's syntax, copy loaded extension nodes from the source, and check their own output (decision 0058). Round trips pass for every spec file with extensions on and off, and the `round_trip` fuzz target ran an hour clean on the final code. `zmark-writer` now publishes with the CLI.
-- **Next step:** tag `v0.3.0-beta.1` on the release-prep merge commit and publish following `RELEASING.md`: crates.io, PyPI, npm, and a GitHub pre-release. Then trusted publishing for all three registries, then M17.
+- **Current milestone:** M17 (portable extensions in every binding) is next on the roadmap. `0.3.0-beta.1`, the first public release, is out on crates.io, PyPI, npm and GitHub.
+- **Last done:** released `0.3.0-beta.1` (decision 0057): eleven crates on crates.io, `zmark` 0.3.0b1 on PyPI (four wheels and the sdist), `@bits-freeware/zmark` on npm, and a GitHub pre-release with the C libraries, all from the tagged commit `ce64682b`.
+- **Next step:** move all three registries to trusted publishing (a tag-triggered publish job, amending decision 0057), so releases need no stored tokens. Then M17.
 - **Blocked on:** nothing.
 
 ## Log
 
+- 2026-12-03: **0.3.0-beta.1 released** from `ce64682b` (#22), tag `v0.3.0-beta.1`. The Release workflow built and tested every artifact on that commit; crates.io got eleven crates (its new-crate rate limit spread them over an hour), PyPI the four wheels and the sdist, npm the tarball under `beta` (also `latest`, as the only version), and the GitHub pre-release the C libraries, wheels, sdist and tarball. Installs from all three registries report `0.3.0-beta.1`.
 - 2026-12-03: Release prep for `0.3.0-beta.1`: the changelog's unreleased entries move under the version. The version numbers were set in M15.
 - 2026-12-03: **M16 closed** (#19 squash-merged as `7b70cb2c`; all 22 CI, Fuzz and Release checks green on its final head).
 - 2026-12-01: M16 built (decision 0058). The writer keeps extension syntax, copies loaded extension nodes and checks its own output, falling back block by block. Seeded runs of 420,000 and 3 x 280,000 generated documents round-trip; about one in 8,000 needs the check. The `round_trip` fuzz target found a list item span past the end of the input after a tab, a code span of spaces and a line ending rendered with two spaces too few (cmark keeps them all), a multi-line link definition label the writer wrote over two lines, and a nested emphasis opener the writer judged by the wrong neighbor; all fixed with regression tests. On the final code, `round_trip` ran an hour clean (875,499 executions).
