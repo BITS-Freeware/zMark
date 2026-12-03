@@ -43,13 +43,22 @@ def check_expected(results: list[tuple[str, str]]) -> None:
                 if "expected" in record:
                     wanted[record["name"]] = record["expected"]
     shown = 0
+    seen = set()
     for name, html in results:
-        if name in wanted and wanted[name] != html:
-            if shown < 3:
-                print(f"SPEC {name}:", file=sys.stderr)
-                print(f"  spec: {wanted[name][:200]!r}", file=sys.stderr)
-                print(f"  core: {html[:200]!r}", file=sys.stderr)
-            shown += 1
+        if name in wanted:
+            seen.add(name)
+            if wanted[name] != html:
+                if shown < 3:
+                    print(f"SPEC {name}:", file=sys.stderr)
+                    print(f"  spec: {wanted[name][:200]!r}", file=sys.stderr)
+                    print(f"  core: {html[:200]!r}", file=sys.stderr)
+                shown += 1
+    missing = sorted(set(wanted) - seen)
+    if missing:
+        raise SystemExit(
+            f"core: no result for {len(missing)} of {len(wanted)} package examples "
+            f"(first: {missing[0]})"
+        )
     if shown:
         raise SystemExit(f"core: {shown} of {len(wanted)} package examples differ from their spec")
     print(f"cross-binding: the core passes {len(wanted)} package examples byte for byte")

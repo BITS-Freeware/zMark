@@ -65,11 +65,12 @@ fn build_extension(
             #[cfg(not(feature = "sandbox"))]
             {
                 let _ = (wasm, dir);
-                Err(LoadError::new(format!(
+                Err(LoadError::new(
                     "wasm.path: the package declares a tier-2 WebAssembly component, but \
                      this build was compiled without the `sandbox` feature; rebuild the \
                      loader with --features sandbox to run tier-2 packages"
-                )))
+                        .to_string(),
+                ))
             }
         }
         None => Ok(crate::compile::compile(manifest.clone())),

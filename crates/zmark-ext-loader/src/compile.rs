@@ -90,11 +90,17 @@ pub fn option_decls(manifest: &Manifest) -> Vec<OptionDecl> {
 }
 
 /// The incremental class a declarative manifest allows, from its
-/// behavior entries (decision 0059). Each pattern is block-local by
-/// construction except the attribute list, whose block form attaches
-/// to the block before it and removes its own paragraph, across
-/// top-level blocks. Replacements and single-line spans run a pass
-/// that rewrites each block from that block alone.
+/// behavior entries (decision 0059). Every pattern reads only the
+/// block it sits in, except the attribute list, whose block form
+/// attaches to the block before it and removes its own paragraph,
+/// across top-level blocks: that one forces a full parse. Block
+/// containers open and close inside the block structure the core
+/// already reparses; wiki links and the HTML filter act on one
+/// block's inline content or one HTML block; both stay
+/// [`Incremental::BlockLocal`]. Replacements and single-line spans
+/// work as a post-parse pass over each block's text, so they declare
+/// [`Incremental::BlockLocalPass`], which reruns the pass on the
+/// reparsed blocks alone.
 pub fn incremental_class(manifest: &Manifest) -> Incremental {
     let mut class = Incremental::BlockLocal;
     for entry in &manifest.behavior {

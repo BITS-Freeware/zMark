@@ -668,6 +668,16 @@ fn wasm_section_and_limits() {
             incremental: zmark_core::extension::Incremental::FullParse,
         })
     );
+    // Every TOML integer form reads as its value: separators, hex,
+    // octal and binary (the reader decodes toml's digits by radix).
+    let m = ok_of(
+        &(header() + "[wasm]\npath = \"c.wasm\"\nfuel = 1_000_000\nmemory_pages = 0x1_0\n\n"),
+    );
+    let wasm = m.wasm.expect("a wasm section");
+    assert_eq!((wasm.fuel, wasm.memory_pages), (Some(1_000_000), Some(16)));
+    let m = ok_of(&(header() + "[wasm]\npath = \"c.wasm\"\nfuel = 0o17\nmemory_pages = 0b101\n\n"));
+    let wasm = m.wasm.expect("a wasm section");
+    assert_eq!((wasm.fuel, wasm.memory_pages), (Some(15), Some(5)));
     assert_rejected(&(header() + "[wasm]\npath = \"\"\n\n"), "non-empty");
     assert_rejected(&(header() + "[wasm]\nfuel = 5\n\n"), "wasm.path: missing");
     assert_rejected(
