@@ -8,6 +8,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ## [Unreleased]
 
+### Changed
+
+- Releases publish from the Release workflow through trusted
+  publishing, after the maintainer approves them, instead of by hand
+  with registry tokens (decision 0057's amendment). npm packages carry
+  provenance and PyPI files carry attestations naming the workflow run
+  that built them.
+
 ## [0.3.0-beta.1] - 2026-12-03
 
 The first public release, a beta (decision 0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and
