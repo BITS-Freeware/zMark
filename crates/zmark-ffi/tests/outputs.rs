@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zmark_core::parser::parse_with;
-use zmark_ffi::safe::{Format, Options, OwnedDocument, render};
+use zmark_ffi::safe::{Format, Options, OwnedDocument, ProblemReport, render};
 
 const SOURCE: &str = "# Title\n\nSome *text* with ~~strike~~ and a [link](https://example.com).\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```rust\nfn main() {}\n```\n\n- [ ] task\n- [x] done\n";
 
@@ -171,7 +171,7 @@ fn a_failing_highlighter_renders_plain_code_and_reports_the_error() {
     let plain = OwnedDocument::parse("```js\nlet a = 1;\n```\n", Some(&options)).expect("parse");
     plain.render(Format::Json, false).expect("render");
     plain.render(Format::CommonMark, false).expect("render");
-    assert!(plain.problems().is_empty());
+    assert_eq!(plain.problems(), Vec::<ProblemReport>::new());
 }
 
 #[test]
