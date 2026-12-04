@@ -1,12 +1,15 @@
 # Releasing zMark
 
-This is how a version of zMark reaches crates.io, PyPI, npm and GitHub's releases. Decision 0057 says what publishes where and what a beta promises. Publishing uses the maintainer's accounts, and every release needs the maintainer's go-ahead: a published version can be yanked or deprecated, but never replaced.
+This is how a version of zMark reaches crates.io, PyPI, npm and GitHub's releases. Decision 0057 says what publishes where and what a beta promises. The Release workflow publishes to the three registries through trusted publishing, so no registry token is stored anywhere, and it waits for the maintainer's approval first: a published version can be yanked or deprecated, but never replaced.
 
-## Once: the accounts
+## Once: the accounts and trusted publishing
 
-- **crates.io:** an account, and an API token with the `publish-new` and `publish-update` scopes, limited to `zmark-*` crates. After the first release, add a second owner so the crates never depend on one account.
-- **PyPI:** an account with two-factor authentication, and an API token. After the first upload, scope the token to the `zmark` project, or set up trusted publishing.
-- **npm:** an account with two-factor authentication, and the `bits-freeware` organization, which owns the `@bits-freeware` scope.
+Each registry trusts one workflow file, `release.yml`, in one repository, `BITS-Freeware/zMark`, running in one GitHub environment, `release`. Renaming any of the three means changing every registry's settings to match.
+
+- **GitHub:** in the repository's settings, under Environments, create `release`. Add the maintainer as a required reviewer, and limit deployments to tags matching `v*`.
+- **crates.io:** an account. In each crate's settings, under Trusted Publishing, add a GitHub publisher: owner `BITS-Freeware`, repository `zMark`, workflow `release.yml`, environment `release`. Every crate the workflow publishes needs it. A crate that has never been published can't have a trusted publisher, so a new crate's first version needs a token (an API token with the `publish-new` scope, limited to that crate, revoked afterwards). After the first release, add a second owner so the crates never depend on one account.
+- **PyPI:** an account with two-factor authentication. In the `zmark` project, under Publishing, add a GitHub publisher with the same owner, repository, workflow and environment.
+- **npm:** an account with two-factor authentication, and the `bits-freeware` organization, which owns the `@bits-freeware` scope. In the package's settings, under Trusted Publisher, choose GitHub Actions and enter the same owner, repository, workflow and environment. Then set Publishing access to require two-factor authentication and disallow tokens, so only the workflow can publish.
 
 ## 1. Prepare the release on a pull request
 
@@ -40,13 +43,7 @@ git tag -a v0.3.0-beta.1 -m "zMark 0.3.0-beta.1" <merge commit>
 git push origin v0.3.0-beta.1
 ```
 
-The tag starts the Release workflow again, now on the tagged commit. Wait for it to pass, then download its artifacts:
-
-```sh
-gh run download <run id> --dir release-artifacts
-```
-
-The artifacts are:
+The tag starts the Release workflow on the tagged commit. It first checks that the tag names the workspace version, then builds and tests every artifact:
 
 | Artifact | What it holds |
 | --- | --- |
@@ -58,39 +55,20 @@ The artifacts are:
 
 ## 3. Publish
 
-Publish in this order. Each step reads the artifact the workflow built and tested, except crates.io, which builds from the tagged source.
+1. **Approve.** When every build job has passed, the three publish jobs wait in the `release` environment. Open the workflow run, choose Review deployments, select `release` and approve. Nothing is uploaded before this.
+2. **The workflow publishes:**
+   - **crates.io:** every published crate, built from the tagged source, in dependency order. The token is minted for the job and revoked when it ends.
+   - **PyPI:** the four wheels and the sdist, with attestations.
+   - **npm:** the tarball, with provenance. A pre-release goes out under the dist-tag its label names (`0.3.0-beta.1` under `beta`), so `npm install @bits-freeware/zmark` without a tag never picks it; a release goes out under `latest`.
 
-1. **crates.io**, from a clean checkout of the tag. cargo publishes the crates in dependency order:
-
-   ```sh
-   git checkout v0.3.0-beta.1
-   cargo publish --workspace --dry-run \
-       --exclude zmark-bench --exclude zmark-html --exclude zmark-python \
-       --exclude zmark-wasm
-   cargo publish --workspace \
-       --exclude zmark-bench --exclude zmark-html --exclude zmark-python \
-       --exclude zmark-wasm
-   ```
-
-   The excluded crates are the ones `scripts/package-crates.sh` skips.
-
-2. **PyPI**, the four wheels and the sdist together:
+   Each job skips what this version already published, so if one fails, fix the cause and re-run it.
+3. **GitHub release.** Download the artifacts:
 
    ```sh
-   python -m pip install twine
-   python -m twine check release-artifacts/wheel-*/*.whl release-artifacts/sdist/*.tar.gz
-   python -m twine upload release-artifacts/wheel-*/*.whl release-artifacts/sdist/*.tar.gz
+   gh run download <run id> --dir release-artifacts
    ```
 
-3. **npm.** A scoped package is private unless published with `--access public`. A beta goes out under the `beta` dist-tag, so `npm install @bits-freeware/zmark` without a tag never picks it:
-
-   ```sh
-   npm publish release-artifacts/npm/bits-freeware-zmark-0.3.0-beta.1.tgz --access public --tag beta
-   ```
-
-   The release after the betas is published with `--tag latest`.
-
-4. **GitHub release.** Create a release from the tag, and mark it a pre-release while the version is a beta. Paste the version's changelog section as its notes. Attach the `c-library-*` archives, zipped one per platform, and the wheels, sdist and npm tarball for anyone who installs from files.
+   Create a release from the tag, and mark it a pre-release while the version is a beta. Paste the version's changelog section as its notes. Attach the `c-library-*` archives, zipped one per platform, and the wheels, sdist and npm tarball for anyone who installs from files.
 
 ## 4. Check
 
@@ -106,4 +84,4 @@ Then note the release in `STATUS.md`'s log.
 
 ## If something is wrong
 
-Never delete or re-tag a published version. Yank the broken crate (`cargo yank --version …`), yank the PyPI release in the project's settings, and deprecate the npm version (`npm deprecate @bits-freeware/zmark@<version> "<reason>"`). Then release the fix as the next version.
+Never delete or re-tag a published version. Signed in to each registry's website, yank the broken crate versions on crates.io, yank the release in the PyPI project's settings, and deprecate the npm version in the package's settings (or `npm deprecate @bits-freeware/zmark@<version> "<reason>"` from a signed-in machine). Then release the fix as the next version.

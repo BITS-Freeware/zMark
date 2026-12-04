@@ -74,6 +74,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   raised to 1 MiB raw and 400 KiB gzipped (decision 0060).
 - `CodeHighlighter` gains a defaulted `take_error`, so a highlighter
   can report a failure into the document's problems.
+- Releases publish from the Release workflow through trusted
+  publishing, after the maintainer approves them, instead of by hand
+  with registry tokens (decision 0057's amendment). npm packages carry
+  provenance and PyPI files carry attestations naming the workflow run
+  that built them.
 
 ### Fixed
 
