@@ -612,6 +612,29 @@ fn render_refuses_a_file_over_the_size_limit() {
 }
 
 #[test]
+fn the_highlight_budget_leaves_a_longer_block_plain() {
+    // "let x = 1;\n" is 11 bytes.
+    let source = "```rust\nlet x = 1;\n```\n";
+    let (code, highlighted, _) = render_with_flags(
+        "budget-fits",
+        source,
+        &["--highlight", "--max-highlight-bytes", "11"],
+    );
+    assert_eq!(code, Some(0));
+    assert!(highlighted.contains("<span"), "{highlighted}");
+    let (code, plain, _) = render_with_flags(
+        "budget-over",
+        source,
+        &["--highlight", "--max-highlight-bytes", "10"],
+    );
+    assert_eq!(code, Some(0));
+    assert_eq!(
+        plain,
+        "<pre><code class=\"language-rust\">let x = 1;\n</code></pre>\n\n"
+    );
+}
+
+#[test]
 fn the_nesting_limit_shapes_every_format() {
     let (_, json, _) = render_with_flags(
         "nest-json",

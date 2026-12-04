@@ -2,7 +2,7 @@
 
 A Markdown engine in Rust: a parser, renderer and checker that conforms exactly to [CommonMark](https://spec.commonmark.org/), with a standard, loadable format for extensions to the language.
 
-**Status:** beta. Version `0.3.0-beta.1` is ready to publish to crates.io, PyPI and npm. The HTML output is stable and matches the specification byte for byte, but the Rust, JavaScript and Python APIs may still change before 1.0 (decision 0057). Progress is tracked in [STATUS.md](STATUS.md) and the plan is in [ROADMAP.md](ROADMAP.md).
+**Status:** beta. Version `0.3.0-beta.1` is published on crates.io, PyPI and npm. The HTML output is stable and matches the specification byte for byte, but the Rust, JavaScript and Python APIs may still change before 1.0 (decision 0057). Progress is tracked in [STATUS.md](STATUS.md) and the plan is in [ROADMAP.md](ROADMAP.md).
 
 ## Install
 
@@ -16,6 +16,8 @@ A Markdown engine in Rust: a parser, renderer and checker that conforms exactly 
 | Swift | build the XCFramework with `bindings/swift/make-xcframework.sh` | [decision 0033](docs/decisions/0033-swift-binding.md) |
 
 The other crates are [`zmark-incremental`](crates/zmark-incremental/README.md) for editors, [`zmark-mdast`](crates/zmark-mdast/README.md) and [`zmark-json`](crates/zmark-json/README.md) for the tree exports, [`zmark-highlight`](crates/zmark-highlight/README.md) for code highlighting, [`zmark-ext-loader`](crates/zmark-ext-loader/README.md) for loading extensions, and [`zmark-spec-harness`](crates/zmark-spec-harness/README.md) for testing them.
+
+Every binding has the same surface: the four outputs (HTML, the JSON tree, mdast and normalized Markdown), the options, the extensions, a highlighter callback and incremental updates. [docs/bindings.md](docs/bindings.md) names each C entry point's counterpart in JavaScript, Python and Swift, and a check keeps it complete.
 
 ## Goals
 

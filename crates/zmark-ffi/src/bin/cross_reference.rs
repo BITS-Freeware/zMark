@@ -5,11 +5,11 @@
 //! names (`Options::enable_package`, reading
 //! `conformance/behavior/<name>/` from the working directory), the
 //! `settings` a case carries (`safe`, `raw_html`, `max_nesting`) and
-//! the one-shot `render_html` —
+//! one document per case rendered in every output format —
 //! writing one JSON line per case:
 //!
 //! ```json
-//! {"name":"spec 1","html":"<p>foo\tbaz\t\tbim</p>\n"}
+//! {"name":"spec 1","html":"<p>foo\tbaz\t\tbim</p>\n","json":"…","mdast":"…","commonmark":"…"}
 //! ```
 //!
 //! The bindings' runners write the same shape for the same cases; the
@@ -24,7 +24,7 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use zmark_ffi::safe::{Options, render_html};
+use zmark_ffi::safe::{Format, Options, OwnedDocument};
 
 /// The options a case asks for: its `settings`, then its built-ins,
 /// then its conformance packages.
@@ -121,14 +121,29 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         };
-        let html = match render_html(source, Some(&options)) {
-            Ok(html) => html,
+        // Every output, from one document, as each binding produces
+        // them (decision 0060).
+        let document = match OwnedDocument::parse(source, Some(&options)) {
+            Ok(document) => document,
             Err(error) => {
-                eprintln!("cross_reference: case {name}: the engine panicked: {error}");
+                eprintln!("cross_reference: case {name}: {error}");
                 return ExitCode::from(3);
             }
         };
-        let record = serde_json::json!({ "name": name, "html": html });
+        let mut outputs = serde_json::Map::new();
+        outputs.insert("name".to_string(), serde_json::Value::from(name));
+        for format in Format::ALL {
+            match document.render(format, false) {
+                Ok(text) => {
+                    outputs.insert(format.name().to_string(), serde_json::Value::from(text));
+                }
+                Err(error) => {
+                    eprintln!("cross_reference: case {name}: the engine panicked: {error}");
+                    return ExitCode::from(3);
+                }
+            }
+        }
+        let record = serde_json::Value::Object(outputs);
         if writeln!(out, "{record}").is_err() {
             eprintln!("cross_reference: cannot write {}", results_path.display());
             return ExitCode::from(2);

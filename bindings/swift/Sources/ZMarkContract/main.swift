@@ -446,6 +446,78 @@ run("extension options reach the init hook") {
     }
 }
 
+run("every output format renders through a document and in one call") {
+    let source = "# Hi\n\n*a*  b\n"
+    let document = try ZMarkDocument(source)
+    try requireEqual(try document.commonMark(), "# Hi\n\n*a*  b\n", "commonmark")
+    let tree = try document.json()
+    try require(tree.hasPrefix("{") && !tree.contains("\n"), "compact json: \(tree)")
+    try require(try document.json(pretty: true).contains("\n  "), "pretty json is indented")
+    try require(try document.mdast().hasPrefix("{\"type\":\"root\""), "mdast root")
+    for format in ZMarkFormat.allCases {
+        try requireEqual(
+            try render(source, as: format), try document.render(format), "\(format)")
+    }
+    try requireEqual(try document.render(.html), try document.html(), "html")
+    try requireEqual(ZMarkFormat.json.rawValue, 1, "format tags match ZMARK_FORMAT_JSON")
+}
+
+run("an update renders like a fresh parse and reports its spans") {
+    let first = try ZMarkDocument("one\n\ntwo\n")
+    try requireEqual(try first.changedSpans(), [], "a fresh parse changed nothing")
+    let updated = try first.update("one\n\ntwo more\n")
+    let fresh = try ZMarkDocument("one\n\ntwo more\n")
+    try requireEqual(try updated.html(), try fresh.html(), "html")
+    try requireEqual(try updated.json(), try fresh.json(), "json")
+    let spans = try updated.changedSpans()
+    try require(!spans.isEmpty && spans.allSatisfy { $0.upperBound <= 14 }, "spans \(spans)")
+}
+
+run("a highlighter highlights fenced code") {
+    let options = try ZMarkOptions()
+    try options.setHighlighter { code, language in
+        if language == "boom" { throw ContractFailure(description: "boom") }
+        return language == "swift" ? "<b>\(code)</b>" : nil
+    }
+    try requireEqual(
+        try renderHTML("```swift\nlet a\n```\n\n```text\n<x>\n```\n", options: options),
+        "<pre><code class=\"language-swift\"><b>let a\n</b></code></pre>\n"
+            + "<pre><code class=\"language-text\">&lt;x&gt;\n</code></pre>\n",
+        "highlighted")
+    let failing = try ZMarkDocument("```boom\nx\n```\n", options: options)
+    try requireEqual(
+        try failing.html(), "<pre><code class=\"language-boom\">x\n</code></pre>\n",
+        "a throwing highlighter renders plain code")
+    try require(
+        try failing.problems().contains { $0.message.contains("highlighter") },
+        "the failure is a problem")
+    // "let a\n" is 6 bytes: a budget of 5 keeps the block plain.
+    try options.setMaxHighlightBytes(5)
+    try requireEqual(
+        try renderHTML("```swift\nlet a\n```\n", options: options),
+        "<pre><code class=\"language-swift\">let a\n</code></pre>\n",
+        "a block over the highlight budget is plain")
+}
+
+run("the built-in highlighter highlights fenced code") {
+    let options = try ZMarkOptions()
+    try options.enableHighlighting()
+    let html = try renderHTML("```rust\nfn main() {}\n```\n", options: options)
+    try require(html.contains("<span"), "highlighted: \(html)")
+}
+
+run("a refused host extension leaves the options usable") {
+    let options = try ZMarkOptions()
+    try options.enableHost(ZMarkHostExtension(name: "twice"))
+    do {
+        try options.enableHost(ZMarkHostExtension(name: "twice"))
+        throw ContractFailure(description: "a duplicate name did not throw")
+    } catch let error as ZMarkError {
+        try require(error.message.contains("already registered"), error.message)
+    }
+    try requireEqual(try renderHTML("x\n", options: options), "<p>x</p>\n", "still renders")
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 {
     exit(1)

@@ -30,6 +30,9 @@ zmark-core.workspace = true
 zmark-ext.workspace = true
 zmark-incremental.workspace = true
 zmark-ext-loader.workspace = true
+zmark-json.workspace = true
+zmark-mdast.workspace = true
+zmark-writer.workspace = true
 serde_json = { version = "1", default-features = false, features = ["std"] }
 zmark-highlight = { workspace = true, optional = true }
 
