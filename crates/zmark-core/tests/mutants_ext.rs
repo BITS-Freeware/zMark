@@ -134,7 +134,7 @@ fn options_registry_reports_and_keeps_registrations() {
     assert!(empty.is_empty());
     assert_eq!(
         format!("{empty:?}"),
-        "Options { extensions: [], highlighter: false, raw_html: Allow, max_nesting: None, max_input_bytes: None }"
+        "Options { extensions: [], highlighter: false, raw_html: Allow, max_nesting: None, max_input_bytes: None, option_values: [] }"
     );
 
     let mut one = Options::new();

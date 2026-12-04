@@ -64,6 +64,33 @@ static const char *render_with(zmark_options *options, const char *data,
     return buffer;
 }
 
+/* A host extension's state: the label its init hook last received. */
+static char host_label[64];
+
+static int host_init(void *ctx, const ZMarkOptionValue *options, size_t options_len) {
+    (void)ctx;
+    host_label[0] = '\0';
+    for (size_t i = 0; i < options_len; i++) {
+        if (options[i].name.len == 5 && memcmp(options[i].name.data, "label", 5) == 0 &&
+            options[i].tag == ZMARK_OPTION_STRING && options[i].string.len < sizeof(host_label)) {
+            memcpy(host_label, options[i].string.data, options[i].string.len);
+            host_label[options[i].string.len] = '\0';
+        }
+    }
+    return 0;
+}
+
+/* Replaces "foo" with the label: one text node at a time. */
+static int host_post_process(void *ctx, const uint8_t *text, size_t text_len, ZMarkSpan *out) {
+    (void)ctx;
+    if (text_len != 3 || memcmp(text, "foo", 3) != 0) {
+        return 0;
+    }
+    out->data = (const uint8_t *)host_label;
+    out->len = strlen(host_label);
+    return 1;
+}
+
 int main(void) {
     char err[256];
     zmark_status status;
@@ -316,6 +343,75 @@ int main(void) {
         zmark_document_free(full);
         zmark_document_free(updated);
         zmark_document_free(same);
+    }
+
+    /* A declarative package from memory (decision 0059). */
+    {
+        const char *manifest =
+            "[extension]\nname = \"marks\"\nversion = \"1.0.0\"\nformat = \"1.0\"\n"
+            "description = \"d\"\nlicense = \"MIT\"\n\n"
+            "[[kinds]]\nkind = \"mark\"\ncontainer = false\ninline_text = true\nattrs = []\n\n"
+            "[[inline_span]]\nkind = \"mark\"\nopen = \"==\"\nclose = \"==\"\n"
+            "html = \"<mark>{children}</mark>\"\n";
+        const char *spec = "# marks\n";
+        zmark_options *options = zmark_options_create();
+        err[0] = '\0';
+        status = zmark_options_enable_package(options, manifest, strlen(manifest), spec,
+                                              strlen(spec), err, sizeof(err));
+        CHECK(status == ZMARK_OK, "a package loads from memory: %s", err);
+        html = render_with(options, "a ==b==\n", 8, err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<p>a <mark>b</mark></p>\n") == 0,
+              "the package renders: %s", html ? html : err);
+        status = zmark_options_enable_package(options, manifest, strlen(manifest), spec,
+                                              strlen(spec), err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "already registered") != NULL,
+              "a second load is refused: %s", err);
+        status = zmark_options_enable_package(options, "[extension]\n", 12, spec,
+                                              strlen(spec), err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "extension.") != NULL,
+              "an invalid manifest reports the loader's message: %s", err);
+        zmark_options_free(options);
+    }
+
+    /* A host extension with an option (decision 0059). */
+    {
+        ZMarkOptionValue declared = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_STRING,
+                                     {(const uint8_t *)"bar", 3}, 0, 0.0};
+        ZMarkHostVTable vtable;
+        memset(&vtable, 0, sizeof(vtable));
+        vtable.name.data = (const uint8_t *)"labels";
+        vtable.name.len = 6;
+        vtable.options = &declared;
+        vtable.options_len = 1;
+        vtable.incremental = ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS;
+        vtable.init = host_init;
+        vtable.post_process = host_post_process;
+        zmark_options *options = zmark_options_create();
+        err[0] = '\0';
+        status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "a host extension declares an option: %s", err);
+        html = render_with(options, "foo\n", 4, err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<p>bar</p>\n") == 0,
+              "init receives the default: %s", html ? html : err);
+        ZMarkOptionValue set = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_STRING,
+                                {(const uint8_t *)"qux", 3}, 0, 0.0};
+        status = zmark_options_set_option(options, "labels", 6, &set, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "an option value is set: %s", err);
+        html = render_with(options, "foo\n", 4, err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<p>qux</p>\n") == 0,
+              "init receives the value set: %s", html ? html : err);
+        ZMarkOptionValue wrong = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_BOOL,
+                                  {NULL, 0}, 1, 0.0};
+        status = zmark_options_set_option(options, "labels", 6, &wrong, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "is a string") != NULL,
+              "a value of another type is refused: %s", err);
+        vtable.incremental = 7;
+        vtable.name.data = (const uint8_t *)"other";
+        vtable.name.len = 5;
+        status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "incremental") != NULL,
+              "an unknown incremental class is refused: %s", err);
+        zmark_options_free(options);
     }
 
     /* Null frees are no-ops. */

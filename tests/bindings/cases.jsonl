@@ -1358,3 +1358,54 @@
 {"name": "limits 6", "options": [], "settings": {"max_nesting": 2}, "source": "- a\n  - b\n    - c\n      > d\n"}
 {"name": "limits 7", "options": [], "settings": {"max_nesting": 1}, "source": "> a\n>> b\n\n> - c\n"}
 {"name": "limits 8", "options": ["description_lists", "footnotes"], "settings": {"max_nesting": 1}, "source": "Term\n: > quoted\n\nx[^1]\n\n[^1]: > note\n"}
+{"name": "package attribute-lists 1", "options": [], "packages": ["attribute-lists"], "source": "hello\n\n{: #intro .note k=v}\n", "expected": "<p>hello</p>\n"}
+{"name": "package attribute-lists 2", "options": [], "packages": ["attribute-lists"], "source": "hello\n{: .note}\n", "expected": "<p>hello</p>\n"}
+{"name": "package attribute-lists 3", "options": [], "packages": ["attribute-lists"], "source": "{: .x}\n", "expected": "<p>{: .x}</p>\n"}
+{"name": "package attribute-lists 4", "options": [], "packages": ["attribute-lists"], "source": "hello\n\n{: .}\n", "expected": "<p>hello</p>\n<p>{: .}</p>\n"}
+{"name": "package attribute-lists 5", "options": [], "packages": ["attribute-lists"], "source": "a ==b=={:.c} d\n", "expected": "<p>a <mark id=\"\" class=\"c\" title=\"\">b</mark> d</p>\n"}
+{"name": "package attribute-lists 6", "options": [], "packages": ["attribute-lists"], "source": "a ==b=={:#intro} c\n", "expected": "<p>a <mark id=\"intro\" class=\"\" title=\"\">b</mark> c</p>\n"}
+{"name": "package attribute-lists 7", "options": [], "packages": ["attribute-lists"], "source": "a ==b=={: title=\"a &amp; b\"} c\n", "expected": "<p>a <mark id=\"\" class=\"\" title=\"a &amp; b\">b</mark> c</p>\n"}
+{"name": "package attribute-lists 8", "options": [], "packages": ["attribute-lists"], "source": "{: k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 k15 k16 k17 k18 k19 k20 k21 k22 k23 k24 k25 k26 k27 k28 k29 k30 k31 k32}\n", "expected": "<p>{: k0 k1 k2 k3 k4 k5 k6 k7 k8 k9 k10 k11 k12 k13 k14 k15 k16 k17 k18 k19 k20 k21 k22 k23 k24 k25 k26 k27 k28 k29 k30 k31 k32}</p>\n"}
+{"name": "package block-containers 1", "options": [], "packages": ["block-containers"], "source": "::: frame\nFirst paragraph.\n\n- a list item\n:::\n", "expected": "<div class=\"frame\">\n<p>First paragraph.</p>\n<ul>\n<li>a list item</li>\n</ul>\n</div>\n"}
+{"name": "package block-containers 2", "options": [], "packages": ["block-containers"], "source": "::: frame\nouter\n\n::: frame\ninner\n:::\n\nstill outer\n:::\n", "expected": "<div class=\"frame\">\n<p>outer</p>\n<div class=\"frame\">\n<p>inner</p>\n</div>\n<p>still outer</p>\n</div>\n"}
+{"name": "package block-containers 3", "options": [], "packages": ["block-containers"], "source": "::: frame\nhi\n::\nstill in\n::::\nand this\n:::\n", "expected": "<div class=\"frame\">\n<p>hi\n::\nstill in\n::::\nand this</p>\n</div>\n"}
+{"name": "package block-containers 4", "options": [], "packages": ["block-containers"], "source": "a paragraph\n::: frame\ninterrupted\n:::\n\nafter\n", "expected": "<p>a paragraph</p>\n<div class=\"frame\">\n<p>interrupted</p>\n</div>\n<p>after</p>\n"}
+{"name": "package block-containers 5", "options": [], "packages": ["block-containers"], "source": "::: frame\nnever closed\n", "expected": "<div class=\"frame\">\n<p>never closed</p>\n</div>\n"}
+{"name": "package block-containers 6", "options": [], "packages": ["block-containers"], "source": "   ::: frame\nhi\n   :::\nafter\n", "expected": "<div class=\"frame\">\n<p>hi</p>\n</div>\n<p>after</p>\n"}
+{"name": "package block-containers 7", "options": [], "packages": ["block-containers"], "source": "+++ callout See *this*\nbody\n+++\n", "expected": "<aside class=\"callout\">\n<p>body</p>\n</aside>\n"}
+{"name": "package block-containers 8", "options": [], "packages": ["block-containers"], "source": "> ::: frame\n> text\nlazy\n", "expected": "<blockquote>\n<div class=\"frame\">\n<p>text\nlazy</p>\n</div>\n</blockquote>\n"}
+{"name": "package html-filter 1", "options": [], "packages": ["html-filter"], "source": "a <script>x</script> b\n", "expected": "<p>a &lt;script>x&lt;/script> b</p>\n"}
+{"name": "package html-filter 2", "options": [], "packages": ["html-filter"], "source": "<script>\ndocument.write(\"ok\");\n</script>\n", "expected": "&lt;script>\ndocument.write(\"ok\");\n&lt;/script>\n"}
+{"name": "package html-filter 3", "options": [], "packages": ["html-filter"], "source": "x <SCRIPT>y</SCRIPT> z\n", "expected": "<p>x &lt;SCRIPT>y&lt;/SCRIPT> z</p>\n"}
+{"name": "package html-filter 4", "options": [], "packages": ["html-filter"], "source": "<scripty>x</scripty>\n", "expected": "<p><scripty>x</scripty></p>\n"}
+{"name": "package html-filter 5", "options": [], "packages": ["html-filter"], "source": "q <span data-x=\"1\">a</span>\n", "expected": "<p>q <span data-x=\"1\">a</span></p>\n"}
+{"name": "package html-filter 6", "options": [], "packages": ["html-filter"], "source": "x <style media=\"all\" /> y\n", "expected": "<p>x &lt;style media=\"all\" /> y</p>\n"}
+{"name": "package html-filter 7", "options": [], "packages": ["html-filter"], "source": "x <iframe src=\"y\">z</iframe> w\n", "expected": "<p>x &lt;iframe src=\"y\">z&lt;/iframe> w</p>\n"}
+{"name": "package html-filter 8", "options": [], "packages": ["html-filter"], "source": "`<script>`\n", "expected": "<p><code>&lt;script&gt;</code></p>\n"}
+{"name": "package inline-spans 1", "options": [], "packages": ["inline-spans"], "source": "a == b and a ==b== c.\n", "expected": "<p>a == b and a <mark>b</mark> c.</p>\n"}
+{"name": "package inline-spans 2", "options": [], "packages": ["inline-spans"], "source": "====x==== and =x= and ===x==\n", "expected": "<p><mark>x</mark> and =x= and ===x==</p>\n"}
+{"name": "package inline-spans 3", "options": [], "packages": ["inline-spans"], "source": "x%y%z and x%%y%z\n", "expected": "<p>x<del>y</del>z and x%%y%z</p>\n"}
+{"name": "package inline-spans 4", "options": [], "packages": ["inline-spans"], "source": "\\==x== and ==a\\==b==\n", "expected": "<p>==x== and <mark>a==b</mark></p>\n"}
+{"name": "package inline-spans 5", "options": [], "packages": ["inline-spans"], "source": "==a==b==\n", "expected": "<p><mark>a</mark>b==</p>\n"}
+{"name": "package inline-spans 6", "options": [], "packages": ["inline-spans"], "source": "`x ==y== z`\n", "expected": "<p><code>x ==y== z</code></p>\n"}
+{"name": "package inline-spans 7", "options": [], "packages": ["inline-spans"], "source": "*==bold highlight==* and ==*highlight bold*==.\n", "expected": "<p><em><mark>bold highlight</mark></em> and <mark><em>highlight bold</em></mark>.</p>\n"}
+{"name": "package inline-spans 8", "options": [], "packages": ["inline-spans"], "source": "$a b$ and $ x$ and $5$ and 5$x$ and $x $.\n", "expected": "<p><span>a b</span> and $ x$ and $5$ and 5$x$ and $x $.</p>\n"}
+{"name": "package replacements 1", "options": [], "packages": ["replacements"], "source": "a (c) b (c)\n", "expected": "<p>a © b ©</p>\n"}
+{"name": "package replacements 2", "options": [], "packages": ["replacements"], "source": "a -- b -- c\n", "expected": "<p>a – b -- c</p>\n"}
+{"name": "package replacements 3", "options": [], "packages": ["replacements"], "source": "qq qq\n", "expected": "<p>W W</p>\n"}
+{"name": "package replacements 4", "options": [], "packages": ["replacements"], "source": "`(c)` and (c)\n", "expected": "<p><code>(c)</code> and ©</p>\n"}
+{"name": "package replacements 5", "options": [], "packages": ["replacements"], "source": "```\n(c)\n```\n\n(c)\n", "expected": "<pre><code>(c)\n</code></pre>\n<p>©</p>\n"}
+{"name": "package replacements 6", "options": [], "packages": ["replacements"], "source": "<div>(c)</div>\n\nq <span title=\"(c)\">yes (c)</span>\n", "expected": "<div>(c)</div>\n<p>q <span title=\"(c)\">yes ©</span></p>\n"}
+{"name": "package replacements 7", "options": [], "packages": ["replacements"], "source": "x*b*\n", "expected": "<p>x<em>b</em></p>\n"}
+{"name": "package replacements 8", "options": [], "packages": ["replacements"], "source": "mail x@y\n", "expected": "<p>mail x@@y</p>\n"}
+{"name": "package wiki-links 1", "options": [], "packages": ["wiki-links"], "source": "[[Page]]\n", "expected": "<p><a href=\"Page\" class=\"wikilink\">Page</a></p>\n"}
+{"name": "package wiki-links 2", "options": [], "packages": ["wiki-links"], "source": "[[Page|see the page]]\n", "expected": "<p><a href=\"Page\" class=\"wikilink\">see the page</a></p>\n"}
+{"name": "package wiki-links 3", "options": [], "packages": ["wiki-links"], "source": "[[Page]](x)\n", "expected": "<p><a href=\"x\">[Page]</a></p>\n"}
+{"name": "package wiki-links 4", "options": [], "packages": ["wiki-links"], "source": "[[Page name]]\n", "expected": "<p><a href=\"Page%20name\" class=\"wikilink\">Page name</a></p>\n"}
+{"name": "package wiki-links 5", "options": [], "packages": ["wiki-links"], "source": "[[a#b?c]]\n", "expected": "<p><a href=\"a%23b%3Fc\" class=\"wikilink\">a#b?c</a></p>\n"}
+{"name": "package wiki-links 6", "options": [], "packages": ["wiki-links"], "source": "[[a]b]\n", "expected": "<p>[[a]b]</p>\n"}
+{"name": "package wiki-links 7", "options": [], "packages": ["wiki-links"], "source": "[[a *b* c]]\n", "expected": "<p><a href=\"a%20*b*%20c\" class=\"wikilink\">a *b* c</a></p>\n"}
+{"name": "package wiki-links 8", "options": [], "packages": ["wiki-links"], "source": "[[Page\n", "expected": "<p>[[Page</p>\n"}
+{"name": "package wiki-links 9", "options": [], "packages": ["wiki-links"], "source": "[[javascript:alert(1)]]\n", "expected": "<p><a href=\"\" class=\"wikilink\">javascript:alert(1)</a></p>\n"}
+{"name": "package wiki-links 10", "options": [], "packages": ["wiki-links"], "source": "[[JavaScript:alert(1)|click]]\n", "expected": "<p><a href=\"\" class=\"wikilink\">click</a></p>\n"}
+{"name": "package wiki-links 11", "options": [], "packages": ["wiki-links"], "source": "[[data:text/html,x|y]]\n", "expected": "<p><a href=\"\" class=\"wikilink\">y</a></p>\n"}

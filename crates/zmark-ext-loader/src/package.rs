@@ -1,5 +1,6 @@
-//! Loading an extension package from a directory: read the manifest,
-//! validate it, check the package shape, and compile the extension.
+//! Loading an extension package, from a directory or from memory: read
+//! the manifest, validate it, check the package shape, and compile the
+//! extension.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -9,11 +10,12 @@ use zmark_core::extension::Extension;
 use crate::error::LoadError;
 
 /// A loaded extension package: the validated manifest, the compiled
-/// extension object, and the package's location.
+/// extension object, and the package's location when it came from a
+/// directory.
 pub struct Package {
     manifest: crate::types::Manifest,
     extension: Arc<dyn Extension>,
-    root: PathBuf,
+    root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for Package {
@@ -37,9 +39,10 @@ impl Package {
         &self.extension
     }
 
-    /// The package directory the manifest was loaded from.
-    pub fn root(&self) -> &Path {
-        &self.root
+    /// The package directory the manifest was loaded from, `None` for
+    /// a package loaded from memory.
+    pub fn root(&self) -> Option<&Path> {
+        self.root.as_deref()
     }
 }
 
@@ -62,11 +65,12 @@ fn build_extension(
             #[cfg(not(feature = "sandbox"))]
             {
                 let _ = (wasm, dir);
-                Err(LoadError::new(format!(
+                Err(LoadError::new(
                     "wasm.path: the package declares a tier-2 WebAssembly component, but \
                      this build was compiled without the `sandbox` feature; rebuild the \
                      loader with --features sandbox to run tier-2 packages"
-                )))
+                        .to_string(),
+                ))
             }
         }
         None => Ok(crate::compile::compile(manifest.clone())),
@@ -129,6 +133,46 @@ pub fn load(dir: &Path) -> Result<Package, LoadError> {
     Ok(Package {
         manifest,
         extension,
-        root: dir.to_path_buf(),
+        root: Some(dir.to_path_buf()),
+    })
+}
+
+/// Loads a package from memory: the text of its `extension.toml` and
+/// of its `spec.md`, as a host that has no file system (a browser, a
+/// sandboxed app) holds them. Every binding calls this; the core never
+/// reads a file (decision 0059).
+///
+/// Only the declarative tier loads this way. A tier-2 manifest names a
+/// component file, and a tier-3 manifest needs host callbacks; both are
+/// refused with a message saying how to load them instead.
+///
+/// # Errors
+/// A manifest that fails validation, an empty `spec.md`, or a manifest
+/// of another tier returns a [`LoadError`] describing the first
+/// problem in validation order.
+pub fn load_from_memory(manifest: &str, spec: &str) -> Result<Package, LoadError> {
+    let manifest = crate::manifest::parse(manifest)?;
+    if spec.trim().is_empty() {
+        return Err(LoadError::new(
+            "spec.md: empty; every package ships its conformance examples",
+        ));
+    }
+    if manifest.wasm.is_some() {
+        return Err(LoadError::new(
+            "wasm: a tier-2 package runs a WebAssembly component, which loads \
+             only from a package directory in a native build with the sandbox \
+             feature; load it with package::load",
+        ));
+    }
+    if manifest.host {
+        return Err(LoadError::new(
+            "host: a tier-3 package needs host callbacks; register them as a \
+             host extension instead of loading the manifest",
+        ));
+    }
+    Ok(Package {
+        extension: crate::compile::compile(manifest.clone()),
+        manifest,
+        root: None,
     })
 }

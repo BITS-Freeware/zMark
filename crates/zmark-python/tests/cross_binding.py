@@ -11,6 +11,7 @@ a pip user gets.
 """
 
 import json
+import os
 import sys
 
 import zmark
@@ -18,8 +19,17 @@ import zmark
 options_cache: dict[tuple, object] = {}
 
 
-def options_for(names, settings):
-    key = (tuple(names), json.dumps(settings, sort_keys=True))
+def package_texts(name):
+    """A conformance package's manifest and spec, read from the
+    repository (the driver runs from its root) and loaded from memory."""
+    root = os.path.join("conformance", "behavior", name)
+    with open(os.path.join(root, "extension.toml"), encoding="utf-8") as manifest:
+        with open(os.path.join(root, "spec.md"), encoding="utf-8") as spec:
+            return manifest.read(), spec.read()
+
+
+def options_for(names, settings, packages):
+    key = (tuple(names), json.dumps(settings, sort_keys=True), tuple(packages))
     options = options_cache.get(key)
     if options is None:
         options = zmark.Options.safe() if settings.get("safe") else zmark.Options()
@@ -29,6 +39,8 @@ def options_for(names, settings):
             options.set_max_nesting(settings["max_nesting"])
         for name in names:
             options.enable_builtin(name)
+        for name in packages:
+            options.enable_package(*package_texts(name))
         options_cache[key] = options
     return options
 
@@ -49,7 +61,7 @@ def main() -> int:
                 continue
             case = json.loads(line)
             try:
-                html = zmark.render_html(case["source"], options_for(case.get("options", []), case.get("settings", {})))
+                html = zmark.render_html(case["source"], options_for(case.get("options", []), case.get("settings", {}), case.get("packages", [])))
             except Exception as error:
                 failures.append(f"{case['name']}: {error}")
                 html = None

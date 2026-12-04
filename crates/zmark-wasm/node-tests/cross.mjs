@@ -32,8 +32,23 @@ const { Options, renderHtmlWith } = glue;
 
 const optionsCache = new Map();
 
-function optionsFor(names, settings) {
-  const key = names.join("\u0000") + "\u0001" + JSON.stringify(settings);
+// A conformance package's manifest and spec, read from the repository
+// (the driver runs from its root) and loaded from memory.
+function packageTexts(name) {
+  const dir = join("conformance", "behavior", name);
+  return [
+    readFileSync(join(dir, "extension.toml"), "utf8"),
+    readFileSync(join(dir, "spec.md"), "utf8"),
+  ];
+}
+
+function optionsFor(names, settings, packages) {
+  const key =
+    names.join("\u0000") +
+    "\u0001" +
+    JSON.stringify(settings) +
+    "\u0001" +
+    packages.join("\u0000");
   let options = optionsCache.get(key);
   if (!options) {
     options = settings.safe ? Options.safe() : new Options();
@@ -41,6 +56,9 @@ function optionsFor(names, settings) {
     if (settings.max_nesting !== undefined) options.setMaxNesting(settings.max_nesting);
     for (const name of names) {
       options.enableBuiltin(name);
+    }
+    for (const name of packages) {
+      options.enablePackage(...packageTexts(name));
     }
     optionsCache.set(key, options);
   }
@@ -57,7 +75,11 @@ const out = lines.map((line) => {
   try {
     html = renderHtmlWith(
       testCase.source,
-      optionsFor(testCase.options ?? [], testCase.settings ?? {}),
+      optionsFor(
+        testCase.options ?? [],
+        testCase.settings ?? {},
+        testCase.packages ?? [],
+      ),
     );
   } catch (error) {
     failures.push(`${testCase.name}: ${error.message ?? error}`);

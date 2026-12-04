@@ -77,6 +77,7 @@ fn fixture_manifest() -> Manifest {
             fuel: None,
             memory_pages: None,
             inline_triggers: vec![b'%'],
+            incremental: zmark_core::extension::Incremental::FullParse,
         }),
         host: false,
     }

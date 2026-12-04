@@ -117,3 +117,7 @@ cell are exact, through `BlockStartCtx::set_text_offsets`.
 Amended by decision 0056: footnotes declare the new
 `Incremental::DocumentPass` and update incrementally, so the `all`
 bundle does too.
+
+Amended by decision 0059: declarative extensions derive their class
+from their patterns, and sandboxed components and host extensions
+declare one.

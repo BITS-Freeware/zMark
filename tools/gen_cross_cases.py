@@ -17,6 +17,11 @@ A case may also carry `settings` (decision 0054): `"safe": true`
 starts from the safe preset, `"raw_html"` names the raw HTML policy
 and `"max_nesting"` sets the nesting limit. The raw HTML spec files
 (`spec/raw_html/`) run with their own policy.
+A case may carry `packages` (decision 0059): the names of conformance
+kit packages under `conformance/behavior/`, which each runner reads
+from the repository and loads from memory. Those cases also carry
+`expected`, the HTML the package's `spec.md` gives, which the driver
+requires the core's output to equal.
 Regenerate with `python3 tools/gen_cross_cases.py` after changing a
 spec file; the output is checked in and must regenerate byte for byte
 (`--check` verifies that without writing, which the gate runs).
@@ -106,6 +111,11 @@ def parse_examples(text: str) -> list[dict]:
     return examples
 
 
+# The conformance kit's behavior packages, each run with its own
+# package loaded from memory (decision 0059).
+PACKAGES_DIR = ROOT / "conformance" / "behavior"
+
+
 def build_cases() -> list[dict]:
     cases: list[dict] = []
     spec = (ROOT / "spec" / "spec.txt").read_text(encoding="utf-8")
@@ -137,6 +147,18 @@ def build_cases() -> list[dict]:
         cases.append(
             {"name": f"limits {index}", "options": options, "settings": settings, "source": source}
         )
+    for package in sorted(path.name for path in PACKAGES_DIR.iterdir() if path.is_dir()):
+        text = (PACKAGES_DIR / package / "spec.md").read_text(encoding="utf-8")
+        for index, example in enumerate(parse_examples(text), start=1):
+            cases.append(
+                {
+                    "name": f"package {package} {index}",
+                    "options": [],
+                    "packages": [package],
+                    "source": example["markdown"],
+                    "expected": example["html"],
+                }
+            )
     return cases
 
 

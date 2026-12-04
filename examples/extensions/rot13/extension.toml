@@ -17,5 +17,7 @@ inline_text = true
 attrs = []
 
 [wasm]
+# The component keeps no state between top-level blocks.
+incremental = "block_local"
 path = "rot13.wasm"
 inline_triggers = ["%"]

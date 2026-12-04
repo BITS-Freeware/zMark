@@ -32,6 +32,38 @@ def load(path: Path) -> list[tuple[str, str]]:
     return records
 
 
+def check_expected(results: list[tuple[str, str]]) -> None:
+    """The core's output for every case that carries `expected` (the
+    conformance packages' spec examples) must be that HTML exactly."""
+    wanted = {}
+    with CASES.open(encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                record = json.loads(line)
+                if "expected" in record:
+                    wanted[record["name"]] = record["expected"]
+    shown = 0
+    seen = set()
+    for name, html in results:
+        if name in wanted:
+            seen.add(name)
+            if wanted[name] != html:
+                if shown < 3:
+                    print(f"SPEC {name}:", file=sys.stderr)
+                    print(f"  spec: {wanted[name][:200]!r}", file=sys.stderr)
+                    print(f"  core: {html[:200]!r}", file=sys.stderr)
+                shown += 1
+    missing = sorted(set(wanted) - seen)
+    if missing:
+        raise SystemExit(
+            f"core: no result for {len(missing)} of {len(wanted)} package examples "
+            f"(first: {missing[0]})"
+        )
+    if shown:
+        raise SystemExit(f"core: {shown} of {len(wanted)} package examples differ from their spec")
+    print(f"cross-binding: the core passes {len(wanted)} package examples byte for byte")
+
+
 def run_binding(label: str, command: list[str], results: Path) -> None:
     completed = subprocess.run(
         command + [str(CASES), str(results)],
@@ -85,6 +117,7 @@ def main() -> int:
         reference_results = tmp_path / "core.jsonl"
         run_binding("core", [args.reference], reference_results)
         expected = load(reference_results)
+        check_expected(expected)
         print(f"cross-binding: {len(expected)} cases against the core")
         for label, command in bindings:
             results = tmp_path / f"{label}.jsonl"

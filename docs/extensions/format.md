@@ -381,6 +381,16 @@ this section describes its shape and the rules around it.
   templates do.
 - The engine cross-checks the component's exported kinds against the
   manifest's `[[kinds]]` at load: a mismatch is a load error.
+- `[wasm] incremental` says what an editor's incremental update may
+  assume about the component: `full_parse` (the default, always
+  correct), `block_local` (the hooks keep no state from one top-level
+  block to the next and there is no `post-process` work) or
+  `block_local_pass` (as `block_local`, and `post-process` rewrites
+  each text node from that text alone). A block-local class is a
+  promise: a wrong one makes updates disagree with a full parse
+  (decision 0059).
+- `init` receives every declared option's value: the default, or the
+  value the host set on the parse options.
 
 ## Tier 3: host callbacks
 
@@ -394,6 +404,39 @@ resolving a wiki link to a real document, say. A tier-3 extension
 declares `[host]` and no behavior entries; the host registers the
 callback object at load time. The hooks vocabulary is the same as
 tier 2's, so one manifest describes both.
+
+A host extension declares its options and its incremental class when
+the host builds it, under the rules `[options.*]` and `[wasm]
+incremental` follow: at most 32 options with typed defaults, and one
+of `full_parse`, `block_local` or `block_local_pass` (decision 0059).
+Its `init` callback receives every option's value for the parse.
+
+## Loading a package
+
+The CLI and the Rust loader load a package from its directory. Every
+binding (C, Swift, Python, JavaScript) also loads a declarative
+(tier-1) package from memory: the host passes the text of
+`extension.toml` and of `spec.md`, which must not be empty, and the
+engine never reads a file. A tier-2 package loads only from a
+directory in a native build with the sandbox; a tier-3 package
+registers through the binding's host-extension call (decision 0059).
+
+A declarative package's incremental class follows from its patterns:
+inline spans, wiki links, block containers and HTML filters are
+`block_local`; replacements and spans with `multiline = false` run a
+`block_local_pass`; an attribute list, whose block form attaches to
+the block before it, takes a full parse.
+
+## Option values
+
+The host sets an option on the parse options by extension name, option
+name and a value of the declared type (`set_extension_option` in the
+Rust and Python APIs, `setExtensionOption` in JavaScript,
+`setOption(_:ofExtension:to:)` in Swift, `zmark_options_set_option`
+in C). A value of another type, an undeclared option or an extension
+that is not registered is an error and changes nothing. Each parse
+hands every declared option's value, set or default, to the
+extension.
 
 ## `spec.md`
 

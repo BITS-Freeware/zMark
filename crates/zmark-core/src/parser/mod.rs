@@ -147,10 +147,8 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
     // A parse begins: every extension gets the signal before the first
     // line, so per-parse state — a sandboxed component's instance, say —
     // is set up exactly once, in registration order.
-    if let Some(extensions) = extensions {
-        for ext in extensions {
-            ext.begin_parse();
-        }
+    if extensions.is_some() {
+        options.begin_parse();
     }
     let mut parser = Parser::new(src).extensions(extensions);
     parser.max_nesting = options.nesting_limit();

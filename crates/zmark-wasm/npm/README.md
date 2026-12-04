@@ -43,7 +43,8 @@ Raw HTML in the source renders as written by default, as CommonMark requires. Fo
 
 - `Options.enableBuiltin(name)` takes `gfm`, `all`, or one built-in: `tables`, `strikethrough`, `autolink`, `tasklist`, `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`, `description_lists`, `math`, `wiki_links`, `highlight` or `smart_typography`.
 - `Document.update(source)` reparses an edited document, reusing the blocks the edit did not touch. `changedSpans()` on the result says which parts of the source changed.
-- `HostExtension` adds your own syntax with JavaScript callbacks.
+- `Options.enablePackage(manifest, spec)` loads a declarative extension package from the text of its `extension.toml` and `spec.md`, and it renders exactly as it does in every other binding.
+- `HostExtension` adds your own syntax with JavaScript callbacks, with options (`Options.setExtensionOption`) and an incremental class so editor updates stay fast.
 
 zMark is in beta. The HTML output is stable and matches the specification byte for byte, but the JavaScript API may still change before 1.0. The source, the Rust crates and the other bindings are at [github.com/BITS-Freeware/zMark](https://github.com/BITS-Freeware/zMark).
 

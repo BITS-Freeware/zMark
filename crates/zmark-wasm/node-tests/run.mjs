@@ -555,4 +555,79 @@ check(
   check("Document.parseWith honors the size limit", documentRefused);
 }
 
+// Portable extensions (decision 0059): a declarative package from
+// memory, extension options reaching a host extension's init, and the
+// incremental class a host extension declares.
+{
+  const { HostExtension } = glue;
+  const repo = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+  const packageDir = join(repo, "conformance", "behavior", "wiki-links");
+  const manifest = readFileSync(join(packageDir, "extension.toml"), "utf8");
+  const spec = readFileSync(join(packageDir, "spec.md"), "utf8");
+  const options = new Options();
+  options.enablePackage(manifest, spec);
+  check(
+    "a package from memory renders",
+    renderHtmlWith("[[Page]]\n", options) ===
+      '<p><a href="Page" class="wikilink">Page</a></p>\n',
+  );
+  let duplicate = "";
+  try {
+    options.enablePackage(manifest, spec);
+  } catch (error) {
+    duplicate = String(error);
+  }
+  check("a second load is refused", duplicate.includes("already registered"), duplicate);
+  let invalid = "";
+  try {
+    new Options().enablePackage("[extension]\n", "# spec\n");
+  } catch (error) {
+    invalid = String(error);
+  }
+  check("an invalid manifest reports the loader's message", invalid.includes("extension."), invalid);
+
+  const seen = [];
+  const labels = new HostExtension({
+    name: "labels",
+    options: { label: "bar", strict: false, ratio: 0.5 },
+    incremental: "block_local_pass",
+    hooks: {
+      init: (values) => seen.push(values),
+      postProcess: (text) => text.replace("foo", seen.at(-1).label),
+    },
+  });
+  const hosted = new Options();
+  hosted.enableHost(labels);
+  check("init receives the defaults", renderHtmlWith("foo\n", hosted) === "<p>bar</p>\n");
+  check(
+    "the defaults arrive as an object",
+    deepEqual(seen.at(-1), { label: "bar", strict: false, ratio: 0.5 }),
+    JSON.stringify(seen.at(-1)),
+  );
+  hosted.setExtensionOption("labels", "label", "qux");
+  hosted.setExtensionOption("labels", "strict", true);
+  check("init receives the value set", renderHtmlWith("foo\n", hosted) === "<p>qux</p>\n");
+  let wrongType = "";
+  try {
+    hosted.setExtensionOption("labels", "strict", "yes");
+  } catch (error) {
+    wrongType = String(error);
+  }
+  check("a value of another type is refused", wrongType.includes("is a bool, not a string"), wrongType);
+  const old = "foo one\n\nfoo two\n";
+  const edited = "foo one\n\nfoo two and foo\n";
+  const updated = Document.parseWith(old, hosted).update(edited);
+  check(
+    "an update with a block-local host extension matches a full parse",
+    updated.html() === Document.parseWith(edited, hosted).html(),
+  );
+  let badClass = "";
+  try {
+    new HostExtension({ name: "bad", incremental: "sometimes" });
+  } catch (error) {
+    badClass = String(error);
+  }
+  check("an unknown incremental class is refused", badClass.includes("incremental"), badClass);
+}
+
 process.exit(failures.length);
