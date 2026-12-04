@@ -123,3 +123,41 @@ needs the maintainer's go-ahead each time. `RELEASING.md` gives the steps in ord
 - crates.io lets a version be yanked but never deleted, and so do
   PyPI and npm after their short grace periods. A broken beta is fixed
   by the next beta, never by replacing a published one.
+
+## Amendment (2026-12-03): trusted publishing
+
+`0.3.0-beta.1` was published by hand with an API token for each
+registry. That kept three long-lived secrets that can publish zMark,
+and the release workflow could not show which build a published file
+came from.
+
+From the next release, the Release workflow publishes. On a version
+tag, and only after every build job has passed, three publish jobs
+upload the artifacts the workflow built and tested: the crates (built
+from the tagged source, as before), the wheels and sdist, and the npm
+tarball. Each registry trusts the workflow through OpenID Connect,
+configured on crates.io, PyPI and npm for `release.yml` in
+`BITS-Freeware/zMark` and the `release` environment, so no registry
+token is stored anywhere. The changes to the decision above:
+
+- **The workflow publishes.** "It keeps read-only permissions and
+  publishes nothing" no longer holds. The workflow stays read-only,
+  and only the three publish jobs gain `id-token: write`, which lets
+  them ask GitHub for the token the registries exchange for a
+  short-lived publish token. No job can write to the repository.
+- **Who publishes.** The maintainer's go-ahead is now the approval of
+  the `release` environment, which has the maintainer as its required
+  reviewer and accepts only `v*` tags. The workflow first checks that
+  the tag names the workspace version.
+- **Provenance.** npm records provenance and PyPI stores attestations
+  for each upload, both naming the workflow run that built the files.
+- **Re-runs.** Each job skips what the version already published, so a
+  job that fails partway is re-run, never finished by hand.
+- **Exceptions.** A crate's very first version still needs a token,
+  because a trusted publisher is set on an existing crate. The GitHub
+  release stays a maintainer's step, so the workflow keeps no
+  permission to write to the repository.
+
+Once the registries trust the workflow, the three tokens used for
+`0.3.0-beta.1` are revoked. `RELEASING.md` gives the setup and the
+steps.

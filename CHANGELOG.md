@@ -45,6 +45,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   messages for structural type errors are its own (`kinds: must be an
   array of tables`). The wasm module's size budget is raised to 768 KiB
   raw and 320 KiB gzipped for the parser (decisions 0029 and 0059).
+- Releases publish from the Release workflow through trusted
+  publishing, after the maintainer approves them, instead of by hand
+  with registry tokens (decision 0057's amendment). npm packages carry
+  provenance and PyPI files carry attestations naming the workflow run
+  that built them.
 
 ### Fixed
 
