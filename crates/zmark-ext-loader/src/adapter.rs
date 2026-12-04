@@ -189,16 +189,10 @@ impl WasmExtension {
     /// instance, initializes it with the manifest's kinds and option
     /// defaults, and keeps it for the hooks. Any failure —
     /// instantiation, `init`, a limit hit during either — latches.
-    fn start_instance(&self) {
+    fn start_instance(&self, options: &[(String, crate::types::OptionValue)]) {
         let kinds: Vec<crate::types::KindEntry> = self.manifest.kinds.clone();
-        let options: Vec<(String, crate::types::OptionValue)> = self
-            .manifest
-            .options
-            .iter()
-            .map(|(name, decl)| (name.clone(), decl.default.clone()))
-            .collect();
         match self.extension.instantiate().and_then(|mut instance| {
-            instance.init(&kinds, &options)?;
+            instance.init(&kinds, options)?;
             Ok(instance)
         }) {
             Ok(instance) => self.lock().instance = Some(instance),
@@ -246,6 +240,25 @@ impl zmark_core::extension::Extension for WasmExtension {
     /// has not drained with `take_error`), every hook declines; the
     /// latch survives `begin_parse` until it is taken.
     fn begin_parse(&self) {
+        let defaults: Vec<(String, crate::types::OptionValue)> = self
+            .manifest
+            .options
+            .iter()
+            .map(|(name, decl)| (name.clone(), decl.default.clone()))
+            .collect();
+        self.begin_parse_with(&defaults);
+    }
+
+    /// The manifest's `[options.*]` declarations, so the host can set
+    /// their values on the parse options.
+    fn option_decls(&self) -> Vec<zmark_core::extension::OptionDecl> {
+        crate::compile::option_decls(&self.manifest)
+    }
+
+    /// [`begin_parse`](zmark_core::extension::Extension::begin_parse) with the option values the
+    /// host set: the component's `init` receives them in place of the
+    /// manifest's defaults.
+    fn begin_parse_with(&self, values: &[(String, crate::types::OptionValue)]) {
         let mut runtime = self.lock();
         runtime.instance = None;
         if runtime.error.is_some() {
@@ -254,7 +267,18 @@ impl zmark_core::extension::Extension for WasmExtension {
             return;
         }
         drop(runtime);
-        self.start_instance();
+        self.start_instance(values);
+    }
+
+    /// The class the manifest's `[wasm] incremental` declares; a full
+    /// parse by default.
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        self.manifest
+            .wasm
+            .as_ref()
+            .map_or(zmark_core::extension::Incremental::FullParse, |wasm| {
+                wasm.incremental
+            })
     }
 
     /// The latched error, if one has occurred: returned and taken. The

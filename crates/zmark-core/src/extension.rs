@@ -223,6 +223,117 @@ pub enum Incremental {
     DocumentPass,
 }
 
+/// A typed extension option value: the type of an option is the
+/// variant of its default.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionValue {
+    /// A string value.
+    String(String),
+    /// A boolean value.
+    Bool(bool),
+    /// A number value.
+    Number(f64),
+}
+
+impl OptionValue {
+    /// The type's name as the extension format spells it: `string`,
+    /// `bool` or `number`.
+    #[must_use]
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            OptionValue::String(_) => "string",
+            OptionValue::Bool(_) => "bool",
+            OptionValue::Number(_) => "number",
+        }
+    }
+
+    /// Whether `other` has the same type as this value.
+    #[must_use]
+    pub fn same_type(&self, other: &OptionValue) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+}
+
+/// One option an extension declares: its name and default value. A
+/// value set on [`Options`] must have the default's type.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionDecl {
+    /// The option's name.
+    pub name: String,
+    /// The default, used when the host sets no value.
+    pub default: OptionValue,
+}
+
+/// Why [`Options::set_extension_option`] refused a value.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OptionError {
+    /// No registered extension has this name.
+    UnknownExtension {
+        /// The extension name given.
+        extension: String,
+    },
+    /// The extension declares no option with this name.
+    UnknownOption {
+        /// The extension.
+        extension: String,
+        /// The option name given.
+        name: String,
+        /// The options the extension declares, in declaration order.
+        valid: Vec<String>,
+    },
+    /// The value's type is not the declared type.
+    WrongType {
+        /// The extension.
+        extension: String,
+        /// The option.
+        name: String,
+        /// The declared type.
+        expected: &'static str,
+        /// The type given.
+        found: &'static str,
+    },
+}
+
+impl std::fmt::Display for OptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OptionError::UnknownExtension { extension } => write!(
+                f,
+                "no extension named `{extension}` is registered; register it before setting its options"
+            ),
+            OptionError::UnknownOption {
+                extension,
+                name,
+                valid,
+            } => {
+                if valid.is_empty() {
+                    write!(
+                        f,
+                        "extension `{extension}` declares no options; `{name}` is not one"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "extension `{extension}` has no option `{name}`; valid options: {}",
+                        valid.join(", ")
+                    )
+                }
+            }
+            OptionError::WrongType {
+                extension,
+                name,
+                expected,
+                found,
+            } => write!(
+                f,
+                "option `{name}` of extension `{extension}` is a {expected}, not a {found}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OptionError {}
+
 /// An extension: hooks for block starts and continuation, inline
 /// triggers, post-processing passes, and renderers for its node kinds.
 ///
@@ -297,6 +408,26 @@ pub trait Extension: Send + Sync {
     /// sandboxed component's instance, say — so hooks never see state
     /// left over from a previous document.
     fn begin_parse(&self) {}
+
+    /// The options this extension declares, in declaration order. A
+    /// host sets their values with [`Options::set_extension_option`];
+    /// each parse hands the values to
+    /// [`begin_parse_with`](Extension::begin_parse_with). None by
+    /// default.
+    fn option_decls(&self) -> Vec<OptionDecl> {
+        Vec::new()
+    }
+
+    /// [`begin_parse`](Extension::begin_parse) for an extension that
+    /// declares options: `values` holds every declared option, in
+    /// declaration order, with the value the host set or the default.
+    /// Called instead of `begin_parse` when
+    /// [`option_decls`](Extension::option_decls) is not empty; the
+    /// default ignores the values and calls `begin_parse`.
+    fn begin_parse_with(&self, values: &[(String, OptionValue)]) {
+        let _ = values;
+        self.begin_parse();
+    }
 
     /// How an incremental update may treat documents parsed with this
     /// extension; see [`Incremental`]. The default,
@@ -901,6 +1032,9 @@ pub struct Options {
     /// The largest input, in bytes, the checked parse entry points
     /// accept; `None` (unlimited) by default.
     max_input_bytes: Option<usize>,
+    /// The extension option values the host set: extension name,
+    /// option name, value. Later entries replace earlier ones.
+    option_values: Vec<(String, String, OptionValue)>,
 }
 
 /// Highlights one fenced code block's text, given the language token
@@ -1023,6 +1157,89 @@ impl Options {
     pub fn by_name(&self, name: &str) -> Option<&Arc<dyn Extension>> {
         self.extensions.iter().find(|e| e.name() == name)
     }
+
+    /// Sets an option of a registered extension, replacing any value
+    /// set before. The value must have the type of the option's
+    /// declared default.
+    ///
+    /// # Errors
+    /// [`OptionError`] when no extension has that name, the extension
+    /// declares no such option, or the value's type differs; nothing
+    /// changes.
+    pub fn set_extension_option(
+        &mut self,
+        extension: &str,
+        name: &str,
+        value: OptionValue,
+    ) -> Result<&mut Self, OptionError> {
+        let Some(registered) = self.by_name(extension) else {
+            return Err(OptionError::UnknownExtension {
+                extension: extension.to_string(),
+            });
+        };
+        let decls = registered.option_decls();
+        let Some(decl) = decls.iter().find(|decl| decl.name == name) else {
+            return Err(OptionError::UnknownOption {
+                extension: extension.to_string(),
+                name: name.to_string(),
+                valid: decls.into_iter().map(|decl| decl.name).collect(),
+            });
+        };
+        if !decl.default.same_type(&value) {
+            return Err(OptionError::WrongType {
+                extension: extension.to_string(),
+                name: name.to_string(),
+                expected: decl.default.type_name(),
+                found: value.type_name(),
+            });
+        }
+        self.option_values
+            .retain(|(ext, option, _)| !(ext == extension && option == name));
+        self.option_values
+            .push((extension.to_string(), name.to_string(), value));
+        Ok(self)
+    }
+
+    /// The value of an extension's option: the one the host set, or
+    /// the declared default. `None` when the extension is not
+    /// registered or declares no such option.
+    #[must_use]
+    pub fn extension_option(&self, extension: &str, name: &str) -> Option<OptionValue> {
+        let registered = self.by_name(extension)?;
+        let decl = registered
+            .option_decls()
+            .into_iter()
+            .find(|decl| decl.name == name)?;
+        Some(self.resolved(extension, decl))
+    }
+
+    fn resolved(&self, extension: &str, decl: OptionDecl) -> OptionValue {
+        self.option_values
+            .iter()
+            .find(|(ext, option, _)| ext == extension && *option == decl.name)
+            .map_or(decl.default, |(_, _, value)| value.clone())
+    }
+
+    /// Signals the start of a parse to every registered extension, in
+    /// registration order: [`Extension::begin_parse_with`] with the
+    /// option values for an extension that declares options,
+    /// [`Extension::begin_parse`] otherwise. Every parse entry point
+    /// calls this once before the first line.
+    pub fn begin_parse(&self) {
+        for ext in &self.extensions {
+            let decls = ext.option_decls();
+            if decls.is_empty() {
+                ext.begin_parse();
+            } else {
+                let name = ext.name();
+                let values: Vec<(String, OptionValue)> = decls
+                    .into_iter()
+                    .map(|decl| (decl.name.clone(), self.resolved(name, decl)))
+                    .collect();
+                ext.begin_parse_with(&values);
+            }
+        }
+    }
 }
 
 impl Clone for Options {
@@ -1033,6 +1250,7 @@ impl Clone for Options {
             raw_html: self.raw_html,
             max_nesting: self.max_nesting,
             max_input_bytes: self.max_input_bytes,
+            option_values: self.option_values.clone(),
         }
     }
 }
@@ -1052,6 +1270,7 @@ impl std::fmt::Debug for Options {
             .field("raw_html", &self.raw_html)
             .field("max_nesting", &self.max_nesting)
             .field("max_input_bytes", &self.max_input_bytes)
+            .field("option_values", &self.option_values)
             .finish()
     }
 }

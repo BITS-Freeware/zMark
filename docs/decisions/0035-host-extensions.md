@@ -148,3 +148,6 @@ the Rust loader already validates the manifest.
   does not compile. The aliases stay as the documented shapes,
   re-exported from `safe` as the C ABI's named function-pointer types
   for any Rust host speaking the C ABI.
+
+Amended by decision 0059: host extensions declare options and an
+incremental class, and `init` receives the option values.

@@ -381,6 +381,71 @@ run("a source over the input limit throws") {
     }
 }
 
+// Portable extensions (decision 0059): a declarative package from
+// memory, extension options reaching a host extension's init hook, and
+// the incremental class a host extension declares.
+let packageManifest = """
+    [extension]
+    name = "marks"
+    version = "1.0.0"
+    format = "1.0"
+    description = "d"
+    license = "MIT"
+
+    [[kinds]]
+    kind = "mark"
+    container = false
+    inline_text = true
+    attrs = []
+
+    [[inline_span]]
+    kind = "mark"
+    open = "=="
+    close = "=="
+    html = "<mark>{children}</mark>"
+
+    """
+
+run("a package from memory renders") {
+    let options = try ZMarkOptions()
+    try options.enable(packageManifest: packageManifest, spec: "# marks\n")
+    try requireEqual(
+        try renderHTML("a ==b==\n", options: options),
+        "<p>a <mark>b</mark></p>\n", "html")
+    do {
+        try options.enable(packageManifest: packageManifest, spec: "# marks\n")
+        throw ContractFailure(description: "a second load did not throw")
+    } catch let error as ZMarkError {
+        try require(
+            error.message.contains("already registered"),
+            "'\(error.message)' names the duplicate")
+    }
+}
+
+run("extension options reach the init hook") {
+    var label = ""
+    let ext = ZMarkHostExtension(
+        name: "labels",
+        options: [ZMarkOptionDeclaration(name: "label", defaultValue: .string("bar"))],
+        incremental: .blockLocalPass)
+    ext.hooks.initHook = { options in
+        if case .string(let text)? = options["label"] { label = text }
+    }
+    ext.hooks.postProcess = { text in text.replacingOccurrences(of: "foo", with: label) }
+    let options = try ZMarkOptions()
+    try options.enableHost(ext)
+    try requireEqual(try renderHTML("foo\n", options: options), "<p>bar</p>\n", "default")
+    try options.setOption("label", ofExtension: "labels", to: .string("qux"))
+    try requireEqual(try renderHTML("foo\n", options: options), "<p>qux</p>\n", "value set")
+    do {
+        try options.setOption("label", ofExtension: "labels", to: .bool(true))
+        throw ContractFailure(description: "a value of another type did not throw")
+    } catch let error as ZMarkError {
+        try require(
+            error.message.contains("is a string"), "'\(error.message)' names the type")
+    }
+}
+
 print("\(checks - failures)/\(checks) checks passed")
 if failures > 0 {
     exit(1)

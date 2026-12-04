@@ -101,6 +101,38 @@
 #define ZMARK_ATTR_BOOL 2
 
 /**
+ * Option type tag: `string` carries the value.
+ */
+#define ZMARK_OPTION_STRING 0
+
+/**
+ * Option type tag: `boolean` carries the value (zero or non-zero).
+ */
+#define ZMARK_OPTION_BOOL 1
+
+/**
+ * Option type tag: `number` carries the value.
+ */
+#define ZMARK_OPTION_NUMBER 2
+
+/**
+ * Incremental class: every update takes a full parse. The default.
+ */
+#define ZMARK_INCREMENTAL_FULL_PARSE 0
+
+/**
+ * Incremental class: the hooks keep no state from one top-level
+ * block to the next and `post-process` is absent.
+ */
+#define ZMARK_INCREMENTAL_BLOCK_LOCAL 1
+
+/**
+ * Incremental class: as block-local, and `post-process` rewrites each
+ * text node from that text alone.
+ */
+#define ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS 2
+
+/**
  * The outcome of an FFI call.
  *
  * Every fallible entry point returns this; anything but `ZMARK_OK`
@@ -217,6 +249,36 @@ typedef struct ZMarkKindDecl {
    */
   size_t attrs_len;
 } ZMarkKindDecl;
+
+/**
+ * One extension option: a name and a typed value. A host extension's
+ * vtable declares its options with these (the value is the default),
+ * `zmark_options_set_option` sets one, and the `init` hook receives
+ * every declared option's value for the parse.
+ */
+typedef struct ZMarkOptionValue {
+  /**
+   * The option's name.
+   */
+  struct ZMarkSpan name;
+  /**
+   * `ZMARK_OPTION_STRING`, `ZMARK_OPTION_BOOL` or
+   * `ZMARK_OPTION_NUMBER`.
+   */
+  int32_t tag;
+  /**
+   * The value of a string option.
+   */
+  struct ZMarkSpan string;
+  /**
+   * The value of a boolean option: zero or non-zero.
+   */
+  int32_t boolean;
+  /**
+   * The value of a number option.
+   */
+  double number;
+} ZMarkOptionValue;
 
 /**
  * One attribute: a name and a typed value. The value's shape follows
@@ -405,10 +467,27 @@ typedef struct ZMarkHostVTable {
    */
   size_t triggers_len;
   /**
+   * The declared options, each with its default value. At most 32,
+   * names matching `[a-z][a-z0-9_-]*`, each declared once.
+   */
+  const struct ZMarkOptionValue *options;
+  /**
+   * The number of declared options.
+   */
+  size_t options_len;
+  /**
+   * How incremental updates may treat the extension:
+   * `ZMARK_INCREMENTAL_FULL_PARSE` (zero, the safe default),
+   * `ZMARK_INCREMENTAL_BLOCK_LOCAL` or
+   * `ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS`. A block-local class is a
+   * promise: a wrong one makes updates disagree with a full parse.
+   */
+  int32_t incremental;
+  /**
    * The `init` hook, or null. See [`ZMarkHookInit`] for the
    * contract.
    */
-  int32_t (*init)(void *ctx);
+  int32_t (*init)(void *ctx, const struct ZMarkOptionValue *options, size_t options_len);
   /**
    * The `block-start-look` hook, or null. See [`ZMarkHookLook`]
    * for the contract.
@@ -729,6 +808,58 @@ zmark_status zmark_options_enable_host(struct zmark_options *options,
                                        const struct ZMarkHostVTable *vtable,
                                        char *err,
                                        size_t err_cap);
+
+/**
+ * Loads an extension package from memory and registers it: the text
+ * of the package's `extension.toml` and of its `spec.md`, as a host
+ * with no file system holds them (decision 0059). Only declarative
+ * (tier-1) packages load this way; a tier-2 package runs a
+ * WebAssembly component and loads from a directory in the CLI and the
+ * Rust loader, and a tier-3 package registers through
+ * `zmark_options_enable_host`.
+ *
+ * A manifest that fails validation, an empty spec, another tier, a
+ * name that is already registered or a package that conflicts with a
+ * registered extension is rejected with `ZMARK_ERR_INVALID` and the
+ * reason in the error buffer; nothing is registered. Both texts are
+ * copied, so the caller may free them when the call returns.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `manifest` and `spec` must be readable for their lengths for the
+ * duration of the call, or null when the length is zero; `err` must
+ * be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_enable_package(struct zmark_options *options,
+                                          const char *manifest,
+                                          size_t manifest_len,
+                                          const char *spec,
+                                          size_t spec_len,
+                                          char *err,
+                                          size_t err_cap);
+
+/**
+ * Sets an option of a registered extension (a loaded package or a
+ * host extension), replacing any value set before. The value must
+ * have the type of the option's declared default. Every parse with
+ * these options hands the value to the extension.
+ *
+ * An unknown extension, an option the extension does not declare or
+ * a value of another type is rejected with `ZMARK_ERR_INVALID` and
+ * the reason in the error buffer; nothing changes.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `extension` must be readable for `extension_len` bytes; `value`
+ * must be a valid read whose spans are valid reads, for the duration
+ * of the call; `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_option(struct zmark_options *options,
+                                      const char *extension,
+                                      size_t extension_len,
+                                      const struct ZMarkOptionValue *value,
+                                      char *err,
+                                      size_t err_cap);
 
 /**
  * Parses a document.

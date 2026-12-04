@@ -137,14 +137,20 @@ if (Symbol.dispose) Document.prototype[Symbol.dispose] = Document.prototype.free
  * extension points, the tier-3 counterpart of a built-in. Register
  * it on `Options` with `enableHost`.
  *
- * The config is a plain object: `{ name, kinds?, triggers?, hooks? }`.
+ * The config is a plain object: `{ name, kinds?, triggers?, options?,
+ * incremental?, hooks? }`. `options` maps an option name to its
+ * default (a string, boolean or number); `Options.setExtensionOption`
+ * sets a value and `init` receives them all. `incremental` is
+ * `"block_local"` or `"block_local_pass"` when the hooks keep no state
+ * between top-level blocks, so editor updates stay incremental; the
+ * default, `"full_parse"`, is always correct.
  * `kinds` maps a kind name to a shape — a mapping with optional
  * `attrs` (attribute names), `container` and `inline_text` flags, or
  * just a list of attribute names (an inline kind) — and `triggers`
  * is a list of one-character strings. Both are validated when the
  * extension is enabled, as a manifest would be.
  *
- * `hooks` is an object of optional functions: `init()`,
+ * `hooks` is an object of optional functions: `init(options)`,
  * `blockStartLook(line, indented, column)`, `blockStart(line,
  * indented, column, container)`, `blockContinue(line, indented,
  * column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
@@ -266,6 +272,35 @@ export class Options {
         }
     }
     /**
+     * Loads a declarative extension package from memory and registers
+     * it: the text of its `extension.toml` and of its `spec.md`, as a
+     * page fetches or bundles them. The package renders exactly as it
+     * does in the CLI and every other binding.
+     *
+     * # Errors
+     * A manifest that fails validation, an empty spec, a package that
+     * is not declarative, or a name or kind already registered.
+     * @param {string} manifest
+     * @param {string} spec
+     */
+    enablePackage(manifest, spec) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(manifest, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(spec, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.options_enablePackage(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
      * Plain CommonMark, no extensions registered.
      */
     constructor() {
@@ -283,6 +318,34 @@ export class Options {
     static safe() {
         const ret = wasm.options_safe();
         return Options.__wrap(ret);
+    }
+    /**
+     * Sets an option of a registered extension (a loaded package or a
+     * host extension): a string, boolean or number of the declared
+     * type. The extension's `init` receives it on every parse.
+     *
+     * # Errors
+     * An unknown extension or option, or a value of another type.
+     * @param {string} extension
+     * @param {string} name
+     * @param {any} value
+     */
+    setExtensionOption(extension, name, value) {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(extension, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(name, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.options_setExtensionOption(this.__wbg_ptr, ptr0, len0, ptr1, len1, value);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
@@ -628,6 +691,10 @@ function __wbg_get_imports() {
         }, arguments); },
         __wbg_entries_7bb1459bd9b5c2b9: function(arg0) {
             const ret = Object.entries(arg0);
+            return ret;
+        },
+        __wbg_from_eac91875c8a5ffa4: function(arg0) {
+            const ret = Array.from(arg0);
             return ret;
         },
         __wbg_get_2080c49015e35254: function() { return handleError(function (arg0, arg1) {

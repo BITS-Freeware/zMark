@@ -68,8 +68,8 @@ use std::sync::{Arc, Mutex};
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, CoreNode, ExtNode,
-    Extension, InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OverrideChildren,
-    RenderedChild, StartContainer, TreeCtx,
+    Extension, Incremental, InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl,
+    OptionValue, OverrideChildren, RenderedChild, StartContainer, TreeCtx,
 };
 use zmark_core::node::Node;
 
@@ -255,6 +255,82 @@ pub const ZMARK_ATTR_INT: i32 = 1;
 /// Attribute tag: `number` carries a boolean value (zero or non-zero).
 pub const ZMARK_ATTR_BOOL: i32 = 2;
 
+/// Option type tag: `string` carries the value.
+pub const ZMARK_OPTION_STRING: i32 = 0;
+/// Option type tag: `boolean` carries the value (zero or non-zero).
+pub const ZMARK_OPTION_BOOL: i32 = 1;
+/// Option type tag: `number` carries the value.
+pub const ZMARK_OPTION_NUMBER: i32 = 2;
+
+/// One extension option: a name and a typed value. A host extension's
+/// vtable declares its options with these (the value is the default),
+/// `zmark_options_set_option` sets one, and the `init` hook receives
+/// every declared option's value for the parse.
+#[repr(C)]
+pub struct ZMarkOptionValue {
+    /// The option's name.
+    pub name: ZMarkSpan,
+    /// `ZMARK_OPTION_STRING`, `ZMARK_OPTION_BOOL` or
+    /// `ZMARK_OPTION_NUMBER`.
+    pub tag: i32,
+    /// The value of a string option.
+    pub string: ZMarkSpan,
+    /// The value of a boolean option: zero or non-zero.
+    pub boolean: i32,
+    /// The value of a number option.
+    pub number: f64,
+}
+
+/// Incremental class: every update takes a full parse. The default.
+pub const ZMARK_INCREMENTAL_FULL_PARSE: i32 = 0;
+/// Incremental class: the hooks keep no state from one top-level
+/// block to the next and `post-process` is absent.
+pub const ZMARK_INCREMENTAL_BLOCK_LOCAL: i32 = 1;
+/// Incremental class: as block-local, and `post-process` rewrites each
+/// text node from that text alone.
+pub const ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS: i32 = 2;
+
+/// Reads an option value the host passed: the name and the typed
+/// value, or why it is malformed.
+///
+/// # Safety
+/// The value's spans must be valid reads for their lengths.
+pub unsafe fn read_option(value: &ZMarkOptionValue) -> Result<(String, OptionValue), String> {
+    let name = unsafe { read_str(&value.name) }?.to_owned();
+    let typed = match value.tag {
+        ZMARK_OPTION_STRING => OptionValue::String(unsafe { read_str(&value.string) }?.to_owned()),
+        ZMARK_OPTION_BOOL => OptionValue::Bool(value.boolean != 0),
+        ZMARK_OPTION_NUMBER => OptionValue::Number(value.number),
+        tag => return Err(format!("option \"{name}\": unknown type tag {tag}")),
+    };
+    Ok((name, typed))
+}
+
+/// The class an `incremental` field names, or `None` for an unknown
+/// value.
+#[must_use]
+pub fn incremental_from_tag(tag: i32) -> Option<Incremental> {
+    match tag {
+        ZMARK_INCREMENTAL_FULL_PARSE => Some(Incremental::FullParse),
+        ZMARK_INCREMENTAL_BLOCK_LOCAL => Some(Incremental::BlockLocal),
+        ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS => Some(Incremental::BlockLocalPass),
+        _ => None,
+    }
+}
+
+/// The class a binding's string names: `full_parse`, `block_local` or
+/// `block_local_pass`, the spelling the manifest's `[wasm]
+/// incremental` uses.
+#[must_use]
+pub fn incremental_from_name(name: &str) -> Option<Incremental> {
+    match name {
+        "full_parse" => Some(Incremental::FullParse),
+        "block_local" => Some(Incremental::BlockLocal),
+        "block_local_pass" => Some(Incremental::BlockLocalPass),
+        _ => None,
+    }
+}
+
 // The hook function-pointer shapes, as type aliases for the contracts'
 // documentation. The vtable spells the signatures out instead of using
 // these aliases: cbindgen renders `Option<alias>` fields as opaque
@@ -262,9 +338,16 @@ pub const ZMARK_ATTR_BOOL: i32 = 2;
 // `Option<unsafe extern "C" fn(...)>` field renders as the nullable
 // function pointer a C host expects.
 
-/// `init`: called once per parse before any other hook. Negative
-/// return rejects the parse — the extension latches and declines.
-pub type ZMarkHookInit = unsafe extern "C" fn(ctx: *mut c_void) -> i32;
+/// `init`: called once per parse before any other hook, with the
+/// value of every option the vtable declares, in declaration order
+/// (the default, or the value `zmark_options_set_option` set). The
+/// values are borrowed for the call. Negative return rejects the
+/// parse — the extension latches and declines.
+pub type ZMarkHookInit = unsafe extern "C" fn(
+    ctx: *mut c_void,
+    options: *const ZMarkOptionValue,
+    options_len: usize,
+) -> i32;
 
 /// `block-start-look`: whether the extension would start a block on
 /// this line. Returns `1` for yes, `0` for no, negative for failure.
@@ -404,9 +487,26 @@ pub struct ZMarkHostVTable {
     pub triggers: *const u8,
     /// The number of trigger bytes.
     pub triggers_len: usize,
+    /// The declared options, each with its default value. At most 32,
+    /// names matching `[a-z][a-z0-9_-]*`, each declared once.
+    pub options: *const ZMarkOptionValue,
+    /// The number of declared options.
+    pub options_len: usize,
+    /// How incremental updates may treat the extension:
+    /// `ZMARK_INCREMENTAL_FULL_PARSE` (zero, the safe default),
+    /// `ZMARK_INCREMENTAL_BLOCK_LOCAL` or
+    /// `ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS`. A block-local class is a
+    /// promise: a wrong one makes updates disagree with a full parse.
+    pub incremental: i32,
     /// The `init` hook, or null. See [`ZMarkHookInit`] for the
     /// contract.
-    pub init: Option<unsafe extern "C" fn(ctx: *mut c_void) -> i32>,
+    pub init: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            options: *const ZMarkOptionValue,
+            options_len: usize,
+        ) -> i32,
+    >,
     /// The `block-start-look` hook, or null. See [`ZMarkHookLook`]
     /// for the contract.
     pub block_start_look: Option<
@@ -590,8 +690,9 @@ pub struct BracketClaim {
     pub end: u32,
 }
 
-/// The `init` hook: called once per parse before any other hook.
-pub type InitHook = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+/// The `init` hook: called once per parse before any other hook, with
+/// every declared option's value for the parse, in declaration order.
+pub type InitHook = Box<dyn Fn(&[(String, OptionValue)]) -> Result<(), String> + Send + Sync>;
 
 /// The `block-start-look` hook: whether the extension would start a
 /// block on this line.
@@ -643,6 +744,12 @@ pub type OverrideHook =
 /// through `Result` where the C surface uses negative returns, and a
 /// panic in any callback latches, like a failed call.
 pub struct HostHooks {
+    /// The options the extension declares, with their defaults. The
+    /// host sets values on the parse options; `init` receives them.
+    pub options: Vec<OptionDecl>,
+    /// How incremental updates may treat the extension: a full parse
+    /// unless the host promises a block-local class.
+    pub incremental: Incremental,
     /// `init`: called once per parse before any other hook. An error
     /// latches and the extension declines for the parse.
     pub init: Option<InitHook>,
@@ -680,6 +787,8 @@ impl Default for HostHooks {
     /// Every hook declined: an extension that does nothing.
     fn default() -> Self {
         Self {
+            options: Vec::new(),
+            incremental: Incremental::FullParse,
             init: None,
             block_start_look: None,
             block_start: None,
@@ -728,6 +837,18 @@ pub enum HostError {
         /// What was wrong.
         reason: String,
     },
+    /// An option declaration is not valid.
+    Option {
+        /// The option's name, when it was readable.
+        name: String,
+        /// What was wrong.
+        reason: String,
+    },
+    /// The incremental class is not one a host extension may declare.
+    Incremental {
+        /// What was wrong.
+        reason: String,
+    },
     /// The extension's name is already registered.
     Duplicate {
         /// The rejected name.
@@ -755,6 +876,12 @@ impl std::fmt::Display for HostError {
                 )
             }
             HostError::Triggers { reason } => write!(f, "host extension triggers: {reason}"),
+            HostError::Option { name, reason } => {
+                write!(f, "host extension option \"{name}\": {reason}")
+            }
+            HostError::Incremental { reason } => {
+                write!(f, "host extension incremental class: {reason}")
+            }
             HostError::Duplicate { name } => write!(
                 f,
                 "host extension: the name \"{name}\" is already registered"
@@ -767,6 +894,36 @@ impl std::error::Error for HostError {}
 
 /// The greatest name length the manifest rules allow, in bytes.
 const MAX_NAME_BYTES: usize = 64;
+
+/// The most options one extension declares, as the manifest rules
+/// allow.
+const MAX_OPTIONS: usize = 32;
+
+/// Checks option declarations against the manifest's rules: at most
+/// 32, names matching `[a-z][a-z0-9_-]*`, each declared once.
+fn check_options(options: &[OptionDecl]) -> Result<(), HostError> {
+    if options.len() > MAX_OPTIONS {
+        return Err(HostError::Option {
+            name: String::new(),
+            reason: format!("at most {MAX_OPTIONS} options"),
+        });
+    }
+    for (index, decl) in options.iter().enumerate() {
+        if !is_attr_name(&decl.name) {
+            return Err(HostError::Option {
+                name: decl.name.clone(),
+                reason: "must match [a-z][a-z0-9_-]*".to_string(),
+            });
+        }
+        if options[..index].iter().any(|other| other.name == decl.name) {
+            return Err(HostError::Option {
+                name: decl.name.clone(),
+                reason: "declared twice".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// The extension names reserved for the core built-ins, the same list
 /// the loader's manifest rules reserve.
@@ -890,6 +1047,39 @@ impl HostCtx {
     }
 }
 
+/// Reads a vtable's option declarations; `check_options` validates
+/// them when the extension is built.
+///
+/// # Safety
+/// `options` must hold `options_len` valid `ZMarkOptionValue` entries
+/// whose spans are valid reads, or be null.
+unsafe fn options_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<OptionDecl>, HostError> {
+    let mut options = Vec::new();
+    if vtable.options.is_null() || vtable.options_len == 0 {
+        return Ok(options);
+    }
+    if vtable.options_len > MAX_OPTIONS {
+        return Err(HostError::Option {
+            name: String::new(),
+            reason: format!("at most {MAX_OPTIONS} options"),
+        });
+    }
+    // SAFETY: the caller's contract — `options_len` entries are valid
+    // reads.
+    let entries = unsafe { std::slice::from_raw_parts(vtable.options, vtable.options_len) };
+    for entry in entries {
+        // SAFETY: the caller's contract — each entry's spans are valid
+        // reads.
+        let (name, default) =
+            unsafe { read_option(entry) }.map_err(|reason| HostError::Option {
+                name: String::new(),
+                reason,
+            })?;
+        options.push(OptionDecl { name, default });
+    }
+    Ok(options)
+}
+
 impl HostExtension {
     /// Builds a tier-3 extension from a `#[repr(C)]` vtable: the
     /// surface Swift reaches through the C ABI.
@@ -1007,12 +1197,21 @@ impl HostExtension {
                 triggers.push(byte);
             }
         }
+        // SAFETY: the caller's contract — `options_len` entries are
+        // valid reads.
+        let options = unsafe { options_from_vtable(vtable) }?;
+        let incremental =
+            incremental_from_tag(vtable.incremental).ok_or_else(|| HostError::Incremental {
+                reason: format!("unknown class {}", vtable.incremental),
+            })?;
         let error = Arc::new(Mutex::new(None::<String>));
         // SAFETY: the caller's vtable contract — the spans, arrays and
         // function pointers are valid reads for the duration of this
         // call, and the pointers stay valid for the extension's
         // lifetime.
-        let hooks = unsafe { hooks_from_vtable(vtable, &error) };
+        let mut hooks = unsafe { hooks_from_vtable(vtable, &error) };
+        hooks.options = options;
+        hooks.incremental = incremental;
         let cleanup = vtable.free_ctx.map(|free_ctx| (free_ctx, vtable.ctx));
         Self::build(name, kinds, triggers, hooks, cleanup, error)
     }
@@ -1103,6 +1302,16 @@ impl HostExtension {
             }
             seen.push(byte);
         }
+        check_options(&hooks.options)?;
+        if !matches!(
+            hooks.incremental,
+            Incremental::FullParse | Incremental::BlockLocal | Incremental::BlockLocalPass
+        ) {
+            return Err(HostError::Incremental {
+                reason: "a host extension declares full_parse, block_local or block_local_pass"
+                    .to_string(),
+            });
+        }
         Ok(Self {
             name,
             kinds,
@@ -1169,6 +1378,45 @@ impl HostExtension {
     }
 }
 
+/// An option as the C surface passes it, borrowing `name` and
+/// `value`.
+fn option_to_c(name: &str, value: &OptionValue) -> ZMarkOptionValue {
+    let empty = ZMarkSpan {
+        data: std::ptr::null(),
+        len: 0,
+    };
+    let name = ZMarkSpan {
+        data: name.as_ptr(),
+        len: name.len(),
+    };
+    match value {
+        OptionValue::String(text) => ZMarkOptionValue {
+            name,
+            tag: ZMARK_OPTION_STRING,
+            string: ZMarkSpan {
+                data: text.as_ptr(),
+                len: text.len(),
+            },
+            boolean: 0,
+            number: 0.0,
+        },
+        OptionValue::Bool(flag) => ZMarkOptionValue {
+            name,
+            tag: ZMARK_OPTION_BOOL,
+            string: empty,
+            boolean: i32::from(*flag),
+            number: 0.0,
+        },
+        OptionValue::Number(number) => ZMarkOptionValue {
+            name,
+            tag: ZMARK_OPTION_NUMBER,
+            string: empty,
+            boolean: 0,
+            number: *number,
+        },
+    }
+}
+
 /// Reads a vtable span as text: an empty span is an empty string, a
 /// `len` past a null pointer or invalid UTF-8 is malformed.
 ///
@@ -1206,19 +1454,26 @@ unsafe fn hooks_from_vtable(
     let ctx = HostCtx(vtable.ctx);
     let error = Arc::clone(error);
     HostHooks {
+        options: Vec::new(),
+        incremental: Incremental::FullParse,
         init: vtable.init.map(|hook| {
             let error = Arc::clone(&error);
-            Box::new(move || {
+            Box::new(move |values: &[(String, OptionValue)]| {
+                let c_values: Vec<ZMarkOptionValue> = values
+                    .iter()
+                    .map(|(name, value)| option_to_c(name, value))
+                    .collect();
                 // SAFETY: the host contract — the hook is valid and
-                // accepts the context it was registered with.
-                let status = unsafe { hook(ctx.ptr()) };
+                // accepts the context it was registered with; the
+                // values borrow `values` for the call.
+                let status = unsafe { hook(ctx.ptr(), c_values.as_ptr(), c_values.len()) };
                 if status < 0 {
                     latch_shared(&error, format!("the init hook failed with status {status}"));
                     Err(format!("the init hook failed with status {status}"))
                 } else {
                     Ok(())
                 }
-            }) as Box<dyn Fn() -> Result<(), String> + Send + Sync>
+            }) as InitHook
         }),
         block_start_look: vtable.block_start_look.map(|hook| {
             let error = Arc::clone(&error);
@@ -1598,12 +1853,32 @@ impl Extension for HostExtension {
     /// declines, so the latch survives `begin_parse` until it is
     /// taken, exactly tier 2's rule.
     fn begin_parse(&self) {
+        let defaults: Vec<(String, OptionValue)> = self
+            .hooks
+            .options
+            .iter()
+            .map(|decl| (decl.name.clone(), decl.default.clone()))
+            .collect();
+        self.begin_parse_with(&defaults);
+    }
+
+    fn option_decls(&self) -> Vec<OptionDecl> {
+        self.hooks.options.clone()
+    }
+
+    /// Starts a parse with the option values the host set: `init`
+    /// receives them.
+    fn begin_parse_with(&self, values: &[(String, OptionValue)]) {
         if self.latched() {
             return;
         }
         if let Some(init) = &self.hooks.init {
-            let _: Option<()> = self.call_result(|| init().map(|()| None));
+            let _: Option<()> = self.call_result(|| init(values).map(|()| None));
         }
+    }
+
+    fn incremental(&self) -> Incremental {
+        self.hooks.incremental
     }
 
     /// The latched error, if one has occurred: returned and taken.
@@ -1867,11 +2142,16 @@ impl Extension for HostExtension {
                 stack.extend(ctx.arena.children(id).iter().copied());
                 continue;
             };
-            let Some(rewritten) = self.call_result(|| hook(&text)) else {
-                return;
-            };
-            if rewritten != text {
-                ctx.arena.set_kind(id, Node::Text(Cow::Owned(rewritten)));
+            match self.call_result(|| hook(&text)) {
+                Some(rewritten) => {
+                    if rewritten != text {
+                        ctx.arena.set_kind(id, Node::Text(Cow::Owned(rewritten)));
+                    }
+                }
+                // A declined text node stays as it is and the pass goes
+                // on; only a failure, which latches, ends the pass.
+                None if self.latched() => return,
+                None => {}
             }
             stack.extend(ctx.arena.children(id).iter().copied());
         }

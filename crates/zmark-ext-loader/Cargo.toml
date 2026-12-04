@@ -23,8 +23,9 @@ sandbox = ["dep:wasmtime"]
 
 [dependencies]
 zmark-core.workspace = true
-toml = "1.2.3"
-serde = { version = "1", features = ["derive"] }
+# The parser alone: the manifest reads the spanned parse tree by hand,
+# with no serde (decision 0059).
+toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }
 wasmtime = { version = "51.0.0", optional = true, default-features = false, features = [
     "runtime",
     "component-model",

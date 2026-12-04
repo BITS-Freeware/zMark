@@ -44,8 +44,10 @@ for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
     let safe = settings["safe"] as? Bool ?? false
     let rawHTML = settings["raw_html"] as? String
     let maxNesting = settings["max_nesting"] as? Int
+    let packages = testCase["packages"] as? [String] ?? []
     let key = names.joined(separator: "\u{0}")
         + "\u{1}\(safe)\u{1}\(rawHTML ?? "")\u{1}\(maxNesting.map(String.init) ?? "")"
+        + "\u{1}" + packages.joined(separator: "\u{0}")
     let options: ZMarkOptions
     if let cached = cache[key] {
         options = cached
@@ -72,6 +74,23 @@ for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
         for name in names {
             do {
                 try fresh.enable(builtin: name)
+            } catch {
+                fail("case \(name): \(error)")
+            }
+        }
+        for package in packages {
+            // The conformance package's two files, read from the
+            // repository (the driver runs from its root) and loaded
+            // from memory.
+            let directory = "conformance/behavior/\(package)/"
+            guard let manifest = try? String(contentsOfFile: directory + "extension.toml",
+                                             encoding: .utf8),
+                let spec = try? String(contentsOfFile: directory + "spec.md", encoding: .utf8)
+            else {
+                fail("case \(name): cannot read the package \(package)")
+            }
+            do {
+                try fresh.enable(packageManifest: manifest, spec: spec)
             } catch {
                 fail("case \(name): \(error)")
             }

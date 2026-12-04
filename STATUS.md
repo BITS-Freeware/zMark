@@ -1,12 +1,13 @@
 # Status
 
-- **Current milestone:** M17 (portable extensions in every binding) is next on the roadmap. `0.3.0-beta.1`, the first public release, is out on crates.io, PyPI, npm and GitHub.
-- **Last done:** released `0.3.0-beta.1` (decision 0057): eleven crates on crates.io, `zmark` 0.3.0b1 on PyPI (four wheels and the sdist), `@bits-freeware/zmark` on npm, and a GitHub pre-release with the C libraries, all from the tagged commit `ce64682b`.
-- **Next step:** move all three registries to trusted publishing (a tag-triggered publish job, amending decision 0057), so releases need no stored tokens. Then M17.
+- **Current milestone:** M17 (portable extensions in every binding) is built and merging. `0.3.0-beta.1`, the first public release, is out on crates.io, PyPI, npm and GitHub.
+- **Last done:** M17 built (decision 0059). Every binding loads a declarative package from memory and passes the conformance kit's 51 examples in the cross-binding suite; extensions take typed option values; loaded extensions keep incremental updates fast.
+- **Next step:** M18: every output format and the highlighter callback in every binding. Trusted publishing for all three registries (amending decision 0057) proceeds alongside it.
 - **Blocked on:** nothing.
 
 ## Log
 
+- 2026-12-03: M17 built (decision 0059). `package::load_from_memory` and `safe::Options::enable_package` reach C, Swift, Python and JavaScript; the cross-binding suite gained the conformance kit's 51 package examples (1,411 cases), checked against `spec.md` as well as across bindings. Option values reach host and component `init`. Declarative packages derive an incremental class, components and host extensions declare one; the update sweep ran 647 of 830 updates incrementally with packages, components and a host extension loaded. The sweep found that a host `post-process` hook declining one text node ended the pass; it is fixed, with a regression test. The manifest reader moved off serde, which kept TOML parsing in the browser within a raised budget: wasm module 739,923 raw / 307,834 gzip against 786,432 / 327,680. Python gained `Document.update`.
 - 2026-12-03: **0.3.0-beta.1 released** from `ce64682b` (#22), tag `v0.3.0-beta.1`. The Release workflow built and tested every artifact on that commit; crates.io got eleven crates (its new-crate rate limit spread them over an hour), PyPI the four wheels and the sdist, npm the tarball under `beta` (also `latest`, as the only version), and the GitHub pre-release the C libraries, wheels, sdist and tarball. Installs from all three registries report `0.3.0-beta.1`.
 - 2026-12-03: Release prep for `0.3.0-beta.1`: the changelog's unreleased entries move under the version. The version numbers were set in M15.
 - 2026-12-03: **M16 closed** (#19 squash-merged as `7b70cb2c`; all 22 CI, Fuzz and Release checks green on its final head).

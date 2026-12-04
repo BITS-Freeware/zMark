@@ -68,14 +68,20 @@ export class Document {
  * extension points, the tier-3 counterpart of a built-in. Register
  * it on `Options` with `enableHost`.
  *
- * The config is a plain object: `{ name, kinds?, triggers?, hooks? }`.
+ * The config is a plain object: `{ name, kinds?, triggers?, options?,
+ * incremental?, hooks? }`. `options` maps an option name to its
+ * default (a string, boolean or number); `Options.setExtensionOption`
+ * sets a value and `init` receives them all. `incremental` is
+ * `"block_local"` or `"block_local_pass"` when the hooks keep no state
+ * between top-level blocks, so editor updates stay incremental; the
+ * default, `"full_parse"`, is always correct.
  * `kinds` maps a kind name to a shape — a mapping with optional
  * `attrs` (attribute names), `container` and `inline_text` flags, or
  * just a list of attribute names (an inline kind) — and `triggers`
  * is a list of one-character strings. Both are validated when the
  * extension is enabled, as a manifest would be.
  *
- * `hooks` is an object of optional functions: `init()`,
+ * `hooks` is an object of optional functions: `init(options)`,
  * `blockStartLook(line, indented, column)`, `blockStart(line,
  * indented, column, container)`, `blockContinue(line, indented,
  * column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
@@ -136,6 +142,17 @@ export class Options {
      */
     enableHost(extension: HostExtension): void;
     /**
+     * Loads a declarative extension package from memory and registers
+     * it: the text of its `extension.toml` and of its `spec.md`, as a
+     * page fetches or bundles them. The package renders exactly as it
+     * does in the CLI and every other binding.
+     *
+     * # Errors
+     * A manifest that fails validation, an empty spec, a package that
+     * is not declarative, or a name or kind already registered.
+     */
+    enablePackage(manifest: string, spec: string): void;
+    /**
      * Plain CommonMark, no extensions registered.
      */
     constructor();
@@ -145,6 +162,15 @@ export class Options {
      * and no input size limit.
      */
     static safe(): Options;
+    /**
+     * Sets an option of a registered extension (a loaded package or a
+     * host extension): a string, boolean or number of the declared
+     * type. The extension's `init` receives it on every parse.
+     *
+     * # Errors
+     * An unknown extension or option, or a value of another type.
+     */
+    setExtensionOption(extension: string, name: string, value: any): void;
     /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
      * or rendering a longer source throws.
@@ -275,8 +301,10 @@ export interface InitOutput {
     readonly options_enableBuiltin: (a: number, b: number, c: number) => [number, number];
     readonly options_enableHighlighting: (a: number) => void;
     readonly options_enableHost: (a: number, b: number) => [number, number];
+    readonly options_enablePackage: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly options_new: () => number;
     readonly options_safe: () => number;
+    readonly options_setExtensionOption: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number];
     readonly options_setMaxInputBytes: (a: number, b: number) => void;
     readonly options_setMaxNesting: (a: number, b: number) => void;
     readonly options_setRawHtml: (a: number, b: number, c: number) => [number, number];
@@ -299,9 +327,11 @@ export interface InitOutput {
     readonly zmark_options_enable_builtin: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_options_enable_highlighting: (a: number, b: number, c: number) => number;
     readonly zmark_options_enable_host: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_options_enable_package: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly zmark_options_free: (a: number) => void;
     readonly zmark_options_set_max_input_bytes: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_max_nesting: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_options_set_option: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zmark_options_set_raw_html: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_parse: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_render_html: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

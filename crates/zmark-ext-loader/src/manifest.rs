@@ -8,16 +8,19 @@
 //! what would satisfy the rule — carrying the byte span of the offending
 //! value when it is known.
 //!
-//! Parsing goes through `toml::Spanned` values so every validation error
-//! can point at the bytes it concerns, and behavior entries are sorted
-//! back into source order so the `Behavior` list is in declaration order
-//! even when patterns are interleaved in the document.
+//! Parsing goes through the TOML parser's spanned document tree so every
+//! validation error can point at the bytes it concerns, and behavior
+//! entries are sorted back into source order so the `Behavior` list is in
+//! declaration order even when patterns are interleaved in the document.
+//! The tree is read by hand rather than through a serde derive: the
+//! derive's code was most of what the manifest parser cost the
+//! WebAssembly module (decision 0059).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
-use serde::Deserialize;
 use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 
 use crate::error::LoadError;
 use crate::types::{
@@ -93,8 +96,8 @@ pub fn parse(src: &str) -> Result<Manifest, LoadError> {
         )));
     }
 
-    let raw = match toml::from_str::<RawManifest>(src) {
-        Ok(raw) => raw,
+    let document = match DeTable::parse(src) {
+        Ok(document) => document,
         Err(e) => {
             return Err(LoadError {
                 message: crate::error::one_line(e.message()),
@@ -102,6 +105,7 @@ pub fn parse(src: &str) -> Result<Manifest, LoadError> {
             });
         }
     };
+    let raw = RawManifest::read(&document)?;
 
     let raw_extension = raw
         .extension
@@ -127,9 +131,175 @@ pub fn parse(src: &str) -> Result<Manifest, LoadError> {
     })
 }
 
-/// The manifest as it comes out of the TOML deserializer: every leaf is
-/// a raw spanned value so validation can type-check and locate it.
-#[derive(Deserialize)]
+/// A TOML value as the validation reads it: the parse tree's value,
+/// owned, with every nested element spanned.
+#[derive(Debug, Clone)]
+enum Value {
+    /// A string.
+    String(String),
+    /// An integer.
+    Integer(i64),
+    /// A float.
+    Float(f64),
+    /// A boolean.
+    Boolean(bool),
+    /// A date or time, as written.
+    Datetime,
+    /// An array.
+    Array(Vec<Spanned<Value>>),
+    /// A table; only its presence is read.
+    Table,
+}
+
+impl Value {
+    /// The string content, if this is a string.
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The integer content, if this is an integer.
+    fn as_integer(&self) -> Option<i64> {
+        match self {
+            Value::Integer(number) => Some(*number),
+            _ => None,
+        }
+    }
+
+    /// The boolean content, if this is a boolean.
+    fn as_bool(&self) -> Option<bool> {
+        match self {
+            Value::Boolean(flag) => Some(*flag),
+            _ => None,
+        }
+    }
+
+    /// Converts one parse-tree value, naming `key` in an error.
+    fn read(value: &Spanned<DeValue<'_>>, key: &str) -> Result<Spanned<Value>, LoadError> {
+        let span = value.span();
+        let converted = match value.get_ref() {
+            DeValue::String(text) => Value::String(text.to_string()),
+            DeValue::Integer(number) => Value::Integer(
+                i64::from_str_radix(number.as_str(), number.radix())
+                    .map_err(|_| err(Some(span.clone()), format!("{key}: integer out of range")))?,
+            ),
+            DeValue::Float(number) => Value::Float(
+                number
+                    .as_str()
+                    .parse::<f64>()
+                    .map_err(|_| err(Some(span.clone()), format!("{key}: invalid float")))?,
+            ),
+            DeValue::Boolean(flag) => Value::Boolean(*flag),
+            DeValue::Datetime(_) => Value::Datetime,
+            DeValue::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, item)| Value::read(item, &format!("{key}[{index}]")))
+                    .collect::<Result<_, _>>()?,
+            ),
+            DeValue::Table(_) => Value::Table,
+        };
+        Ok(Spanned::new(span, converted))
+    }
+}
+
+/// A table's fields as written: each key's spanned value, read by name.
+struct Fields<'a, 'i> {
+    table: &'a DeTable<'i>,
+    /// The table's key path, for error messages.
+    path: String,
+}
+
+impl<'a, 'i> Fields<'a, 'i> {
+    /// The fields of `value`, which must be a table.
+    fn of(value: &'a Spanned<DeValue<'i>>, path: String) -> Result<Self, LoadError> {
+        match value.get_ref() {
+            DeValue::Table(table) => Ok(Self { table, path }),
+            _ => Err(err(Some(value.span()), format!("{path}: must be a table"))),
+        }
+    }
+
+    /// The raw parse-tree value of `key`.
+    fn raw(&self, key: &str) -> Option<&'a Spanned<DeValue<'i>>> {
+        self.table
+            .iter()
+            .find(|(name, _)| name.get_ref() == key)
+            .map(|(_, value)| value)
+    }
+
+    /// The key path of `key`.
+    fn path(&self, key: &str) -> String {
+        if self.path.is_empty() {
+            key.to_owned()
+        } else {
+            format!("{}.{key}", self.path)
+        }
+    }
+
+    /// A leaf value of any type.
+    fn value(&self, key: &str) -> Result<Option<Spanned<Value>>, LoadError> {
+        self.raw(key)
+            .map(|value| Value::read(value, &self.path(key)))
+            .transpose()
+    }
+
+    /// An array of values.
+    fn list(&self, key: &str) -> Result<Option<Vec<Spanned<Value>>>, LoadError> {
+        let Some(value) = self.raw(key) else {
+            return Ok(None);
+        };
+        match Value::read(value, &self.path(key))?.into_inner() {
+            Value::Array(items) => Ok(Some(items)),
+            _ => Err(err(
+                Some(value.span()),
+                format!("{}: must be an array", self.path(key)),
+            )),
+        }
+    }
+
+    /// An array of tables, each read by `read`.
+    fn tables<T>(
+        &self,
+        key: &str,
+        read: impl Fn(&Fields<'a, 'i>) -> Result<T, LoadError>,
+    ) -> Result<Option<Vec<Spanned<T>>>, LoadError> {
+        let Some(value) = self.raw(key) else {
+            return Ok(None);
+        };
+        let DeValue::Array(items) = value.get_ref() else {
+            return Err(err(
+                Some(value.span()),
+                format!("{}: must be an array of tables", self.path(key)),
+            ));
+        };
+        let mut out = Vec::new();
+        for (index, item) in items.into_iter().enumerate() {
+            let fields = Fields::of(item, format!("{}[{index}]", self.path(key)))?;
+            out.push(Spanned::new(item.span(), read(&fields)?));
+        }
+        Ok(Some(out))
+    }
+
+    /// One table, read by `read`.
+    fn table<T>(
+        &self,
+        key: &str,
+        read: impl Fn(&Fields<'a, 'i>) -> Result<T, LoadError>,
+    ) -> Result<Option<Spanned<T>>, LoadError> {
+        let Some(value) = self.raw(key) else {
+            return Ok(None);
+        };
+        let fields = Fields::of(value, self.path(key))?;
+        Ok(Some(Spanned::new(value.span(), read(&fields)?)))
+    }
+}
+
+/// The manifest as written: every leaf is a raw spanned value so
+/// validation can type-check and locate it. Keys the format does not
+/// define are ignored.
 struct RawManifest {
     extension: Option<Spanned<RawExtension>>,
     kinds: Option<Vec<Spanned<RawKind>>>,
@@ -141,103 +311,207 @@ struct RawManifest {
     wiki_link: Option<Vec<Spanned<RawWikiLink>>>,
     html_filter: Option<Vec<Spanned<RawHtmlFilter>>>,
     wasm: Option<Spanned<RawWasm>>,
-    host: Option<Spanned<toml::Value>>,
+    host: Option<Spanned<Value>>,
+}
+
+impl RawManifest {
+    /// Reads the document's tables.
+    fn read(document: &Spanned<DeTable<'_>>) -> Result<Self, LoadError> {
+        let root = Fields {
+            table: document.get_ref(),
+            path: String::new(),
+        };
+        let options = match root.raw("options") {
+            None => None,
+            Some(value) => {
+                let all = Fields::of(value, "options".to_owned())?;
+                let mut out = BTreeMap::new();
+                for (name, option) in all.table {
+                    let name = name.get_ref().to_string();
+                    let fields = Fields::of(option, format!("options.{name}"))?;
+                    let read = Spanned::new(
+                        option.span(),
+                        RawOption {
+                            ty: fields.value("type")?,
+                            default: fields.value("default")?,
+                            description: fields.value("description")?,
+                        },
+                    );
+                    out.insert(name, read);
+                }
+                Some(out)
+            }
+        };
+        Ok(Self {
+            extension: root.table("extension", |f| {
+                Ok(RawExtension {
+                    name: f.value("name")?,
+                    version: f.value("version")?,
+                    format: f.value("format")?,
+                    description: f.value("description")?,
+                    license: f.value("license")?,
+                    homepage: f.value("homepage")?,
+                    hooks: f.list("hooks")?,
+                    after: f.list("after")?,
+                    conflicts: f.list("conflicts")?,
+                })
+            })?,
+            kinds: root.tables("kinds", |f| {
+                Ok(RawKind {
+                    kind: f.value("kind")?,
+                    container: f.value("container")?,
+                    inline_text: f.value("inline_text")?,
+                    attrs: f.list("attrs")?,
+                })
+            })?,
+            options,
+            inline_span: root.tables("inline_span", |f| {
+                Ok(RawInlineSpan {
+                    kind: f.value("kind")?,
+                    open: f.value("open")?,
+                    close: f.value("close")?,
+                    html: f.value("html")?,
+                    can_open: f.value("can_open")?,
+                    can_close: f.value("can_close")?,
+                    multiline: f.value("multiline")?,
+                    math: f.value("math")?,
+                })
+            })?,
+            block_container: root.tables("block_container", |f| {
+                Ok(RawBlockContainer {
+                    kind: f.value("kind")?,
+                    marker: f.value("marker")?,
+                    name: f.value("name")?,
+                    info_html: f.value("info_html")?,
+                    html: f.value("html")?,
+                    unclosed_ok: f.value("unclosed_ok")?,
+                })
+            })?,
+            replace: root.tables("replace", |f| {
+                Ok(RawReplace {
+                    from: f.value("from")?,
+                    to: f.value("to")?,
+                    once: f.value("once")?,
+                })
+            })?,
+            attribute_list: root.tables("attribute_list", |f| {
+                Ok(RawAttributeList {
+                    kind: f.value("kind")?,
+                    prefix: f.value("prefix")?,
+                    suffix: f.value("suffix")?,
+                })
+            })?,
+            wiki_link: root.tables("wiki_link", |f| {
+                Ok(RawWikiLink {
+                    kind: f.value("kind")?,
+                    prefix: f.value("prefix")?,
+                    suffix: f.value("suffix")?,
+                    html: f.value("html")?,
+                })
+            })?,
+            html_filter: root.tables("html_filter", |f| {
+                Ok(RawHtmlFilter {
+                    deny: f.list("deny")?,
+                })
+            })?,
+            wasm: root.table("wasm", |f| {
+                Ok(RawWasm {
+                    path: f.value("path")?,
+                    fuel: f.value("fuel")?,
+                    memory_pages: f.value("memory_pages")?,
+                    inline_triggers: f.list("inline_triggers")?,
+                    incremental: f.value("incremental")?,
+                })
+            })?,
+            host: root.value("host")?,
+        })
+    }
 }
 
 /// The `[extension]` table as written.
-#[derive(Deserialize)]
 struct RawExtension {
-    name: Option<Spanned<toml::Value>>,
-    version: Option<Spanned<toml::Value>>,
-    format: Option<Spanned<toml::Value>>,
-    description: Option<Spanned<toml::Value>>,
-    license: Option<Spanned<toml::Value>>,
-    homepage: Option<Spanned<toml::Value>>,
-    hooks: Option<Vec<Spanned<toml::Value>>>,
-    after: Option<Vec<Spanned<toml::Value>>>,
-    conflicts: Option<Vec<Spanned<toml::Value>>>,
+    name: Option<Spanned<Value>>,
+    version: Option<Spanned<Value>>,
+    format: Option<Spanned<Value>>,
+    description: Option<Spanned<Value>>,
+    license: Option<Spanned<Value>>,
+    homepage: Option<Spanned<Value>>,
+    hooks: Option<Vec<Spanned<Value>>>,
+    after: Option<Vec<Spanned<Value>>>,
+    conflicts: Option<Vec<Spanned<Value>>>,
 }
 
 /// One `[[kinds]]` entry as written.
-#[derive(Deserialize)]
 struct RawKind {
-    kind: Option<Spanned<toml::Value>>,
-    container: Option<Spanned<toml::Value>>,
-    inline_text: Option<Spanned<toml::Value>>,
-    attrs: Option<Vec<Spanned<toml::Value>>>,
+    kind: Option<Spanned<Value>>,
+    container: Option<Spanned<Value>>,
+    inline_text: Option<Spanned<Value>>,
+    attrs: Option<Vec<Spanned<Value>>>,
 }
 
 /// One `[options.<name>]` table as written.
-#[derive(Deserialize)]
 struct RawOption {
-    #[serde(rename = "type")]
-    ty: Option<Spanned<toml::Value>>,
-    default: Option<Spanned<toml::Value>>,
-    description: Option<Spanned<toml::Value>>,
+    ty: Option<Spanned<Value>>,
+    default: Option<Spanned<Value>>,
+    description: Option<Spanned<Value>>,
 }
 
 /// One `[[inline_span]]` entry as written.
-#[derive(Deserialize)]
 struct RawInlineSpan {
-    kind: Option<Spanned<toml::Value>>,
-    open: Option<Spanned<toml::Value>>,
-    close: Option<Spanned<toml::Value>>,
-    html: Option<Spanned<toml::Value>>,
-    can_open: Option<Spanned<toml::Value>>,
-    can_close: Option<Spanned<toml::Value>>,
-    multiline: Option<Spanned<toml::Value>>,
-    math: Option<Spanned<toml::Value>>,
+    kind: Option<Spanned<Value>>,
+    open: Option<Spanned<Value>>,
+    close: Option<Spanned<Value>>,
+    html: Option<Spanned<Value>>,
+    can_open: Option<Spanned<Value>>,
+    can_close: Option<Spanned<Value>>,
+    multiline: Option<Spanned<Value>>,
+    math: Option<Spanned<Value>>,
 }
 
 /// One `[[block_container]]` entry as written.
-#[derive(Deserialize)]
 struct RawBlockContainer {
-    kind: Option<Spanned<toml::Value>>,
-    marker: Option<Spanned<toml::Value>>,
-    name: Option<Spanned<toml::Value>>,
-    info_html: Option<Spanned<toml::Value>>,
-    html: Option<Spanned<toml::Value>>,
-    unclosed_ok: Option<Spanned<toml::Value>>,
+    kind: Option<Spanned<Value>>,
+    marker: Option<Spanned<Value>>,
+    name: Option<Spanned<Value>>,
+    info_html: Option<Spanned<Value>>,
+    html: Option<Spanned<Value>>,
+    unclosed_ok: Option<Spanned<Value>>,
 }
 
 /// One `[[replace]]` entry as written.
-#[derive(Deserialize)]
 struct RawReplace {
-    from: Option<Spanned<toml::Value>>,
-    to: Option<Spanned<toml::Value>>,
-    once: Option<Spanned<toml::Value>>,
+    from: Option<Spanned<Value>>,
+    to: Option<Spanned<Value>>,
+    once: Option<Spanned<Value>>,
 }
 
 /// One `[[attribute_list]]` entry as written.
-#[derive(Deserialize)]
 struct RawAttributeList {
-    kind: Option<Spanned<toml::Value>>,
-    prefix: Option<Spanned<toml::Value>>,
-    suffix: Option<Spanned<toml::Value>>,
+    kind: Option<Spanned<Value>>,
+    prefix: Option<Spanned<Value>>,
+    suffix: Option<Spanned<Value>>,
 }
 
 /// One `[[wiki_link]]` entry as written.
-#[derive(Deserialize)]
 struct RawWikiLink {
-    kind: Option<Spanned<toml::Value>>,
-    prefix: Option<Spanned<toml::Value>>,
-    suffix: Option<Spanned<toml::Value>>,
-    html: Option<Spanned<toml::Value>>,
+    kind: Option<Spanned<Value>>,
+    prefix: Option<Spanned<Value>>,
+    suffix: Option<Spanned<Value>>,
+    html: Option<Spanned<Value>>,
 }
 
 /// One `[[html_filter]]` entry as written.
-#[derive(Deserialize)]
 struct RawHtmlFilter {
-    deny: Option<Vec<Spanned<toml::Value>>>,
+    deny: Option<Vec<Spanned<Value>>>,
 }
 
 /// The `[wasm]` section as written.
-#[derive(Deserialize)]
 struct RawWasm {
-    path: Option<Spanned<toml::Value>>,
-    fuel: Option<Spanned<toml::Value>>,
-    memory_pages: Option<Spanned<toml::Value>>,
-    inline_triggers: Option<Vec<Spanned<toml::Value>>>,
+    path: Option<Spanned<Value>>,
+    fuel: Option<Spanned<Value>>,
+    memory_pages: Option<Spanned<Value>>,
+    inline_triggers: Option<Vec<Spanned<Value>>>,
+    incremental: Option<Spanned<Value>>,
 }
 
 /// A behavior entry as written, before validation.
@@ -295,18 +569,18 @@ fn err(span: Option<Range<usize>>, message: impl std::fmt::Display) -> LoadError
 
 /// A required leaf value, or a "missing" error naming the key.
 fn leaf<'a>(
-    value: &'a Option<Spanned<toml::Value>>,
+    value: &'a Option<Spanned<Value>>,
     enclosing: Range<usize>,
     key: &str,
     rule: &str,
-) -> Result<&'a Spanned<toml::Value>, LoadError> {
+) -> Result<&'a Spanned<Value>, LoadError> {
     value
         .as_ref()
         .ok_or_else(|| err(Some(enclosing), format!("{key}: missing; {rule}")))
 }
 
 /// The value's string content, or a type error naming the key.
-fn spanned_string<'a>(value: &'a Spanned<toml::Value>, key: &str) -> Result<&'a str, LoadError> {
+fn spanned_string<'a>(value: &'a Spanned<Value>, key: &str) -> Result<&'a str, LoadError> {
     value
         .get_ref()
         .as_str()
@@ -314,7 +588,7 @@ fn spanned_string<'a>(value: &'a Spanned<toml::Value>, key: &str) -> Result<&'a 
 }
 
 /// The value's integer content, or a type error naming the key.
-fn spanned_int(value: &Spanned<toml::Value>, key: &str) -> Result<i64, LoadError> {
+fn spanned_int(value: &Spanned<Value>, key: &str) -> Result<i64, LoadError> {
     value
         .get_ref()
         .as_integer()
@@ -322,7 +596,7 @@ fn spanned_int(value: &Spanned<toml::Value>, key: &str) -> Result<i64, LoadError
 }
 
 /// The value's boolean content, or a type error naming the key.
-fn opt_bool(value: &Option<Spanned<toml::Value>>, key: &str) -> Result<Option<bool>, LoadError> {
+fn opt_bool(value: &Option<Spanned<Value>>, key: &str) -> Result<Option<bool>, LoadError> {
     match value {
         None => Ok(None),
         Some(v) => v
@@ -334,7 +608,7 @@ fn opt_bool(value: &Option<Spanned<toml::Value>>, key: &str) -> Result<Option<bo
 }
 
 /// An array of strings, or a type error naming each offending element.
-fn string_list(list: Option<&[Spanned<toml::Value>]>, key: &str) -> Result<Vec<String>, LoadError> {
+fn string_list(list: Option<&[Spanned<Value>]>, key: &str) -> Result<Vec<String>, LoadError> {
     let Some(list) = list else {
         return Ok(Vec::new());
     };
@@ -847,7 +1121,7 @@ fn parse_options(
 
 /// The option default, type-checked against the declared type.
 fn option_value(
-    value: &Spanned<toml::Value>,
+    value: &Spanned<Value>,
     ty: OptionType,
     key: &str,
 ) -> Result<OptionValue, LoadError> {
@@ -863,20 +1137,20 @@ fn option_value(
             .map(OptionValue::Bool)
             .ok_or_else(|| bad("a boolean")),
         OptionType::Number => match v {
-            toml::Value::Integer(i) => Ok(OptionValue::Number(*i as f64)),
-            toml::Value::Float(f) => Ok(OptionValue::Number(*f)),
+            Value::Integer(i) => Ok(OptionValue::Number(*i as f64)),
+            Value::Float(f) => Ok(OptionValue::Number(*f)),
             _ => Err(bad("a number")),
         },
     }
 }
 
 /// The tier-3 marker: `host = true` or a `[host]` table.
-fn parse_host(host: Option<&Spanned<toml::Value>>) -> Result<bool, LoadError> {
+fn parse_host(host: Option<&Spanned<Value>>) -> Result<bool, LoadError> {
     match host {
         None => Ok(false),
         Some(v) => match v.get_ref() {
-            toml::Value::Boolean(b) => Ok(*b),
-            toml::Value::Table(_) => Ok(true),
+            Value::Boolean(b) => Ok(*b),
+            Value::Table => Ok(true),
             _ => Err(err(Some(v.span()), "host: must be true or a [host] table")),
         },
     }
@@ -962,17 +1236,44 @@ fn parse_wasm(wasm: Option<&Spanned<RawWasm>>) -> Result<Option<Wasm>, LoadError
         }
     };
     let inline_triggers = parse_inline_triggers(raw.inline_triggers.as_deref())?;
+    let incremental = match &raw.incremental {
+        None => zmark_core::extension::Incremental::FullParse,
+        Some(value) => parse_incremental(value)?,
+    };
     Ok(Some(Wasm {
         path: path.to_owned(),
         fuel,
         memory_pages,
         inline_triggers,
+        incremental,
     }))
+}
+
+/// The `[wasm] incremental` class: what an update may assume about the
+/// component (decision 0059). Only the three classes a component can
+/// keep by itself are accepted; the whole-tree classes need promises
+/// about problems and passes the WIT world cannot state.
+fn parse_incremental(
+    value: &Spanned<Value>,
+) -> Result<zmark_core::extension::Incremental, LoadError> {
+    use zmark_core::extension::Incremental;
+    let name = spanned_string(value, "wasm.incremental")?;
+    match name {
+        "full_parse" => Ok(Incremental::FullParse),
+        "block_local" => Ok(Incremental::BlockLocal),
+        "block_local_pass" => Ok(Incremental::BlockLocalPass),
+        _ => Err(err(
+            Some(value.span()),
+            format!(
+                "wasm.incremental: `{name}` is not a class; use full_parse, block_local or block_local_pass"
+            ),
+        )),
+    }
 }
 
 /// The `[wasm] inline_triggers` list: the bytes the engine registers
 /// for the component's `inline-trigger` hook.
-fn parse_inline_triggers(list: Option<&[Spanned<toml::Value>]>) -> Result<Vec<u8>, LoadError> {
+fn parse_inline_triggers(list: Option<&[Spanned<Value>]>) -> Result<Vec<u8>, LoadError> {
     let Some(list) = list else {
         return Ok(Vec::new());
     };
