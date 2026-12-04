@@ -2,8 +2,9 @@
 // the Swift binding over the C ABI and writes one JSON line per case,
 // the same shape the Rust reference (`cross_reference`) and the other
 // bindings' runners write. The driver (`tools/cross_binding.py`)
-// requires every binding's html for every case to match the reference's
-// byte for byte.
+// requires every binding's output in every format (HTML, the JSON tree,
+// mdast, CommonMark) for every case to match the reference's byte for
+// byte.
 //
 // Usage: ZMarkCross <cases.jsonl> <results.jsonl>
 
@@ -98,13 +99,17 @@ for line in raw.split(separator: "\n", omittingEmptySubsequences: true) {
         cache[key] = fresh
         options = fresh
     }
-    let html: String
+    // Every output, from one document (decision 0060).
+    var record: [String: Any] = ["name": name]
     do {
-        html = try renderHTML(source, options: options)
+        let document = try ZMarkDocument(source, options: options)
+        record["html"] = try document.html()
+        record["json"] = try document.json()
+        record["mdast"] = try document.mdast()
+        record["commonmark"] = try document.commonMark()
     } catch {
         fail("case \(name): \(error)")
     }
-    let record: [String: Any] = ["name": name, "html": html]
     guard let resultData = try? JSONSerialization.data(withJSONObject: record),
         let resultLine = String(data: resultData, encoding: .utf8)
     else {

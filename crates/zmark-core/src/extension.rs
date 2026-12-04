@@ -1052,6 +1052,16 @@ pub struct Options {
 pub trait CodeHighlighter: Send + Sync {
     /// Highlights `code` as `language`, or declines with `None`.
     fn highlight(&self, code: &str, language: &str) -> Option<String>;
+
+    /// The error a failed highlight latched, taken (cleared) by the
+    /// call. A highlighter supplied by a host language can fail — a
+    /// callback that throws — and declines that block when it does; the
+    /// bindings report the failure through the document's problems, the
+    /// way they report a failed extension hook. The default reports
+    /// nothing, for highlighters that cannot fail.
+    fn take_error(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Options {

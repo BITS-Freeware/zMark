@@ -105,6 +105,12 @@ manifest parser in the module: 739,923 raw / 307,834 gzipped, measured
 the same way after the parser dropped serde. The budget is amended to
 768 KiB raw (786,432 bytes) and 320 KiB gzipped (327,680 bytes).
 
+Every output format in every binding (decision 0060) puts the JSON
+tree, mdast and the CommonMark writer in the module: 960,063 raw /
+392,946 gzipped, the same way, of which the three exporters are
+211,181 raw / 82,750 gzipped. The budget is amended to 1 MiB raw
+(1,048,576 bytes) and 400 KiB gzipped (409,600 bytes).
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

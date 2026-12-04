@@ -32,6 +32,31 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `block_local_pass`).
 - Python: `Document.update` and `Document.changed_spans`, which the
   other bindings already had.
+- Every output format in every binding (M18, decision 0060): the JSON
+  tree, mdast and the CommonMark writer's Markdown, byte for byte what
+  `zmark render --format` prints. C gains `zmark_document_render` and
+  `zmark_render` with `ZMARK_FORMAT_*` and `ZMARK_RENDER_PRETTY`;
+  JavaScript `json`, `mdast` and `commonMark` on both document types,
+  plus `render` and `renderWith`; Python `json`, `mdast`, `commonmark`
+  and `render`; Swift `ZMarkFormat`, `render(_:pretty:)`, `json`,
+  `mdast`, `commonMark` and `render(_:as:options:pretty:)`. The Rust
+  safe layer gains `Format`, `OwnedDocument::render` and
+  `safe::render`.
+- A code-highlighter callback in every binding:
+  `zmark_options_set_highlighter` with a `ZMarkHighlighter` in C,
+  `Options.setHighlighter` in JavaScript, `Options.set_highlighter` in
+  Python and `ZMarkOptions.setHighlighter` in Swift. A browser page
+  can now highlight fenced code with its own highlighter. A failing
+  callback renders plain code and reports a problem.
+- Swift: `ZMarkDocument.update(_:)`, `changedSpans()` and
+  `ZMarkOptions.enableHighlighting()`, which the C ABI already had.
+- Python type stubs (`_zmark.pyi`, `py.typed`), checked against the
+  compiled module by the Python suite.
+- A binding parity check (`tools/parity.py`) in check.sh, which
+  requires every C entry point to have a counterpart in every binding
+  or a stated reason, and the generated table in `docs/bindings.md`.
+- The cross-binding suite compares HTML, the JSON tree, mdast and
+  CommonMark for all 1,411 cases.
 
 ### Changed
 
@@ -45,11 +70,23 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   messages for structural type errors are its own (`kinds: must be an
   array of tables`). The wasm module's size budget is raised to 768 KiB
   raw and 320 KiB gzipped for the parser (decisions 0029 and 0059).
+- The wasm module carries the three exporters, and its size budget is
+  raised to 1 MiB raw and 400 KiB gzipped (decision 0060).
+- `CodeHighlighter` gains a defaulted `take_error`, so a highlighter
+  can report a failure into the document's problems.
 
 ### Fixed
 
 - A host extension's `post-process` callback that declined one text
   node ended the pass, so the text nodes after it were never offered.
+- A C document's problem list was laid out once, at parse time, so
+  errors a host extension latched while rendering never reached C or
+  Swift. `zmark_document_problems` now returns a list that includes
+  them; earlier lists stay valid until the document is freed.
+- `zmark_options_enable_host` freed the host's context when it refused
+  a duplicate name but not when it refused invalid data, and the Swift
+  binding leaked its box on a refusal. Every refusal now leaves the
+  context with the host, and Swift releases it.
 
 ## [0.3.0-beta.1] - 2026-12-03
 

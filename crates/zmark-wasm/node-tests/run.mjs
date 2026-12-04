@@ -22,7 +22,7 @@ const pkgDir =
   join(dirname(fileURLToPath(import.meta.url)), "..", "pkg");
 const glue = await import(pathToFileURL(join(pkgDir, "zmark.js")).href);
 const init = glue.default;
-const { Document, Options, renderHtml, renderHtmlWith, version } = glue;
+const { Document, Options, render, renderHtml, renderHtmlWith, renderWith, version } = glue;
 
 const failures = [];
 let checks = 0;
@@ -628,6 +628,87 @@ check(
     badClass = String(error);
   }
   check("an unknown incremental class is refused", badClass.includes("incremental"), badClass);
+}
+
+// Every output format (decision 0060): the JSON tree, mdast and the
+// CommonMark writer, through a document and in one call; the
+// cross-binding suite compares them byte for byte with the core.
+{
+  const source = "# Hi\n\n*a*  b\n";
+  const document = Document.parse(source);
+  check("commonMark() writes normalized Markdown", document.commonMark() === "# Hi\n\n*a*  b\n", document.commonMark());
+  const tree = document.json();
+  check("json() is compact by default", tree.startsWith("{") && !tree.includes("\n"), tree.slice(0, 60));
+  check("json(true) is indented", document.json(true).includes("\n  "));
+  check("json() parses as the tree format", JSON.parse(tree).format === "zmark/tree@1", tree.slice(0, 80));
+  const mdast = document.mdast();
+  check("mdast() is the unist root", JSON.parse(mdast).type === "root", mdast.slice(0, 60));
+  check("mdast(true) is indented", document.mdast(true).includes("\n  "));
+  check("render() matches the document's html", render(source, "html") === document.html());
+  check("render() matches the document's json", render(source, "json", true) === document.json(true));
+  check("render() matches the document's mdast", render(source, "mdast") === mdast);
+  check("render() matches commonMark()", render(source, "commonmark") === document.commonMark());
+  const gfm = new Options();
+  gfm.enableBuiltin("gfm");
+  check(
+    "renderWith() takes options",
+    renderWith("~~x~~\n", "html", gfm) === "<p><del>x</del></p>\n",
+  );
+  check("the options stay usable after renderWith()", renderHtmlWith("~~y~~\n", gfm) === "<p><del>y</del></p>\n");
+  let badFormat = "";
+  try {
+    render(source, "pdf");
+  } catch (error) {
+    badFormat = String(error);
+  }
+  check("an unknown format is refused", badFormat.includes("unknown format"), badFormat);
+  const edited = "# Hi\n\n*a*  c\n";
+  const updated = document.update(edited);
+  const fresh = Document.parse(edited);
+  check(
+    "an updated document renders every format like a fresh parse",
+    updated.json() === fresh.json() && updated.mdast() === fresh.mdast() && updated.commonMark() === fresh.commonMark(),
+  );
+}
+
+// A highlighter callback (decision 0060): a page highlights fenced code
+// with its own highlighter.
+{
+  const options = new Options();
+  const calls = [];
+  options.setHighlighter((code, language) => {
+    calls.push(language);
+    if (language === "boom") throw new Error("highlighter exploded");
+    if (language !== "js") return null;
+    return `<span class="kw">${code.trimEnd()}</span>`;
+  });
+  const html = renderHtmlWith("```js\nlet a\n```\n\n```text\n<x>\n```\n", options);
+  check(
+    "a fenced block is highlighted through the callback",
+    html === '<pre><code class="language-js"><span class="kw">let a</span></code></pre>\n<pre><code class="language-text">&lt;x&gt;\n</code></pre>\n',
+    html,
+  );
+  check("only fenced blocks with a language reach the callback", calls.join(",") === "js,text", calls.join(","));
+  const failing = Document.parseWith("```boom\nx\n```\n", options);
+  const plain = failing.html();
+  check(
+    "a throwing highlighter renders plain code",
+    plain === '<pre><code class="language-boom">x\n</code></pre>\n',
+    plain,
+  );
+  const messages = failing.problems().map((problem) => problem.message);
+  check(
+    "a throwing highlighter is reported as a problem",
+    messages.length === 1 && messages[0].includes("highlighter") && messages[0].includes("exploded"),
+    messages.join(" | "),
+  );
+  options.setHighlighter(() => 42);
+  const wrong = Document.parseWith("```js\nx\n```\n", options);
+  wrong.html();
+  check(
+    "a highlighter returning a non-string is reported",
+    wrong.problems().some((problem) => problem.message.includes("must return a string")),
+  );
 }
 
 process.exit(failures.length);

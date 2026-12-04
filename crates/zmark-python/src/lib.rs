@@ -26,10 +26,11 @@ use pyo3::types::{PyBool, PyDict, PyList};
 use std::sync::Arc;
 use zmark_ffi::safe::{
     self, AttrValue, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
-    ContinueHook, CoreNode, Extension, HostError, HostExtension as SafeHostExtension, HostHooks,
-    Incremental, InitHook, KindDecl, LookHook, OptionDecl, OptionValue, Options as SafeOptions,
-    OverrideHook, OwnedDocument, PanicReport, ParseError, PostHook, ProblemReport, RenderNodeHook,
-    StartConsume, StartDecision, StartHook, TriggerHook, UnknownBuiltin, UnknownPolicy,
+    ContinueHook, CoreNode, Extension, Format, HostError, HostExtension as SafeHostExtension,
+    HostHooks, Incremental, InitHook, KindDecl, LookHook, OptionDecl, OptionValue,
+    Options as SafeOptions, OverrideHook, OwnedDocument, PanicReport, ParseError, PostHook,
+    ProblemReport, RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook,
+    UnknownBuiltin, UnknownPolicy,
 };
 
 create_exception!(
@@ -150,6 +151,31 @@ impl Options {
         self.inner.enable_highlighting();
     }
 
+    /// Sets a code highlighter for fenced blocks in HTML output,
+    /// replacing any previous one (`enable_highlighting` included).
+    /// `highlight(code, language)` returns the inner HTML of the block's
+    /// `<code>` element, escaping its own text, or `None` to render the
+    /// block as plain code. A highlighter that raises renders that block
+    /// as plain code, and the document's problems report the error.
+    fn set_highlighter(&mut self, highlight: Py<PyAny>) {
+        self.inner
+            .set_highlighter(Box::new(move |code: &str, language: &str| {
+                Python::attach(|py| {
+                    let answer = highlight
+                        .bind(py)
+                        .call1((code, language))
+                        .map_err(py_message)?;
+                    if answer.is_none() {
+                        return Ok(None);
+                    }
+                    answer
+                        .extract::<String>()
+                        .map(Some)
+                        .map_err(|_| "the highlighter must return a str or None".to_string())
+                })
+            }));
+    }
+
     /// The preset for untrusted Markdown: raw HTML omitted and
     /// container nesting limited to 100, with no extension registered
     /// and no input size limit.
@@ -266,10 +292,43 @@ impl Document {
         self.inner.render_html().map_err(panic_error)
     }
 
+    /// The document as the JSON tree format, `zmark/tree@1`, byte for
+    /// byte as `zmark render --format json` prints it (less the final
+    /// line ending). `pretty` indents it.
+    ///
+    /// Only an engine bug would raise here.
+    #[pyo3(signature = (pretty=false))]
+    fn json(&self, pretty: bool) -> PyResult<String> {
+        self.inner.render(Format::Json, pretty).map_err(panic_error)
+    }
+
+    /// The document as mdast (unist) JSON, byte for byte as `zmark
+    /// render --format mdast` prints it (less the final line ending).
+    /// `pretty` indents it.
+    ///
+    /// Only an engine bug would raise here.
+    #[pyo3(signature = (pretty=false))]
+    fn mdast(&self, pretty: bool) -> PyResult<String> {
+        self.inner
+            .render(Format::Mdast, pretty)
+            .map_err(panic_error)
+    }
+
+    /// The document as normalized Markdown from the CommonMark writer,
+    /// byte for byte as `zmark format` prints it.
+    ///
+    /// Only an engine bug would raise here.
+    fn commonmark(&self) -> PyResult<String> {
+        self.inner
+            .render(Format::CommonMark, false)
+            .map_err(panic_error)
+    }
+
     /// The problems the parse noticed: broken references and similar
     /// issues the tree absorbed without changing the output, in
     /// document order. Spans are byte offsets into the UTF-8 encoding
-    /// of the source, the same convention the core uses.
+    /// of the source, the same convention the core uses. Errors a host
+    /// extension or highlighter raised while rendering follow them.
     fn problems(&self) -> Vec<Problem> {
         self.inner
             .problems()
@@ -994,11 +1053,30 @@ fn render_html(source: &str, options: Option<&Options>) -> PyResult<String> {
     safe::render_html(source, options).map_err(parse_error)
 }
 
+/// Parses and renders in one call, in the format named `format`:
+/// `"html"`, `"json"`, `"mdast"` or `"commonmark"`, the names the CLI's
+/// `--format` takes. `pretty` indents the JSON and mdast output.
+///
+/// Raises `ZMarkError` on an unknown format name, a source over the
+/// input limit, or an engine panic.
+#[pyfunction]
+#[pyo3(signature = (source, format, options=None, *, pretty=false))]
+fn render(source: &str, format: &str, options: Option<&Options>, pretty: bool) -> PyResult<String> {
+    let format = Format::from_name(format).ok_or_else(|| {
+        ZMarkError::new_err(format!(
+            "unknown format \"{format}\"; use html, json, mdast or commonmark"
+        ))
+    })?;
+    let options = options.map(|options| &options.inner);
+    safe::render(source, options, format, pretty).map_err(parse_error)
+}
+
 /// The extension module Python imports as `zmark._zmark`.
 #[pymodule]
 fn _zmark(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(version, module)?)?;
     module.add_function(wrap_pyfunction!(render_html, module)?)?;
+    module.add_function(wrap_pyfunction!(render, module)?)?;
     module.add_class::<Options>()?;
     module.add_class::<Document>()?;
     module.add_class::<Problem>()?;

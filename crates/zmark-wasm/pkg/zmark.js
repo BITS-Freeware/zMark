@@ -26,6 +26,32 @@ export class Document {
         wasm.__wbg_document_free(ptr, 0);
     }
     /**
+     * The document as normalized Markdown from the CommonMark writer,
+     * byte for byte as `zmark format` prints it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     * @returns {string}
+     */
+    commonMark() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.document_commonMark(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * The document's HTML, byte for byte as the Rust core renders it.
      *
      * # Errors
@@ -37,6 +63,62 @@ export class Document {
         let deferred2_1;
         try {
             const ret = wasm.document_html(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The document as the JSON tree format, `zmark/tree@1`, byte for
+     * byte as `zmark render --format json` prints it (less the final
+     * line ending). `pretty` indents it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     * @param {boolean | null} [pretty]
+     * @returns {string}
+     */
+    json(pretty) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.document_json(this.__wbg_ptr, isLikeNone(pretty) ? 0xFFFFFF : pretty ? 1 : 0);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The document as mdast (unist) JSON, byte for byte as `zmark
+     * render --format mdast` prints it (less the final line ending).
+     * `pretty` indents it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     * @param {boolean | null} [pretty]
+     * @returns {string}
+     */
+    mdast(pretty) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.document_mdast(this.__wbg_ptr, isLikeNone(pretty) ? 0xFFFFFF : pretty ? 1 : 0);
             var ptr1 = ret[0];
             var len1 = ret[1];
             if (ret[3]) {
@@ -348,6 +430,18 @@ export class Options {
         }
     }
     /**
+     * Sets a code highlighter for fenced blocks in HTML output,
+     * replacing any previous one. `highlight(code, language)` returns
+     * the inner HTML of the block's `<code>` element, escaping its own
+     * text, or `null` or `undefined` to render the block as plain code.
+     * A highlighter that throws renders that block as plain code, and
+     * the document's problems report the error.
+     * @param {Function} highlight
+     */
+    setHighlighter(highlight) {
+        wasm.options_setHighlighter(this.__wbg_ptr, highlight);
+    }
+    /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
      * or rendering a longer source throws.
      * @param {number} bytes
@@ -482,6 +576,32 @@ export class UpdatedDocument {
         return v1;
     }
     /**
+     * The document as normalized Markdown, as `Document.commonMark`
+     * gives it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     * @returns {string}
+     */
+    commonMark() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.updateddocument_commonMark(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * The document's HTML, byte for byte as the Rust core renders it.
      *
      * # Errors
@@ -493,6 +613,59 @@ export class UpdatedDocument {
         let deferred2_1;
         try {
             const ret = wasm.updateddocument_html(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The document as the JSON tree format, as `Document.json` gives
+     * it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     * @param {boolean | null} [pretty]
+     * @returns {string}
+     */
+    json(pretty) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.updateddocument_json(this.__wbg_ptr, isLikeNone(pretty) ? 0xFFFFFF : pretty ? 1 : 0);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * The document as mdast JSON, as `Document.mdast` gives it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     * @param {boolean | null} [pretty]
+     * @returns {string}
+     */
+    mdast(pretty) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.updateddocument_mdast(this.__wbg_ptr, isLikeNone(pretty) ? 0xFFFFFF : pretty ? 1 : 0);
             var ptr1 = ret[0];
             var len1 = ret[1];
             if (ret[3]) {
@@ -535,6 +708,50 @@ export class UpdatedDocument {
     }
 }
 if (Symbol.dispose) UpdatedDocument.prototype[Symbol.dispose] = UpdatedDocument.prototype.free;
+
+/**
+ * Parses and renders in one call as plain CommonMark, in the format
+ * named `format`: `"html"`, `"json"`, `"mdast"` or `"commonmark"`, the
+ * names the CLI's `--format` takes. `pretty` indents the JSON and mdast
+ * output. The `renderWith` form takes an options object.
+ *
+ * # Errors
+ * An unknown format name; otherwise only an engine bug would throw
+ * here.
+ * @param {string} source
+ * @param {string} format
+ * @param {boolean | null} [pretty]
+ * @returns {string}
+ */
+export function render(source, format, pretty) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.render(ptr0, len0, ptr1, len1, isLikeNone(pretty) ? 0xFFFFFF : pretty ? 1 : 0);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
 
 /**
  * Parses and renders in one call, as plain CommonMark.
@@ -597,6 +814,50 @@ export function renderHtmlWith(source, options) {
         return getStringFromWasm0(ptr2, len2);
     } finally {
         wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
+}
+
+/**
+ * Parses and renders in one call with the given options, in the format
+ * named `format`, as `render` does.
+ *
+ * # Errors
+ * An unknown format name, a source over the options' input limit;
+ * otherwise only an engine bug would throw here.
+ * @param {string} source
+ * @param {string} format
+ * @param {Options} options
+ * @param {boolean | null} [pretty]
+ * @returns {string}
+ */
+export function renderWith(source, format, options, pretty) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        _assertClass(options, Options);
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(format, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.renderWith(ptr0, len0, ptr1, len1, options.__wbg_ptr, isLikeNone(pretty) ? 0xFFFFFF : pretty ? 1 : 0);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
     }
 }
 

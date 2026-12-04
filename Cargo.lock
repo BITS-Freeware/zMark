@@ -3557,6 +3557,9 @@ dependencies = [
  "zmark-ext-loader",
  "zmark-highlight",
  "zmark-incremental",
+ "zmark-json",
+ "zmark-mdast",
+ "zmark-writer",
 ]
 
 [[package]]

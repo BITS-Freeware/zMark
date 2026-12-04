@@ -363,8 +363,9 @@ extension ZMarkOptions {
                 zmark_options_enable_host(handle, &vtable, err, errCapacity)
             }
         } catch {
-            // The engine never took the box; free it here.
-            Unmanaged.passRetained(box).release()
+            // The engine refused the registration and never took the
+            // box: give back the retain `passRetained` took above.
+            Unmanaged.passUnretained(box).release()
             for raw in pinned { raw.deallocate() }
             throw error
         }

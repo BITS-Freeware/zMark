@@ -34,6 +34,20 @@ public enum ZMarkRawHTML: Int32 {
     case omit = 2
 }
 
+/// The output formats every binding renders (decision 0060). The raw
+/// values are the C ABI's `ZMARK_FORMAT_*` constants.
+public enum ZMarkFormat: Int32, CaseIterable {
+    /// The HTML the renderer produces.
+    case html = 0
+    /// The JSON tree format, `zmark/tree@1`.
+    case json = 1
+    /// The mdast (unist) export as JSON.
+    case mdast = 2
+    /// Normalized Markdown from the CommonMark writer, as `zmark format`
+    /// prints it.
+    case commonMark = 3
+}
+
 /// An extension option's value: a string, a boolean or a number, of the
 /// type the extension declares.
 public enum ZMarkExtensionValue: Equatable {
@@ -154,7 +168,94 @@ public final class ZMarkOptions {
         }
     }
 
+    /// Enables the built-in syntax highlighter for fenced code blocks in
+    /// HTML output, replacing any highlighter set before. Off by default.
+    /// Throws when the library was built without the engine.
+    public func enableHighlighting() throws {
+        try call { err in
+            zmark_options_enable_highlighting(handle, err, errCapacity)
+        }
+    }
+
+    /// Sets a code highlighter for fenced blocks in HTML output,
+    /// replacing any previous one. `highlight(code, language)` returns
+    /// the inner HTML of the block's `<code>` element, escaping its own
+    /// text, or `nil` to render the block as plain code. A highlighter
+    /// that throws renders that block as plain code, and the document's
+    /// problems report the failure. Documents keep the highlighter alive
+    /// after the options are released.
+    public func setHighlighter(_ highlight: @escaping (String, String) throws -> String?) throws {
+        let box = HighlightBox(highlight: highlight)
+        // The engine owns one retain of the box from here on and
+        // releases it through `free_ctx` when its last reference drops.
+        var highlighter = ZMarkHighlighter(
+            ctx: Unmanaged.passRetained(box).toOpaque(),
+            highlight: { ctx, code, codeLen, language, languageLen, out in
+                highlightTrampoline(ctx, code, codeLen, language, languageLen, out)
+            },
+            free_ctx: { ctx in Unmanaged<HighlightBox>.fromOpaque(ctx!).release() })
+        do {
+            try call { err in
+                zmark_options_set_highlighter(handle, &highlighter, err, errCapacity)
+            }
+        } catch {
+            // The engine never took the box; free it here.
+            Unmanaged.passUnretained(box).release()
+            throw error
+        }
+    }
+
     deinit { zmark_options_free(handle) }
+}
+
+/// A Swift highlighter and the buffer its last answer lives in: the
+/// engine copies the answer before the next call, so one buffer at a
+/// time is enough.
+final class HighlightBox {
+    let highlight: (String, String) throws -> String?
+    private var pending: UnsafeMutableRawPointer?
+
+    init(highlight: @escaping (String, String) throws -> String?) {
+        self.highlight = highlight
+    }
+
+    /// Copies `bytes` into the box's buffer, replacing the previous one.
+    func hold(_ bytes: [UInt8]) -> UnsafePointer<UInt8>? {
+        pending?.deallocate()
+        pending = nil
+        guard !bytes.isEmpty else { return nil }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: bytes.count, alignment: 1)
+        raw.copyMemory(from: bytes, byteCount: bytes.count)
+        pending = raw
+        return UnsafePointer(raw.assumingMemoryBound(to: UInt8.self))
+    }
+
+    deinit { pending?.deallocate() }
+}
+
+/// The C callback over a `HighlightBox`: 1 with the HTML in `out`, 0 to
+/// decline, -1 when the Swift highlighter threw.
+private func highlightTrampoline(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ code: UnsafePointer<UInt8>?, _ codeLen: Int,
+    _ language: UnsafePointer<UInt8>?, _ languageLen: Int,
+    _ out: UnsafeMutablePointer<ZMarkSpan>?
+) -> Int32 {
+    let box = Unmanaged<HighlightBox>.fromOpaque(ctx!).takeUnretainedValue()
+    guard let out else { return 0 }
+    let decode = { (data: UnsafePointer<UInt8>?, len: Int) -> String in
+        guard let data, len > 0 else { return "" }
+        return String(decoding: UnsafeRawBufferPointer(start: data, count: len), as: UTF8.self)
+    }
+    do {
+        guard let html = try box.highlight(decode(code, codeLen), decode(language, languageLen))
+        else { return 0 }
+        let bytes = Array(html.utf8)
+        out.pointee = ZMarkSpan(data: box.hold(bytes), len: bytes.count)
+        return 1
+    } catch {
+        return -1
+    }
 }
 
 /// A parsed document. The source text is copied in at parse time, so the
@@ -175,6 +276,66 @@ public final class ZMarkDocument {
         }
     }
 
+    private init(handle: OpaquePointer?) {
+        self.handle = handle
+    }
+
+    /// The document for `newSource`, reparsing only what the edit
+    /// changed, with the options this document was parsed with. The
+    /// result renders exactly as a fresh parse of `newSource` would;
+    /// `changedSpans()` on it says which byte ranges to repaint.
+    public func update(_ newSource: String) throws -> ZMarkDocument {
+        let previous = handle
+        return ZMarkDocument(handle: try callHandle { err in
+            withUTF8Pointer(newSource) { chars, count in
+                zmark_update(previous, chars, count, err, errCapacity)
+            }
+        })
+    }
+
+    /// The byte ranges of this document's source that the update that
+    /// made it reparsed or moved; empty for a fresh parse. The ranges
+    /// extend to block boundaries and cover the whole source when the
+    /// update fell back to a full parse.
+    public func changedSpans() throws -> [Range<Int>] {
+        var list = zmark_change_list(items: nil, len: 0)
+        try call { err in
+            zmark_document_spans(handle, &list, err, errCapacity)
+        }
+        guard list.len > 0, let items = list.items else { return [] }
+        return (0..<list.len).map { index in items[index].start..<items[index].end }
+    }
+
+    /// The document rendered in `format`. `pretty` indents the JSON tree
+    /// and mdast output; HTML and CommonMark ignore it. The output is
+    /// byte for byte what `zmark render --format` prints, less the line
+    /// ending the CLI adds after JSON.
+    public func render(_ format: ZMarkFormat, pretty: Bool = false) throws -> String {
+        var out = zmark_string(data: nil, len: 0)
+        try call { err in
+            zmark_document_render(
+                handle, format.rawValue, pretty ? UInt32(ZMARK_RENDER_PRETTY) : 0,
+                &out, err, errCapacity)
+        }
+        defer { zmark_string_free(out) }
+        return string(from: out)
+    }
+
+    /// The document as the JSON tree format, `zmark/tree@1`.
+    public func json(pretty: Bool = false) throws -> String {
+        try render(.json, pretty: pretty)
+    }
+
+    /// The document as mdast (unist) JSON.
+    public func mdast(pretty: Bool = false) throws -> String {
+        try render(.mdast, pretty: pretty)
+    }
+
+    /// The document as normalized Markdown from the CommonMark writer.
+    public func commonMark() throws -> String {
+        try render(.commonMark)
+    }
+
     /// The document rendered to HTML.
     public func html() throws -> String {
         var out = zmark_string(data: nil, len: 0)
@@ -185,7 +346,9 @@ public final class ZMarkDocument {
         return string(from: out)
     }
 
-    /// The problems found while parsing, in source order.
+    /// The problems found while parsing, in source order. Errors a host
+    /// extension or highlighter raised while rendering follow them, so
+    /// read the problems after rendering to see those.
     public func problems() throws -> [ZMarkProblem] {
         var list = zmark_problem_list(items: nil, len: 0)
         try call { err in
@@ -220,6 +383,23 @@ public func renderHTML(_ markdown: String,
         withUTF8Pointer(markdown) { chars, count in
             zmark_render_html(
                 options?.handle, chars, count,
+                &out, err, errCapacity)
+        }
+    }
+    defer { zmark_string_free(out) }
+    return string(from: out)
+}
+
+/// Parses and renders in one call, in `format`, without holding a
+/// document handle. `pretty` indents the JSON tree and mdast output.
+public func render(_ markdown: String, as format: ZMarkFormat,
+                   options: ZMarkOptions? = nil, pretty: Bool = false) throws -> String {
+    var out = zmark_string(data: nil, len: 0)
+    try call { err in
+        withUTF8Pointer(markdown) { chars, count in
+            zmark_render(
+                options?.handle, chars, count, format.rawValue,
+                pretty ? UInt32(ZMARK_RENDER_PRETTY) : 0,
                 &out, err, errCapacity)
         }
     }
