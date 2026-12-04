@@ -98,6 +98,27 @@ class Highlighter(unittest.TestCase):
             any("must return a str" in problem.message for problem in document.problems())
         )
 
+    def test_a_block_over_the_budget_is_plain_and_never_offered(self):
+        calls = []
+
+        def highlight(code, language):
+            calls.append(code)
+            return "<b>" + code.rstrip() + "</b>"
+
+        options = zmark.Options()
+        self.assertIsNone(options.max_highlight_bytes)
+        options.set_highlighter(highlight)
+        # "abc\n" is 4 bytes; "é" is two bytes of UTF-8, so "éé\n" is 5.
+        options.set_max_highlight_bytes(4)
+        self.assertEqual(options.max_highlight_bytes, 4)
+        html = zmark.render_html("```py\nabc\n```\n\n```py\néé\n```\n", options)
+        self.assertEqual(
+            html,
+            '<pre><code class="language-py"><b>abc</b></code></pre>\n'
+            '<pre><code class="language-py">éé\n</code></pre>\n',
+        )
+        self.assertEqual(calls, ["abc\n"])
+
     def test_the_last_highlighter_wins(self):
         options = zmark.Options()
         options.enable_highlighting()

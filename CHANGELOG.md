@@ -48,6 +48,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   Python and `ZMarkOptions.setHighlighter` in Swift. A browser page
   can now highlight fenced code with its own highlighter. A failing
   callback renders plain code and reports a problem.
+- A highlighting budget: a fenced block whose code is longer than
+  `max_highlight_bytes` renders plain and never reaches the
+  highlighter. It is in the Rust options, every binding
+  (`zmark_options_set_max_highlight_bytes`, `setMaxHighlightBytes`,
+  `set_max_highlight_bytes`) and the CLI (`--max-highlight-bytes`).
 - Swift: `ZMarkDocument.update(_:)`, `changedSpans()` and
   `ZMarkOptions.enableHighlighting()`, which the C ABI already had.
 - Python type stubs (`_zmark.pyi`, `py.typed`), checked against the

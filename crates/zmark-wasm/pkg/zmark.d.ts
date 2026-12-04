@@ -207,6 +207,13 @@ export class Options {
      */
     setHighlighter(highlight: Function): void;
     /**
+     * Limits highlighting to fenced code of at most `bytes` bytes of
+     * UTF-8: a longer block renders as plain code, and the highlighter
+     * is never called for it, so its code is never copied into
+     * JavaScript.
+     */
+    setMaxHighlightBytes(bytes: number): void;
+    /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
      * or rendering a longer source throws.
      */
@@ -389,6 +396,7 @@ export interface InitOutput {
     readonly options_safe: () => number;
     readonly options_setExtensionOption: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number];
     readonly options_setHighlighter: (a: number, b: any) => void;
+    readonly options_setMaxHighlightBytes: (a: number, b: number) => void;
     readonly options_setMaxInputBytes: (a: number, b: number) => void;
     readonly options_setMaxNesting: (a: number, b: number) => void;
     readonly options_setRawHtml: (a: number, b: number, c: number) => [number, number];
@@ -420,6 +428,7 @@ export interface InitOutput {
     readonly zmark_options_enable_package: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly zmark_options_free: (a: number) => void;
     readonly zmark_options_set_highlighter: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_options_set_max_highlight_bytes: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_max_input_bytes: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_max_nesting: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_option: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

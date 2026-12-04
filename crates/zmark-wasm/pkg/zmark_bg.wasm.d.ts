@@ -24,6 +24,7 @@ export const options_new: () => number;
 export const options_safe: () => number;
 export const options_setExtensionOption: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number];
 export const options_setHighlighter: (a: number, b: any) => void;
+export const options_setMaxHighlightBytes: (a: number, b: number) => void;
 export const options_setMaxInputBytes: (a: number, b: number) => void;
 export const options_setMaxNesting: (a: number, b: number) => void;
 export const options_setRawHtml: (a: number, b: number, c: number) => [number, number];
@@ -55,6 +56,7 @@ export const zmark_options_enable_host: (a: number, b: number, c: number, d: num
 export const zmark_options_enable_package: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
 export const zmark_options_free: (a: number) => void;
 export const zmark_options_set_highlighter: (a: number, b: number, c: number, d: number) => number;
+export const zmark_options_set_max_highlight_bytes: (a: number, b: number, c: number, d: number) => number;
 export const zmark_options_set_max_input_bytes: (a: number, b: number, c: number, d: number) => number;
 export const zmark_options_set_max_nesting: (a: number, b: number, c: number, d: number) => number;
 export const zmark_options_set_option: (a: number, b: number, c: number, d: number, e: number, f: number) => number;

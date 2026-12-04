@@ -8,13 +8,23 @@
 # manifests) are skipped by name, and the list below must match the
 # manifests: cargo refuses to package a crate marked unpublished.
 #
-# The packages build in a target directory of their own, emptied first.
-# Cargo builds them as registry crates, and it never rebuilds a registry
-# crate at a version it has built before, so a shared target directory
-# would verify each crate against the zMark crates of an earlier run at
-# the same version number, not against these.
+# Cargo verifies each package against the others as registry crates,
+# and it treats a registry crate as never changing: it keeps the
+# sources it extracted (under CARGO_HOME) and the build it compiled
+# (under the target directory) for every later run at the same version
+# number. Once a crate changes after its version was set, a second run
+# would verify against the first run's crates. So the zMark crates at
+# this version are removed from the extracted sources first, and the
+# packages build in a target directory of their own, emptied first. A
+# fresh checkout in CI has neither, so this changes nothing there.
 set -eu
 cd "$(dirname "$0")/.."
+version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+for extracted in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/zmark-*-"$version"; do
+    if [ -d "$extracted" ]; then
+        rm -rf "$extracted"
+    fi
+done
 verify=target/package-verify
 rm -rf "$verify"
 cargo package --workspace --allow-dirty --target-dir "$verify" \

@@ -104,6 +104,15 @@ public final class ZMarkOptions {
         }
     }
 
+    /// Limits highlighting to fenced code of at most `bytes` bytes of
+    /// UTF-8: a longer block renders as plain code, and the highlighter
+    /// is never called for it.
+    public func setMaxHighlightBytes(_ bytes: Int) throws {
+        try call { err in
+            zmark_options_set_max_highlight_bytes(handle, bytes, err, errCapacity)
+        }
+    }
+
     /// Enables a built-in extension by name ("gfm" is the bundle of the
     /// CommonMark extras). Unknown names throw with the valid names listed.
     public func enable(builtin name: String) throws {

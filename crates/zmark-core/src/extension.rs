@@ -1032,6 +1032,9 @@ pub struct Options {
     /// The largest input, in bytes, the checked parse entry points
     /// accept; `None` (unlimited) by default.
     max_input_bytes: Option<usize>,
+    /// The longest fenced code, in bytes, offered to the highlighter;
+    /// `None` (unlimited) by default.
+    max_highlight_bytes: Option<usize>,
     /// The extension option values the host set: extension name,
     /// option name, value. Later entries replace earlier ones.
     option_values: Vec<(String, String, OptionValue)>,
@@ -1129,6 +1132,23 @@ impl Options {
     #[must_use]
     pub fn input_limit(&self) -> Option<usize> {
         self.max_input_bytes
+    }
+
+    /// Limits highlighting: a fenced block whose code is longer than
+    /// `bytes` bytes of UTF-8 renders as plain code, and the
+    /// highlighter is never called for it. The code is the block's
+    /// text, final line ending included. A highlighter's cost grows
+    /// with the code, and a host one copies the code across the
+    /// binding first, so a budget bounds both.
+    pub fn max_highlight_bytes(&mut self, bytes: usize) -> &mut Self {
+        self.max_highlight_bytes = Some(bytes);
+        self
+    }
+
+    /// The highlighting budget in bytes, `None` when unlimited.
+    #[must_use]
+    pub fn highlight_limit(&self) -> Option<usize> {
+        self.max_highlight_bytes
     }
 
     /// Registers an extension, keeping the existing registration
@@ -1260,6 +1280,7 @@ impl Clone for Options {
             raw_html: self.raw_html,
             max_nesting: self.max_nesting,
             max_input_bytes: self.max_input_bytes,
+            max_highlight_bytes: self.max_highlight_bytes,
             option_values: self.option_values.clone(),
         }
     }
@@ -1280,6 +1301,7 @@ impl std::fmt::Debug for Options {
             .field("raw_html", &self.raw_html)
             .field("max_nesting", &self.max_nesting)
             .field("max_input_bytes", &self.max_input_bytes)
+            .field("max_highlight_bytes", &self.max_highlight_bytes)
             .field("option_values", &self.option_values)
             .finish()
     }

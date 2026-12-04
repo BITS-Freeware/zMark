@@ -702,6 +702,15 @@ check(
     messages.length === 1 && messages[0].includes("highlighter") && messages[0].includes("exploded"),
     messages.join(" | "),
   );
+  // "let a\n" is 6 bytes, and "é" is two bytes of UTF-8.
+  options.setMaxHighlightBytes(6);
+  const budget = renderHtmlWith("```js\nlet a\n```\n\n```js\nlet é\n```\n", options);
+  check(
+    "a block over the highlight budget is plain and never offered",
+    budget === '<pre><code class="language-js"><span class="kw">let a</span></code></pre>\n<pre><code class="language-js">let é\n</code></pre>\n' &&
+      calls.join(",") === "js,text,boom,js",
+    `${budget} ${calls.join(",")}`,
+  );
   options.setHighlighter(() => 42);
   const wrong = Document.parseWith("```js\nx\n```\n", options);
   wrong.html();

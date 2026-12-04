@@ -44,6 +44,18 @@ compared HTML only.
   failure the way they report a failed extension hook. Native builds
   keep `enable_highlighting` and the syntect engine. The two replace
   each other.
+- **A highlighting budget.** `Options::max_highlight_bytes` (C
+  `zmark_options_set_max_highlight_bytes`, `setMaxHighlightBytes`,
+  `set_max_highlight_bytes`, Swift `setMaxHighlightBytes(_:)`, CLI
+  `--max-highlight-bytes`) leaves a fenced block whose code is longer
+  than the budget, in UTF-8 bytes, as plain code. The highlighter is
+  never called for it. A highlighter's cost grows with the code, and a
+  host callback first copies the code across the binding. A callback
+  could decline a long block itself, but only after that copy, and the
+  built-in engine has no such check. The budget is off by default, and
+  the safe preset leaves it off, because it changes styling, not
+  safety. An early adopter asked for it: its own highlighter stops at
+  256 KiB.
 - **Swift reaches the editor surface.** `ZMarkDocument.update(_:)` and
   `changedSpans()` wrap `zmark_update` and `zmark_document_spans`.
   `ZMarkOptions.enableHighlighting()` wraps

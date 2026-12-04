@@ -315,6 +315,29 @@ pub unsafe extern "C" fn zmark_options_set_max_input_bytes(
     Status::ZMARK_OK
 }
 
+/// Limits highlighting to fenced code of at most `bytes` bytes: a
+/// longer block renders as plain code, and neither the built-in
+/// highlighter nor a host one set with `zmark_options_set_highlighter`
+/// is called for it. Unlimited until set.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_max_highlight_bytes(
+    options: *mut OptionsHandle,
+    bytes: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    options.options.max_highlight_bytes(bytes);
+    Status::ZMARK_OK
+}
+
 /// Frees an options handle. Null is accepted and ignored, matching
 /// `free(NULL)`. Documents already parsed with it keep working: they
 /// hold their own copy of the registration.
@@ -1761,6 +1784,20 @@ pub mod safe {
         #[must_use]
         pub fn max_input_bytes(&self) -> Option<usize> {
             self.inner.input_limit()
+        }
+
+        /// Limits highlighting to fenced code of at most `bytes` bytes:
+        /// a longer block renders as plain code and is never offered to
+        /// the highlighter. Unlimited by default.
+        pub fn set_max_highlight_bytes(&mut self, bytes: usize) -> &mut Self {
+            self.inner.max_highlight_bytes(bytes);
+            self
+        }
+
+        /// The highlighting budget in bytes, `None` when unlimited.
+        #[must_use]
+        pub fn max_highlight_bytes(&self) -> Option<usize> {
+            self.inner.highlight_limit()
         }
     }
 

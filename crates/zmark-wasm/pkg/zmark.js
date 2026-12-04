@@ -442,6 +442,16 @@ export class Options {
         wasm.options_setHighlighter(this.__wbg_ptr, highlight);
     }
     /**
+     * Limits highlighting to fenced code of at most `bytes` bytes of
+     * UTF-8: a longer block renders as plain code, and the highlighter
+     * is never called for it, so its code is never copied into
+     * JavaScript.
+     * @param {number} bytes
+     */
+    setMaxHighlightBytes(bytes) {
+        wasm.options_setMaxHighlightBytes(this.__wbg_ptr, bytes);
+    }
+    /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
      * or rendering a longer source throws.
      * @param {number} bytes

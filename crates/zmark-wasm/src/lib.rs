@@ -194,6 +194,15 @@ impl Options {
     pub fn set_max_input_bytes(&mut self, bytes: usize) {
         self.inner.set_max_input_bytes(bytes);
     }
+
+    /// Limits highlighting to fenced code of at most `bytes` bytes of
+    /// UTF-8: a longer block renders as plain code, and the highlighter
+    /// is never called for it, so its code is never copied into
+    /// JavaScript.
+    #[wasm_bindgen(js_name = setMaxHighlightBytes)]
+    pub fn set_max_highlight_bytes(&mut self, bytes: usize) {
+        self.inner.set_max_highlight_bytes(bytes);
+    }
 }
 
 impl Default for Options {

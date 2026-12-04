@@ -248,7 +248,10 @@ surface (highlighting, declining, a failure rendering plain code and
 reaching the problems, replacement, a document keeping its
 highlighter), the C test pins the C struct and `free_ctx`, and the
 Python, JavaScript and Swift suites each highlight a fenced block
-through their own callback.
+through their own callback. `zmark-core/tests/highlight_budget.rs`
+pins the highlighting budget (a block over it renders plain and is
+never offered, counted in UTF-8 bytes), and each binding's suite and
+the CLI test check it once more through their own setter.
 
 ### Incremental reparsing (M11)
 

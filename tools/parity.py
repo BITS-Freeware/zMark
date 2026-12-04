@@ -79,6 +79,11 @@ COUNTERPARTS = {
         "python": ["Options.set_max_input_bytes"],
         "swift": ["ZMarkOptions.setMaxInputBytes(_:)"],
     },
+    "zmark_options_set_max_highlight_bytes": {
+        "javascript": ["Options.setMaxHighlightBytes"],
+        "python": ["Options.set_max_highlight_bytes"],
+        "swift": ["ZMarkOptions.setMaxHighlightBytes(_:)"],
+    },
     "zmark_options_free": {
         "javascript": ["Options.free"],
         "python": NO_FREE,

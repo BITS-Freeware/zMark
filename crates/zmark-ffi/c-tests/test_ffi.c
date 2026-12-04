@@ -532,6 +532,20 @@ int main(void) {
                               "</code></pre>\n") == 0,
               "rust is highlighted, text declined: %s", out ? out : "(null)");
 
+        /* "fn f() {}\n" is 10 bytes: a budget of 9 keeps it plain. */
+        status = zmark_options_set_max_highlight_bytes(options, 9, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "highlight budget set: %s", err);
+        out = render_format(options, "```rust\nfn f() {}\n```\n", ZMARK_FORMAT_HTML, 0);
+        CHECK(out != NULL &&
+                  strcmp(out, "<pre><code class=\"language-rust\">fn f() {}\n</code></pre>\n") == 0,
+              "a block over the budget is plain: %s", out ? out : "(null)");
+        status = zmark_options_set_max_highlight_bytes(options, 10, err, sizeof(err));
+        out = render_format(options, "```rust\nfn f() {}\n```\n", ZMARK_FORMAT_HTML, 0);
+        CHECK(status == ZMARK_OK && out != NULL && strstr(out, "<b>") != NULL,
+              "a block at the budget is highlighted: %s", out ? out : "(null)");
+        status = zmark_options_set_max_highlight_bytes(NULL, 1, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_NULL, "a null handle is refused");
+
         const char *failing = "```boom\nx\n```\n";
         zmark_document *document =
             zmark_parse(options, failing, strlen(failing), err, sizeof(err));

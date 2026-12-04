@@ -797,6 +797,21 @@ zmark_status zmark_options_set_max_input_bytes(struct zmark_options *options,
                                                size_t err_cap);
 
 /**
+ * Limits highlighting to fenced code of at most `bytes` bytes: a
+ * longer block renders as plain code, and neither the built-in
+ * highlighter nor a host one set with `zmark_options_set_highlighter`
+ * is called for it. Unlimited until set.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_max_highlight_bytes(struct zmark_options *options,
+                                                   size_t bytes,
+                                                   char *err,
+                                                   size_t err_cap);
+
+/**
  * Frees an options handle. Null is accepted and ignored, matching
  * `free(NULL)`. Documents already parsed with it keep working: they
  * hold their own copy of the registration.

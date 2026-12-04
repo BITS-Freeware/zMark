@@ -28,7 +28,7 @@ Raw HTML in the source renders as written by default, as CommonMark requires. Fo
 
 - `Options.enable_builtin(name)` takes `gfm`, `all`, or one built-in: `tables`, `strikethrough`, `autolink`, `tasklist`, `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`, `description_lists`, `math`, `wiki_links`, `highlight` or `smart_typography`.
 - `Document.json()`, `mdast()` and `commonmark()` return the JSON tree, the mdast tree and normalized Markdown, and `zmark.render(source, format)` does the same in one call. Each is byte for byte what the other bindings and the `zmark` CLI produce.
-- `Options.enable_highlighting()` highlights fenced code blocks with CSS classes; `Options.set_highlighter(callable)` uses your own highlighter instead.
+- `Options.enable_highlighting()` highlights fenced code blocks with CSS classes; `Options.set_highlighter(callable)` uses your own highlighter instead. `Options.set_max_highlight_bytes(size)` leaves longer code blocks plain.
 - `Options.enable_package(manifest, spec)` loads a declarative extension package from the text of its `extension.toml` and `spec.md`, and it renders exactly as it does in every other binding.
 - `HostExtension` adds your own syntax with Python callbacks, with options (`Options.set_extension_option`) and an incremental class so editor updates stay fast.
 - `Document.update(new_source)` reparses only what an edit changed; `changed_spans()` says which byte ranges to repaint.

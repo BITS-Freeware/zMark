@@ -491,6 +491,12 @@ run("a highlighter highlights fenced code") {
     try require(
         try failing.problems().contains { $0.message.contains("highlighter") },
         "the failure is a problem")
+    // "let a\n" is 6 bytes: a budget of 5 keeps the block plain.
+    try options.setMaxHighlightBytes(5)
+    try requireEqual(
+        try renderHTML("```swift\nlet a\n```\n", options: options),
+        "<pre><code class=\"language-swift\">let a\n</code></pre>\n",
+        "a block over the highlight budget is plain")
 }
 
 run("the built-in highlighter highlights fenced code") {

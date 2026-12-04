@@ -151,6 +151,40 @@ fn a_host_highlighter_highlights_fenced_code() {
 }
 
 #[test]
+fn a_block_over_the_highlight_budget_never_reaches_the_host() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&calls);
+    let mut options = Options::new();
+    assert_eq!(options.max_highlight_bytes(), None);
+    options.set_highlighter(Box::new(move |code: &str, _language: &str| {
+        seen.fetch_add(1, Ordering::SeqCst);
+        Ok(Some(format!("<b>{}</b>", code.trim_end())))
+    }));
+    options.set_max_highlight_bytes(3);
+    assert_eq!(options.max_highlight_bytes(), Some(3));
+    let html = render(
+        "```js
+ab
+```
+
+```js
+abc
+```
+",
+        Some(&options),
+        Format::Html,
+        false,
+    )
+    .expect("render");
+    assert_eq!(
+        html,
+        "<pre><code class=\"language-js\"><b>ab</b></code></pre>\n\
+         <pre><code class=\"language-js\">abc\n</code></pre>\n"
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_failing_highlighter_renders_plain_code_and_reports_the_error() {
     let mut options = Options::new();
     options.set_highlighter(Box::new(|_code: &str, _language: &str| {

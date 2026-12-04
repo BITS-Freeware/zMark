@@ -228,6 +228,19 @@ impl Options {
     fn max_input_bytes(&self) -> Option<usize> {
         self.inner.max_input_bytes()
     }
+
+    /// Limits highlighting to fenced code of at most `size` bytes of
+    /// UTF-8: a longer block renders as plain code, and the highlighter
+    /// is never called for it.
+    fn set_max_highlight_bytes(&mut self, size: usize) {
+        self.inner.set_max_highlight_bytes(size);
+    }
+
+    /// The highlighting budget in bytes, or `None` when unlimited.
+    #[getter]
+    fn max_highlight_bytes(&self) -> Option<usize> {
+        self.inner.max_highlight_bytes()
+    }
 }
 
 /// A parsed document: parse once, render or inspect many times.
