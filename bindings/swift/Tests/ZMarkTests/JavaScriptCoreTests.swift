@@ -4,9 +4,10 @@ import XCTest
 
 /// Answers whether WebAssembly is available in a `JSContext`, the
 /// JavaScriptCore an app embeds outside a web view (decision 0062).
-/// The answer decides which binding such an app uses: where WebAssembly
-/// is missing, it uses the Swift binding, which the cross-binding suite
-/// proves renders the same output.
+/// On macOS and the iOS simulator it is: the probe module instantiates
+/// and runs. zMark still does not support a bare `JSContext`; such apps
+/// use the Swift binding, which the cross-binding suite proves renders
+/// the same output.
 final class JavaScriptCoreTests: XCTestCase {
     /// A module with one export, `add(i32, i32) -> i32`.
     private static let probe = """
@@ -34,7 +35,15 @@ final class JavaScriptCoreTests: XCTestCase {
         let platform = "this platform"
         #endif
         print("JavaScriptCore in a JSContext on \(platform): \(answer)")
+        #if targetEnvironment(simulator) || os(macOS)
+        // Observed on macOS and the iOS simulator when M19 first ran
+        // (decision 0062). A change here changes that record.
+        XCTAssertEqual(answer, "add(2, 3) = 5")
+        #else
+        // A device runs an app's JavaScriptCore without the JIT; CI has
+        // none, so its answer is printed, not pinned.
         XCTAssertFalse(answer.isEmpty)
+        #endif
     }
 }
 #endif

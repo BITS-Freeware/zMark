@@ -55,10 +55,14 @@ Darwin)
     # then on an iOS simulator: the newest available iPhone.
     (cd bindings/swift && swift test)
     simulator=$(xcrun simctl list devices available --json | "${PYTHON:-python3}" -c '
-import json, sys
+import json, re, sys
 runtimes = json.load(sys.stdin)["devices"]
+def version(runtime):
+    # com.apple.CoreSimulator.SimRuntime.iOS-26-5 -> (26, 5)
+    found = re.search(r"iOS-([0-9-]+)$", runtime)
+    return tuple(int(part) for part in found.group(1).split("-")) if found else ()
 phones = [
-    (runtime, device["udid"])
+    (version(runtime), device["udid"])
     for runtime, devices in runtimes.items()
     if "iOS" in runtime
     for device in devices
@@ -70,6 +74,11 @@ print(max(phones)[1] if phones else "")
         echo 'no iOS simulator with an iPhone is available; add an iOS runtime in Xcode' >&2
         exit 1
     }
+    # Boot the simulator and wait until its first-boot work is done.
+    # Left to xcodebuild, the boot overlaps the first test, and WebKit's
+    # first web content process sat unresponsive for four minutes of a
+    # five-minute deadline.
+    xcrun simctl bootstatus "$simulator" -b >/dev/null
     (cd bindings/swift && xcodebuild test -scheme ZMark-Package \
         -destination "platform=iOS Simulator,id=$simulator")
     ;;

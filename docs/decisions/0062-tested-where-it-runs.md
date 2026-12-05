@@ -79,6 +79,22 @@ through `JSContext`, can run WebAssembly at all.
   every browser, in Deno and in WKWebView without further work.
 - CI's Linux job installs three browsers, and its macOS job runs the
   iOS simulator, so both jobs take longer.
-- The JavaScriptCore answer is recorded per platform in the test's
-  output and in this record's amendment once CI has run it. A device run
-  stays manual, because CI has no iOS devices.
+- The JavaScriptCore answer is printed per platform in the test's
+  output, and pinned on the platforms CI runs (see the amendment below).
+  A device run stays manual, because CI has no iOS devices.
+
+## Amendment (2026-12-05): the first macOS run
+
+The first CI run of the suite (Xcode 26.6, the iOS 26.5 simulator on an
+iPhone Air) answered the JavaScriptCore question: a bare `JSContext`
+instantiates the probe module and returns `add(2, 3) = 5`, on macOS and
+on the simulator. The probe now asserts that answer on both, so a change
+fails CI. The decision stands: a `JSContext` stays unsupported, because
+the device's JavaScriptCore runs without the JIT and no one tests it,
+and apps outside a web view use the Swift binding.
+
+The same run passed every WKWebView test on both platforms, but the
+first one on the simulator took 274 of its 300 seconds: the simulator
+booted as the tests began, and WebKit's first web content process sat
+unresponsive for about four minutes. check.sh now boots the simulator
+and waits for `simctl bootstatus` before it runs the tests.
