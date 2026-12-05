@@ -81,13 +81,28 @@ export class Document {
  * is a list of one-character strings. Both are validated when the
  * extension is enabled, as a manifest would be.
  *
+ * `frontMatter` claims a front matter delimiter such as `"---"`, and
+ * `renderKinds` lists the node kinds `renderKind` renders: core kinds
+ * such as `"link"`, `"paragraph"` or `"inline_html"`, or another
+ * extension's kinds.
+ *
  * `hooks` is an object of optional functions: `init(options)`,
  * `blockStartLook(line, indented, column)`, `blockStart(line,
  * indented, column, container)`, `blockContinue(line, indented,
  * column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
  * `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
- * children)` and `renderOverride(kind, attrs, children)`. An absent
- * hook declines; a hook that throws surfaces as a parse problem.
+ * children)`, `renderOverride(kind, attrs, children)`,
+ * `renderKind(kind, attrs, children)`, `beginRender()` and
+ * `documentSuffix()`. `inlineTrigger` returns a kind name to tag the
+ * delimiter run at the cursor, or `{ kind, take, attrs? }` to claim
+ * `take` characters from the cursor as one node. Its `column`, a
+ * claim's `take` and a bracket claim's `end` count UTF-16 code units,
+ * the way JS strings index, so `text.slice(column)` is the rest of
+ * the line. `renderKind` sees the
+ * node's data as attributes and its children as `[kind, html]` pairs,
+ * and returns the node's HTML or `null` to let it render as usual.
+ * An absent hook declines; a hook that throws surfaces as a parse
+ * problem.
  */
 export class HostExtension {
     free(): void;
@@ -229,6 +244,14 @@ export class UpdatedDocument {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The same changed ranges as [`changed_spans`](Self::changed_spans),
+     * each as `[start, end]` in UTF-16 code units: the offsets a
+     * JavaScript string, and so an editor or a Yjs document, indexes
+     * the new source by. The JSON tree's positions use the same
+     * units.
+     */
+    changedSpansUtf16(): Uint32Array;
+    /**
      * The changed byte ranges of the update that produced this
      * document, each as `[start, end]` bytes into the new source;
      * the reparse window extends to block boundaries and covers the
@@ -314,6 +337,7 @@ export interface InitOutput {
     readonly renderHtml: (a: number, b: number) => [number, number, number, number];
     readonly renderHtmlWith: (a: number, b: number, c: number) => [number, number, number, number];
     readonly updateddocument_changedSpans: (a: number) => [number, number];
+    readonly updateddocument_changedSpansUtf16: (a: number) => [number, number];
     readonly updateddocument_html: (a: number) => [number, number, number, number];
     readonly updateddocument_problems: (a: number) => [number, number];
     readonly updateddocument_update: (a: number, b: number, c: number) => [number, number, number];

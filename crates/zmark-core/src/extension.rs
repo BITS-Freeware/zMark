@@ -163,13 +163,15 @@ impl OverrideChildren<'_, '_> {
             return false;
         };
         self.next += 1;
-        if self.inline {
-            self.renderer.render_inline_into(child, out);
+        let mode = if self.inline {
+            crate::basic_html::ChildMode::Inline
         } else if self.items {
-            self.renderer.render_item_into(child, self.tight, out);
+            crate::basic_html::ChildMode::Item
         } else {
-            self.renderer.render_block_into(child, self.tight, out);
-        }
+            crate::basic_html::ChildMode::Block
+        };
+        self.renderer
+            .render_child_once(child, mode, self.tight, out);
         true
     }
 }

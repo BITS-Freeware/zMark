@@ -32,9 +32,27 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `block_local_pass`).
 - Python: `Document.update` and `Document.changed_spans`, which the
   other bindings already had.
+- Extension hooks for an application's own syntax and markup
+  (decision 0061): `render_kinds`/`render_kind` render any core or
+  extension node kind or decline, `InlineTriggerCtx::emit_node` claims
+  a whole span from a trigger, and `begin_render`/`document_suffix`
+  bracket every render. Host extensions get all of it, plus a front
+  matter delimiter, in C, Swift, Python and JavaScript.
+- `heading_identifiers` and `footnotes` take an `id_prefix` option,
+  for ids such as `user-content-intro` and `user-content-fn-1`.
+- JavaScript: `UpdatedDocument.changedSpansUtf16()`, the change spans
+  as UTF-16 offsets a JS string indexes with.
 
 ### Changed
 
+- Breaking for host extensions: the C vtable gains
+  `front_matter_delimiter`, `render_kinds`, `render_kinds_len`,
+  `render_kind`, `begin_render` and `document_suffix` at its end (C
+  hosts recompile), and a trigger hook may return `ZMARK_INLINE_NODE`.
+  The Rust trigger closure returns a `TriggerDecision`. In JavaScript
+  and Python, the trigger's column, a trigger claim's `take` and a
+  bracket claim's `end` count the language's own string units (UTF-16
+  code units, characters) instead of bytes.
 - Breaking for host extensions: the C vtable gains `options`,
   `options_len` and `incremental` ahead of `init`, and `init` takes the
   option values. Python and JavaScript `init` callbacks receive them as

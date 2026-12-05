@@ -406,3 +406,19 @@ fn options_len(options: &zmark_ffi::safe::Options) -> usize {
     let text = format!("{options:?}");
     text.matches('"').count() / 2
 }
+
+/// `utf16_offsets` maps byte offsets to UTF-16 code units: one unit
+/// per ASCII byte, one for a two- or three-byte character, two for a
+/// four-byte character outside the BMP; offsets come back in the
+/// order given.
+#[test]
+fn utf16_offsets_count_code_units() {
+    let source = "aé€😀b";
+    // Byte offsets of each character boundary: a=0, é=1, €=3, 😀=6, b=10, end=11.
+    assert_eq!(
+        zmark_ffi::safe::utf16_offsets(source, &[0, 1, 3, 6, 10, 11]),
+        vec![0, 1, 2, 3, 5, 6]
+    );
+    assert_eq!(zmark_ffi::safe::utf16_offsets(source, &[11, 0]), vec![6, 0]);
+    assert!(zmark_ffi::safe::utf16_offsets("", &[]).is_empty());
+}

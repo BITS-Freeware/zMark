@@ -170,19 +170,22 @@ pub struct ZMarkContinueDecision {
 /// * [`ZMARK_INLINE_LITERAL`] — leave the bytes as text.
 /// * [`ZMARK_INLINE_DELIMITER`] — tag the run at the cursor with
 ///   `kind` (the `inline-trigger` hook only).
-/// * [`ZMARK_INLINE_NODE`] — claim the bracket group's content as an
-///   inline node of `kind`, keeping up to `end` bytes of it as the
-///   node's children (the `inline-bracket` hook only; the trigger
-///   hook has no claim API and treats this tag as literal, the way
-///   tier 2 does).
+/// * [`ZMARK_INLINE_NODE`] — from the `inline-bracket` hook, claim the
+///   bracket group's content as an inline node of `kind`, keeping up to
+///   `end` bytes of it as the node's children; from the
+///   `inline-trigger` hook, claim the `end` bytes from the cursor (at
+///   least the trigger byte, at most the rest of the line) as one
+///   inline node of `kind` with no children, the attributes carrying
+///   what the span holds (decision 0061).
 #[repr(C)]
 pub struct ZMarkInlineDecision {
     /// Which action the decision names.
     pub tag: i32,
     /// The extension kind for the delimiter and node tags.
     pub kind: ZMarkSpan,
-    /// The content length to keep for the node tag; the whole group
-    /// when it reaches past the content.
+    /// For the node tag: the content length to keep from a bracket
+    /// group (the whole group when it reaches past the content), or the
+    /// span length to claim from a trigger.
     pub end: u32,
     /// The typed attributes for the node tag, read with
     /// [`read_attrs`]; null with zero length for none. Ignored for the
@@ -209,6 +212,17 @@ pub struct ZMarkRendered {
 /// last child, which is how the host stops.
 pub type ZMarkChildFetch =
     unsafe extern "C" fn(ctx: *mut c_void, index: u32, out: *mut ZMarkSpan) -> i32;
+
+/// One child a `render-kind` hook sees: the child's kind (a core kind
+/// name such as `paragraph` or `text`, or an extension's kind) and its
+/// HTML as the engine renders it. Both spans are borrowed for the call.
+#[repr(C)]
+pub struct ZMarkChild {
+    /// The child's kind.
+    pub kind: ZMarkSpan,
+    /// The child's rendered HTML.
+    pub html: ZMarkSpan,
+}
 
 // The decision tags. Constants rather than enums: C callers switch on
 // them, and the header exposes them as defines.
@@ -463,6 +477,37 @@ pub type ZMarkHookRenderOverride = unsafe extern "C" fn(
     out: *mut ZMarkRendered,
 ) -> i32;
 
+/// `render-kind`: renders one node of a kind the extension listed in
+/// `render_kinds` (decision 0061). `attrs` arrive typed: the node's own
+/// data first (a link's `destination`, a heading's `level`, raw HTML's
+/// `literal`), then the attributes a claim or its extension set.
+/// `children` holds each child's kind and HTML. Writes a
+/// `ZMarkRendered` into `out` and returns `1` to render, returns `0`
+/// to decline — the node then renders as it would without the hook —
+/// or returns negative on failure.
+pub type ZMarkHookRenderKind = unsafe extern "C" fn(
+    ctx: *mut c_void,
+    kind: *const u8,
+    kind_len: usize,
+    attrs: *const ZMarkAttr,
+    attrs_len: usize,
+    children: *const ZMarkChild,
+    children_len: usize,
+    out: *mut ZMarkRendered,
+) -> i32;
+
+/// `begin-render`: called once at the start of every render, before
+/// any node renders, so the host can reset what it collects during a
+/// render. Returns `0`, or negative on failure.
+pub type ZMarkHookBeginRender = unsafe extern "C" fn(ctx: *mut c_void) -> i32;
+
+/// `document-suffix`: called once at the end of every render; HTML it
+/// writes into `out` (with `1` returned) follows the document's last
+/// block, the way footnote definitions follow the document. Returns
+/// `0` to add nothing, or negative on failure.
+pub type ZMarkHookDocumentSuffix =
+    unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32;
+
 /// The tier-3 vtable: the declared data plus one function pointer per
 /// hook, every hook optional. A `None` hook declines.
 ///
@@ -608,6 +653,36 @@ pub struct ZMarkHostVTable {
             out: *mut ZMarkRendered,
         ) -> i32,
     >,
+    /// The front matter delimiter the extension claims, such as `---`
+    /// or `+++`; an empty span claims none. Validated as the built-in
+    /// front matter extension's delimiter is: 1-16 printable ASCII
+    /// bytes.
+    pub front_matter_delimiter: ZMarkSpan,
+    /// The node kinds the `render_kind` hook renders: core kind names
+    /// or other extensions' kinds.
+    pub render_kinds: *const ZMarkSpan,
+    /// The number of render kinds.
+    pub render_kinds_len: usize,
+    /// The `render_kind` hook, or null. See [`ZMarkHookRenderKind`]
+    /// for the contract.
+    pub render_kind: Option<
+        unsafe extern "C" fn(
+            ctx: *mut c_void,
+            kind: *const u8,
+            kind_len: usize,
+            attrs: *const ZMarkAttr,
+            attrs_len: usize,
+            children: *const ZMarkChild,
+            children_len: usize,
+            out: *mut ZMarkRendered,
+        ) -> i32,
+    >,
+    /// The `begin_render` hook, or null. See [`ZMarkHookBeginRender`].
+    pub begin_render: Option<unsafe extern "C" fn(ctx: *mut c_void) -> i32>,
+    /// The `document_suffix` hook, or null. See
+    /// [`ZMarkHookDocumentSuffix`].
+    pub document_suffix:
+        Option<unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32>,
 }
 
 // The `ZMarkHook*` aliases above are the documented shapes of the
@@ -624,6 +699,9 @@ const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookBracket> = |v| v.inline_bracket
 const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookPostProcess> = |v| v.post_process;
 const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookRender> = |v| v.render;
 const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookRenderOverride> = |v| v.render_override;
+const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookRenderKind> = |v| v.render_kind;
+const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookBeginRender> = |v| v.begin_render;
+const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookDocumentSuffix> = |v| v.document_suffix;
 
 // ---------------------------------------------------------------------------
 // The safe surface: boxed closures.
@@ -690,6 +768,30 @@ pub struct BracketClaim {
     pub end: u32,
 }
 
+/// An `inline-trigger` decision in the closure surface.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TriggerDecision {
+    /// Tag the delimiter run at the cursor with this kind; runs of the
+    /// same byte and kind pair up and wrap what lies between them.
+    Delimiter(String),
+    /// Claim a whole span from the cursor as one inline node with no
+    /// children (decision 0061).
+    Node(NodeClaim),
+}
+
+/// A trigger's span claim: `take` bytes from the cursor (at least the
+/// trigger byte, at most the rest of the line) become one inline node
+/// of `kind` with `attrs`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NodeClaim {
+    /// The extension kind to claim with.
+    pub kind: String,
+    /// The attributes to set on the node.
+    pub attrs: Vec<(String, AttrValue)>,
+    /// How many bytes from the cursor the node spans.
+    pub take: u32,
+}
+
 /// The `init` hook: called once per parse before any other hook, with
 /// every declared option's value for the parse, in declaration order.
 pub type InitHook = Box<dyn Fn(&[(String, OptionValue)]) -> Result<(), String> + Send + Sync>;
@@ -711,9 +813,10 @@ pub type ContinueHook =
 /// node with its children rendered as a plain container renders them.
 pub type CloseHook = Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
-/// The `inline-trigger` hook: the kind to tag the run at the cursor
-/// with, or `None` to leave the byte as text.
-pub type TriggerHook = Box<dyn Fn(&str, u32) -> Result<Option<String>, String> + Send + Sync>;
+/// The `inline-trigger` hook: a delimiter tag or a span claim, or
+/// `None` to leave the byte as text.
+pub type TriggerHook =
+    Box<dyn Fn(&str, u32) -> Result<Option<TriggerDecision>, String> + Send + Sync>;
 
 /// The `inline-bracket` hook: a claim, or `None` to leave the group
 /// as text.
@@ -735,6 +838,19 @@ pub type RenderNodeHook =
 /// claimed node renders only through its override.
 pub type OverrideHook =
     Box<dyn Fn(&CoreNode<'_>, &[String], &mut String) -> Result<bool, String> + Send + Sync>;
+
+/// The `render-kind` hook: renders one node of a listed kind from its
+/// kind, typed attributes and children (each child's kind and HTML),
+/// or `None` to decline so the node renders as usual.
+pub type RenderKindHook =
+    Box<dyn Fn(&CoreNode<'_>, &[(String, String)]) -> Result<Option<String>, String> + Send + Sync>;
+
+/// The `begin-render` hook: called once at the start of every render.
+pub type BeginRenderHook = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
+
+/// The `document-suffix` hook: HTML to follow the document's last
+/// block, or `None` for nothing.
+pub type SuffixHook = Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
 /// The closure surface: one boxed callback per hook, every hook
 /// optional. A `None` hook declines.
@@ -777,6 +893,16 @@ pub struct HostHooks {
     pub render: Option<RenderNodeHook>,
     /// `render_override`: renders one claimed core node.
     pub render_override: Option<OverrideHook>,
+    /// The front matter delimiter the extension claims, if any.
+    pub front_matter_delimiter: Option<String>,
+    /// The node kinds `render_kind` renders.
+    pub render_kinds: Vec<String>,
+    /// `render-kind`: renders one node of a listed kind, or declines.
+    pub render_kind: Option<RenderKindHook>,
+    /// `begin-render`: called once at the start of every render.
+    pub begin_render: Option<BeginRenderHook>,
+    /// `document-suffix`: HTML to follow the document's last block.
+    pub document_suffix: Option<SuffixHook>,
 }
 
 // ---------------------------------------------------------------------------
@@ -799,6 +925,11 @@ impl Default for HostHooks {
             post_process: None,
             render: None,
             render_override: None,
+            front_matter_delimiter: None,
+            render_kinds: Vec::new(),
+            render_kind: None,
+            begin_render: None,
+            document_suffix: None,
         }
     }
 }
@@ -854,6 +985,18 @@ pub enum HostError {
         /// The rejected name.
         name: String,
     },
+    /// A render kind is not valid.
+    RenderKind {
+        /// The kind's name, when it was readable.
+        name: String,
+        /// What was wrong.
+        reason: String,
+    },
+    /// The front matter delimiter is not valid.
+    FrontMatter {
+        /// What was wrong.
+        reason: String,
+    },
 }
 
 impl std::fmt::Display for HostError {
@@ -886,6 +1029,12 @@ impl std::fmt::Display for HostError {
                 f,
                 "host extension: the name \"{name}\" is already registered"
             ),
+            HostError::RenderKind { name, reason } => {
+                write!(f, "host extension render kind \"{name}\": {reason}")
+            }
+            HostError::FrontMatter { reason } => {
+                write!(f, "host extension front matter delimiter: {reason}")
+            }
         }
     }
 }
@@ -894,6 +1043,58 @@ impl std::error::Error for HostError {}
 
 /// The greatest name length the manifest rules allow, in bytes.
 const MAX_NAME_BYTES: usize = 64;
+
+/// The most node kinds one extension renders through `render_kind`.
+const MAX_RENDER_KINDS: usize = 64;
+
+/// Validates the kinds a host extension renders through `render_kind`:
+/// each a kind name (`[a-z][a-z0-9_-]*`, as core and built-in kinds are
+/// spelled), never `document`, and each listed once.
+fn check_render_kinds(kinds: &[String]) -> Result<(), HostError> {
+    if kinds.len() > MAX_RENDER_KINDS {
+        return Err(HostError::RenderKind {
+            name: String::new(),
+            reason: format!("at most {MAX_RENDER_KINDS} render kinds"),
+        });
+    }
+    for (index, kind) in kinds.iter().enumerate() {
+        if !is_attr_name(kind) {
+            return Err(HostError::RenderKind {
+                name: kind.clone(),
+                reason: "must match [a-z][a-z0-9_-]*".to_string(),
+            });
+        }
+        if kind == "document" {
+            return Err(HostError::RenderKind {
+                name: kind.clone(),
+                reason: "the document is never rendered as a node".to_string(),
+            });
+        }
+        if kinds[..index].contains(kind) {
+            return Err(HostError::RenderKind {
+                name: kind.clone(),
+                reason: "listed twice".to_string(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Validates a front matter delimiter: 1-16 printable ASCII bytes with
+/// no space, so it can only ever match a whole delimiter line.
+fn check_front_matter_delimiter(delimiter: &str) -> Result<(), HostError> {
+    if delimiter.is_empty() || delimiter.len() > 16 {
+        return Err(HostError::FrontMatter {
+            reason: "must be 1-16 bytes".to_string(),
+        });
+    }
+    if !delimiter.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(HostError::FrontMatter {
+            reason: "must be printable ASCII with no spaces".to_string(),
+        });
+    }
+    Ok(())
+}
 
 /// The most options one extension declares, as the manifest rules
 /// allow.
@@ -1168,35 +1369,9 @@ impl HostExtension {
                 });
             }
         }
-        let mut triggers = Vec::new();
-        if !vtable.triggers.is_null() && vtable.triggers_len > 0 {
-            if vtable.triggers_len > 32 {
-                return Err(HostError::Triggers {
-                    reason: "at most 32 trigger bytes".to_string(),
-                });
-            }
-            // SAFETY: the caller's contract — `triggers_len` bytes are
-            // valid reads.
-            let bytes = unsafe { std::slice::from_raw_parts(vtable.triggers, vtable.triggers_len) };
-            for &byte in bytes {
-                if !byte.is_ascii_graphic() {
-                    return Err(HostError::Triggers {
-                        reason: "each trigger must be one printable ASCII byte".to_string(),
-                    });
-                }
-                if is_core_trigger_byte(byte) {
-                    return Err(HostError::Triggers {
-                        reason: "the core's own trigger bytes never reach the hook".to_string(),
-                    });
-                }
-                if triggers.contains(&byte) {
-                    return Err(HostError::Triggers {
-                        reason: "each trigger byte is declared once".to_string(),
-                    });
-                }
-                triggers.push(byte);
-            }
-        }
+        // SAFETY: the caller's contract — `triggers_len` bytes are
+        // valid reads.
+        let triggers = unsafe { triggers_from_vtable(vtable) }?;
         // SAFETY: the caller's contract — `options_len` entries are
         // valid reads.
         let options = unsafe { options_from_vtable(vtable) }?;
@@ -1204,6 +1379,9 @@ impl HostExtension {
             incremental_from_tag(vtable.incremental).ok_or_else(|| HostError::Incremental {
                 reason: format!("unknown class {}", vtable.incremental),
             })?;
+        // SAFETY: the caller's contract — the delimiter span and the
+        // `render_kinds_len` spans are valid reads.
+        let (front_matter_delimiter, render_kinds) = unsafe { render_data_from_vtable(vtable) }?;
         let error = Arc::new(Mutex::new(None::<String>));
         // SAFETY: the caller's vtable contract — the spans, arrays and
         // function pointers are valid reads for the duration of this
@@ -1212,6 +1390,8 @@ impl HostExtension {
         let mut hooks = unsafe { hooks_from_vtable(vtable, &error) };
         hooks.options = options;
         hooks.incremental = incremental;
+        hooks.front_matter_delimiter = front_matter_delimiter;
+        hooks.render_kinds = render_kinds;
         let cleanup = vtable.free_ctx.map(|free_ctx| (free_ctx, vtable.ctx));
         Self::build(name, kinds, triggers, hooks, cleanup, error)
     }
@@ -1303,6 +1483,10 @@ impl HostExtension {
             seen.push(byte);
         }
         check_options(&hooks.options)?;
+        check_render_kinds(&hooks.render_kinds)?;
+        if let Some(delimiter) = &hooks.front_matter_delimiter {
+            check_front_matter_delimiter(delimiter)?;
+        }
         if !matches!(
             hooks.incremental,
             Incremental::FullParse | Incremental::BlockLocal | Incremental::BlockLocalPass
@@ -1433,6 +1617,81 @@ unsafe fn read_str<'a>(span: &ZMarkSpan) -> Result<&'a str, String> {
     // SAFETY: the caller's contract — `len` bytes are valid reads.
     let bytes = unsafe { std::slice::from_raw_parts(span.data, span.len) };
     std::str::from_utf8(bytes).map_err(|_| "a byte span must hold valid UTF-8".to_string())
+}
+
+/// Reads and validates the vtable's declared trigger bytes.
+///
+/// # Safety
+///
+/// `triggers_len` bytes at `triggers` must be valid reads.
+unsafe fn triggers_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<u8>, HostError> {
+    let mut triggers = Vec::new();
+    if !vtable.triggers.is_null() && vtable.triggers_len > 0 {
+        if vtable.triggers_len > 32 {
+            return Err(HostError::Triggers {
+                reason: "at most 32 trigger bytes".to_string(),
+            });
+        }
+        // SAFETY: the caller's contract — `triggers_len` bytes are
+        // valid reads.
+        let bytes = unsafe { std::slice::from_raw_parts(vtable.triggers, vtable.triggers_len) };
+        for &byte in bytes {
+            if !byte.is_ascii_graphic() {
+                return Err(HostError::Triggers {
+                    reason: "each trigger must be one printable ASCII byte".to_string(),
+                });
+            }
+            if is_core_trigger_byte(byte) {
+                return Err(HostError::Triggers {
+                    reason: "the core's own trigger bytes never reach the hook".to_string(),
+                });
+            }
+            if triggers.contains(&byte) {
+                return Err(HostError::Triggers {
+                    reason: "each trigger byte is declared once".to_string(),
+                });
+            }
+            triggers.push(byte);
+        }
+    }
+    Ok(triggers)
+}
+
+/// Reads the vtable's front matter delimiter and render kinds
+/// (decision 0061); `build` validates both.
+///
+/// # Safety
+///
+/// The delimiter span and the `render_kinds_len` spans at
+/// `render_kinds` must be valid reads.
+unsafe fn render_data_from_vtable(
+    vtable: &ZMarkHostVTable,
+) -> Result<(Option<String>, Vec<String>), HostError> {
+    // SAFETY: the caller's contract — the span is a valid read.
+    let delimiter = unsafe { read_str(&vtable.front_matter_delimiter) }
+        .map_err(|reason| HostError::FrontMatter { reason })?;
+    let front_matter_delimiter = (!delimiter.is_empty()).then(|| delimiter.to_owned());
+    let mut render_kinds = Vec::new();
+    if !vtable.render_kinds.is_null() && vtable.render_kinds_len > 0 {
+        if vtable.render_kinds_len > MAX_RENDER_KINDS {
+            return Err(HostError::RenderKind {
+                name: String::new(),
+                reason: format!("at most {MAX_RENDER_KINDS} render kinds"),
+            });
+        }
+        // SAFETY: the caller's contract — `render_kinds_len` spans
+        // are valid reads.
+        let spans =
+            unsafe { std::slice::from_raw_parts(vtable.render_kinds, vtable.render_kinds_len) };
+        for span in spans {
+            let kind = unsafe { read_str(span) }.map_err(|reason| HostError::RenderKind {
+                name: String::new(),
+                reason,
+            })?;
+            render_kinds.push(kind.to_owned());
+        }
+    }
+    Ok((front_matter_delimiter, render_kinds))
 }
 
 /// Builds the closure surface from a vtable: each present hook becomes
@@ -1623,7 +1882,7 @@ unsafe fn hooks_from_vtable(
         inline_trigger: vtable.inline_trigger.map(|hook| {
             let error = Arc::clone(&error);
             Box::new(
-                move |line: &str, pos: u32| -> Result<Option<String>, String> {
+                move |line: &str, pos: u32| -> Result<Option<TriggerDecision>, String> {
                     let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::uninit();
                     // SAFETY: the host contract; a return of 1 means
                     // the hook wrote the decision.
@@ -1644,18 +1903,36 @@ unsafe fn hooks_from_vtable(
                     let decision = unsafe { slot.assume_init() };
                     match decision.tag {
                         ZMARK_INLINE_DELIMITER => match unsafe { read_str(&decision.kind) } {
-                            Ok(kind) => Ok(Some(kind.to_owned())),
+                            Ok(kind) => Ok(Some(TriggerDecision::Delimiter(kind.to_owned()))),
                             Err(reason) => {
                                 Err(latch_shared(&error, format!("inline-trigger: {reason}")))
                             }
                         },
-                        // The trigger hook has no claim API; a node
-                        // decision stays literal, the way tier 2
-                        // declines it.
+                        ZMARK_INLINE_NODE => {
+                            // SAFETY: the contract — a node decision's
+                            // kind span and attribute array are valid
+                            // reads until the hook's next call.
+                            let kind = unsafe { read_str(&decision.kind) }.map_err(|reason| {
+                                latch_shared(&error, format!("inline-trigger: {reason}"))
+                            })?;
+                            let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
+                                .ok_or_else(|| {
+                                latch_shared(
+                                    &error,
+                                    "inline-trigger: malformed attributes".to_string(),
+                                )
+                            })?;
+                            Ok(Some(TriggerDecision::Node(NodeClaim {
+                                kind: kind.to_owned(),
+                                attrs,
+                                take: decision.end,
+                            })))
+                        }
                         _ => Ok(None),
                     }
                 },
-            ) as Box<dyn Fn(&str, u32) -> Result<Option<String>, String> + Send + Sync>
+            )
+                as Box<dyn Fn(&str, u32) -> Result<Option<TriggerDecision>, String> + Send + Sync>
         }),
         inline_bracket: vtable.inline_bracket.map(|hook| {
             let error = Arc::clone(&error);
@@ -1818,6 +2095,97 @@ unsafe fn hooks_from_vtable(
                 as Box<
                     dyn Fn(&CoreNode, &[String], &mut String) -> Result<bool, String> + Send + Sync,
                 >
+        }),
+        // The declared data is read by `from_vtable`.
+        front_matter_delimiter: None,
+        render_kinds: Vec::new(),
+        render_kind: vtable.render_kind.map(|hook| {
+            let error = Arc::clone(&error);
+            Box::new(
+                move |node: &CoreNode,
+                      children: &[(String, String)]|
+                      -> Result<Option<String>, String> {
+                    let c_attrs = typed_attrs_to_c(node.attrs);
+                    let c_children: Vec<ZMarkChild> = children
+                        .iter()
+                        .map(|(kind, html)| ZMarkChild {
+                            kind: span_of(kind.as_bytes()),
+                            html: span_of(html.as_bytes()),
+                        })
+                        .collect();
+                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                    // SAFETY: the host contract; the attribute and
+                    // child arrays borrow vectors that outlive the call.
+                    let status = unsafe {
+                        hook(
+                            ctx.ptr(),
+                            node.kind.as_ptr(),
+                            node.kind.len(),
+                            c_attrs.as_ptr(),
+                            c_attrs.len(),
+                            c_children.as_ptr(),
+                            c_children.len(),
+                            slot.as_mut_ptr(),
+                        )
+                    };
+                    if status < 0 {
+                        return Err(latch_shared(
+                            &error,
+                            format!("the render-kind hook failed with status {status}"),
+                        ));
+                    }
+                    if status == 0 {
+                        return Ok(None);
+                    }
+                    // SAFETY: the contract — the hook returned 1, so
+                    // it wrote the rendering.
+                    match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
+                        Some(html) => Ok(Some(html)),
+                        None => {
+                            Err("the render-kind hook returned a malformed rendering".to_string())
+                        }
+                    }
+                },
+            ) as RenderKindHook
+        }),
+        begin_render: vtable.begin_render.map(|hook| {
+            let error = Arc::clone(&error);
+            Box::new(move || -> Result<(), String> {
+                // SAFETY: the host contract.
+                let status = unsafe { hook(ctx.ptr()) };
+                if status < 0 {
+                    return Err(latch_shared(
+                        &error,
+                        format!("the begin-render hook failed with status {status}"),
+                    ));
+                }
+                Ok(())
+            }) as BeginRenderHook
+        }),
+        document_suffix: vtable.document_suffix.map(|hook| {
+            let error = Arc::clone(&error);
+            Box::new(move || -> Result<Option<String>, String> {
+                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                // SAFETY: the host contract; a return of 1 means the
+                // hook wrote the rendering.
+                let status = unsafe { hook(ctx.ptr(), slot.as_mut_ptr()) };
+                if status < 0 {
+                    return Err(latch_shared(
+                        &error,
+                        format!("the document-suffix hook failed with status {status}"),
+                    ));
+                }
+                if status == 0 {
+                    return Ok(None);
+                }
+                // SAFETY: the contract — the hook returned 1.
+                match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
+                    Some(html) => Ok(Some(html)),
+                    None => {
+                        Err("the document-suffix hook returned a malformed rendering".to_string())
+                    }
+                }
+            }) as SuffixHook
         }),
     }
 }
@@ -2080,18 +2448,33 @@ impl Extension for HostExtension {
         let prefix = String::from_utf8_lossy(ctx.line_prefix());
         let rest = String::from_utf8_lossy(ctx.rest_of_line());
         let line = format!("{prefix}{rest}");
-        let Some(kind) = self.call_result(|| hook(&line, pos)) else {
+        let Some(decision) = self.call_result(|| hook(&line, pos)) else {
             return;
         };
-        if !self.owns_kind(&kind) {
+        let kind = match &decision {
+            TriggerDecision::Delimiter(kind) => kind,
+            TriggerDecision::Node(claim) => &claim.kind,
+        };
+        if !self.owns_kind(kind) {
             self.latch(format!(
                 "extension `{}` answered inline-trigger with the undeclared kind `{kind}`",
                 self.name
             ));
             return;
         }
-        let run = ctx.scan_run();
-        ctx.push_delim(&run, &kind);
+        match decision {
+            TriggerDecision::Delimiter(kind) => {
+                let run = ctx.scan_run();
+                ctx.push_delim(&run, &kind);
+            }
+            TriggerDecision::Node(claim) => {
+                // The claim covers at least the trigger byte and at
+                // most the rest of the line.
+                let rest = ctx.rest_of_line().len();
+                let take = (claim.take as usize).clamp(1, rest.max(1));
+                ctx.emit_node(take, &claim.kind, claim.attrs);
+            }
+        }
     }
 
     /// The `inline-bracket` call for `[`…`]` groups that matched no
@@ -2201,6 +2584,66 @@ impl Extension for HostExtension {
             attrs: node.attrs,
         };
         let _ = self.call_result(|| hook(&owned, &rendered, out).map(Some));
+    }
+
+    fn front_matter_delimiter(&self) -> Option<&str> {
+        self.hooks.front_matter_delimiter.as_deref()
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        if self.hooks.render_kind.is_none() {
+            return Vec::new();
+        }
+        self.hooks.render_kinds.clone()
+    }
+
+    /// The `render-kind` call. The children are pre-rendered with the
+    /// built-in conventions, each with its kind, as `render_override`
+    /// pre-renders them; a decline or a failure leaves the node to its
+    /// usual rendering.
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        let Some(hook) = &self.hooks.render_kind else {
+            return false;
+        };
+        let kinds: Vec<String> = children
+            .kinds()
+            .iter()
+            .map(|kind| (*kind).to_owned())
+            .collect();
+        let mut rendered: Vec<(String, String)> = Vec::with_capacity(kinds.len());
+        let mut scratch = String::new();
+        for kind in kinds {
+            if !children.render_next(&mut scratch) {
+                break;
+            }
+            rendered.push((kind, std::mem::take(&mut scratch)));
+        }
+        match self.call_result(|| hook(node, &rendered)) {
+            Some(html) => {
+                out.push_str(&html);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn begin_render(&self) {
+        if let Some(hook) = &self.hooks.begin_render {
+            let _: Option<()> = self.call_result(|| hook().map(|()| None));
+        }
+    }
+
+    fn document_suffix(&self, out: &mut String) {
+        if let Some(hook) = &self.hooks.document_suffix {
+            if let Some(html) = self.call_result(hook) {
+                out.push_str(&html);
+            }
+        }
     }
 }
 

@@ -250,5 +250,122 @@ class Duplicates(unittest.TestCase):
         self.assertIn('"dup" is already registered', str(caught.exception))
 
 
+class GenericHooks(unittest.TestCase):
+    """The generic hooks (decision 0061): a trigger claims a whole span
+    as one node, render_kind renders core and extension kinds or
+    declines, the begin and suffix hooks bracket every render, and an
+    extension claims a front matter delimiter."""
+
+    def site(self):
+        collected = []
+
+        def inline_trigger(line, pos):
+            rest = line[pos:]
+            if not rest.startswith("{{") or "}}" not in rest:
+                return None
+            end = rest.index("}}")
+            return {"kind": "variable", "take": end + 2, "attrs": {"name": rest[2:end]}}
+
+        def render_kind(kind, attrs, children):
+            if kind == "variable":
+                collected.append(attrs["name"])
+                return f"<var>{attrs['name']}</var>"
+            if kind == "link" and attrs["destination"].endswith(".md"):
+                text = "".join(html for _, html in children)
+                return f'<a href="/p/{attrs["destination"][:-3]}">{text}</a>'
+            if kind == "paragraph" and len(children) == 1:
+                child_kind, html = children[0]
+                if child_kind == "text" and html.startswith("/"):
+                    return f'<div data-embed="{html}"></div>\n'
+            return None
+
+        def document_suffix():
+            return f"<!-- {len(collected)} -->\n" if collected else None
+
+        return zmark.HostExtension(
+            "site",
+            {"variable": ["name"]},
+            ["{"],
+            inline_trigger=inline_trigger,
+            front_matter="+++",
+            render_kinds=["variable", "link", "paragraph"],
+            render_kind=render_kind,
+            begin_render=collected.clear,
+            document_suffix=document_suffix,
+        )
+
+    def test_one_extension_uses_every_generic_hook(self):
+        options = zmark.Options()
+        options.enable_host(self.site())
+        source = "+++\na = 1\n+++\nHi {{user}} [a](x.md) [b](y.html) {{site}}\n\n/Folder/Doc\n"
+        expected = (
+            '<p>Hi <var>user</var> <a href="/p/x">a</a> <a href="y.html">b</a> '
+            '<var>site</var></p>\n<div data-embed="/Folder/Doc"></div>\n<!-- 2 -->\n'
+        )
+        self.assertEqual(zmark.render_html(source, options), expected)
+        self.assertEqual(
+            zmark.render_html(source, options), expected, "a second render starts afresh"
+        )
+        self.assertEqual(zmark.render_html("plain {x}\n", options), "<p>plain {x}</p>\n")
+
+    def test_a_trigger_claim_needs_a_declared_kind(self):
+        ext = zmark.HostExtension(
+            "loose",
+            {},
+            ["@"],
+            inline_trigger=lambda line, pos: {"kind": "mention", "take": 2},
+        )
+        options = zmark.Options()
+        options.enable_host(ext)
+        document = zmark.Document("a @ b\n", options)
+        self.assertEqual(document.html(), "<p>a @ b</p>\n", "the claim declined")
+        self.assertTrue(
+            any("undeclared kind `mention`" in p.message for p in document.problems()),
+            [p.message for p in document.problems()],
+        )
+
+    def test_offsets_count_characters(self):
+        ext = zmark.HostExtension(
+            "tags",
+            {"tag": ["name"]},
+            ["#"],
+            inline_trigger=lambda line, pos: {
+                "kind": "tag",
+                "take": 1 + len(line[pos + 1 :].split(" ")[0]),
+                "attrs": {"name": line[pos + 1 :].split(" ")[0]},
+            },
+            render_kinds=["tag"],
+            render_kind=lambda kind, attrs, children: f"<a>#{attrs['name']}</a>",
+        )
+        options = zmark.Options()
+        options.enable_host(ext)
+        self.assertEqual(
+            zmark.render_html("ü 😀 #café b\n", options), "<p>ü 😀 <a>#café</a> b</p>\n"
+        )
+
+    def test_render_kinds_and_front_matter_are_validated(self):
+        for bad in (["Link"], ["document"], ["link", "link"]):
+            with self.assertRaises(zmark.ZMarkError, msg=repr(bad)):
+                zmark.Options().enable_host(
+                    zmark.HostExtension("bad", render_kinds=bad, render_kind=lambda *a: None)
+                )
+        for bad in ("", "- -", "12345678901234567"):
+            with self.assertRaises(zmark.ZMarkError, msg=repr(bad)):
+                zmark.Options().enable_host(zmark.HostExtension("bad", front_matter=bad))
+
+
+class IdPrefix(unittest.TestCase):
+    def test_heading_and_footnote_ids_take_a_prefix(self):
+        options = zmark.Options()
+        options.enable_builtin("heading_identifiers")
+        options.enable_builtin("footnotes")
+        options.set_extension_option("heading_identifiers", "id_prefix", "user-content-")
+        options.set_extension_option("footnotes", "id_prefix", "user-content-")
+        html = zmark.render_html("# Hi\n\nA[^1]\n\n[^1]: n\n", options)
+        self.assertIn('<h1 id="user-content-hi">', html)
+        self.assertIn('href="#user-content-fn-1"', html)
+        self.assertIn('id="user-content-fn-1"', html)
+
+
 if __name__ == "__main__":
     unittest.main()

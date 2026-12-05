@@ -128,6 +128,79 @@ which is why the tagfilter built-in needs no node kinds and no hooks
 besides the filter. When no registered extension filters, the
 renderer keeps its verbatim path and the check costs nothing.
 
+## Rendering any node kind
+
+`render` draws an extension's own kinds and `render_override` a core
+node the extension claimed while parsing. To draw any other node — an
+unclaimed link, a paragraph, raw HTML, or another extension's
+footnote reference — an extension lists the kinds in `render_kinds`
+and implements `render_kind` (decision 0061). Kinds are core kind
+names as `Node::kind_name` spells them (`paragraph`, `heading`,
+`blockquote`, `list`, `item`, `code_block`, `html_block`,
+`thematic_break`, `text`, `soft_break`, `hard_break`, `code_span`,
+`inline_html`, `emphasis`, `strong`, `link`; an image is a `link`) or
+another extension's kinds.
+`document` cannot be listed.
+
+The hook gets the node as a `CoreNode`: its kind, and attributes with
+the node's own data first, then whatever a claim or its extension set.
+
+| kind | attributes |
+| --- | --- |
+| `list` | `ordered`, `start`, `tight` |
+| `item`, `paragraph` | `tight` (inside a tight list) |
+| `heading` | `level` |
+| `code_block` | `fenced`, `info` (when present), `literal` |
+| `html_block`, `inline_html`, `text` | `literal` |
+| `code_span` | `literal`, normalized as the code span renders it |
+| `link` | `destination`, `title` (when present), `image`, and `alt` for an image |
+| an extension kind | the node's own attributes |
+
+The children arrive as `OverrideChildren`: `kinds()` names each one
+without rendering it, and `render_next` renders the next with the
+built-in conventions. The hook writes the node's whole HTML and
+returns true, or returns false to decline; what it wrote is then
+dropped and the next listing extension, in registration order, is
+offered the node, and after the last the node renders as usual.
+
+- **Each node renders once.** A child a hook pulled is kept: a second
+  hook, or the usual rendering after a decline, reuses it. A hook can
+  therefore number or collect what it renders, in document order.
+- **The raw HTML policy wins.** `html_block` and `inline_html` reach
+  a hook only under `RawHtml::Allow`, so a sanitizing hook replaces
+  the built-in allowlist only where raw HTML is allowed at all.
+- **The output is trusted.** What a hook writes is the host's own
+  markup; the engine checks no URL in it. Escape what you copy from
+  attributes (`basic_html::escape_html`, `escape_href`).
+
+With no extension listing a kind, the renderer takes its usual path
+and pays nothing.
+
+## Claiming a whole span
+
+A trigger hook either tags a delimiter run (emphasis-style pairing)
+or, through `InlineTriggerCtx::emit_node(take, kind, attrs)`, turns
+`take` bytes from the cursor into one childless node of a declared
+kind: `#tag`, `{{variable}}`, `@mention`. The claim takes at least the
+trigger byte and at most the rest of the line, and its attributes
+carry what the span holds.
+
+## Before and after a render
+
+`begin_render` runs before any node of a render, so a hook can reset
+what it collects; `document_suffix` appends HTML after the last block,
+the way footnote definitions follow the document. Together with
+`render_kind` they carry a house footnote or endnote style: number
+each reference as it renders, then list the notes at the end.
+
+## Id prefixes
+
+`heading_identifiers` and `footnotes` take an `id_prefix` string
+option, empty by default, set with `set_extension_option`. The prefix
+goes in front of each heading id (after deduplication) and of the
+`fn-` and `fnref-` ids and their links, the way GitHub and micromark
+keep generated ids from clashing with a page's own.
+
 ## Where to look
 
 - `zmark-core/src/extension.rs` — the traits and context types.

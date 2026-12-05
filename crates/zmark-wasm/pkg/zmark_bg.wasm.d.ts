@@ -29,6 +29,7 @@ export const problem_start: (a: number) => number;
 export const renderHtml: (a: number, b: number) => [number, number, number, number];
 export const renderHtmlWith: (a: number, b: number, c: number) => [number, number, number, number];
 export const updateddocument_changedSpans: (a: number) => [number, number];
+export const updateddocument_changedSpansUtf16: (a: number) => [number, number];
 export const updateddocument_html: (a: number) => [number, number, number, number];
 export const updateddocument_problems: (a: number) => [number, number];
 export const updateddocument_update: (a: number, b: number, c: number) => [number, number, number];

@@ -90,16 +90,20 @@ public enum ZMarkContinue: Equatable {
 }
 
 /// An inline decision: leave the bytes as text, tag the scanned run with
-/// a kind, or claim the bracket group's content as a node.
+/// a kind, or claim a node — from `inlineBracket`, the bracket group's
+/// content; from `inlineTrigger`, a whole span from the cursor.
 public enum ZMarkInline: Equatable {
     /// Leave the bytes as text.
     case literal
     /// Tag the scanned run with the kind; a later run of the same byte
     /// with the same kind closes against it.
     case delimiter(kind: String)
-    /// Claim the bracket group's content as a node of the kind, keeping
-    /// `end` bytes of the content as its children; `.max` is the whole
-    /// group.
+    /// From `inlineBracket`: claim the bracket group's content as a node
+    /// of the kind, keeping `end` bytes of the content as its children;
+    /// `.max` is the whole group. From `inlineTrigger`: claim the `end`
+    /// bytes from the cursor (at least the trigger byte, at most the
+    /// rest of the line) as one node with no children, its attributes
+    /// carrying what the span holds.
     case node(kind: String, end: UInt32, attributes: [ZMarkAttribute])
 }
 
@@ -146,6 +150,20 @@ public struct ZMarkHostHooks {
                                  _ attributes: [ZMarkAttribute],
                                  _ childCount: Int,
                                  _ child: (Int) -> String?) throws -> String?)?
+    /// Renders any node of a kind listed in the extension's
+    /// `renderKinds` — a core kind such as `link`, `paragraph` or
+    /// `inline_html`, or another extension's kind. The attributes hold
+    /// the node's data first (a link's `destination`, raw HTML's
+    /// `literal`), and each child arrives with its kind and HTML.
+    /// Returning `nil` lets the node render as it would without the
+    /// hook.
+    public var renderKind: ((_ kind: String, _ attributes: [ZMarkAttribute],
+                             _ children: [(kind: String, html: String)])
+        throws -> String?)?
+    /// Called at the start of every render.
+    public var beginRender: (() throws -> Void)?
+    /// HTML to follow the document's last block, or `nil`.
+    public var documentSuffix: (() throws -> String?)?
 
     public init() {}
 }
@@ -184,6 +202,10 @@ public final class ZMarkHostExtension {
     public let options: [ZMarkOptionDeclaration]
     /// How editor updates may treat the extension.
     public let incremental: ZMarkIncremental
+    /// The front matter delimiter the extension claims, such as `---`.
+    public let frontMatter: String?
+    /// The node kinds `hooks.renderKind` renders.
+    public let renderKinds: [String]
     /// Var so a caller can fill hooks after construction:
     /// `ext.hooks.blockStart = { ... }`.
     public var hooks: ZMarkHostHooks
@@ -192,12 +214,16 @@ public final class ZMarkHostExtension {
                 triggers: [String] = [],
                 options: [ZMarkOptionDeclaration] = [],
                 incremental: ZMarkIncremental = .fullParse,
+                frontMatter: String? = nil,
+                renderKinds: [String] = [],
                 hooks: ZMarkHostHooks = ZMarkHostHooks()) {
         self.name = name
         self.kinds = kinds
         self.triggers = triggers
         self.options = options
         self.incremental = incremental
+        self.frontMatter = frontMatter
+        self.renderKinds = renderKinds
         self.hooks = hooks
     }
 
@@ -296,6 +322,16 @@ extension ZMarkOptions {
             for (index, value) in optionValues.enumerated() { options[index] = value }
         }
 
+        let frontMatterSpan = pinText(host.frontMatter ?? "")
+        let renderKindSpans = host.renderKinds.map { pinText($0) }
+        let renderKinds: UnsafeMutablePointer<ZMarkSpan>? = renderKindSpans.isEmpty
+            ? nil
+            : UnsafeMutablePointer<ZMarkSpan>.allocate(capacity: renderKindSpans.count)
+        if let renderKinds {
+            pinned.append(UnsafeMutableRawPointer(renderKinds))
+            for (index, span) in renderKindSpans.enumerated() { renderKinds[index] = span }
+        }
+
         var vtable = ZMarkHostVTable(
             ctx: Unmanaged.passRetained(box).toOpaque(),
             free_ctx: { ctx in Unmanaged<HostBox>.fromOpaque(ctx!).release() },
@@ -356,7 +392,22 @@ extension ZMarkOptions {
                     : { ctx, kind, kindLen, attrs, attrsLen, count, fetch, fetchCtx, out in
                         hostRenderOverride(ctx, kind, kindLen, attrs, attrsLen,
                                            count, fetch, fetchCtx, out)
-                    })
+                    },
+            front_matter_delimiter: frontMatterSpan,
+            render_kinds: renderKinds, render_kinds_len: renderKindSpans.count,
+            render_kind:
+                box.hooks.renderKind == nil
+                    ? nil
+                    : { ctx, kind, kindLen, attrs, attrsLen, children, childrenLen, out in
+                        hostRenderKind(ctx, kind, kindLen, attrs, attrsLen,
+                                       children, childrenLen, out)
+                    },
+            begin_render: box.hooks.beginRender == nil ? nil : { ctx in
+                hostBeginRender(ctx)
+            },
+            document_suffix: box.hooks.documentSuffix == nil ? nil : { ctx, out in
+                hostDocumentSuffix(ctx, out)
+            })
 
         do {
             try call { err in
@@ -727,6 +778,51 @@ private func hostRenderOverride(
     do {
         out.pointee = rendered(
             try hook(kind, readAttrs(attrs, attrsLen), Int(childCount), child), box)
+        return 1
+    } catch { return fail(error) }
+}
+
+private func hostRenderKind(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ kind: UnsafePointer<UInt8>?, _ kindLen: Int,
+    _ attrs: UnsafePointer<ZMarkAttr>?, _ attrsLen: Int,
+    _ children: UnsafePointer<ZMarkChild>?, _ childrenLen: Int,
+    _ out: UnsafeMutablePointer<ZMarkRendered>?
+) -> Int32 {
+    let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
+    box.clearPending()
+    guard let hook = box.hooks.renderKind, let out,
+          let kind = text(kind, kindLen) else { return 0 }
+    var list: [(kind: String, html: String)] = []
+    if let children {
+        for index in 0..<childrenLen {
+            list.append((kind: text(children[index].kind), html: text(children[index].html)))
+        }
+    }
+    do {
+        guard let html = try hook(kind, readAttrs(attrs, attrsLen), list) else { return 0 }
+        out.pointee = rendered(html, box)
+        return 1
+    } catch { return fail(error) }
+}
+
+private func hostBeginRender(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
+    let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
+    box.clearPending()
+    guard let hook = box.hooks.beginRender else { return 0 }
+    do { try hook() } catch { return fail(error) }
+    return 0
+}
+
+private func hostDocumentSuffix(
+    _ ctx: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<ZMarkRendered>?
+) -> Int32 {
+    let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
+    box.clearPending()
+    guard let hook = box.hooks.documentSuffix, let out else { return 0 }
+    do {
+        guard let html = try hook() else { return 0 }
+        out.pointee = rendered(html, box)
         return 1
     } catch { return fail(error) }
 }

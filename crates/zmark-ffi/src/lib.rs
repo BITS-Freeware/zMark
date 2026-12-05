@@ -1120,12 +1120,13 @@ pub mod safe {
     // types stay behind the C ABI; these are the shapes the closure
     // surface hands callbacks.
     pub use super::host::{
-        BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision, ContinueHook,
-        HostError, HostExtension, HostHooks, InitHook, LookHook, OverrideHook, PostHook,
-        RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook, ZMarkHookBracket,
-        ZMarkHookClose, ZMarkHookContinue, ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess,
-        ZMarkHookRender, ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger,
-        incremental_from_name,
+        BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
+        ContinueHook, HostError, HostExtension, HostHooks, InitHook, LookHook, NodeClaim,
+        OverrideHook, PostHook, RenderKindHook, RenderNodeHook, StartConsume, StartDecision,
+        StartHook, SuffixHook, TriggerDecision, TriggerHook, ZMarkHookBeginRender,
+        ZMarkHookBracket, ZMarkHookClose, ZMarkHookContinue, ZMarkHookDocumentSuffix,
+        ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess, ZMarkHookRender, ZMarkHookRenderKind,
+        ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger, incremental_from_name,
     };
     pub use zmark_core::extension::{
         AttrValue, CoreNode, Extension, Incremental, KindDecl, OptionDecl, OptionError,
@@ -1522,6 +1523,32 @@ pub mod safe {
         }
     }
 
+    /// Converts byte offsets into `source` to UTF-16 code unit offsets,
+    /// the units a JavaScript string (and so a Yjs document) indexes
+    /// by, in one pass over the source up to the largest offset. An
+    /// offset inside a character counts the whole character before it;
+    /// an offset past the end counts the whole source.
+    #[must_use]
+    pub fn utf16_offsets(source: &str, offsets: &[usize]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..offsets.len()).collect();
+        order.sort_by_key(|&index| offsets[index]);
+        let mut out = vec![0; offsets.len()];
+        let mut chars = source.char_indices().peekable();
+        let mut units = 0;
+        for index in order {
+            let target = offsets[index];
+            while let Some(&(at, ch)) = chars.peek() {
+                if at >= target {
+                    break;
+                }
+                units += ch.len_utf16();
+                chars.next();
+            }
+            out[index] = units;
+        }
+        out
+    }
+
     /// A parsed document that owns everything it borrows.
     ///
     /// The core's `Document` borrows its source text, so the document
@@ -1534,13 +1561,12 @@ pub mod safe {
     pub struct OwnedDocument {
         /// Dropped first: nothing borrows the input after it.
         document: Document<'static>,
-        /// The input the document's borrows point into. Never read —
-        /// the field exists to keep the allocation alive for exactly
-        /// the document's lifetime; dropping it after `document` is
-        /// the whole soundness argument. The `Arc` lets an incremental
-        /// update retain the previous document's allocation by
-        /// reference count, sharing it with its handle.
-        #[allow(dead_code)]
+        /// The input the document's borrows point into. It keeps the
+        /// allocation alive for exactly the document's lifetime;
+        /// dropping it after `document` is the whole soundness
+        /// argument. The `Arc` lets an incremental update retain the
+        /// previous document's allocation by reference count, sharing
+        /// it with its handle. [`source`](Self::source) reads it.
         input: Arc<str>,
         /// The previous document's input an update mounted into this
         /// document's tree: the prefix and tail borrows point into it.
@@ -1565,6 +1591,12 @@ pub mod safe {
     }
 
     impl OwnedDocument {
+        /// The source the document was parsed from.
+        #[must_use]
+        pub fn source(&self) -> &str {
+            &self.input
+        }
+
         /// Parses `source`, with `None` for plain `CommonMark`.
         ///
         /// Infallible for the type system's usual reasons: a `&str` is

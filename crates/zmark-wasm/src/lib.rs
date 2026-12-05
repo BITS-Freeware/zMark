@@ -16,10 +16,11 @@
 use js_sys::{Array, Function, Object, Reflect};
 use wasm_bindgen::prelude::*;
 use zmark_ffi::safe::{
-    AttrValue, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
-    ContinueHook, CoreNode, HostExtension as SafeHostExtension, HostHooks, Incremental, InitHook,
-    KindDecl, LookHook, OptionDecl, OptionValue, Options as SafeOptions, OverrideHook,
-    OwnedDocument, PostHook, RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook,
+    AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
+    ContinueDecision, ContinueHook, CoreNode, HostExtension as SafeHostExtension, HostHooks,
+    Incremental, InitHook, KindDecl, LookHook, NodeClaim, OptionDecl, OptionValue,
+    Options as SafeOptions, OverrideHook, OwnedDocument, PostHook, RenderKindHook, RenderNodeHook,
+    StartConsume, StartDecision, StartHook, SuffixHook, TriggerDecision, TriggerHook,
     incremental_from_name,
 };
 
@@ -247,6 +248,25 @@ impl UpdatedDocument {
             flat.push(*end as u32);
         }
         flat
+    }
+
+    /// The same changed ranges as [`changed_spans`](Self::changed_spans),
+    /// each as `[start, end]` in UTF-16 code units: the offsets a
+    /// JavaScript string, and so an editor or a Yjs document, indexes
+    /// the new source by. The JSON tree's positions use the same
+    /// units.
+    #[wasm_bindgen(js_name = changedSpansUtf16)]
+    pub fn changed_spans_utf16(&self) -> Vec<u32> {
+        let bytes: Vec<usize> = self
+            .spans
+            .iter()
+            .flat_map(|(start, end)| [*start, *end])
+            .collect();
+        zmark_ffi::safe::utf16_offsets(self.inner.source(), &bytes)
+            .into_iter()
+            // A JS string's length fits in u32.
+            .map(|offset| u32::try_from(offset).unwrap_or(u32::MAX))
+            .collect()
     }
 
     /// The document's HTML, byte for byte as the Rust core renders it.
@@ -647,6 +667,30 @@ fn continue_from_js(answer: &JsValue) -> Result<ContinueDecision, String> {
     Ok(ContinueDecision::Keep(continue_consume_from_js(&consume)?))
 }
 
+/// The length of `text` in UTF-16 code units.
+fn utf16_len(text: &str) -> u32 {
+    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
+}
+
+/// The byte length of the first `units` UTF-16 code units of `text`:
+/// a count that ends inside a surrogate pair takes the whole
+/// character, and a count past the end takes the whole text (`u32::MAX`
+/// stays the "everything" a claim may ask for).
+fn utf16_to_bytes(text: &str, units: u32) -> u32 {
+    let mut seen = 0u32;
+    for (at, ch) in text.char_indices() {
+        if seen >= units {
+            return u32::try_from(at).unwrap_or(u32::MAX);
+        }
+        seen += u32::try_from(ch.len_utf16()).unwrap_or(2);
+    }
+    if units == u32::MAX {
+        u32::MAX
+    } else {
+        u32::try_from(text.len()).unwrap_or(u32::MAX)
+    }
+}
+
 /// Reads a bracket claim: `{ kind, end, attrs? }`.
 fn bracket_from_js(answer: &JsValue) -> Result<BracketClaim, String> {
     let answer = Object::try_from(answer)
@@ -661,6 +705,44 @@ fn bracket_from_js(answer: &JsValue) -> Result<BracketClaim, String> {
         None => Vec::new(),
     };
     Ok(BracketClaim { kind, end, attrs })
+}
+
+/// Reads an inline-trigger answer: a kind name tags the delimiter run
+/// at the cursor; `{ kind, take, attrs? }` claims `take` UTF-16 code
+/// units from the cursor as one node.
+fn trigger_from_js(answer: &JsValue) -> Result<TriggerDecision, String> {
+    if let Some(kind) = answer.as_string() {
+        return Ok(TriggerDecision::Delimiter(kind));
+    }
+    let answer = Object::try_from(answer).ok_or_else(|| {
+        "the inline-trigger answer must be a kind name, a claim object or null".to_string()
+    })?;
+    let kind = require_field(answer, "kind", "the trigger claim")?
+        .as_string()
+        .ok_or_else(|| "the trigger claim's `kind` must be a string".to_string())?;
+    let take = require_field(answer, "take", "the trigger claim")?;
+    let take = column_count(&take, "take")?;
+    let attrs = match field(answer, "attrs") {
+        Some(value) => attrs_from_js(&value)?,
+        None => Vec::new(),
+    };
+    Ok(TriggerDecision::Node(NodeClaim { kind, attrs, take }))
+}
+
+/// Reads the kinds `renderKind` renders: a list of kind names.
+fn render_kinds_from_js(value: &JsValue) -> Result<Vec<String>, String> {
+    let list = value
+        .clone()
+        .dyn_into::<Array>()
+        .map_err(|_| "`renderKinds` must be a list of kind names".to_string())?;
+    let mut out = Vec::new();
+    for item in list.iter() {
+        out.push(
+            item.as_string()
+                .ok_or_else(|| "every render kind must be a string".to_string())?,
+        );
+    }
+    Ok(out)
 }
 
 /// The message a thrown JS value becomes: an `Error`'s own `toString`
@@ -848,6 +930,9 @@ struct JsHooks {
     post_process: Option<Function>,
     render: Option<Function>,
     render_override: Option<Function>,
+    render_kind: Option<Function>,
+    begin_render: Option<Function>,
+    document_suffix: Option<Function>,
 }
 
 impl JsHooks {
@@ -876,6 +961,9 @@ impl JsHooks {
             post_process: read("postProcess", "post-process")?,
             render: read("render", "render")?,
             render_override: read("renderOverride", "render-override")?,
+            render_kind: read("renderKind", "render-kind")?,
+            begin_render: read("beginRender", "begin-render")?,
+            document_suffix: read("documentSuffix", "document-suffix")?,
         })
     }
 
@@ -900,6 +988,9 @@ impl JsHooks {
         let post_process = self.post_process.as_ref().map(table_index);
         let render = self.render.as_ref().map(table_index);
         let render_override = self.render_override.as_ref().map(table_index);
+        let render_kind = self.render_kind.as_ref().map(table_index);
+        let begin_render = self.begin_render.as_ref().map(table_index);
+        let document_suffix = self.document_suffix.as_ref().map(table_index);
 
         HostHooks {
             options: Vec::new(),
@@ -983,15 +1074,28 @@ impl JsHooks {
             inline_trigger: inline_trigger.map(|index| -> TriggerHook {
                 Box::new(move |text: &str, column: u32| {
                     let hook = table_call(index);
-                    optional_string(
-                        hook.call2(
+                    // The cursor and a claim's `take` cross in UTF-16
+                    // code units, the units a JS string indexes by.
+                    let at = (column as usize).min(text.len());
+                    let answer = hook
+                        .call2(
                             &JsValue::UNDEFINED,
                             &JsValue::from(text),
-                            &JsValue::from(column),
+                            &JsValue::from(utf16_len(&text[..at])),
                         )
-                        .map_err(js_message)?,
-                        "inline-trigger",
-                    )
+                        .map_err(js_message)?;
+                    if declined(&answer) {
+                        return Ok(None);
+                    }
+                    let decision = trigger_from_js(&answer)
+                        .map_err(|message| format!("inline-trigger: {message}"))?;
+                    Ok(Some(match decision {
+                        TriggerDecision::Node(mut claim) => {
+                            claim.take = utf16_to_bytes(&text[at..], claim.take);
+                            TriggerDecision::Node(claim)
+                        }
+                        delimiter @ TriggerDecision::Delimiter(_) => delimiter,
+                    }))
                 })
             }),
             inline_bracket: inline_bracket.map(|index| -> BracketHook {
@@ -1003,9 +1107,11 @@ impl JsHooks {
                     if declined(&answer) {
                         return Ok(None);
                     }
-                    bracket_from_js(&answer)
-                        .map(Some)
-                        .map_err(|message| format!("inline-bracket: {message}"))
+                    let mut claim = bracket_from_js(&answer)
+                        .map_err(|message| format!("inline-bracket: {message}"))?;
+                    // `end` counts UTF-16 code units, as JS strings do.
+                    claim.end = utf16_to_bytes(text, claim.end);
+                    Ok(Some(claim))
                 })
             }),
             post_process: post_process.map(|index| -> PostHook {
@@ -1079,6 +1185,56 @@ impl JsHooks {
                     },
                 )
             }),
+            // The declared data is set by `HostExtension::to_extension`.
+            front_matter_delimiter: None,
+            render_kinds: Vec::new(),
+            render_kind: render_kind.map(|index| -> RenderKindHook {
+                Box::new(move |node: &CoreNode<'_>, children: &[(String, String)]| {
+                    let hook = table_call(index);
+                    let attrs = node
+                        .attrs
+                        .iter()
+                        .map(|(name, value)| (name.as_str(), value_to_js(value)))
+                        .collect::<Vec<_>>();
+                    let list = children
+                        .iter()
+                        .map(|(kind, html)| {
+                            let pair = Array::new();
+                            pair.push(&JsValue::from(kind.as_str()));
+                            pair.push(&JsValue::from(html.as_str()));
+                            JsValue::from(pair)
+                        })
+                        .collect::<Array>();
+                    optional_string(
+                        hook.call3(
+                            &JsValue::UNDEFINED,
+                            &JsValue::from(node.kind),
+                            &attrs_object(attrs.into_iter()),
+                            &list.into(),
+                        )
+                        .map_err(js_message)?,
+                        "render-kind",
+                    )
+                })
+            }),
+            begin_render: begin_render.map(|index| -> BeginRenderHook {
+                Box::new(move || {
+                    table_call(index)
+                        .call0(&JsValue::UNDEFINED)
+                        .map(|_| ())
+                        .map_err(js_message)
+                })
+            }),
+            document_suffix: document_suffix.map(|index| -> SuffixHook {
+                Box::new(move || {
+                    optional_string(
+                        table_call(index)
+                            .call0(&JsValue::UNDEFINED)
+                            .map_err(js_message)?,
+                        "document-suffix",
+                    )
+                })
+            }),
         }
     }
 }
@@ -1100,13 +1256,28 @@ impl JsHooks {
 /// is a list of one-character strings. Both are validated when the
 /// extension is enabled, as a manifest would be.
 ///
+/// `frontMatter` claims a front matter delimiter such as `"---"`, and
+/// `renderKinds` lists the node kinds `renderKind` renders: core kinds
+/// such as `"link"`, `"paragraph"` or `"inline_html"`, or another
+/// extension's kinds.
+///
 /// `hooks` is an object of optional functions: `init(options)`,
 /// `blockStartLook(line, indented, column)`, `blockStart(line,
 /// indented, column, container)`, `blockContinue(line, indented,
 /// column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
 /// `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
-/// children)` and `renderOverride(kind, attrs, children)`. An absent
-/// hook declines; a hook that throws surfaces as a parse problem.
+/// children)`, `renderOverride(kind, attrs, children)`,
+/// `renderKind(kind, attrs, children)`, `beginRender()` and
+/// `documentSuffix()`. `inlineTrigger` returns a kind name to tag the
+/// delimiter run at the cursor, or `{ kind, take, attrs? }` to claim
+/// `take` characters from the cursor as one node. Its `column`, a
+/// claim's `take` and a bracket claim's `end` count UTF-16 code units,
+/// the way JS strings index, so `text.slice(column)` is the rest of
+/// the line. `renderKind` sees the
+/// node's data as attributes and its children as `[kind, html]` pairs,
+/// and returns the node's HTML or `null` to let it render as usual.
+/// An absent hook declines; a hook that throws surfaces as a parse
+/// problem.
 #[wasm_bindgen]
 pub struct HostExtension {
     name: String,
@@ -1114,6 +1285,8 @@ pub struct HostExtension {
     triggers: Vec<u8>,
     options: Vec<OptionDecl>,
     incremental: Incremental,
+    front_matter: Option<String>,
+    render_kinds: Vec<String>,
     hooks: JsHooks,
 }
 
@@ -1158,6 +1331,18 @@ impl HostExtension {
                 })?,
             None => Incremental::FullParse,
         };
+        let front_matter = match field(config, "frontMatter") {
+            Some(value) => Some(value.as_string().ok_or_else(|| {
+                JsValue::from_str("the extension's `frontMatter` must be a string")
+            })?),
+            None => None,
+        };
+        let render_kinds = match field(config, "renderKinds") {
+            Some(value) => {
+                render_kinds_from_js(&value).map_err(|message| JsValue::from_str(&message))?
+            }
+            None => Vec::new(),
+        };
         let hooks = match field(config, "hooks") {
             Some(value) => JsHooks::from_config(&value, &name)
                 .map_err(|message| JsValue::from_str(&message))?,
@@ -1169,6 +1354,8 @@ impl HostExtension {
             triggers,
             options,
             incremental,
+            front_matter,
+            render_kinds,
             hooks,
         })
     }
@@ -1184,6 +1371,8 @@ impl HostExtension {
         let mut hooks = self.hooks.to_hooks();
         hooks.options = self.options.clone();
         hooks.incremental = self.incremental;
+        hooks.front_matter_delimiter.clone_from(&self.front_matter);
+        hooks.render_kinds.clone_from(&self.render_kinds);
         SafeHostExtension::from_hooks(
             self.name.clone(),
             self.kinds.clone(),

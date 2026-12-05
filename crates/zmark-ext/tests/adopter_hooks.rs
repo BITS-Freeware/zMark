@@ -474,3 +474,153 @@ fn kind_hooks_change_nothing_they_do_not_list() {
     hooked.extension(Arc::new(Transclusion));
     assert_eq!(html(source, &plain), html(source, &hooked));
 }
+
+/// Numbers code spans in document order, the way endnotes or a house
+/// footnote style count: a node rendered twice would count twice.
+#[derive(Default)]
+struct Numbered {
+    count: std::sync::Mutex<usize>,
+}
+
+impl Extension for Numbered {
+    fn name(&self) -> &str {
+        "numbered"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["code_span".into()]
+    }
+
+    fn begin_render(&self) {
+        *self.count.lock().unwrap() = 0;
+    }
+
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        _children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        let mut count = self.count.lock().unwrap();
+        *count += 1;
+        out.push_str(&format!(
+            "<code data-n=\"{count}\">{}</code>",
+            attr_str(node, "literal").unwrap_or_default()
+        ));
+        true
+    }
+}
+
+/// Pulls every child of the containers it lists, then declines, as a
+/// hook that inspects content before deciding does.
+struct Inspector;
+
+impl Extension for Inspector {
+    fn name(&self) -> &str {
+        "inspector"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        [
+            "paragraph",
+            "blockquote",
+            "list",
+            "item",
+            "emphasis",
+            "link",
+        ]
+        .map(String::from)
+        .to_vec()
+    }
+
+    fn render_kind(
+        &self,
+        _node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        _out: &mut String,
+    ) -> bool {
+        let mut scratch = String::new();
+        while children.render_next(&mut scratch) {}
+        false
+    }
+}
+
+#[test]
+fn a_declining_hook_does_not_render_its_children_twice() {
+    let source = "a `x` *b `y`* [l `z`](u)\n\n> q `w`\n>\n> - i `v`\n> - j\n\n\
+                  1. loose `u`\n\n2. two\n\n   para `t`\n";
+    let mut counted = Options::new();
+    counted.extension(Arc::new(Numbered::default()));
+    let mut inspected = Options::new();
+    inspected.extension(Arc::new(Inspector));
+    inspected.extension(Arc::new(Inspector2));
+    inspected.extension(Arc::new(Numbered::default()));
+    let expected = html(source, &counted);
+    assert!(expected.contains("data-n=\"7\">t<"), "{expected}");
+    assert_eq!(html(source, &inspected), expected);
+}
+
+/// A second hook for the same kinds that pulls the children again:
+/// the second pull reuses the first rendering.
+struct Inspector2;
+
+impl Extension for Inspector2 {
+    fn name(&self) -> &str {
+        "inspector-2"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        Inspector.render_kinds()
+    }
+
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        Inspector.render_kind(node, children, out)
+    }
+}
+
+/// Wraps images in a figure with the alt text as its caption; links
+/// decline.
+struct Figures;
+
+impl Extension for Figures {
+    fn name(&self) -> &str {
+        "figures"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["link".into()]
+    }
+
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        _children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        if attr(node, "image") != Some(&AttrValue::Bool(true)) {
+            return false;
+        }
+        let alt = zmark_core::basic_html::escape_html(attr_str(node, "alt").unwrap_or_default());
+        out.push_str(&format!(
+            "<figure><img src=\"{}\" alt=\"{alt}\" /><figcaption>{alt}</figcaption></figure>",
+            zmark_core::basic_html::escape_href(attr_str(node, "destination").unwrap_or_default())
+        ));
+        true
+    }
+}
+
+#[test]
+fn a_link_hook_tells_images_from_links() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Figures));
+    assert_eq!(
+        html("![a *cat*](c.png) [l](u)\n", &options),
+        "<p><figure><img src=\"c.png\" alt=\"a cat\" /><figcaption>a cat</figcaption></figure> \
+         <a href=\"u\">l</a></p>\n"
+    );
+}
