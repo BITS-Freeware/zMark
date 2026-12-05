@@ -448,6 +448,27 @@ fn deep_description_lists_complete() {
     );
 }
 
+/// Deeply nested footnote definitions render without overflowing the
+/// stack: each nested definition renders inside the one holding them,
+/// and the rendering of one used to recurse into the next. The input
+/// grows with the square of the depth, so this is a completion check.
+#[test]
+fn deep_footnote_definitions_complete() {
+    let start = Instant::now();
+    let options = options("footnotes");
+    let mut text = String::from("x[^0]\n\n");
+    for depth in 0..1_000 {
+        let indent = "    ".repeat(depth);
+        text.push_str(&format!("{indent}[^{depth}]: a\n\n"));
+    }
+    let out = html(&text, &options);
+    assert_eq!(out.matches("<li id=\"fn-").count(), 1_000);
+    assert!(
+        start.elapsed() < Duration::from_secs(60),
+        "deep footnote definitions took too long"
+    );
+}
+
 /// Deep nesting with every built-in registered: the core renders deep
 /// trees iteratively, and so must every built-in's tree pass (the email
 /// pass of the autolink extension recursed, and overflowed the stack).

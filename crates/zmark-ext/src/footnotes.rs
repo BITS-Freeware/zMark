@@ -100,6 +100,47 @@ fn placeholder(index: usize) -> String {
     format!("\u{0}{index}\u{0}")
 }
 
+/// The first placeholder in `html` at or after byte `from` that names a
+/// nested definition still waiting to render: where it starts, where
+/// the text after it resumes, and the definition's index.
+fn next_nested(state: &RenderState, html: &str, from: usize) -> Option<(usize, usize, usize)> {
+    let mut search = from;
+    while let Some(offset) = html[search..].find('\u{0}') {
+        let at = search + offset;
+        let after = &html[at + 1..];
+        let close = after.find('\u{0}')?;
+        let resume = at + 1 + close + 1;
+        if let Ok(index) = after[..close].parse::<usize>() {
+            if state.nested.get(index).is_some_and(Option::is_some) {
+                return Some((at, resume, index));
+            }
+        }
+        search = resume;
+    }
+    None
+}
+
+/// `html` without the placeholders of definitions that are not there
+/// to render; an unterminated NUL stays as it is.
+fn strip_placeholders(html: &str) -> std::borrow::Cow<'_, str> {
+    if !html.contains('\u{0}') {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find('\u{0}') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let Some(close) = after.find('\u{0}') else {
+            out.push_str(&rest[at..]);
+            return std::borrow::Cow::Owned(out);
+        };
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 impl Extension for Footnotes {
     fn name(&self) -> &str {
         "footnotes"
@@ -444,84 +485,109 @@ impl Footnotes {
     }
 
     /// Writes one definition's list item. The definitions nested in it
-    /// render first, in document order, exactly when a render that
-    /// meets them in its children would have entered them.
+    /// render where their placeholders sit, in document order, and are
+    /// numbered before the definition holding them, exactly when a
+    /// render that meets them in its children would have entered them.
+    ///
+    /// Nested definitions can go arbitrarily deep, so the walk keeps
+    /// its own stack and writes straight into `out`: depth costs heap,
+    /// and no definition's HTML is copied into its parent's.
     fn write_item(&self, state: &mut RenderState, item: Item, out: &mut String) {
-        let children: Vec<(Option<&'static str>, String)> = item
-            .children
-            .into_iter()
-            .map(|(kind, html)| (kind, self.fill_nested(state, &html)))
-            .collect();
-        let name = item.name.as_str();
-        if state.ix == 0 {
-            out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+        /// What is left to write.
+        enum Work {
+            /// A definition's list item, from its start.
+            Start(Item),
+            /// Content HTML from byte `from` on, with the placeholders
+            /// of nested definitions still in it.
+            Html { html: String, from: usize },
+            /// A definition's backrefs and closing tags, after its
+            /// content; `in_paragraph` puts the backrefs inside the
+            /// definition's last paragraph.
+            End {
+                name: String,
+                total_references: i64,
+                in_paragraph: bool,
+            },
         }
-        state.ix += 1;
-        let fnix = state.ix;
-        out.push_str("<li id=\"fn-");
-        out.push_str(&escape_href(name));
-        out.push_str("\">");
-        // A definition's first block starts on its own line, exactly as
-        // any block after a mid-line tag does; with no children the
-        // backrefs follow the tag directly.
-        if !children.is_empty() {
-            out.push('\n');
-        }
-        // A definition whose last child is a paragraph carries the
-        // backrefs inside that paragraph; after any other tail they go
-        // bare on their own line.
-        let last_para = children
-            .last()
-            .filter(|(kind, _)| *kind == Some("paragraph"))
-            .map(|(_, html)| html.as_str());
-        match last_para {
-            Some(html) if html.ends_with("</p>\n") => {
-                for (_, html) in &children[..children.len() - 1] {
-                    out.push_str(html);
+        let mut stack = vec![Work::Start(item)];
+        while let Some(work) = stack.pop() {
+            match work {
+                Work::Start(item) => {
+                    // The section opens before the first definition
+                    // numbered; a definition holding a nested one is
+                    // numbered after it.
+                    let holds_nested = item
+                        .children
+                        .iter()
+                        .any(|(_, html)| next_nested(state, html, 0).is_some());
+                    if state.ix == 0 && !holds_nested {
+                        out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+                    }
+                    out.push_str("<li id=\"fn-");
+                    out.push_str(&escape_href(&item.name));
+                    out.push_str("\">");
+                    // A definition's first block starts on its own line,
+                    // exactly as any block after a mid-line tag does;
+                    // with no children the backrefs follow the tag
+                    // directly.
+                    let mut children = item.children;
+                    if !children.is_empty() {
+                        out.push('\n');
+                    }
+                    // A definition whose last child is a paragraph
+                    // carries the backrefs inside that paragraph; after
+                    // any other tail they go bare on their own line. A
+                    // paragraph holds no nested definition, so its HTML
+                    // ends as written.
+                    let in_paragraph = children.last().is_some_and(|(kind, html)| {
+                        *kind == Some("paragraph") && html.ends_with("</p>\n")
+                    });
+                    if in_paragraph {
+                        if let Some((_, html)) = children.last_mut() {
+                            html.truncate(html.len() - "</p>\n".len());
+                        }
+                    }
+                    stack.push(Work::End {
+                        name: item.name,
+                        total_references: item.total_references,
+                        in_paragraph,
+                    });
+                    stack.extend(
+                        children
+                            .into_iter()
+                            .rev()
+                            .map(|(_, html)| Work::Html { html, from: 0 }),
+                    );
                 }
-                out.push_str(&html[..html.len() - "</p>\n".len()]);
-                out.push(' ');
-                self.write_backrefs(out, name, item.total_references, fnix);
-                out.push_str("</p>\n");
-            }
-            _ => {
-                for (_, html) in &children {
-                    out.push_str(html);
+                Work::Html { html, from } => match next_nested(state, &html, from) {
+                    Some((at, resume, index)) => {
+                        out.push_str(&html[from..at]);
+                        let nested = state.nested[index].take();
+                        stack.push(Work::Html { html, from: resume });
+                        if let Some(nested) = nested {
+                            stack.push(Work::Start(nested));
+                        }
+                    }
+                    None => out.push_str(&strip_placeholders(&html[from..])),
+                },
+                Work::End {
+                    name,
+                    total_references,
+                    in_paragraph,
+                } => {
+                    state.ix += 1;
+                    let fnix = state.ix;
+                    if in_paragraph {
+                        out.push(' ');
+                        self.write_backrefs(out, &name, total_references, fnix);
+                        out.push_str("</p>\n");
+                    } else if self.write_backrefs(out, &name, total_references, fnix) {
+                        out.push('\n');
+                    }
+                    out.push_str("</li>\n");
                 }
-                if self.write_backrefs(out, name, item.total_references, fnix) {
-                    out.push('\n');
-                }
             }
         }
-        out.push_str("</li>\n");
-    }
-
-    /// Replaces each nested definition's placeholder in `html` with its
-    /// rendering, in order.
-    fn fill_nested(&self, state: &mut RenderState, html: &str) -> String {
-        if !html.contains('\u{0}') {
-            return html.to_owned();
-        }
-        let mut out = String::with_capacity(html.len());
-        let mut rest = html;
-        while let Some(at) = rest.find('\u{0}') {
-            out.push_str(&rest[..at]);
-            let after = &rest[at + 1..];
-            let Some(close) = after.find('\u{0}') else {
-                out.push_str(&rest[at..]);
-                return out;
-            };
-            let item = after[..close]
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| state.nested.get_mut(index)?.take());
-            if let Some(item) = item {
-                self.write_item(state, item, &mut out);
-            }
-            rest = &after[close + 1..];
-        }
-        out.push_str(rest);
-        out
     }
 
     /// Writes the definition's backrefs; returns whether any were

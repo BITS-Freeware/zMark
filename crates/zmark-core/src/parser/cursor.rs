@@ -5,6 +5,8 @@
 //! the cursor stays on the tab byte and records how many columns of it
 //! remain; those become spaces when the line's content is taken.
 
+use std::cell::Cell;
+
 /// A cursor over a line of source text.
 #[derive(Debug, Clone)]
 pub(crate) struct Cursor<'t> {
@@ -18,6 +20,12 @@ pub(crate) struct Cursor<'t> {
     /// partially consumed tab. Zero when `pos` is not on a tab or the tab was
     /// not partially consumed.
     partial_tab: usize,
+    /// The last whitespace run [`find_nonspace`](Self::find_nonspace)
+    /// crossed: where it started, and the position and column of the
+    /// byte after it. Every container on a line asks for the next
+    /// non-space byte; without this, deep indentation is scanned once
+    /// per container, which is quadratic in the depth on every line.
+    nonspace: Cell<Option<(usize, usize, usize)>>,
 }
 
 impl<'t> Cursor<'t> {
@@ -28,6 +36,7 @@ impl<'t> Cursor<'t> {
             pos: 0,
             col: 0,
             partial_tab: 0,
+            nonspace: Cell::new(None),
         }
     }
 
@@ -80,6 +89,15 @@ impl<'t> Cursor<'t> {
     /// The position and virtual column of the next byte that is not a space
     /// or tab, counting from the cursor.
     pub(crate) fn find_nonspace(&self) -> (usize, usize) {
+        // Anywhere inside a run already crossed, the answer is the same:
+        // the bytes up to its end are spaces and tabs, and the column
+        // after them is the natural one, whatever part of a tab the
+        // cursor stands in.
+        if let Some((start, pos, col)) = self.nonspace.get() {
+            if start <= self.pos && self.pos < pos {
+                return (pos, col);
+            }
+        }
         let mut pos = self.pos;
         let mut col = self.col;
         while let Some(&b) = self.line.get(pos) {
@@ -91,6 +109,9 @@ impl<'t> Cursor<'t> {
                 break;
             }
             pos += 1;
+        }
+        if pos > self.pos {
+            self.nonspace.set(Some((self.pos, pos, col)));
         }
         (pos, col)
     }

@@ -188,6 +188,43 @@ fn nested_list_markers_on_one_line_scale_linearly() {
 
 /// Deeply nested containers must render without overflowing the stack:
 /// the parser's inline post-pass and the renderer are iterative.
+/// Lines deep inside indented containers: every container on a line
+/// looked for the line's next non-space byte, and each look scanned the
+/// whole indentation again, so a line cost the square of its depth.
+/// Input of the same size at thirty times the depth has fewer lines and
+/// nodes, so it must not take longer: it measures below 1x, and the
+/// quadratic scan measured 6.5x.
+#[test]
+fn deep_indentation_costs_the_same_at_any_depth() {
+    fn input(depth: usize, size: usize) -> String {
+        let mut text = String::new();
+        for level in 0..depth {
+            text.push_str(&"  ".repeat(level));
+            text.push_str("- a\n");
+        }
+        let indent = "  ".repeat(depth);
+        while text.len() < size {
+            text.push_str(&indent);
+            text.push_str("b\n");
+        }
+        text
+    }
+    let shallow = input(10, 1_000_000);
+    let deep = input(300, 1_000_000);
+    assert_eq!(render(&parse_document(&deep)).matches("<li>").count(), 300);
+    let mut best_shallow = Duration::MAX;
+    let mut best_deep = Duration::MAX;
+    for _ in 0..5 {
+        best_shallow = best_shallow.min(timed(&shallow));
+        best_deep = best_deep.min(timed(&deep));
+    }
+    let ratio = best_deep.as_secs_f64() / best_shallow.as_secs_f64().max(1e-6);
+    assert!(
+        ratio < 3.0,
+        "deep indentation costs more with depth: {best_shallow:?} at depth 10 vs {best_deep:?} at depth 300 (ratio {ratio:.1})"
+    );
+}
+
 #[test]
 fn deep_nesting_completes() {
     let start = Instant::now();

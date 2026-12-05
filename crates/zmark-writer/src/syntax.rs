@@ -184,7 +184,52 @@ pub(crate) struct Escapes {
     /// The text is the last child of an emphasis node.
     pub(crate) inner_end: bool,
     /// The delimiter characters of the extension spans around the text.
-    pub(crate) enclosing: Vec<char>,
+    pub(crate) enclosing: Enclosing,
     /// How unpaired extension delimiter characters are written.
     pub(crate) trigger: crate::Trigger,
+}
+
+/// The extension spans open around a position, counted by delimiter
+/// character: `~` strikethrough, `=` highlight, `$` math. A count, not
+/// a list, so text deep inside nested spans copies it in constant time.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Enclosing {
+    tilde: u32,
+    equals: u32,
+    dollar: u32,
+}
+
+impl Enclosing {
+    fn slot(&mut self, c: char) -> Option<&mut u32> {
+        match c {
+            '~' => Some(&mut self.tilde),
+            '=' => Some(&mut self.equals),
+            '$' => Some(&mut self.dollar),
+            _ => None,
+        }
+    }
+
+    /// A span delimited by `c` opens.
+    pub(crate) fn push(&mut self, c: char) {
+        if let Some(count) = self.slot(c) {
+            *count += 1;
+        }
+    }
+
+    /// The innermost span delimited by `c` closes.
+    pub(crate) fn pop(&mut self, c: char) {
+        if let Some(count) = self.slot(c) {
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    /// Whether a span delimited by `c` is open.
+    pub(crate) fn contains(self, c: char) -> bool {
+        match c {
+            '~' => self.tilde > 0,
+            '=' => self.equals > 0,
+            '$' => self.dollar > 0,
+            _ => false,
+        }
+    }
 }
