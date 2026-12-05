@@ -536,10 +536,13 @@ native apps. Those runtimes, not Node alone, are what must pass.
 
 - Run the wasm contract and cross-binding suites in Chromium, Firefox
   and WebKit through Playwright, in CI.
-- Run them in JavaScriptCore as a native app embeds it (a small Swift
-  harness using `JSContext` on macOS, and on the iOS simulator).
-  Establish whether WebAssembly is available there. Where it is not,
-  record in a decision that native apps use the Swift binding, and
+- Run them in WebKit as a native app embeds it: a WKWebView on macOS
+  and on the iOS simulator, where the main consumer's apps render. (Added
+  from that consumer's review: it renders in a WKWebView, not a bare
+  `JSContext`.)
+- Establish whether WebAssembly is available in a bare `JSContext` (a
+  small Swift harness on macOS and on the iOS simulator). Where it is
+  not, record in a decision that native apps use the Swift binding, and
   prove with the cross-binding suite that both give the same output.
 - Run the Swift contract suite on the iOS simulator, not only build
   for it.
@@ -547,8 +550,9 @@ native apps. Those runtimes, not Node alone, are what must pass.
   no Node APIs (Deno with no permissions granted), standing in for
   edge runtimes. The module never starts threads, so it needs none.
 
-**Done when:** the wasm suites pass in all three browser engines and
-in Deno without permissions, the JavaScriptCore question is answered
+**Done when:** the wasm suites pass in all three browser engines, in
+WKWebView on macOS and the iOS simulator, and in Deno without
+permissions, the JavaScriptCore question is answered
 by a test and recorded in a decision, the Swift suite passes on the
 iOS simulator, all of it runs in CI, and `scripts/check.sh` stays
 identical to CI and green.
