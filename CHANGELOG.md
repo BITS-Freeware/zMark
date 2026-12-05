@@ -98,6 +98,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   binding leaked its box on a refusal. Every refusal now leaves the
   context with the host, and Swift releases it.
 
+### Security
+
+- The extension sandbox requires wasmtime 51.0.1, which fixes the
+  advisories against 51.0.0 that cargo-deny reported on 2026-12-05
+  (RUSTSEC-2026-0633 onward), among them guest-triggered host panics,
+  a fuel amplification and missing Spectre guards on bulk memory
+  operations.
+
 ## [0.3.0-beta.1] - 2026-12-03
 
 The first public release, a beta (decision 0057). It covers M12 ("editor-ready"), M13 (the raw HTML policies and
