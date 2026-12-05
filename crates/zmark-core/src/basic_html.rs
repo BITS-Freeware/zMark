@@ -45,6 +45,8 @@ pub fn render_with(
         highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
         out: String::new(),
+        saved: Vec::new(),
+        captured: Vec::new(),
     };
     for extension in options.extensions() {
         extension.begin_render();
@@ -85,8 +87,28 @@ enum Step {
     /// Renders one node's inline children.
     Inline(NodeId),
     /// Renders an extension node with its children, per its kind's
-    /// declaration.
+    /// declaration: schedules a capture of each child, then the finish.
     Extension(crate::extension::ExtNode, NodeId),
+    /// Renders one child of an extension node into a fresh buffer, as
+    /// inline content or as a block: the current output is set aside
+    /// until the matching `EndCapture`.
+    Capture(NodeId, bool),
+    /// Ends the innermost capture: its buffer joins the captured
+    /// children and the set-aside output is restored.
+    EndCapture,
+    /// Hands an extension node its captured children's HTML. For a
+    /// block node, `wrapper` holds the output lengths before and after
+    /// its leading line break, so a node that renders nothing leaves no
+    /// line break behind.
+    FinishExtension(Box<FinishExtension>),
+}
+
+/// The state an extension node's finish step needs.
+#[derive(Debug)]
+struct FinishExtension {
+    ext: crate::extension::ExtNode,
+    id: NodeId,
+    wrapper: Option<(usize, usize)>,
 }
 
 /// The renderer's internals, visible to the extension context types in
@@ -106,6 +128,12 @@ pub(crate) struct Renderer<'a> {
     /// What raw HTML from the source becomes (decision 0054).
     pub(crate) raw_html: crate::extension::RawHtml,
     pub(crate) out: String,
+    /// Outputs set aside while an extension node's child renders into
+    /// a fresh buffer, innermost last.
+    pub(crate) saved: Vec<String>,
+    /// Children's HTML captured for extension nodes whose finish step
+    /// has not run yet, in document order, innermost node's last.
+    pub(crate) captured: Vec<String>,
 }
 
 /// What [`RawHtml::Omit`](crate::extension::RawHtml::Omit) writes in
@@ -156,31 +184,6 @@ impl Renderer<'_> {
         }
     }
 
-    /// Renders one child of an extension node into a fresh string,
-    /// as inline content or as a block per the parent kind's
-    /// declaration.
-    fn child_html(&self, child: NodeId, inline: bool) -> String {
-        let mut sub = Renderer {
-            arena: self.arena,
-            extensions: self.extensions,
-            filters: self.filters.clone(),
-            highlighter: self.highlighter.clone(),
-            highlight_limit: self.highlight_limit,
-            raw_html: self.raw_html,
-            out: String::new(),
-        };
-        let mut stack: Vec<Step> = Vec::new();
-        if inline {
-            sub.inline_child(child, &mut stack);
-        } else {
-            stack.push(Step::Block(child, false));
-        }
-        while let Some(step) = stack.pop() {
-            sub.run(step, &mut stack);
-        }
-        sub.out
-    }
-
     /// Whether nodes of this kind declared their content as inline
     /// text, which decides how the node's children render and whether
     /// the inline phase parses its text child.
@@ -193,17 +196,59 @@ impl Renderer<'_> {
         })
     }
 
-    /// Hands an extension node to the registered extensions, giving
-    /// each the rendered children along with their nodes. Extensions
-    /// render in registration order; a kind no extension claims
-    /// produces nothing.
-    fn render_extension(&mut self, ext: &crate::extension::ExtNode, id: NodeId) {
+    /// Schedules an extension node: each child renders into its own
+    /// buffer, then the finish step hands the registered extensions the
+    /// rendered children along with their nodes. The children go
+    /// through the work stack rather than a nested render, so extension
+    /// nodes nest as deep as the input does without growing the call
+    /// stack.
+    fn schedule_extension(
+        &self,
+        ext: crate::extension::ExtNode,
+        id: NodeId,
+        wrapper: Option<(usize, usize)>,
+        stack: &mut Vec<Step>,
+    ) {
         let inline = self.kind_is_inline_text(&ext.kind);
+        stack.push(Step::FinishExtension(Box::new(FinishExtension {
+            ext,
+            id,
+            wrapper,
+        })));
+        for child in self.arena.children(id).iter().rev() {
+            stack.push(Step::Capture(*child, inline));
+        }
+    }
+
+    /// Starts a child's capture (see [`Step::Capture`]).
+    fn capture(&mut self, child: NodeId, inline: bool, stack: &mut Vec<Step>) {
+        self.saved.push(std::mem::take(&mut self.out));
+        stack.push(Step::EndCapture);
+        if inline {
+            self.inline_child(child, stack);
+        } else {
+            stack.push(Step::Block(child, false));
+        }
+    }
+
+    /// Ends the innermost capture (see [`Step::EndCapture`]).
+    fn end_capture(&mut self) {
+        let restored = self.saved.pop().expect("a capture is open");
+        let html = std::mem::replace(&mut self.out, restored);
+        self.captured.push(html);
+    }
+
+    /// Hands an extension node to the registered extensions with its
+    /// captured children. Extensions render in registration order; a
+    /// kind no extension claims produces nothing.
+    fn finish_extension(&mut self, finish: &FinishExtension) {
         let arena = self.arena;
-        let children: Vec<crate::extension::RenderedChild<'_>> = arena
-            .children(id)
+        let ids = arena.children(finish.id);
+        let htmls = self.captured.split_off(self.captured.len() - ids.len());
+        let children: Vec<crate::extension::RenderedChild<'_>> = ids
             .iter()
-            .map(|child| {
+            .zip(htmls)
+            .map(|(child, html)| {
                 let node = match arena.kind(*child) {
                     crate::node::Node::Extension(ext) => Some(ext),
                     _ => None,
@@ -215,7 +260,7 @@ impl Renderer<'_> {
                 crate::extension::RenderedChild {
                     node,
                     core_kind,
-                    html: self.child_html(*child, inline),
+                    html,
                 }
             })
             // An extension child that renders nothing here (a footnote
@@ -224,9 +269,15 @@ impl Renderer<'_> {
             .filter(|child| child.node.is_none() || !child.html.is_empty())
             .collect();
         for extension in self.extensions {
-            extension.render(ext, &children, &mut self.out);
+            extension.render(&finish.ext, &children, &mut self.out);
+        }
+        if let Some((before, opened)) = finish.wrapper {
+            if self.out.len() == opened {
+                self.out.truncate(before);
+            }
         }
     }
+
     fn run(&mut self, step: Step, stack: &mut Vec<Step>) {
         match step {
             Step::Cr => self.cr(),
@@ -235,7 +286,10 @@ impl Renderer<'_> {
             Step::Block(id, tight) => self.block(id, tight, stack),
             Step::Item(id, tight) => self.item(id, tight, stack),
             Step::Inline(id) => self.inline(id, stack),
-            Step::Extension(ext, id) => self.render_extension(&ext, id),
+            Step::Extension(ext, id) => self.schedule_extension(ext, id, None, stack),
+            Step::Capture(child, inline) => self.capture(child, inline, stack),
+            Step::EndCapture => self.end_capture(),
+            Step::FinishExtension(finish) => self.finish_extension(&finish),
         }
     }
 
@@ -324,10 +378,7 @@ impl Renderer<'_> {
                 let before = self.out.len();
                 self.cr();
                 let opened = self.out.len();
-                self.render_extension(&ext.clone(), id);
-                if self.out.len() == opened {
-                    self.out.truncate(before);
-                }
+                self.schedule_extension(ext.clone(), id, Some((before, opened)), stack);
             }
             Node::CodeBlock(data) => {
                 self.cr();

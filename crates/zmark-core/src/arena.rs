@@ -237,6 +237,22 @@ impl<'a> Arena<'a> {
         kid
     }
 
+    /// Replaces all of `parent`'s children with `children`, in order.
+    /// A pass that rebuilds a long child list (merging or splitting
+    /// text runs) builds the new list and sets it once; doing the same
+    /// with `insert_child` and `remove_child` shifts the list on every
+    /// call, which is quadratic in the number of children.
+    pub fn set_children(&mut self, parent: NodeId, children: Vec<NodeId>) {
+        let old = std::mem::take(&mut self.nodes[parent.0].children);
+        for kid in old {
+            self.clear_parent(kid);
+        }
+        for &kid in &children {
+            self.set_parent(kid, parent);
+        }
+        self.nodes[parent.0].children = children;
+    }
+
     /// Records `parent` as the container of `child`, growing the table.
     fn set_parent(&mut self, child: NodeId, parent: NodeId) {
         if self.parents.len() <= child.0 {

@@ -237,10 +237,15 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         rewind += 1;
     }
 
-    let mut full = Vec::with_capacity(rewind + data.len());
-    full.extend_from_slice(&before[max_rewind - rewind..]);
-    full.extend_from_slice(data);
-    if !sd_autolink_issafe(&full) {
+    // The safety check reads the scheme, `://` and one character, so
+    // it needs at most the rewind plus a few bytes of the line; copying
+    // the whole rest of the line here made a long line of `://`
+    // candidates quadratic.
+    let rewound = &before[max_rewind - rewind..];
+    let mut head = Vec::with_capacity(rewind + 8);
+    head.extend_from_slice(rewound);
+    head.extend_from_slice(&data[..data.len().min(8)]);
+    if !sd_autolink_issafe(&head) {
         return;
     }
 
@@ -260,7 +265,10 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         return;
     }
 
-    let url = String::from_utf8_lossy(&full[..rewind + link_end]).into_owned();
+    let mut full = Vec::with_capacity(rewind + link_end);
+    full.extend_from_slice(rewound);
+    full.extend_from_slice(&data[..link_end]);
+    let url = String::from_utf8_lossy(&full).into_owned();
     ctx.emit_link(rewind, link_end, url);
 }
 
@@ -435,71 +443,128 @@ fn scan_emails(content: &[u8]) -> Vec<EmailSpan> {
 impl Autolink {
     /// Merges every run of adjacent text children into the first node,
     /// the reference's `cmark_consolidate_text_nodes` before the email
-    /// pass, so a split text run scans as one.
-    fn consolidate(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, id: NodeId) {
-        let mut children: Vec<NodeId> = ctx.arena.children(id).to_vec();
-        let mut index = 0usize;
-        while index + 1 < children.len() {
-            let merged = match (
-                ctx.arena.kind(children[index]),
-                ctx.arena.kind(children[index + 1]),
-            ) {
-                (Node::Text(a), Node::Text(b)) => {
-                    let mut joined = String::with_capacity(a.len() + b.len());
-                    joined.push_str(a);
-                    joined.push_str(b);
-                    Some(joined)
-                }
-                _ => None,
-            };
-            if let Some(joined) = merged {
-                ctx.arena
-                    .set_kind(children[index], Node::Text(Cow::Owned(joined)));
-                // The merged node covers both runs' source.
-                let next = ctx.arena.span(children[index + 1]);
-                ctx.arena.extend_span(children[index], next);
-                ctx.arena.remove_child(id, index + 1);
-                children.remove(index + 1);
-            } else {
-                index += 1;
-            }
+    /// pass, so a split text run scans as one. Each run is joined once
+    /// and the child list rebuilt once, so the pass stays linear however
+    /// many text nodes another extension's delimiters left behind. The
+    /// walk keeps its own work list, so it handles nesting of any depth
+    /// without growing the call stack.
+    fn consolidate(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, root: NodeId) {
+        let mut pending = vec![root];
+        while let Some(id) = pending.pop() {
+            self.consolidate_children(ctx, id);
+            pending.extend(ctx.arena.children(id).iter().rev());
         }
-        for child in children {
-            self.consolidate(ctx, child);
+    }
+
+    /// Merges the runs of adjacent text among one node's children.
+    fn consolidate_children(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, id: NodeId) {
+        let children: Vec<NodeId> = ctx.arena.children(id).to_vec();
+        let is_text = |ctx: &TreeCtx<'_, '_, '_, '_>, child: NodeId| {
+            matches!(ctx.arena.kind(child), Node::Text(_))
+        };
+        let has_run = children
+            .windows(2)
+            .any(|pair| is_text(ctx, pair[0]) && is_text(ctx, pair[1]));
+        if has_run {
+            let mut kept = Vec::with_capacity(children.len());
+            let mut index = 0usize;
+            while index < children.len() {
+                let first = children[index];
+                let mut end = index + 1;
+                if is_text(ctx, first) {
+                    while end < children.len() && is_text(ctx, children[end]) {
+                        end += 1;
+                    }
+                }
+                if end - index > 1 {
+                    let mut joined = String::new();
+                    for &child in &children[index..end] {
+                        if let Node::Text(text) = ctx.arena.kind(child) {
+                            joined.push_str(text);
+                        }
+                    }
+                    ctx.arena.set_kind(first, Node::Text(Cow::Owned(joined)));
+                    // The merged node covers every run's source.
+                    for &child in &children[index + 1..end] {
+                        let span = ctx.arena.span(child);
+                        ctx.arena.extend_span(first, span);
+                    }
+                }
+                kept.push(first);
+                index = end;
+            }
+            ctx.arena.set_children(id, kept);
         }
     }
 
     /// Scans the tree's text nodes for email addresses, skipping
     /// everything inside a link: an address already in a link stays as
     /// it is. Images are descended into; their alt text renders as
-    /// text, so an address there links too.
-    fn scan_tree(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, id: NodeId, inside_link: bool) {
-        let in_link = inside_link || matches!(ctx.arena.kind(id), Node::Link(_));
-        let children: Vec<NodeId> = ctx.arena.children(id).to_vec();
-        for child in children {
-            let is_text = matches!(ctx.arena.kind(child), Node::Text(_));
-            if is_text && !in_link {
-                self.split_text_at_emails(ctx, child, id);
-            } else {
-                self.scan_tree(ctx, child, in_link);
+    /// text, so an address there links too. Like `consolidate`, the
+    /// walk keeps its own work list.
+    fn scan_tree(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, root: NodeId) {
+        let mut pending = vec![(root, false)];
+        while let Some((id, inside_link)) = pending.pop() {
+            let in_link = inside_link || matches!(ctx.arena.kind(id), Node::Link(_));
+            for child in self.split_children(ctx, id, in_link).into_iter().rev() {
+                pending.push((child, in_link));
             }
         }
     }
 
-    /// Replaces one text node with its email matches: the node keeps
-    /// the text before the first match, and each match's link plus the
-    /// text up to the next one is spliced in after it, the reference's
-    /// node splitting in `postprocess_text`. An empty first fragment
-    /// stays, as the reference's zero-length chunk does.
-    fn split_text_at_emails(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, id: NodeId, parent: NodeId) {
+    /// Splits one node's text children at their email addresses,
+    /// rebuilding its child list once, and returns the children that
+    /// still need a visit: every one that is not text.
+    fn split_children(
+        &self,
+        ctx: &mut TreeCtx<'_, '_, '_, '_>,
+        id: NodeId,
+        in_link: bool,
+    ) -> Vec<NodeId> {
+        let children: Vec<NodeId> = ctx.arena.children(id).to_vec();
+        let mut visit: Vec<NodeId> = Vec::new();
+        let mut rebuilt: Vec<NodeId> = Vec::new();
+        let mut split_any = false;
+        for (index, &child) in children.iter().enumerate() {
+            let is_text = matches!(ctx.arena.kind(child), Node::Text(_));
+            if is_text && !in_link {
+                let pieces = self.split_text_at_emails(ctx, child);
+                if !pieces.is_empty() {
+                    if !split_any {
+                        split_any = true;
+                        rebuilt.extend_from_slice(&children[..index]);
+                    }
+                    rebuilt.extend(pieces);
+                    continue;
+                }
+            } else {
+                visit.push(child);
+            }
+            if split_any {
+                rebuilt.push(child);
+            }
+        }
+        if split_any {
+            ctx.arena.set_children(id, rebuilt);
+        }
+        visit
+    }
+
+    /// Splits one text node at its email matches and returns the nodes
+    /// that replace it in its parent, or nothing when it has no match.
+    /// The node keeps the text before the first match; each match's
+    /// link and the text up to the next match follow it, the
+    /// reference's node splitting in `postprocess_text`. An empty first
+    /// fragment stays, as the reference's zero-length chunk does.
+    fn split_text_at_emails(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, id: NodeId) -> Vec<NodeId> {
         let content = match ctx.arena.kind(id) {
             Node::Text(Cow::Borrowed(text)) => (*text).to_owned(),
             Node::Text(Cow::Owned(text)) => text.clone(),
-            _ => return,
+            _ => return Vec::new(),
         };
         let spans = scan_emails(content.as_bytes());
         if spans.is_empty() {
-            return;
+            return Vec::new();
         }
 
         let span = ctx.arena.span(id);
@@ -518,14 +583,7 @@ impl Autolink {
         ctx.arena.set_kind(id, Node::Text(Cow::Owned(prefix)));
         ctx.arena.set_span(id, piece(0, spans[0].start));
 
-        let mut insert_at = ctx
-            .arena
-            .children(parent)
-            .iter()
-            .position(|child| *child == id)
-            .expect("the parent holds the text node")
-            + 1;
-
+        let mut pieces = vec![id];
         for (index, email) in spans.iter().enumerate() {
             let link = ctx.arena.alloc(
                 Node::Link(LinkData {
@@ -541,8 +599,7 @@ impl Autolink {
                 .arena
                 .alloc(Node::Text(Cow::Owned(text)), piece(email.start, email.end));
             ctx.arena.push_child(link, text_id);
-            ctx.arena.insert_child(parent, insert_at, link);
-            insert_at += 1;
+            pieces.push(link);
 
             let next_start = spans
                 .get(index + 1)
@@ -552,10 +609,10 @@ impl Autolink {
                     Node::Text(Cow::Owned(content[email.end..next_start].to_owned())),
                     piece(email.end, next_start),
                 );
-                ctx.arena.insert_child(parent, insert_at, after);
-                insert_at += 1;
+                pieces.push(after);
             }
         }
+        pieces
     }
 }
 
@@ -591,6 +648,6 @@ impl Extension for Autolink {
 
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
         self.consolidate(ctx, ctx.root);
-        self.scan_tree(ctx, ctx.root, false);
+        self.scan_tree(ctx, ctx.root);
     }
 }

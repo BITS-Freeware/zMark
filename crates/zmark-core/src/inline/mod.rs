@@ -220,6 +220,12 @@ struct Parser<'defs, 'a, 'ext> {
     /// re-scan opens there is recognized as the parser's own retry —
     /// the same author mistake seen twice — and stays silent.
     rescue_position: Option<usize>,
+    /// Positions of the subject's line ends (`\n` and `\r`), found on
+    /// the first trigger hook that asks for its line's bounds. A hook
+    /// fires once per trigger byte, so finding the bounds by scanning
+    /// the line made a long line full of triggers quadratic; a binary
+    /// search over these keeps it linear.
+    line_breaks: std::cell::OnceCell<Vec<usize>>,
 }
 
 /// Backtick runs longer than this are never scanned for closers, as in
@@ -335,6 +341,7 @@ pub(crate) fn parse_inlines_into(
         block_span,
         problems: Vec::new(),
         rescue_position: None,
+        line_breaks: std::cell::OnceCell::new(),
     };
     session.memo_gen = parser.memo_gen;
     parser.run();
@@ -850,10 +857,11 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     fn rest_of_line(&self) -> &'a [u8] {
         let start = self.parser.pos;
         let bytes = self.parser.bytes;
-        let end = bytes[start..]
-            .iter()
-            .position(|byte| matches!(byte, b'\n' | b'\r'))
-            .map_or(bytes.len(), |offset| start + offset);
+        let breaks = self.parser.line_breaks();
+        let end = breaks
+            .get(breaks.partition_point(|&at| at < start))
+            .copied()
+            .unwrap_or(bytes.len());
         &bytes[start..end]
     }
 
@@ -872,10 +880,11 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     fn line_prefix(&self) -> &'a [u8] {
         let end = self.parser.pos;
         let bytes = self.parser.bytes;
-        let start = bytes[..end]
-            .iter()
-            .rposition(|byte| matches!(byte, b'\n' | b'\r'))
-            .map_or(0, |offset| offset + 1);
+        let breaks = self.parser.line_breaks();
+        let start = match breaks.partition_point(|&at| at < end) {
+            0 => 0,
+            index => breaks[index - 1] + 1,
+        };
         &bytes[start..end]
     }
 
@@ -955,6 +964,18 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
 }
 
 impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
+    /// The subject's line-end positions, in order (see the field).
+    fn line_breaks(&self) -> &[usize] {
+        self.line_breaks.get_or_init(|| {
+            self.bytes
+                .iter()
+                .enumerate()
+                .filter(|(_, byte)| matches!(byte, b'\n' | b'\r'))
+                .map(|(at, _)| at)
+                .collect()
+        })
+    }
+
     /// The main scan loop.
     fn run(&mut self) {
         while self.pos < self.bytes.len() {
