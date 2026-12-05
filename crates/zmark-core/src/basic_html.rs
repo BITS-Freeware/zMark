@@ -12,6 +12,7 @@
 //! overflow the call stack.
 
 use crate::arena::{Arena, NodeId};
+use crate::extension::AttrValue;
 use crate::node::{ListData, Node};
 
 /// Renders a parsed document to HTML the way milestone M1 does.
@@ -43,6 +44,7 @@ pub fn render_with(
             .collect(),
         highlighter: options.code_highlighter().cloned(),
         raw_html: options.raw_html_policy(),
+        kind_hooks: kind_hooks(options.extensions()),
         out: String::new(),
     };
     for extension in options.extensions() {
@@ -101,7 +103,37 @@ pub(crate) struct Renderer<'a> {
     pub(crate) highlighter: Option<std::sync::Arc<dyn crate::extension::CodeHighlighter>>,
     /// What raw HTML from the source becomes (decision 0054).
     pub(crate) raw_html: crate::extension::RawHtml,
+    /// The kinds extensions render through `render_kind`, each with
+    /// the indices of the listing extensions in registration order;
+    /// empty when none list any, which keeps every node on its
+    /// ordinary path.
+    pub(crate) kind_hooks: Vec<(String, Vec<usize>)>,
     pub(crate) out: String,
+}
+
+/// Collects the kinds the registered extensions render through
+/// `render_kind`, in first-listed order, each with its listing
+/// extensions in registration order.
+fn kind_hooks(
+    extensions: &[std::sync::Arc<dyn crate::extension::Extension>],
+) -> Vec<(String, Vec<usize>)> {
+    let mut hooks: Vec<(String, Vec<usize>)> = Vec::new();
+    for (index, extension) in extensions.iter().enumerate() {
+        for kind in extension.render_kinds() {
+            if kind == "document" {
+                continue;
+            }
+            match hooks.iter_mut().find(|(listed, _)| *listed == kind) {
+                Some((_, indices)) => {
+                    if !indices.contains(&index) {
+                        indices.push(index);
+                    }
+                }
+                None => hooks.push((kind, vec![index])),
+            }
+        }
+    }
+    hooks
 }
 
 /// What [`RawHtml::Omit`](crate::extension::RawHtml::Omit) writes in
@@ -162,6 +194,7 @@ impl Renderer<'_> {
             filters: self.filters.clone(),
             highlighter: self.highlighter.clone(),
             raw_html: self.raw_html,
+            kind_hooks: self.kind_hooks.clone(),
             out: String::new(),
         };
         let mut stack: Vec<Step> = Vec::new();
@@ -222,6 +255,160 @@ impl Renderer<'_> {
             extension.render(ext, &children, &mut self.out);
         }
     }
+    /// The extensions that render a node's kind through
+    /// `render_kind`, or `None` when none list it — always `None` when
+    /// no extension lists any kind. Raw HTML kinds reach the hooks only
+    /// under the `allow` policy.
+    fn kind_hooks_for(&self, id: NodeId) -> Option<Vec<usize>> {
+        if self.kind_hooks.is_empty() {
+            return None;
+        }
+        let node = self.arena.kind(id);
+        if matches!(node, Node::HtmlBlock(_) | Node::InlineHtml(_))
+            && self.raw_html != crate::extension::RawHtml::Allow
+        {
+            return None;
+        }
+        let kind = match node {
+            Node::Extension(ext) => ext.kind.as_str(),
+            core => core.kind_name(),
+        };
+        self.kind_hooks
+            .iter()
+            .find(|(listed, _)| listed == kind)
+            .map(|(_, indices)| indices.clone())
+    }
+
+    /// The attributes a `render_kind` hook sees for a node: the node's
+    /// own data first, then the attributes a claim or its extension
+    /// set (`docs/extensions/api.md`, "Rendering any node kind").
+    fn kind_hook_attrs(&self, id: NodeId, tight: bool) -> Vec<(String, AttrValue)> {
+        let mut attrs: Vec<(String, AttrValue)> = Vec::new();
+        let mut push = |name: &str, value: AttrValue| attrs.push((name.to_owned(), value));
+        match self.arena.kind(id) {
+            Node::List(data) => {
+                push("ordered", AttrValue::Bool(data.ordered));
+                push(
+                    "start",
+                    AttrValue::Int(i64::try_from(data.start).unwrap_or(i64::MAX)),
+                );
+                push("tight", AttrValue::Bool(data.tight));
+            }
+            Node::Item(_) | Node::Paragraph => push("tight", AttrValue::Bool(tight)),
+            Node::Heading(data) => push("level", AttrValue::Int(i64::from(data.level))),
+            Node::CodeBlock(data) => {
+                push("fenced", AttrValue::Bool(data.fenced));
+                if let Some(info) = &data.info {
+                    push("info", AttrValue::Str(info.to_string()));
+                }
+                push("literal", AttrValue::Str(data.literal.to_string()));
+            }
+            Node::HtmlBlock(data) => push("literal", AttrValue::Str(data.literal.to_string())),
+            Node::Text(text) | Node::InlineHtml(text) => {
+                push("literal", AttrValue::Str(text.to_string()));
+            }
+            Node::CodeSpan(text) => push(
+                "literal",
+                AttrValue::Str(crate::inline::normalize_code(text)),
+            ),
+            Node::Link(data) => {
+                push("destination", AttrValue::Str(data.url.to_string()));
+                if let Some(title) = &data.title {
+                    push("title", AttrValue::Str(title.to_string()));
+                }
+                if data.image {
+                    push("alt", AttrValue::Str(self.plain_text(id)));
+                }
+            }
+            Node::Extension(ext) => attrs.extend(ext.attrs.iter().cloned()),
+            Node::Document
+            | Node::BlockQuote
+            | Node::ThematicBreak
+            | Node::SoftBreak
+            | Node::HardBreak
+            | Node::Emphasis
+            | Node::Strong => {}
+        }
+        attrs.extend(self.arena.attrs(id).iter().cloned());
+        attrs
+    }
+
+    /// Offers a node to the extensions listed for its kind, in
+    /// registration order, appending the first rendering to `buf`.
+    /// `inline` says the node sits in inline content. Returns whether
+    /// an extension rendered; a declining hook's output is dropped.
+    fn offer_kind(
+        &mut self,
+        id: NodeId,
+        hooks: &[usize],
+        tight: bool,
+        inline: bool,
+        buf: &mut String,
+    ) -> bool {
+        let attrs = self.kind_hook_attrs(id, tight);
+        let node = self.arena.kind(id);
+        let kind: String = match node {
+            Node::Extension(ext) => ext.kind.clone(),
+            core => core.kind_name().to_owned(),
+        };
+        let (child_tight, child_inline, child_items) = match node {
+            Node::List(data) => (data.tight, false, true),
+            Node::Item(_) => (tight, false, false),
+            Node::Heading(_) | Node::Paragraph | Node::Emphasis | Node::Strong | Node::Link(_) => {
+                (false, true, false)
+            }
+            Node::Extension(ext) => (false, inline || self.kind_is_inline_text(&ext.kind), false),
+            _ => (false, inline, false),
+        };
+        let children_ids = self.arena.children(id).to_vec();
+        let extensions = self.extensions;
+        for &index in hooks {
+            let Some(extension) = extensions.get(index) else {
+                continue;
+            };
+            let mark = buf.len();
+            let mut children = crate::extension::OverrideChildren {
+                renderer: self,
+                children: &children_ids,
+                tight: child_tight,
+                inline: child_inline,
+                items: child_items,
+                next: 0,
+            };
+            let core = crate::extension::CoreNode {
+                kind: &kind,
+                attrs: &attrs,
+            };
+            if extension.render_kind(&core, &mut children, buf) {
+                return true;
+            }
+            buf.truncate(mark);
+        }
+        false
+    }
+
+    /// Offers a block-level node (a block, an item, or a block-level
+    /// extension node) to the kind hooks, writing the rendering in place
+    /// after the conditional newline every block starts with (a tight
+    /// paragraph starts without one, as its built-in rendering does).
+    /// Returns whether an extension rendered it.
+    fn offer_block_kind(&mut self, id: NodeId, tight: bool) -> bool {
+        let Some(hooks) = self.kind_hooks_for(id) else {
+            return false;
+        };
+        let before = self.out.len();
+        if !(tight && matches!(self.arena.kind(id), Node::Paragraph)) {
+            self.cr();
+        }
+        let mut out = std::mem::take(&mut self.out);
+        let rendered = self.offer_kind(id, &hooks, tight, false, &mut out);
+        self.out = out;
+        if !rendered {
+            self.out.truncate(before);
+        }
+        rendered
+    }
+
     fn run(&mut self, step: Step, stack: &mut Vec<Step>) {
         match step {
             Step::Cr => self.cr(),
@@ -250,6 +437,9 @@ impl Renderer<'_> {
 
     /// Expands one block node into work-stack steps.
     fn block(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
+        if self.offer_block_kind(id, tight) {
+            return;
+        }
         match self.arena.kind(id) {
             Node::Document => unreachable!("the document root has no parent to render it"),
             Node::BlockQuote => {
@@ -388,6 +578,9 @@ impl Renderer<'_> {
     /// An item the parse phase claimed for an extension renders through
     /// that extension's render override instead.
     fn item(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
+        if self.offer_block_kind(id, tight) {
+            return;
+        }
         if let Some(ext_index) = self.arena.extension_of(id) {
             if let Some(ext) = self.extensions.get(ext_index) {
                 self.render_marked_item(ext, id, tight);
@@ -425,6 +618,7 @@ impl Renderer<'_> {
             children: &children_ids,
             tight,
             inline: false,
+            items: false,
             next: 0,
         };
         let core = crate::extension::CoreNode {
@@ -456,6 +650,7 @@ impl Renderer<'_> {
             children: &children_ids,
             tight: false,
             inline: true,
+            items: false,
             next: 0,
         };
         let core = crate::extension::CoreNode {
@@ -474,6 +669,19 @@ impl Renderer<'_> {
         std::mem::swap(self.out_mut(), out);
         let mut stack = Vec::new();
         stack.push(Step::Block(id, tight));
+        while let Some(step) = stack.pop() {
+            self.run(step, &mut stack);
+        }
+        std::mem::swap(self.out_mut(), out);
+    }
+
+    /// Renders one list item into a given output string with the same
+    /// walk and conventions as the main rendering pass, for the
+    /// children of a list a kind hook renders.
+    pub(crate) fn render_item_into(&mut self, id: NodeId, tight: bool, out: &mut String) {
+        std::mem::swap(self.out_mut(), out);
+        let mut stack = Vec::new();
+        stack.push(Step::Item(id, tight));
         while let Some(step) = stack.pop() {
             self.run(step, &mut stack);
         }
@@ -524,6 +732,13 @@ impl Renderer<'_> {
 
     /// Expands one inline node into work-stack steps.
     fn inline_child(&mut self, child: NodeId, stack: &mut Vec<Step>) {
+        if let Some(hooks) = self.kind_hooks_for(child) {
+            let mut out = String::new();
+            if self.offer_kind(child, &hooks, false, true, &mut out) {
+                stack.push(Step::Text(out));
+                return;
+            }
+        }
         {
             match self.arena.kind(child) {
                 Node::Text(text) => stack.push(Step::Text(escape_html(text))),
