@@ -23,6 +23,8 @@
 //! `tests/differences.json` lists every case that differs, with a
 //! label and a reason.
 
+#[doc(hidden)]
+pub mod json_writer;
 mod nodes;
 mod render;
 
@@ -59,13 +61,30 @@ pub struct Position {
 ///
 /// Lines are separated by the spec's line endings: `\n`, `\r\n` or a lone
 /// `\r`. The index records where each line starts in bytes and in UTF-16
-/// code units, so a point is a binary search plus a scan of one line.
+/// code units, plus the UTF-16 offset at every [`CHECKPOINT`] bytes, so
+/// a point is a binary search plus a scan of at most one checkpoint's
+/// stretch. Scanning from the line's start instead made a long line
+/// with many nodes quadratic.
 pub struct LineIndex {
     /// The byte offset where each line starts; `starts[0]` is 0. A source
     /// ending with a line ending records the empty final line's start.
     starts: Vec<usize>,
     /// The UTF-16 offset where each line starts, parallel to `starts`.
     utf16_starts: Vec<u32>,
+    /// The UTF-16 offset of the character boundary at or before each
+    /// multiple of [`CHECKPOINT`] bytes.
+    checkpoints: Vec<u32>,
+}
+
+/// The stretch of source, in bytes, between two UTF-16 checkpoints.
+const CHECKPOINT: usize = 64;
+
+/// The character boundary at or before byte `at`.
+fn floor_boundary(src: &str, mut at: usize) -> usize {
+    while !src.is_char_boundary(at) {
+        at -= 1;
+    }
+    at
 }
 
 impl LineIndex {
@@ -105,9 +124,19 @@ impl LineIndex {
             starts.push(i);
             utf16_starts.push(utf16);
         }
+        let mut checkpoints = Vec::with_capacity(bytes.len() / CHECKPOINT + 1);
+        let mut boundary = 0usize;
+        let mut units = 0u32;
+        for block in 0..=bytes.len() / CHECKPOINT {
+            let next = floor_boundary(src, block * CHECKPOINT);
+            units += utf16_len(&src[boundary..next]);
+            boundary = next;
+            checkpoints.push(units);
+        }
         LineIndex {
             starts,
             utf16_starts,
+            checkpoints,
         }
     }
 
@@ -119,8 +148,10 @@ impl LineIndex {
             Ok(found) => found,
             Err(insert) => insert - 1,
         };
-        let line_start = self.starts[line];
-        let column_units = utf16_len(&src[line_start..at]);
+        let block = at / CHECKPOINT;
+        let absolute =
+            self.checkpoints[block] + utf16_len(&src[floor_boundary(src, block * CHECKPOINT)..at]);
+        let column_units = absolute - self.utf16_starts[line];
         // The reference drops a leading byte order mark before it counts
         // anything, so points past one sit one code unit earlier.
         let bom = u32::from(src.starts_with('\u{feff}') && at >= '\u{feff}'.len_utf8());
@@ -161,5 +192,57 @@ pub(crate) fn position_for(src: &str, lines: &LineIndex, start: usize, end: usiz
     Position {
         start: lines.point(src, start),
         end: lines.point(src, end),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The point by the definition: count the line's UTF-16 units from
+    /// its start, the way the index did before its checkpoints.
+    fn naive(src: &str, at: usize) -> Point {
+        let mut line_start = 0usize;
+        let mut line = 1u32;
+        let bytes = src.as_bytes();
+        let mut i = 0usize;
+        while i < at {
+            match bytes[i] {
+                b'\n' => {
+                    line += 1;
+                    line_start = i + 1;
+                }
+                b'\r' if bytes.get(i + 1) != Some(&b'\n') => {
+                    line += 1;
+                    line_start = i + 1;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        let bom = u32::from(src.starts_with('\u{feff}') && at >= 3);
+        let column = utf16_len(&src[line_start..at]);
+        Point {
+            line,
+            column: column + 1 - if line == 1 { bom } else { 0 },
+            offset: utf16_len(&src[..at]) - bom,
+        }
+    }
+
+    #[test]
+    fn points_match_the_definition_at_every_boundary() {
+        let line = "plain ascii é 中文 😀 and more text to cross checkpoints, ".repeat(5);
+        for src in [
+            line.clone(),
+            format!("{line}\n{line}\r\n{line}\r{line}"),
+            format!("\u{feff}{line}\n{line}"),
+            "😀".repeat(100),
+            String::new(),
+        ] {
+            let index = LineIndex::new(&src);
+            for at in (0..=src.len()).filter(|at| src.is_char_boundary(*at)) {
+                assert_eq!(index.point(&src, at), naive(&src, at), "at {at} in {src:?}");
+            }
+        }
     }
 }

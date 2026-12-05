@@ -15,10 +15,13 @@ use zmark_core::node::{
 };
 use zmark_core::span::Span;
 
+use std::cell::RefCell;
+
+use crate::json_writer::JsonWriter;
 use crate::nodes::{
-    Break, COLLAPSED, Code, Definition, Emphasis, FULL, Html, Image, ImageReference, InlineCode,
-    Link, LinkReference, List, ListItem, Mdast, Paragraph, Root, SHORTCUT, Strong, Text,
-    ThematicBreak,
+    Break, COLLAPSED, Code, Deferred, Definition, Emphasis, FULL, Field, Html, Image,
+    ImageReference, InlineCode, Link, LinkReference, List, ListItem, Mdast, Paragraph, Root,
+    SHORTCUT, Strong, Text, ThematicBreak,
 };
 use crate::{LineIndex, Position, position_for};
 
@@ -26,7 +29,13 @@ use crate::{LineIndex, Position, position_for};
 ///
 /// `src` is the exact source the document was parsed from: positions
 /// point back into it. The result is a pure tree; serialize it with
-/// `serde_json` for the reference implementation's exact byte shape.
+/// [`to_json`] for the reference implementation's exact byte shape.
+///
+/// The export builds one level of the tree at a time from a work list
+/// and assembles the levels afterwards, so a document nested as deep as
+/// its input allows exports without recursing; dropping the tree does
+/// not recurse either. (Its derived `Clone`, `PartialEq` and `Debug`,
+/// and serializing it through `serde` directly, do recurse.)
 #[must_use]
 pub fn to_mdast(src: &str, doc: &Document<'_>) -> Mdast {
     let lines = LineIndex::new(src);
@@ -35,13 +44,72 @@ pub fn to_mdast(src: &str, doc: &Document<'_>) -> Mdast {
         bytes: src.as_bytes(),
         lines: &lines,
         doc,
+        deferred: RefCell::new(Vec::new()),
+        slots: RefCell::new(0),
+        subtree_ends: RefCell::new(vec![None; doc.arena.len()]),
+        homes: RefCell::new(None),
+        child_bounds: RefCell::new(std::collections::HashMap::new()),
     };
-    let children = cx.block_children(doc.root);
+    let mut children = cx.block_children(doc.root);
+    // Build every deferred level. Building one can defer more, always
+    // to a higher slot than its own.
+    let mut built: Vec<Option<Vec<Mdast>>> = Vec::new();
+    loop {
+        let next = cx.deferred.borrow_mut().pop();
+        let Some((slot, request)) = next else {
+            break;
+        };
+        let content = match request {
+            Request::Blocks(id) => cx.block_children(id),
+            Request::Inlines(id) => cx.inlines(id).nodes,
+        };
+        if built.len() <= slot {
+            built.resize_with(slot + 1, || None);
+        }
+        built[slot] = Some(content);
+    }
+    // Assemble from the highest slot down: a slot's placeholders all
+    // name higher slots, which are complete by then.
+    for slot in (0..built.len()).rev() {
+        if let Some(mut content) = built[slot].take() {
+            fill(&mut content, &mut built);
+            built[slot] = Some(content);
+        }
+    }
+    fill(&mut children, &mut built);
     Mdast::Root(Root {
         type_: "root",
         children,
         position: cx.position(0, src.len()),
     })
+}
+
+/// Replaces each placeholder in `nodes`, and in the children the same
+/// builder call made, with its built slot. Spliced-in subtrees are
+/// complete and not visited again, so the walk's depth is the depth of
+/// one builder call's output, never the document's.
+fn fill(nodes: &mut Vec<Mdast>, built: &mut [Option<Vec<Mdast>>]) {
+    let old = std::mem::take(nodes);
+    nodes.reserve(old.len());
+    for mut node in old {
+        if let Mdast::Deferred(Deferred(slot)) = &node {
+            let slot = *slot;
+            nodes.extend(built[slot].take().unwrap_or_default());
+            continue;
+        }
+        if let Some(children) = node.children_mut() {
+            fill(children, built);
+        }
+        nodes.push(node);
+    }
+}
+
+/// A level of the tree still to build.
+enum Request {
+    /// A container's block children.
+    Blocks(NodeId),
+    /// A node's inline children.
+    Inlines(NodeId),
 }
 
 /// The source context of one export.
@@ -50,6 +118,26 @@ struct Cx<'a> {
     bytes: &'a [u8],
     lines: &'a LineIndex,
     doc: &'a Document<'a>,
+    /// Levels deferred and not yet built, with their slots.
+    deferred: RefCell<Vec<(usize, Request)>>,
+    /// The number of slots handed out.
+    slots: RefCell<usize>,
+    /// [`Cx::subtree_end`] per node, once computed.
+    subtree_ends: RefCell<Vec<Option<Option<usize>>>>,
+    /// Every link reference definition grouped by its home container,
+    /// in document order; computed on first use.
+    homes: RefCell<Option<std::collections::HashMap<NodeId, Vec<&'a SpannedDef<'a>>>>>,
+    /// Per container, its children's span starts and the running
+    /// maximum of its container children's span ends, for
+    /// [`Cx::def_home`]'s search; computed on first use.
+    child_bounds: RefCell<std::collections::HashMap<NodeId, ChildBounds>>,
+}
+
+/// A container's children's span starts, and for each child the
+/// greatest span end among the container children up to it.
+struct ChildBounds {
+    starts: Vec<usize>,
+    max_end: Vec<usize>,
 }
 
 /// The inline export of one leaf's children: the mdast nodes, plus the
@@ -61,6 +149,24 @@ struct Inlines {
 }
 
 impl<'a> Cx<'a> {
+    /// A placeholder for a container's block children, built later.
+    fn deferred_blocks(&self, id: NodeId) -> Vec<Mdast> {
+        self.defer(Request::Blocks(id))
+    }
+
+    /// A placeholder for a node's inline children, built later.
+    fn deferred_inlines(&self, id: NodeId) -> Vec<Mdast> {
+        self.defer(Request::Inlines(id))
+    }
+
+    fn defer(&self, request: Request) -> Vec<Mdast> {
+        let mut slots = self.slots.borrow_mut();
+        let slot = *slots;
+        *slots += 1;
+        self.deferred.borrow_mut().push((slot, request));
+        vec![Mdast::Deferred(Deferred(slot))]
+    }
+
     /// The `position` for the byte span `[start, end)`.
     fn position(&self, start: usize, end: usize) -> Position {
         position_for(self.src, self.lines, start, end)
@@ -100,7 +206,7 @@ impl<'a> Cx<'a> {
                 next += 1;
             }
             match self.kind(kid) {
-                Node::Document => out.extend(self.block_children(kid)),
+                Node::Document => out.extend(self.deferred_blocks(kid)),
                 Node::Extension(node) => out.extend(self.ext_block(kid, node)),
                 _ => out.push(self.block_entry(kid)),
             }
@@ -114,31 +220,61 @@ impl<'a> Cx<'a> {
     /// The link reference definitions whose home is this container: the
     /// deepest container chain that encloses the definition's span. When
     /// several siblings' spans enclose one definition (list items' spans
-    /// reach into their successors), the last one wins.
+    /// reach into their successors), the first of those that starts last
+    /// wins. Every definition's home is found once, on the first call.
     fn defs_homed_at(&self, id: NodeId) -> Vec<&'a SpannedDef<'a>> {
-        self.doc
-            .defs
-            .iter()
-            .filter(|def| self.def_home(def) == id)
-            .collect()
+        let mut homes = self.homes.borrow_mut();
+        let homes = homes.get_or_insert_with(|| {
+            let mut grouped: std::collections::HashMap<NodeId, Vec<&'a SpannedDef<'a>>> =
+                std::collections::HashMap::new();
+            for def in &self.doc.defs {
+                grouped.entry(self.def_home(def)).or_default().push(def);
+            }
+            grouped
+        });
+        homes.get(&id).cloned().unwrap_or_default()
     }
 
     /// The container a definition belongs under, walking down from the
     /// root through the containers whose spans enclose the definition.
+    /// At each level a binary search finds the last child starting at or
+    /// before the definition, and the walk back from it stops once no
+    /// earlier container child reaches the definition's end, so a wide
+    /// container costs a search, not a scan.
     fn def_home(&self, def: &SpannedDef<'a>) -> NodeId {
         let target = def.span;
         let mut current = self.doc.root;
         loop {
+            let kids = self.doc.arena.children(current);
+            let mut bounds = self.child_bounds.borrow_mut();
+            let bounds = bounds.entry(current).or_insert_with(|| {
+                let mut max_end = Vec::with_capacity(kids.len());
+                let mut running = 0usize;
+                for &kid in kids {
+                    if Self::is_container(self.kind(kid)) {
+                        running = running.max(self.span(kid).end);
+                    }
+                    max_end.push(running);
+                }
+                ChildBounds {
+                    starts: kids.iter().map(|&kid| self.span(kid).start).collect(),
+                    max_end,
+                }
+            });
             let mut best: Option<(NodeId, usize)> = None;
-            for &kid in self.doc.arena.children(current) {
+            let mut index = bounds
+                .starts
+                .partition_point(|&start| start <= target.start);
+            while index > 0 && bounds.max_end[index - 1] >= target.end {
+                index -= 1;
+                let kid = kids[index];
                 if !Self::is_container(self.kind(kid)) {
                     continue;
                 }
                 let span = self.span(kid);
-                if span.start <= target.start
-                    && target.end <= span.end
-                    && best.is_none_or(|(_, start)| span.start > start)
-                {
+                // The first child with the greatest start wins: walking
+                // back, a child with the same start replaces the best.
+                if target.end <= span.end && best.is_none_or(|(_, start)| span.start >= start) {
                     best = Some((kid, span.start));
                 }
             }
@@ -177,7 +313,7 @@ impl<'a> Cx<'a> {
         let span = self.span(id);
         Mdast::BlockQuote(crate::nodes::BlockQuote {
             type_: "blockquote",
-            children: self.block_children(id),
+            children: self.deferred_blocks(id),
             position: self.position(span.start, span.end),
         })
     }
@@ -197,7 +333,7 @@ impl<'a> Cx<'a> {
             ordered: *ordered,
             start: ordered.then(|| *start),
             spread: self.list_spread(id),
-            children: self.block_children(id),
+            children: self.deferred_blocks(id),
             position: self.position(span.start, end),
         })
     }
@@ -240,7 +376,7 @@ impl<'a> Cx<'a> {
             type_: "listItem",
             spread: self.item_spread(id),
             checked,
-            children: self.block_children(id),
+            children: self.deferred_blocks(id),
             position: self.position(span.start, span.end),
         })
     }
@@ -479,26 +615,66 @@ impl<'a> Cx<'a> {
     }
 
     /// The mdast end of one block child, for its container's position:
-    /// the child's own end, through the deepest splice.
+    /// the child's own end, through the deepest splice. A container's
+    /// end is its last child's, so the walk goes down the chain of last
+    /// children and back up, remembering every answer: each node is
+    /// computed once however many ancestors ask, and without recursion.
     fn subtree_end(&self, id: NodeId) -> Option<usize> {
+        if let Some(known) = self.subtree_ends.borrow()[id.index()] {
+            return known;
+        }
+        // Down the chain of last children to a node whose end does not
+        // depend on a child.
+        let mut chain = vec![id];
+        let mut below: Option<usize> = loop {
+            let current = *chain.last().expect("the chain holds the start");
+            if let Some(known) = self.subtree_ends.borrow()[current.index()] {
+                chain.pop();
+                break known;
+            }
+            match self.kind(current) {
+                Node::List(_)
+                | Node::Document
+                | Node::BlockQuote
+                | Node::Item(_)
+                | Node::Extension(_) => match self.doc.arena.children(current).last() {
+                    Some(last) => chain.push(*last),
+                    None => {
+                        chain.pop();
+                        break match self.kind(current) {
+                            Node::Item(_) => Some(self.empty_item_end(self.span(current))),
+                            _ => None,
+                        };
+                    }
+                },
+                _ => {
+                    chain.pop();
+                    break self.leaf_end(current);
+                }
+            }
+        };
+        // The leaf or childless end is known; record it, then each
+        // container's from its last child's on the way back up.
+        let mut child = None;
+        if let Some(&top) = chain.last() {
+            child = self.doc.arena.children(top).last().copied();
+        }
+        if let Some(child) = child {
+            self.subtree_ends.borrow_mut()[child.index()] = Some(below);
+        }
+        while let Some(current) = chain.pop() {
+            below = match self.kind(current) {
+                Node::List(_) => below.map(|end| self.extend_list_end(current, end)),
+                _ => below,
+            };
+            self.subtree_ends.borrow_mut()[current.index()] = Some(below);
+        }
+        below
+    }
+
+    /// The mdast end of a block that holds no block children.
+    fn leaf_end(&self, id: NodeId) -> Option<usize> {
         match self.kind(id) {
-            Node::List(_) => {
-                let kids = self.doc.arena.children(id);
-                match kids.last() {
-                    Some(last) => Some(self.extend_list_end(id, self.subtree_end(*last)?)),
-                    None => None,
-                }
-            }
-            Node::Document | Node::BlockQuote | Node::Item(_) | Node::Extension(_) => {
-                let kids = self.doc.arena.children(id);
-                match kids.last() {
-                    Some(last) => self.subtree_end(*last),
-                    None => match self.kind(id) {
-                        Node::Item(_) => Some(self.empty_item_end(self.span(id))),
-                        _ => None,
-                    },
-                }
-            }
             Node::Paragraph => {
                 let span = self.span(id);
                 Some(match self.inline_last_offset(id) {
@@ -573,9 +749,10 @@ impl<'a> Cx<'a> {
     /// around it.
     fn inline_kids(&self, id: NodeId) -> Vec<NodeId> {
         let mut out = Vec::new();
-        for &kid in self.doc.arena.children(id) {
+        let mut pending: Vec<NodeId> = self.doc.arena.children(id).iter().rev().copied().collect();
+        while let Some(kid) = pending.pop() {
             if ext::is_unresolved_reference(self.kind(kid)) {
-                out.extend(self.inline_kids(kid));
+                pending.extend(self.doc.arena.children(kid).iter().rev());
             } else {
                 out.push(kid);
             }
@@ -696,7 +873,7 @@ impl<'a> Cx<'a> {
                     track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::Emphasis(Emphasis {
                         type_: "emphasis",
-                        children: self.inlines(kid).nodes,
+                        children: self.deferred_inlines(kid),
                         position: self.position(span.start, span.end),
                     }));
                     i += 1;
@@ -706,7 +883,7 @@ impl<'a> Cx<'a> {
                     track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::Strong(Strong {
                         type_: "strong",
-                        children: self.inlines(kid).nodes,
+                        children: self.deferred_inlines(kid),
                         position: self.position(span.start, span.end),
                     }));
                     i += 1;
@@ -756,7 +933,7 @@ impl<'a> Cx<'a> {
                 }),
             };
         }
-        let children = self.inlines(id).nodes;
+        let children = self.deferred_inlines(id);
         match &data.reference {
             Some(reference) => Mdast::LinkReference(LinkReference {
                 type_: "linkReference",
@@ -779,30 +956,26 @@ impl<'a> Cx<'a> {
     /// An image or image reference's `alt`: the label flattened, with
     /// soft breaks as newlines, hard breaks dropped, code spans and raw
     /// HTML verbatim, and nested constructs recursed.
+    /// The walk keeps its own work list, so nesting of any depth
+    /// flattens without recursing.
     fn alt_children(&self, id: NodeId) -> String {
         let mut out = String::new();
-        for &kid in self.doc.arena.children(id) {
-            self.alt_into(kid, &mut out);
+        let mut pending: Vec<NodeId> = self.doc.arena.children(id).iter().rev().copied().collect();
+        while let Some(id) = pending.pop() {
+            match self.kind(id) {
+                Node::Text(text) => out.push_str(text),
+                Node::SoftBreak => out.push_str(self.line_ending_text(self.span(id).end)),
+                // A hard break contributes nothing to `alt`.
+                Node::HardBreak => {}
+                Node::CodeSpan(value) => out.push_str(value),
+                Node::InlineHtml(value) => out.push_str(value),
+                Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_) => {
+                    pending.extend(self.doc.arena.children(id).iter().rev());
+                }
+                kind => unreachable!("unexpected alt kind {kind:?}"),
+            }
         }
         out
-    }
-
-    /// Flattens one inline node into `out`.
-    fn alt_into(&self, id: NodeId, out: &mut String) {
-        match self.kind(id) {
-            Node::Text(text) => out.push_str(text),
-            Node::SoftBreak => out.push_str(self.line_ending_text(self.span(id).end)),
-            // A hard break contributes nothing to `alt`.
-            Node::HardBreak => {}
-            Node::CodeSpan(value) => out.push_str(value),
-            Node::InlineHtml(value) => out.push_str(value),
-            Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_) => {
-                for &kid in self.doc.arena.children(id) {
-                    self.alt_into(kid, out);
-                }
-            }
-            kind => unreachable!("unexpected alt kind {kind:?}"),
-        }
     }
 
     /// The line ending that ends at `at`: the bytes of a `\n`, a `\r` or
@@ -883,14 +1056,66 @@ fn ref_type(kind: LinkRefKind) -> &'static str {
 
 /// The mdast tree as JSON text, compact or pretty.
 ///
-/// The same serialization the reference implementation's fixture
-/// comparisons use: `serde_json` on the tree. This is what
-/// `zmark render --format mdast` prints.
+/// Byte for byte what `serde_json` writes for the tree, the serialization
+/// the reference implementation's fixture comparisons use. This is what
+/// `zmark render --format mdast` prints. It writes from a work stack, so
+/// a tree of any depth serializes without recursing.
 #[must_use]
 pub fn to_json(mdast: &Mdast, pretty: bool) -> String {
-    if pretty {
-        serde_json::to_string_pretty(mdast).expect("mdast JSON serializes")
-    } else {
-        serde_json::to_string(mdast).expect("mdast JSON serializes")
+    /// One pending piece of the serialization.
+    enum Step<'t> {
+        /// A node as the next value; `element` when it is an array
+        /// element rather than the root.
+        Node(&'t Mdast, bool),
+        /// A node's fields from `next` on, then its closing brace.
+        Rest(Vec<(&'static str, Field<'t>)>, usize),
+        /// Closes a `children` array.
+        EndChildren,
     }
+    let mut out = JsonWriter::new(pretty);
+    let mut stack = vec![Step::Node(mdast, false)];
+    while let Some(step) = stack.pop() {
+        let (fields, from) = match step {
+            Step::Node(node, element) => {
+                if element {
+                    out.element();
+                }
+                out.begin_object();
+                (node.fields(), 0)
+            }
+            Step::Rest(fields, from) => (fields, from),
+            Step::EndChildren => {
+                out.end_array();
+                continue;
+            }
+        };
+        let mut index = from;
+        let mut descended = false;
+        while index < fields.len() {
+            let (key, field) = &fields[index];
+            index += 1;
+            match field {
+                Field::Value(value) => {
+                    out.key(key);
+                    out.raw(&value.json(pretty));
+                }
+                Field::Children(children) => {
+                    out.key(key);
+                    out.begin_array();
+                    let children = *children;
+                    stack.push(Step::Rest(fields, index));
+                    stack.push(Step::EndChildren);
+                    for child in children.iter().rev() {
+                        stack.push(Step::Node(child, true));
+                    }
+                    descended = true;
+                    break;
+                }
+            }
+        }
+        if !descended {
+            out.end_object();
+        }
+    }
+    out.finish()
 }
