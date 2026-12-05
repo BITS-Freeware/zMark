@@ -5,9 +5,12 @@ import PackageDescription
 // XCFramework the make-xcframework.sh script builds from zmark-ffi's
 // static library and the generated header; it is never committed.
 //
-// The contract suite is a plain executable (ZMarkContract), not an
-// XCTest target: the Command Line Tools alone do not ship XCTest.framework,
-// and the C and Node contract suites are plain executables too.
+// The contract checks live in ZMarkChecks, with the Swift side of the
+// cross-binding suite. Two runners share them: the ZMarkContract
+// executable, which needs only the Command Line Tools, and the
+// ZMarkTests XCTest suite, which also runs the WebAssembly binding in
+// WKWebView and probes JavaScriptCore, on macOS and on the iOS
+// simulator (decision 0062).
 let package = Package(
     name: "ZMark",
     platforms: [.macOS(.v12), .iOS(.v13)],
@@ -17,8 +20,10 @@ let package = Package(
     targets: [
         .binaryTarget(name: "CZMark", path: "CZMark.xcframework"),
         .target(name: "ZMark", dependencies: ["CZMark"]),
-        .executableTarget(name: "ZMarkContract", dependencies: ["ZMark"]),
-        .executableTarget(name: "ZMarkCross", dependencies: ["ZMark"]),
+        .target(name: "ZMarkChecks", dependencies: ["ZMark"]),
+        .executableTarget(name: "ZMarkContract", dependencies: ["ZMarkChecks"]),
+        .executableTarget(name: "ZMarkCross", dependencies: ["ZMarkChecks"]),
         .executableTarget(name: "ZMarkHostNotes", dependencies: ["ZMark"]),
+        .testTarget(name: "ZMarkTests", dependencies: ["ZMarkChecks"]),
     ]
 )

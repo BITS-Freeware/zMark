@@ -147,6 +147,14 @@ jobs:
         # The version the Python wheel build is pinned to; the Python
         # contract suite runs against the wheel it produces (decision 0034).
         run: cargo install --locked maturin@1.16.0
+      - name: Install the Playwright browsers (Linux)
+        # The version tools/browser-tests/package-lock.json pins; check.sh
+        # runs the wasm suites in all three engines (decision 0062).
+        if: runner.os == 'Linux'
+        working-directory: tools/browser-tests
+        run: |
+          npm ci --no-audit --no-fund
+          npx playwright install --with-deps chromium firefox webkit
       - name: Run check.sh
         shell: bash
         run: |

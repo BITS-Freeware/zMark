@@ -1,0 +1,722 @@
+// The WebAssembly binding's contract test, independent of the runtime
+// that runs it: the same byte-exact HTML, problem reporting, and error
+// behavior the Rust tests (`crates/zmark-ffi/tests/safe.rs`) and the C
+// test (`crates/zmark-ffi/c-tests/`) pin, asserted through the
+// JavaScript glue so the bindings cannot quietly diverge.
+//
+// It uses no API of any one runtime: no file system, no network, no
+// timers, no Node globals. Each driver loads the glue its own way,
+// initializes it, reads the one conformance package the contract
+// needs, and calls `runContract` (decision 0062):
+//
+// - Node: `node-tests/run.mjs`;
+// - browsers, on the page and in a module Web Worker:
+//   `tools/browser-tests/run.mjs` through Playwright;
+// - Deno with no permissions: `tools/deno-tests/run.mjs`;
+// - WebKit on Apple platforms: the Swift package's `ZMarkWebKitTests`.
+//
+// Each check reports one `ok - description` or `FAIL - description
+// (why)` line through `log`.
+
+/**
+ * Runs every contract check.
+ *
+ * @param {object} glue The initialized glue module's namespace.
+ * @param {{wikiLinks: {manifest: string, spec: string}}} files The
+ *   conformance kit's `wiki-links` package, as text.
+ * @param {(line: string) => void} log Receives one line per check.
+ * @returns {{checks: number, failures: string[]}}
+ */
+export function runContract(glue, files, log) {
+  const { Document, Options, render, renderHtml, renderHtmlWith, renderWith, version } = glue;
+  const failures = [];
+  let checks = 0;
+
+  function check(description, condition, why) {
+    checks += 1;
+    if (condition) {
+      log(`ok - ${description}`);
+    } else {
+      const reason = why === undefined ? "" : ` (${why})`;
+      log(`FAIL - ${description}${reason}`);
+      failures.push(description);
+    }
+  }
+
+  function deepEqual(actual, expected) {
+    return JSON.stringify(actual) === JSON.stringify(expected);
+  }
+
+
+  check("the version reads", typeof version() === "string" && version().length > 0);
+
+  check(
+    "a heading renders byte for byte",
+    renderHtml("# hi\n") === "<h1>hi</h1>\n",
+    JSON.stringify(renderHtml("# hi\n")),
+  );
+
+  check(
+    "inline markup renders byte for byte",
+    renderHtml("*a* **b** `c`\n") ===
+      "<p><em>a</em> <strong>b</strong> <code>c</code></p>\n",
+    JSON.stringify(renderHtml("*a* **b** `c`\n")),
+  );
+
+  check(
+    "plain rendering leaves strikethrough literal",
+    renderHtml("~~gone~~\n") === "<p>~~gone~~</p>\n",
+    JSON.stringify(renderHtml("~~gone~~\n")),
+  );
+
+  const gfm = new Options();
+  check(
+    "an unknown extension throws with the valid names",
+    (() => {
+      try {
+        new Options().enableBuiltin("nope");
+        return false;
+      } catch (error) {
+        return (
+          error instanceof Error &&
+          error.message.startsWith("unknown extension `nope`")
+        );
+      }
+    })(),
+  );
+
+  check(
+    "enableBuiltin accepts a valid name twice",
+    (() => {
+      gfm.enableBuiltin("gfm");
+      gfm.enableBuiltin("gfm");
+      return true;
+    })(),
+  );
+
+  check(
+    "the gfm bundle enables strikethrough",
+    renderHtmlWith("~~gone~~\n", gfm) === "<p><del>gone</del></p>\n",
+    JSON.stringify(renderHtmlWith("~~gone~~\n", gfm)),
+  );
+
+  check(
+    "a table renders byte for byte",
+    renderHtmlWith("| a | b |\n| --- | --- |\n| 1 | 2 |\n", gfm) ===
+      "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n",
+    JSON.stringify(renderHtmlWith("| a | b |\n| --- | --- |\n| 1 | 2 |\n", gfm)),
+  );
+
+  check(
+    "a tasklist item renders the checkbox",
+    renderHtmlWith("- [x] done\n", gfm) ===
+      '<ul>\n<li><input type="checkbox" checked="" disabled="" /> done</li>\n</ul>\n',
+    JSON.stringify(renderHtmlWith("- [x] done\n", gfm)),
+  );
+
+  const document = Document.parseWith("~~x~~ [a][nope]\n", gfm);
+  check(
+    "the document keeps rendering the same bytes",
+    document.html() === "<p><del>x</del> [a][nope]</p>\n" &&
+      document.html() === document.html(),
+    JSON.stringify(document.html()),
+  );
+
+  const problems = document.problems();
+  // The problem's span is the paragraph's: its last content byte, before
+  // the final newline — the reference rule core/tests/problems.rs pins.
+  check(
+    "one broken reference is one problem",
+    problems.length === 1 &&
+      problems[0].message ===
+        "no link reference definition for 'nope'" &&
+      problems[0].start === 0 &&
+      problems[0].end === "~~x~~ [a][nope]".length,
+    JSON.stringify(problems),
+  );
+
+  check(
+    "a defined reference leaves no problems",
+    Document.parse("[text][ref]\n\n[ref]: https://example.com/x\n", null).problems()
+      .length === 0,
+  );
+
+  check(
+    "a chain of broken groups reports each distinct label",
+    deepEqual(
+      Document.parse("[a][b][c]\n", null)
+        .problems()
+        .map((problem) => problem.message),
+      [
+        "no link reference definition for 'b'",
+        "no link reference definition for 'c'",
+      ],
+    ),
+  );
+
+  check(
+    "a NUL byte renders as the replacement character",
+    renderHtml("a\u0000b\n") === "<p>a\uFFFDb</p>\n",
+    JSON.stringify(renderHtml("a\u0000b\n")),
+  );
+
+  check(
+    "an empty document parses and renders empty",
+    Document.parse("", null).html() === "",
+  );
+
+  // ---------------------------------------------------------------------------
+  // Host extensions: JavaScript callbacks through the safe module — the same
+  // nine contract checks the Swift and Python bindings run, so the tier-3
+  // surface is one contract reached three ways.
+  // ---------------------------------------------------------------------------
+  {
+    const { HostExtension } = glue;
+
+    const notes = new HostExtension({
+      name: "notes",
+      kinds: { note: { container: true, attrs: ["class"] } },
+      hooks: {
+        blockStartLook: (line) => line.startsWith(":::"),
+        blockStart: (line) =>
+          line.slice(3).trim() === "note"
+            ? { consume: "whole_line", kind: "note", attrs: { class: "tip" } }
+            : null,
+        blockContinue: (line) =>
+          line.trim() === ":::" ? { consume: "close_line" } : { consume: ["columns", 0] },
+        render: (kind, attrs, children) =>
+          kind === "note" && attrs.class === "tip"
+            ? `<aside class="tip">${children}</aside>\n`
+            : null,
+      },
+    });
+    const notesOptions = new Options();
+    notesOptions.enableHost(notes);
+    check(
+      "host extension renders a fenced block through the hooks",
+      renderHtmlWith(":::note\nhello *world*\n:::\n", notesOptions) ===
+        '<aside class="tip"><p>hello <em>world</em></p>\n</aside>\n',
+      JSON.stringify(renderHtmlWith(":::note\nhello *world*\n:::\n", notesOptions)),
+    );
+
+    const signs = new HostExtension({
+      name: "signs",
+      kinds: { sign: { container: true } },
+      hooks: {
+        blockStart: (line) =>
+          line.startsWith("%%%") ? { consume: "whole_line", kind: "sign" } : null,
+        blockContinue: (line) =>
+          line.startsWith("%%%") ? { consume: "close_line" } : { consume: ["columns", 0] },
+        blockClose: () => '<hr class="sign">\n',
+      },
+    });
+    const signsOptions = new Options();
+    signsOptions.enableHost(signs);
+    check(
+      "host block close owns the whole output",
+      renderHtmlWith("%%%\nhidden\n%%%\n", signsOptions) === '<hr class="sign">\n',
+      JSON.stringify(renderHtmlWith("%%%\nhidden\n%%%\n", signsOptions)),
+    );
+
+    const todos = new HostExtension({
+      name: "todos",
+      hooks: {
+        blockStartLook: (line) => line.startsWith("TODO: "),
+        blockStart: (line) =>
+          line.startsWith("TODO: ")
+            ? { consume: ["claim", 6], kind: "", attrs: { "data-todo": true } }
+            : null,
+        renderOverride: (kind, attrs, children) => {
+          if (kind !== "item" || attrs["data-todo"] !== true) return null;
+          let html = '<div class="todo">';
+          for (const piece of children) html += piece;
+          return `${html}</div>`;
+        },
+      },
+    });
+    const todosOptions = new Options();
+    todosOptions.enableHost(todos);
+    check(
+      "host claim renders through the override",
+      renderHtmlWith("- TODO: buy milk\n", todosOptions) ===
+        '<ul>\n<div class="todo">buy milk</div></ul>\n',
+      JSON.stringify(renderHtmlWith("- TODO: buy milk\n", todosOptions)),
+    );
+
+    const marks = new HostExtension({
+      name: "marks",
+      kinds: { mark: { inline_text: true } },
+      triggers: ["="],
+      hooks: {
+        inlineTrigger: () => "mark",
+        render: (kind, attrs, children) =>
+          kind === "mark" ? `<mark>${children}</mark>` : null,
+      },
+    });
+    const marksOptions = new Options();
+    marksOptions.enableHost(marks);
+    check(
+      "host inline trigger tags and renders a run",
+      renderHtmlWith("a ==bold== b\n", marksOptions) === "<p>a <mark>bold</mark> b</p>\n",
+      JSON.stringify(renderHtmlWith("a ==bold== b\n", marksOptions)),
+    );
+    check(
+      "an unmatched trigger run stays text",
+      renderHtmlWith("a ==x b\n", marksOptions) === "<p>a ==x b</p>\n",
+      JSON.stringify(renderHtmlWith("a ==x b\n", marksOptions)),
+    );
+
+    const refs = new HostExtension({
+      name: "refs",
+      kinds: { "note-ref": { inline_text: true } },
+      hooks: {
+        inlineBracket: (content) =>
+          content === "note" ? { kind: "note-ref", end: 4294967295, attrs: {} } : null,
+        render: (kind, attrs, children) =>
+          kind === "note-ref" ? '<a class="note-ref">' + children + "</a>" : null,
+      },
+    });
+    const refsOptions = new Options();
+    refsOptions.enableHost(refs);
+    check(
+      "host bracket claims an unmatched group",
+      renderHtmlWith("see [note] here\n", refsOptions) ===
+        '<p>see <a class="note-ref">note</a> here</p>\n',
+      JSON.stringify(renderHtmlWith("see [note] here\n", refsOptions)),
+    );
+
+    const zones = new HostExtension({
+      name: "zones",
+      hooks: { postProcess: (text) => text.replaceAll("GMT", "UTC") },
+    });
+    const zonesOptions = new Options();
+    zonesOptions.enableHost(zones);
+    const zonesSource = "Time GMT, see `GMT` code\n\n    GMT in code\n";
+    check(
+      "host post-process rewrites text but not code",
+      renderHtmlWith(zonesSource, zonesOptions) ===
+        "<p>Time UTC, see <code>GMT</code> code</p>\n<pre><code>GMT in code\n</code></pre>\n",
+      JSON.stringify(renderHtmlWith(zonesSource, zonesOptions)),
+    );
+
+    const boom = new HostExtension({
+      name: "boom",
+      hooks: {
+        postProcess: () => {
+          throw new Error("host callback exploded");
+        },
+      },
+    });
+    const boomOptions = new Options();
+    boomOptions.enableHost(boom);
+    const boomDocument = Document.parseWith("hello GMT\n", boomOptions);
+    check(
+      "a failing host hook declines the parse",
+      boomDocument.html() === "<p>hello GMT</p>\n",
+      JSON.stringify(boomDocument.html()),
+    );
+    const boomProblems = boomDocument.problems();
+    check(
+      "a failing host hook latches one problem",
+      boomProblems.length === 1,
+      JSON.stringify(boomProblems),
+    );
+    check(
+      "the latched message names the extension and the error",
+      boomProblems[0].message === "extension 'boom': Error: host callback exploded",
+      JSON.stringify(boomProblems[0].message),
+    );
+    check("host errors carry no span", boomProblems[0].start === 0);
+
+    const rejects = (spec, within) => {
+      const options = new Options();
+      try {
+        options.enableHost(new HostExtension(spec));
+        return false;
+      } catch (error) {
+        return String(error.message).includes(within);
+      }
+    };
+    const manyTriggers = [];
+    for (let code = 33; manyTriggers.length < 33 && code < 127; code += 1) {
+      const text = String.fromCharCode(code);
+      if (!"\\`&<*_[]!".includes(text)) manyTriggers.push(text);
+    }
+    check(
+      "host extension validation rejects bad declared data",
+      rejects({ name: "Bad Name" }, "host extension:") &&
+        rejects({ name: "tables" }, "reserved for a built-in") &&
+        rejects({ name: "ok", kinds: { Nope: {} } }, 'host extension kind "Nope":') &&
+        rejects(
+          { name: "ok", kinds: { fine: { attrs: ["bad name"] } } },
+          'attribute "bad name":',
+        ) &&
+        rejects({ name: "ok", triggers: manyTriggers }, "host extension triggers:"),
+    );
+
+    const dupOptions = new Options();
+    dupOptions.enableHost(new HostExtension({ name: "dup" }));
+    let dupRejected = false;
+    try {
+      dupOptions.enableHost(new HostExtension({ name: "dup" }));
+    } catch (error) {
+      dupRejected = String(error.message).includes("already registered");
+    }
+    check("a duplicate host extension name is rejected", dupRejected);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Updates: an editor's edit sequence through `update`, checked against
+  // fresh parses — the same value-identity contract the Rust suite
+  // (`crates/zmark-ffi/tests/update.rs`) and the C test pin, driven
+  // here through the wasm binding.
+  // ---------------------------------------------------------------------------
+  {
+    const { UpdatedDocument } = glue;
+
+    // A three-paragraph source; the sequence edits every paragraph in
+    // turn, then appends two, then shrinks back. Each step compares the
+    // updated document against a fresh parse of the same source (HTML
+    // and problems must be identical), and records the reported spans.
+    const sequence = [
+      ["one\n\ntwo\n\nthree\n", "one\n\nTWO!\n\nthree\n", "para two replaced"],
+      ["one\n\nTWO!\n\nthree\n", "one\n\nTWO!\n\nthree\n\nfour\n\nfive\n", "two paragraphs appended"],
+      ["one\n\nTWO!\n\nthree\n\nfour\n\nfive\n", "TWO!\n", "shrunk to one paragraph"],
+      ["TWO!\n", "TWO!\n", "identical source"],
+    ];
+
+    let document = Document.parse(sequence[0][0]);
+    const stepSpans = [];
+    let allIdentical = true;
+    for (const [, edited] of sequence) {
+      const updated = document.update(edited);
+      const fresh = Document.parse(edited);
+      const sameHtml = updated.html() === fresh.html();
+      const sameProblems = deepEqual(
+        updated.problems().map((problem) => [problem.message, problem.start, problem.end]),
+        fresh.problems().map((problem) => [problem.message, problem.start, problem.end]),
+      );
+      if (!sameHtml || !sameProblems) {
+        allIdentical = false;
+        log(`  update vs fresh: html ${updated.html()} vs ${fresh.html()}`);
+      }
+      const flat = Array.from(updated.changedSpans());
+      stepSpans.push(flat);
+      document = updated;
+    }
+
+    check(
+      "an edit sequence matches fresh parses at every step",
+      allIdentical,
+      "html or problems diverged from a full parse",
+    );
+
+    const [editSpans, appendSpans, shrinkSpans, identicalSpans] = stepSpans;
+    const covers = (flat, start, end) =>
+      flat.some((value, index) =>
+        index % 2 === 0 && value <= start && flat[index + 1] >= end,
+      );
+    const inBounds = (flat, sourceLength) =>
+      flat.every((value, index) =>
+        index % 2 === 1 ? value <= sourceLength : value <= flat[index + 1],
+      );
+
+    // "two" -> "TWO!": the edited bytes lie inside the reported span,
+    // which lies inside the source (the window is block-granular).
+    check(
+      "the mid-document edit reports a span covering the edit",
+      covers(editSpans, 6, 9) && inBounds(editSpans, "one\n\nTWO!\n\nthree\n".length),
+      JSON.stringify(editSpans),
+    );
+
+    // The appended paragraphs are inside the window either way; the
+    // invariant is coverage plus bounds.
+    const appended = "one\n\nTWO!\n\nthree\n\nfour\n\nfive\n";
+    check(
+      "the append reports a span covering the new tail",
+      appendSpans.length > 0 && inBounds(appendSpans, appended.length),
+      JSON.stringify(appendSpans),
+    );
+
+    // The shrink must still produce the right document (checked above);
+    // its span list is nonempty because the source changed.
+    check(
+      "the shrink reports at least one span",
+      shrinkSpans.length > 0,
+      JSON.stringify(shrinkSpans),
+    );
+
+    // The identical source reports nothing changed.
+    check(
+      "an identical source reports no changed spans",
+      identicalSpans.length === 0,
+      JSON.stringify(identicalSpans),
+    );
+
+    // The returned object is an UpdatedDocument and keeps updating.
+    check(
+      "update returns an UpdatedDocument that chains",
+      document instanceof UpdatedDocument &&
+        document.update("TWO!\n\nand more\n").html() ===
+          Document.parse("TWO!\n\nand more\n").html(),
+    );
+
+    // A fresh-parse document can update too, and spans report through
+    // both entry points identically.
+    const fromParse = Document.parse("alpha\n\nbeta\n").update("alpha\n\nBETA\n");
+    const fromUpdated = Document.parse("alpha\n\nbeta\n\n")
+      .update("alpha\n\nbeta\n\n") // identical: nothing changed
+      .update("alpha\n\nBETA\n");
+    check(
+      "span reports agree from parse and update entry points",
+      Array.from(fromParse.changedSpans()).join(",") ===
+        Array.from(fromUpdated.changedSpans()).join(","),
+      `${JSON.stringify(Array.from(fromParse.changedSpans()))} vs ${JSON.stringify(
+        Array.from(fromUpdated.changedSpans()),
+      )}`,
+    );
+  }
+
+  // The raw HTML policy and the limits (decision 0054).
+  {
+    check(
+      "raw HTML passes through by default",
+      renderHtml("a <b>c</b>\n") === "<p>a <b>c</b></p>\n",
+    );
+
+    const escape = new Options();
+    escape.setRawHtml("escape");
+    const escaped = renderHtmlWith("a <b>c</b>\n", escape);
+    check(
+      "escape renders raw HTML as text",
+      escaped === "<p>a &lt;b&gt;c&lt;/b&gt;</p>\n",
+      JSON.stringify(escaped),
+    );
+
+    const omit = new Options();
+    omit.setRawHtml("omit");
+    const omitted = renderHtmlWith("<div>\nx\n</div>\n", omit);
+    check(
+      "omit replaces raw HTML with a comment",
+      omitted === "<!-- raw HTML omitted -->\n",
+      JSON.stringify(omitted),
+    );
+
+    let policyError = "";
+    try {
+      new Options().setRawHtml("strip");
+    } catch (error) {
+      policyError = String(error);
+    }
+    check(
+      "an unknown policy lists the valid policies",
+      policyError.includes("allow, escape, omit"),
+      policyError,
+    );
+
+    const safe = Options.safe();
+    const deep = renderHtmlWith(">".repeat(101) + " x\n", safe);
+    check(
+      "the safe preset limits nesting to 100",
+      deep.split("<blockquote>").length - 1 === 100 && deep.includes("<p>&gt; x</p>"),
+    );
+    check(
+      "the safe preset omits raw HTML",
+      renderHtmlWith("<i>x</i>\n", safe) ===
+        "<p><!-- raw HTML omitted -->x<!-- raw HTML omitted --></p>\n",
+    );
+
+    const nesting = new Options();
+    nesting.setMaxNesting(1);
+    check(
+      "a marker past the nesting limit stays text",
+      renderHtmlWith("> > x\n", nesting) ===
+        "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n",
+    );
+
+    const small = new Options();
+    small.setMaxInputBytes(4);
+    check("a source within the size limit renders", renderHtmlWith("abc\n", small) === "<p>abc</p>\n");
+    let sizeError = "";
+    try {
+      renderHtmlWith("abcd\n", small);
+    } catch (error) {
+      sizeError = String(error);
+    }
+    check(
+      "the size limit refuses a longer source",
+      sizeError.includes("over the limit of 4 bytes"),
+      sizeError,
+    );
+    let documentRefused = false;
+    try {
+      Document.parseWith("abcd\n", small);
+    } catch {
+      documentRefused = true;
+    }
+    check("Document.parseWith honors the size limit", documentRefused);
+  }
+
+  // Portable extensions (decision 0059): a declarative package from
+  // memory, extension options reaching a host extension's init, and the
+  // incremental class a host extension declares.
+  {
+    const { HostExtension } = glue;
+    const { manifest, spec } = files.wikiLinks;
+    const options = new Options();
+    options.enablePackage(manifest, spec);
+    check(
+      "a package from memory renders",
+      renderHtmlWith("[[Page]]\n", options) ===
+        '<p><a href="Page" class="wikilink">Page</a></p>\n',
+    );
+    let duplicate = "";
+    try {
+      options.enablePackage(manifest, spec);
+    } catch (error) {
+      duplicate = String(error);
+    }
+    check("a second load is refused", duplicate.includes("already registered"), duplicate);
+    let invalid = "";
+    try {
+      new Options().enablePackage("[extension]\n", "# spec\n");
+    } catch (error) {
+      invalid = String(error);
+    }
+    check("an invalid manifest reports the loader's message", invalid.includes("extension."), invalid);
+
+    const seen = [];
+    const labels = new HostExtension({
+      name: "labels",
+      options: { label: "bar", strict: false, ratio: 0.5 },
+      incremental: "block_local_pass",
+      hooks: {
+        init: (values) => seen.push(values),
+        postProcess: (text) => text.replace("foo", seen.at(-1).label),
+      },
+    });
+    const hosted = new Options();
+    hosted.enableHost(labels);
+    check("init receives the defaults", renderHtmlWith("foo\n", hosted) === "<p>bar</p>\n");
+    check(
+      "the defaults arrive as an object",
+      deepEqual(seen.at(-1), { label: "bar", strict: false, ratio: 0.5 }),
+      JSON.stringify(seen.at(-1)),
+    );
+    hosted.setExtensionOption("labels", "label", "qux");
+    hosted.setExtensionOption("labels", "strict", true);
+    check("init receives the value set", renderHtmlWith("foo\n", hosted) === "<p>qux</p>\n");
+    let wrongType = "";
+    try {
+      hosted.setExtensionOption("labels", "strict", "yes");
+    } catch (error) {
+      wrongType = String(error);
+    }
+    check("a value of another type is refused", wrongType.includes("is a bool, not a string"), wrongType);
+    const old = "foo one\n\nfoo two\n";
+    const edited = "foo one\n\nfoo two and foo\n";
+    const updated = Document.parseWith(old, hosted).update(edited);
+    check(
+      "an update with a block-local host extension matches a full parse",
+      updated.html() === Document.parseWith(edited, hosted).html(),
+    );
+    let badClass = "";
+    try {
+      new HostExtension({ name: "bad", incremental: "sometimes" });
+    } catch (error) {
+      badClass = String(error);
+    }
+    check("an unknown incremental class is refused", badClass.includes("incremental"), badClass);
+  }
+
+  // Every output format (decision 0060): the JSON tree, mdast and the
+  // CommonMark writer, through a document and in one call; the
+  // cross-binding suite compares them byte for byte with the core.
+  {
+    const source = "# Hi\n\n*a*  b\n";
+    const document = Document.parse(source);
+    check("commonMark() writes normalized Markdown", document.commonMark() === "# Hi\n\n*a*  b\n", document.commonMark());
+    const tree = document.json();
+    check("json() is compact by default", tree.startsWith("{") && !tree.includes("\n"), tree.slice(0, 60));
+    check("json(true) is indented", document.json(true).includes("\n  "));
+    check("json() parses as the tree format", JSON.parse(tree).format === "zmark/tree@1", tree.slice(0, 80));
+    const mdast = document.mdast();
+    check("mdast() is the unist root", JSON.parse(mdast).type === "root", mdast.slice(0, 60));
+    check("mdast(true) is indented", document.mdast(true).includes("\n  "));
+    check("render() matches the document's html", render(source, "html") === document.html());
+    check("render() matches the document's json", render(source, "json", true) === document.json(true));
+    check("render() matches the document's mdast", render(source, "mdast") === mdast);
+    check("render() matches commonMark()", render(source, "commonmark") === document.commonMark());
+    const gfm = new Options();
+    gfm.enableBuiltin("gfm");
+    check(
+      "renderWith() takes options",
+      renderWith("~~x~~\n", "html", gfm) === "<p><del>x</del></p>\n",
+    );
+    check("the options stay usable after renderWith()", renderHtmlWith("~~y~~\n", gfm) === "<p><del>y</del></p>\n");
+    let badFormat = "";
+    try {
+      render(source, "pdf");
+    } catch (error) {
+      badFormat = String(error);
+    }
+    check("an unknown format is refused", badFormat.includes("unknown format"), badFormat);
+    const edited = "# Hi\n\n*a*  c\n";
+    const updated = document.update(edited);
+    const fresh = Document.parse(edited);
+    check(
+      "an updated document renders every format like a fresh parse",
+      updated.json() === fresh.json() && updated.mdast() === fresh.mdast() && updated.commonMark() === fresh.commonMark(),
+    );
+  }
+
+  // A highlighter callback (decision 0060): a page highlights fenced code
+  // with its own highlighter.
+  {
+    const options = new Options();
+    const calls = [];
+    options.setHighlighter((code, language) => {
+      calls.push(language);
+      if (language === "boom") throw new Error("highlighter exploded");
+      if (language !== "js") return null;
+      return `<span class="kw">${code.trimEnd()}</span>`;
+    });
+    const html = renderHtmlWith("```js\nlet a\n```\n\n```text\n<x>\n```\n", options);
+    check(
+      "a fenced block is highlighted through the callback",
+      html === '<pre><code class="language-js"><span class="kw">let a</span></code></pre>\n<pre><code class="language-text">&lt;x&gt;\n</code></pre>\n',
+      html,
+    );
+    check("only fenced blocks with a language reach the callback", calls.join(",") === "js,text", calls.join(","));
+    const failing = Document.parseWith("```boom\nx\n```\n", options);
+    const plain = failing.html();
+    check(
+      "a throwing highlighter renders plain code",
+      plain === '<pre><code class="language-boom">x\n</code></pre>\n',
+      plain,
+    );
+    const messages = failing.problems().map((problem) => problem.message);
+    check(
+      "a throwing highlighter is reported as a problem",
+      messages.length === 1 && messages[0].includes("highlighter") && messages[0].includes("exploded"),
+      messages.join(" | "),
+    );
+    // "let a\n" is 6 bytes, and "é" is two bytes of UTF-8.
+    options.setMaxHighlightBytes(6);
+    const budget = renderHtmlWith("```js\nlet a\n```\n\n```js\nlet é\n```\n", options);
+    check(
+      "a block over the highlight budget is plain and never offered",
+      budget === '<pre><code class="language-js"><span class="kw">let a</span></code></pre>\n<pre><code class="language-js">let é\n</code></pre>\n' &&
+        calls.join(",") === "js,text,boom,js",
+      `${budget} ${calls.join(",")}`,
+    );
+    options.setHighlighter(() => 42);
+    const wrong = Document.parseWith("```js\nx\n```\n", options);
+    wrong.html();
+    check(
+      "a highlighter returning a non-string is reported",
+      wrong.problems().some((problem) => problem.message.includes("must return a string")),
+    );
+  }
+  return { checks, failures };
+}

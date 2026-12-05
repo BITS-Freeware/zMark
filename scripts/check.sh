@@ -38,14 +38,40 @@ Darwin)
         echo 'swift not found; the Swift binding gate needs the Swift toolchain' >&2
         exit 1
     }
+    command -v xcodebuild >/dev/null 2>&1 && xcodebuild -version >/dev/null 2>&1 || {
+        echo 'xcodebuild not found; the Swift tests need Xcode (XCTest, WebKit and the' >&2
+        echo 'iOS simulator), not only the Command Line Tools (decision 0062)' >&2
+        exit 1
+    }
     # Builds the full XCFramework — macOS, iOS device and both iOS
-    # simulator triples — assembles it, and runs the Swift contract
-    # suite against it. A staticlib never links, so the iOS slices
-    # need no Apple SDK: the whole build runs under the Command Line
-    # Tools on every macOS machine the gate runs on.
+    # simulator triples — and assembles it. A staticlib never links, so
+    # the iOS slices need no Apple SDK.
     sh bindings/swift/make-xcframework.sh aarch64-apple-darwin \
         aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-    (cd bindings/swift && swift run ZMarkContract)
+    # The XCTest suite (decision 0062): the Swift contract checks, the
+    # WebAssembly binding in WKWebView (the contract on the page and in a
+    # module Web Worker, and the cross-binding cases against the Swift
+    # binding), and the JavaScriptCore WebAssembly probe. First on macOS,
+    # then on an iOS simulator: the newest available iPhone.
+    (cd bindings/swift && swift test)
+    simulator=$(xcrun simctl list devices available --json | "${PYTHON:-python3}" -c '
+import json, sys
+runtimes = json.load(sys.stdin)["devices"]
+phones = [
+    (runtime, device["udid"])
+    for runtime, devices in runtimes.items()
+    if "iOS" in runtime
+    for device in devices
+    if device["name"].startswith("iPhone")
+]
+print(max(phones)[1] if phones else "")
+')
+    [ -n "$simulator" ] || {
+        echo 'no iOS simulator with an iPhone is available; add an iOS runtime in Xcode' >&2
+        exit 1
+    }
+    (cd bindings/swift && xcodebuild test -scheme ZMark-Package \
+        -destination "platform=iOS Simulator,id=$simulator")
     ;;
 *)
     echo 'skipped: the Swift binding needs macOS'
@@ -167,6 +193,27 @@ fi
 "$venv_python" -m pip install --quiet --no-index --find-links target/wheels zmark
 "$venv_python" -m unittest discover -s crates/zmark-python/tests
 
+echo '== browsers and Deno =='
+# The WebAssembly binding where it runs (decision 0062): Deno with no
+# permissions on every platform, and Chromium, Firefox and WebKit
+# through Playwright on Linux, on the page and in a module Web Worker.
+# On macOS the Swift tests above run the same suites in WKWebView.
+(cd tools/deno-tests && npm ci --no-audit --no-fund --loglevel=error)
+node tools/deno-tests/run.mjs contract npm
+browser_args=""
+case "$(uname -s)" in
+Linux)
+    # The browsers themselves: npx playwright install --with-deps
+    # chromium firefox webkit, from tools/browser-tests.
+    (cd tools/browser-tests && npm ci --no-audit --no-fund --loglevel=error)
+    node tools/browser-tests/run.mjs contract
+    browser_args="--browser chromium --browser firefox --browser webkit"
+    ;;
+*)
+    echo 'skipped: the Playwright browser suites run on Linux'
+    ;;
+esac
+
 echo '== cross-binding =='
 # Every binding renders the checked-in case list (the spec's 652
 # examples and every built-in extension's spec, `tools/gen_cross_cases.py`)
@@ -176,7 +223,7 @@ echo '== cross-binding =='
 cargo build --release -p zmark-ffi --bin cross_reference
 ref_bin=target/release/cross_reference
 [ -f "$ref_bin" ] || ref_bin=target/release/cross_reference.exe
-cross_args="--reference $ref_bin --node node --python $venv_python"
+cross_args="--reference $ref_bin --node node --python $venv_python --deno npm $browser_args"
 case "$(uname -s)" in
 Darwin)
     # The Swift gate above built the contract runner; the cross runner

@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "type": "module",
+  "description": "Runs the WebAssembly binding's contract and cross-binding suites in Chromium, Firefox and WebKit through Playwright (decision 0062). Install with `npm ci` and `npx playwright install chromium firefox webkit`; run through scripts/check.sh.",
+  "dependencies": {
+    "playwright": "1.63.0"
+  }
+}

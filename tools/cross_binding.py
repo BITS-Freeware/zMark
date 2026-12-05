@@ -111,6 +111,19 @@ def main() -> int:
     parser.add_argument("--node", help="the node executable; JavaScript is checked when given")
     parser.add_argument("--python", help="the python with zmark installed; Python is checked when given")
     parser.add_argument("--swift", help="the ZMarkCross binary; Swift is checked when given")
+    parser.add_argument(
+        "--browser",
+        action="append",
+        default=[],
+        metavar="ENGINE",
+        help="a browser engine (chromium, firefox or webkit) to check the wasm binding in, "
+        "through tools/browser-tests with --node's node; repeatable",
+    )
+    parser.add_argument(
+        "--deno",
+        help="the deno executable; the wasm binding is checked in Deno with no permissions, "
+        "through tools/deno-tests with --node's node",
+    )
     args = parser.parse_args()
 
     bindings: list[tuple[str, list[str]]] = []
@@ -120,6 +133,18 @@ def main() -> int:
         bindings.append(("python", [args.python, "crates/zmark-python/tests/cross_binding.py"]))
     if args.swift:
         bindings.append(("swift", [args.swift]))
+    if args.browser and not args.node:
+        parser.error("--browser needs --node to run Playwright")
+    for engine in args.browser:
+        bindings.append(
+            (f"javascript in {engine}", [args.node, "tools/browser-tests/run.mjs", "cross", engine])
+        )
+    if args.deno:
+        if not args.node:
+            parser.error("--deno needs --node to prepare its modules")
+        bindings.append(
+            ("javascript in deno", [args.node, "tools/deno-tests/run.mjs", "cross", args.deno])
+        )
 
     with tempfile.TemporaryDirectory(prefix="zmark-cross-") as tmp:
         tmp_path = Path(tmp)
