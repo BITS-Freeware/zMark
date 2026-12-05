@@ -29,7 +29,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "..", "..");
@@ -110,7 +110,7 @@ try {
     files: { wikiLinks: packageTexts("wiki-links") },
   };
   if (suite === "cross") {
-    const { packagesNamed } = await import(join(suites, "cross.mjs"));
+    const { packagesNamed } = await import(pathToFileURL(join(suites, "cross.mjs")).href);
     inputs.cases = readFileSync(casesPath, "utf8");
     inputs.packages = Object.fromEntries(
       packagesNamed(inputs.cases).map((name) => [name, packageTexts(name)]),
