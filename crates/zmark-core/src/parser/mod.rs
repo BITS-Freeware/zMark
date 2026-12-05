@@ -416,6 +416,9 @@ struct Parser<'a, 'ext> {
     /// The deepest container nesting the parse opens, `None` when
     /// unlimited ([`crate::extension::Options::max_nesting`]).
     max_nesting: Option<usize>,
+    /// The current line's range known to hold no thematic break (see
+    /// `leaf::thematic_break`); reset for every line.
+    thematic_dead: std::cell::Cell<(usize, usize)>,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -819,6 +822,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             text_maps: Vec::new(),
             extensions: None,
             max_nesting: None,
+            thematic_dead: std::cell::Cell::new((0, 0)),
             visited_paragraphs: Vec::new(),
             problems: Vec::new(),
             line_consumed: false,
@@ -961,6 +965,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     ) {
         let mut cursor = Cursor::new(line);
         self.extension_opens = 0;
+        self.thematic_dead.set((0, 0));
 
         // Phase A: match the open containers. Nothing closes yet.
         match self.walk(&mut cursor, line_stop) {
@@ -1249,7 +1254,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             || leaf::atx_heading(&at).is_some()
             || leaf::fence_start(&at).is_some()
             || leaf::html_block_start(&at, false).is_some()
-            || leaf::thematic_break(&at)
+            || leaf::thematic_break(&at, &self.thematic_dead)
             || (container_fits && self.item_start(&at, false).is_some())
     }
 
@@ -1383,7 +1388,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // Thematic break. It cannot appear where a paragraph failed to
             // match a container prefix, which cannot happen here: a scanned
             // paragraph always matched.
-            if indent < 4 && leaf::thematic_break(&at) {
+            if indent < 4 && leaf::thematic_break(&at, &self.thematic_dead) {
                 self.interrupt_paragraph();
                 self.close_until_can_contain();
                 let id = self.open_thematic_break(line_offset + pos, line_stop);

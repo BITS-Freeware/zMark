@@ -166,6 +166,26 @@ fn multiline_paragraph_span_mapping_scales_linearly() {
     );
 }
 
+/// A line of nested list markers: each marker could also start a
+/// thematic break, and scanning the rest of the line for one at every
+/// marker was quadratic. The scanner now remembers the stretch of the
+/// line a failed scan proved break-free, as the reference does.
+#[test]
+fn nested_list_markers_on_one_line_scale_linearly() {
+    check_family(
+        "nested list markers on one line",
+        &|n| format!("{}x", "- ".repeat(n)),
+        &|out| out.matches("<ul>").count(),
+        10_000,
+    );
+    check_family(
+        "nested list markers of alternating kinds",
+        &|n| format!("{}x", "- * ".repeat(n / 2)),
+        &|out| out.matches("<ul>").count(),
+        10_000,
+    );
+}
+
 /// Deeply nested containers must render without overflowing the stack:
 /// the parser's inline post-pass and the renderer are iterative.
 #[test]

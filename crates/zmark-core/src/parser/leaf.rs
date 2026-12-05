@@ -103,15 +103,29 @@ pub(super) struct HtmlStart {
 /// Whether the line at the cursor (positioned at its first non-space byte)
 /// is a thematic break: three or more `-`, `*` or `_` characters with only
 /// spaces and tabs between them.
-pub(super) fn thematic_break(c: &Cursor) -> bool {
+///
+/// `dead` is the current line's range `(start, stop)` already proven to
+/// hold no thematic break: a scan from `start` met a byte at `stop` that
+/// was neither its marker nor a space, so every byte before `stop` is
+/// that marker or a space, and a scan from inside the range must fail at
+/// `stop` too. Such a scan returns at once, and a failing scan records
+/// its own range, as the reference's `thematic_break_kill_pos` does.
+/// Without it, a line of n nested list markers (`- - - … x`) scanned the
+/// rest of the line at each marker, quadratic in the line's length.
+pub(super) fn thematic_break(c: &Cursor, dead: &std::cell::Cell<(usize, usize)>) -> bool {
     let Some(first) = c.peek() else {
         return false;
     };
     if !matches!(first, b'-' | b'*' | b'_') {
         return false;
     }
+    let start = c.pos();
+    let (dead_start, dead_stop) = dead.get();
+    if dead_start <= start && start < dead_stop {
+        return false;
+    }
     let mut count = 0usize;
-    let mut pos = c.pos();
+    let mut pos = start;
     let line = c.line();
     while let Some(&b) = line.get(pos) {
         if b == first {
@@ -120,10 +134,16 @@ pub(super) fn thematic_break(c: &Cursor) -> bool {
         } else if b == b' ' || b == b'\t' {
             pos += 1;
         } else {
+            dead.set((start, pos));
             return false;
         }
     }
-    count >= 3
+    if count >= 3 {
+        true
+    } else {
+        dead.set((start, pos));
+        false
+    }
 }
 
 /// Whether the line at the cursor is a setext heading underline, and which
