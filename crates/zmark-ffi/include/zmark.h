@@ -24,6 +24,34 @@
 #define ZMARK_RAW_HTML_OMIT 2
 
 /**
+ * Output format: the HTML the renderer produces, safety policy and
+ * highlighter applied.
+ */
+#define ZMARK_FORMAT_HTML 0
+
+/**
+ * Output format: the JSON tree format, `zmark/tree@1`.
+ */
+#define ZMARK_FORMAT_JSON 1
+
+/**
+ * Output format: the mdast (unist) export as JSON.
+ */
+#define ZMARK_FORMAT_MDAST 2
+
+/**
+ * Output format: normalized Markdown from the `CommonMark` writer, as
+ * `zmark format` prints it.
+ */
+#define ZMARK_FORMAT_COMMONMARK 3
+
+/**
+ * Render flag: indent the JSON and mdast output. The HTML and
+ * `CommonMark` formats ignore it.
+ */
+#define ZMARK_RENDER_PRETTY 1
+
+/**
  * `block-start`: open with the whole line consumed.
  */
 #define ZMARK_START_WHOLE_LINE 0
@@ -670,6 +698,39 @@ typedef struct zmark_change_list {
 } zmark_change_list;
 
 /**
+ * A code highlighter the host supplies through the C ABI.
+ *
+ * `highlight` is required. `free_ctx`, when set, runs once with `ctx`
+ * when the engine drops its last reference to the highlighter: when
+ * the options and every document parsed with them are freed, or when
+ * another highlighter replaces it on those options.
+ */
+typedef struct ZMarkHighlighter {
+  /**
+   * The host's context pointer, passed to every call.
+   */
+  void *ctx;
+  /**
+   * The highlight callback: highlights `code` as `language`. Writes
+   * the inner HTML of the block's `<code>` element into `out` and
+   * returns `1`, returns `0` to decline (the block renders as plain
+   * code), or returns negative on failure (the block renders as
+   * plain code and the document's problems report it). The span is
+   * read before the call returns.
+   */
+  int32_t (*highlight)(void *ctx,
+                       const uint8_t *code,
+                       size_t code_len,
+                       const uint8_t *language,
+                       size_t language_len,
+                       struct ZMarkSpan *out);
+  /**
+   * Releases `ctx`; may be null.
+   */
+  void (*free_ctx)(void *ctx);
+} ZMarkHighlighter;
+
+/**
  * The version of the engine, as a static NUL-terminated string the
  * caller never frees.
  *
@@ -736,6 +797,21 @@ zmark_status zmark_options_set_max_input_bytes(struct zmark_options *options,
                                                size_t err_cap);
 
 /**
+ * Limits highlighting to fenced code of at most `bytes` bytes: a
+ * longer block renders as plain code, and neither the built-in
+ * highlighter nor a host one set with `zmark_options_set_highlighter`
+ * is called for it. Unlimited until set.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_max_highlight_bytes(struct zmark_options *options,
+                                                   size_t bytes,
+                                                   char *err,
+                                                   size_t err_cap);
+
+/**
  * Frees an options handle. Null is accepted and ignored, matching
  * `free(NULL)`. Documents already parsed with it keep working: they
  * hold their own copy of the registration.
@@ -795,8 +871,11 @@ zmark_status zmark_options_enable_highlighting(struct zmark_options *options,
  * that memory when the call returns. The context pointer and the
  * function pointers must stay valid for as long as the options value
  * and every document parsed with it. A vtable that breaks the
- * manifest's rules is rejected with `ZMARK_ERR_INVALID` and the
- * reason in the error buffer; nothing is registered.
+ * manifest's rules, or whose name is already registered, is rejected
+ * with `ZMARK_ERR_INVALID` and the reason in the error buffer; nothing
+ * is registered and `free_ctx` has not run, so the host still owns
+ * the context. Once registered, `free_ctx` runs once, when the last
+ * options value or document holding the extension is freed.
  *
  * # Safety
  * `options` must be a live handle from `zmark_options_create`;
@@ -936,9 +1015,11 @@ zmark_status zmark_document_html(const struct zmark_document *document,
  * The document's problems: broken references and similar issues the
  * tree absorbed without changing the output.
  *
- * The list borrows from the document; it stays valid until
- * `zmark_document_free`. An empty list means no problems, not a null
- * pointer.
+ * Errors a host extension hook or a host highlighter latched while
+ * rendering follow the parse problems, so read the list after the
+ * render to see them. The list borrows from the document; it stays
+ * valid until `zmark_document_free`, even after a later call returns
+ * a longer list. An empty list means no problems, not a null pointer.
  *
  * # Safety
  * `document` must be a live handle from `zmark_parse`; `out` must be
@@ -999,6 +1080,69 @@ zmark_status zmark_render_html(const struct zmark_options *options,
                                struct zmark_string *out,
                                char *err,
                                size_t err_cap);
+
+/**
+ * Renders a parsed document in one of the output formats
+ * (`ZMARK_FORMAT_*`) into an owned string.
+ *
+ * `flags` is zero or `ZMARK_RENDER_PRETTY`. The JSON tree and mdast
+ * formats return JSON text without a trailing line ending; the
+ * `CommonMark` writer's output ends with its own. On failure `out` is
+ * untouched.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_parse` or
+ * `zmark_update`; `out` must be writable; `err` must be null or
+ * writable for `err_cap` bytes.
+ */
+zmark_status zmark_document_render(const struct zmark_document *document,
+                                   int32_t format,
+                                   uint32_t flags,
+                                   struct zmark_string *out,
+                                   char *err,
+                                   size_t err_cap);
+
+/**
+ * Parses and renders in one call, in one of the output formats
+ * (`ZMARK_FORMAT_*`), without a document handle. Semantics match
+ * `zmark_parse` followed by `zmark_document_render`.
+ *
+ * # Safety
+ * `data` must be readable for `len` bytes for the duration of the
+ * call, or null when `len` is zero; `options` must be null or a live
+ * handle; `out` must be writable; `err` must be null or writable for
+ * `err_cap` bytes.
+ */
+zmark_status zmark_render(const struct zmark_options *options,
+                          const char *data,
+                          size_t len,
+                          int32_t format,
+                          uint32_t flags,
+                          struct zmark_string *out,
+                          char *err,
+                          size_t err_cap);
+
+/**
+ * Sets the code highlighter fenced blocks render through, replacing
+ * any previous one (`zmark_options_enable_highlighting` included).
+ *
+ * The engine copies the struct; the callbacks and `ctx` stay the
+ * host's, under the contract `ZMarkHighlighter` states. Documents
+ * parsed with these options keep the highlighter alive after the
+ * options are freed. A failed callback renders its block as plain
+ * code, and the document's problems report the failure. On failure
+ * nothing is registered and `free_ctx` has not run.
+ *
+ * # Safety
+ * `options` must be a live handle from `zmark_options_create`;
+ * `highlighter` must be readable; its callbacks and `ctx` must stay
+ * valid as `ZMarkHighlighter` describes; `err` must be null or
+ * writable for `err_cap` bytes.
+ */
+zmark_status zmark_options_set_highlighter(struct zmark_options *options,
+                                           const struct ZMarkHighlighter *highlighter,
+                                           char *err,
+                                           size_t err_cap);
 
 /**
  * Frees a string the engine handed out. Null data is accepted and

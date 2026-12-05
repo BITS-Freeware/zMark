@@ -36,6 +36,10 @@ pub(crate) struct Safety {
     /// Refuse a file larger than this many bytes (exit code 2).
     #[arg(long = "max-input-bytes", value_name = "BYTES")]
     pub(crate) max_input_bytes: Option<usize>,
+    /// With `--highlight`, leave a fenced block whose code is longer
+    /// than this many bytes plain.
+    #[arg(long = "max-highlight-bytes", value_name = "BYTES")]
+    pub(crate) max_highlight_bytes: Option<usize>,
 }
 
 impl Safety {
@@ -60,6 +64,9 @@ impl Safety {
         if let Some(bytes) = self.max_input_bytes {
             options.max_input_bytes(bytes);
         }
+        if let Some(bytes) = self.max_highlight_bytes {
+            options.max_highlight_bytes(bytes);
+        }
     }
 }
 
@@ -79,7 +86,7 @@ pub(crate) enum Format {
 
 /// Runs `zmark render FILE --format html|json|mdast|commonmark [--highlight]
 /// [--pretty] [--safe] [--raw-html POLICY] [--max-nesting DEPTH]
-/// [--max-input-bytes BYTES]`.
+/// [--max-input-bytes BYTES] [--max-highlight-bytes BYTES]`.
 ///
 /// The file is parsed with every `--ext` extension registered, then
 /// serialized in the chosen format to standard output. Loading a
