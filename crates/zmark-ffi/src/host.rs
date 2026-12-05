@@ -1204,6 +1204,16 @@ pub struct HostExtension {
 unsafe impl Send for HostExtension {}
 unsafe impl Sync for HostExtension {}
 
+impl HostExtension {
+    /// Gives the context back to the host: `free_ctx` will not run when
+    /// this extension drops. The C entry point calls it when it refuses
+    /// an extension it already built, so every refusal leaves the
+    /// context with the host, as the header promises.
+    pub(crate) fn release_ctx(&mut self) {
+        self.cleanup = None;
+    }
+}
+
 impl Drop for HostExtension {
     fn drop(&mut self) {
         if let Some((free_ctx, ctx)) = self.cleanup {

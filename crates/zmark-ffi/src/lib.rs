@@ -26,6 +26,7 @@ use crate::safe::OwnedDocument;
 /// stateless, so one instance serves every options value.
 static SAFE_HIGHLIGHTER: zmark_highlight::SyntaxHighlighter = zmark_highlight::SyntaxHighlighter;
 
+mod highlighter;
 mod host;
 
 /// The outcome of an FFI call.
@@ -73,6 +74,21 @@ pub const ZMARK_RAW_HTML_ESCAPE: i32 = 1;
 /// The raw HTML policy `omit`: raw HTML is replaced by
 /// `<!-- raw HTML omitted -->`.
 pub const ZMARK_RAW_HTML_OMIT: i32 = 2;
+
+/// Output format: the HTML the renderer produces, safety policy and
+/// highlighter applied.
+pub const ZMARK_FORMAT_HTML: i32 = 0;
+/// Output format: the JSON tree format, `zmark/tree@1`.
+pub const ZMARK_FORMAT_JSON: i32 = 1;
+/// Output format: the mdast (unist) export as JSON.
+pub const ZMARK_FORMAT_MDAST: i32 = 2;
+/// Output format: normalized Markdown from the `CommonMark` writer, as
+/// `zmark format` prints it.
+pub const ZMARK_FORMAT_COMMONMARK: i32 = 3;
+
+/// Render flag: indent the JSON and mdast output. The HTML and
+/// `CommonMark` formats ignore it.
+pub const ZMARK_RENDER_PRETTY: u32 = 1;
 
 /// An owned UTF-8 string the engine handed out.
 ///
@@ -174,14 +190,12 @@ pub struct DocumentHandle {
     /// The parse itself: the erased borrows, the input copy and the
     /// options registration, dropped in the right order.
     owned: OwnedDocument,
-    /// The problem entries handed to C, in document order.
-    problems: Box<[ZMarkProblem]>,
-    /// The messages `problems` points into; same order, freed last.
-    /// Never read directly — the entries' pointers reach the bytes —
-    /// but the field must live as long as the handle or the pointers
-    /// would dangle.
-    #[allow(dead_code)]
-    messages: Box<[Box<str>]>,
+    /// The problem lists handed to C, oldest first; the last is current.
+    /// A render can latch new extension or highlighter errors, so
+    /// `zmark_document_problems` lays out a new list when the problems
+    /// grew. Earlier lists stay alive until the handle is freed, so a
+    /// list the caller still holds never dangles.
+    problems: std::sync::Mutex<Vec<ProblemTable>>,
     /// The changed spans a `zmark_update` reported, in new-source
     /// coordinates. Empty for a document from `zmark_parse`.
     spans: Box<[ZMarkChange]>,
@@ -301,6 +315,29 @@ pub unsafe extern "C" fn zmark_options_set_max_input_bytes(
     Status::ZMARK_OK
 }
 
+/// Limits highlighting to fenced code of at most `bytes` bytes: a
+/// longer block renders as plain code, and neither the built-in
+/// highlighter nor a host one set with `zmark_options_set_highlighter`
+/// is called for it. Unlimited until set.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_max_highlight_bytes(
+    options: *mut OptionsHandle,
+    bytes: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    options.options.max_highlight_bytes(bytes);
+    Status::ZMARK_OK
+}
+
 /// Frees an options handle. Null is accepted and ignored, matching
 /// `free(NULL)`. Documents already parsed with it keep working: they
 /// hold their own copy of the registration.
@@ -417,8 +454,11 @@ pub unsafe extern "C" fn zmark_options_enable_highlighting(
 /// that memory when the call returns. The context pointer and the
 /// function pointers must stay valid for as long as the options value
 /// and every document parsed with it. A vtable that breaks the
-/// manifest's rules is rejected with `ZMARK_ERR_INVALID` and the
-/// reason in the error buffer; nothing is registered.
+/// manifest's rules, or whose name is already registered, is rejected
+/// with `ZMARK_ERR_INVALID` and the reason in the error buffer; nothing
+/// is registered and `free_ctx` has not run, so the host still owns
+/// the context. Once registered, `free_ctx` runs once, when the last
+/// options value or document holding the extension is freed.
 ///
 /// # Safety
 /// `options` must be a live handle from `zmark_options_create`;
@@ -443,8 +483,8 @@ pub unsafe extern "C" fn zmark_options_enable_host(
     // SAFETY: the caller promises the vtable and its spans are valid
     // reads for the duration of the call; `from_vtable` copies
     // everything it keeps.
-    let extension = match unsafe { host::HostExtension::from_vtable(vtable) } {
-        Ok(extension) => Arc::new(extension),
+    let mut extension = match unsafe { host::HostExtension::from_vtable(vtable) } {
+        Ok(extension) => extension,
         Err(error) => {
             set_error(err, err_cap, &error.to_string());
             return Status::ZMARK_ERR_INVALID;
@@ -457,9 +497,12 @@ pub unsafe extern "C" fn zmark_options_enable_host(
             err_cap,
             &format!("host extension {} is already registered", extension.name()),
         );
+        // A refusal leaves the context with the host, as a validation
+        // failure does: dropping the built extension must not free it.
+        extension.release_ctx();
         return Status::ZMARK_ERR_INVALID;
     }
-    options.options.extension(extension);
+    options.options.extension(Arc::new(extension));
     Status::ZMARK_OK
 }
 
@@ -671,6 +714,42 @@ pub unsafe extern "C" fn zmark_parse(
     build_handle(source, options_ref, err, err_cap)
 }
 
+/// One problem list laid out for C: the entries and the messages they
+/// point into.
+struct ProblemTable {
+    /// The entries handed to C, in document order.
+    entries: Box<[ZMarkProblem]>,
+    /// The messages `entries` points into; same order. Never read
+    /// directly — the entries' pointers reach the bytes — but the field
+    /// must live as long as the entries or the pointers would dangle.
+    #[allow(dead_code)]
+    messages: Box<[Box<str>]>,
+}
+
+impl ProblemTable {
+    /// Lays out `reports`: one boxed message per problem, and a C entry
+    /// pointing into it. The messages' heap addresses never change, so
+    /// the entries stay valid for the table's whole life.
+    fn new(reports: &[safe::ProblemReport]) -> Self {
+        let mut messages: Vec<Box<str>> = Vec::with_capacity(reports.len());
+        let mut entries: Vec<ZMarkProblem> = Vec::with_capacity(reports.len());
+        for report in reports {
+            let message: Box<str> = report.message.as_str().into();
+            entries.push(ZMarkProblem {
+                message: message.as_ptr().cast::<c_char>(),
+                message_len: message.len(),
+                start: report.start,
+                end: report.end,
+            });
+            messages.push(message);
+        }
+        Self {
+            entries: entries.into_boxed_slice(),
+            messages: messages.into_boxed_slice(),
+        }
+    }
+}
+
 /// Builds a C handle around [`parse_owned`]: the safe parse plus the
 /// problem list laid out for C.
 fn build_handle(
@@ -686,27 +765,10 @@ fn build_handle(
             return ptr::null_mut();
         }
     };
-    // The problem list: one boxed message per problem, and a C entry
-    // pointing into it. The messages' heap addresses never change, so
-    // the entries stay valid for the handle's whole life.
-    let reports = owned.problems();
-    let mut messages: Vec<Box<str>> = Vec::with_capacity(reports.len());
-    let mut entries: Vec<ZMarkProblem> = Vec::with_capacity(reports.len());
-    for report in &reports {
-        let message: Box<str> = report.message.as_str().into();
-        let entry = ZMarkProblem {
-            message: message.as_ptr().cast::<c_char>(),
-            message_len: message.len(),
-            start: report.start,
-            end: report.end,
-        };
-        messages.push(message);
-        entries.push(entry);
-    }
+    let problems = ProblemTable::new(&owned.problems());
     let handle = DocumentHandle {
         owned,
-        problems: entries.into_boxed_slice(),
-        messages: messages.into_boxed_slice(),
+        problems: std::sync::Mutex::new(vec![problems]),
         spans: Vec::new().into_boxed_slice(),
     };
     Box::into_raw(Box::new(handle))
@@ -771,21 +833,7 @@ fn build_update_handle(
             return ptr::null_mut();
         }
     };
-    // The problems, laid out exactly as `build_handle` lays them out.
-    let reports = updated.owned.problems();
-    let mut messages: Vec<Box<str>> = Vec::with_capacity(reports.len());
-    let mut entries: Vec<ZMarkProblem> = Vec::with_capacity(reports.len());
-    for report in &reports {
-        let message: Box<str> = report.message.as_str().into();
-        let entry = ZMarkProblem {
-            message: message.as_ptr().cast::<c_char>(),
-            message_len: message.len(),
-            start: report.start,
-            end: report.end,
-        };
-        messages.push(message);
-        entries.push(entry);
-    }
+    let problems = ProblemTable::new(&updated.owned.problems());
     let changes: Vec<ZMarkChange> = updated
         .spans
         .iter()
@@ -796,8 +844,7 @@ fn build_update_handle(
         .collect();
     let handle = DocumentHandle {
         owned: updated.owned,
-        problems: entries.into_boxed_slice(),
-        messages: messages.into_boxed_slice(),
+        problems: std::sync::Mutex::new(vec![problems]),
         spans: changes.into_boxed_slice(),
     };
     Box::into_raw(Box::new(handle))
@@ -841,9 +888,11 @@ pub unsafe extern "C" fn zmark_document_html(
 /// The document's problems: broken references and similar issues the
 /// tree absorbed without changing the output.
 ///
-/// The list borrows from the document; it stays valid until
-/// `zmark_document_free`. An empty list means no problems, not a null
-/// pointer.
+/// Errors a host extension hook or a host highlighter latched while
+/// rendering follow the parse problems, so read the list after the
+/// render to see them. The list borrows from the document; it stays
+/// valid until `zmark_document_free`, even after a later call returns
+/// a longer list. An empty list means no problems, not a null pointer.
 ///
 /// # Safety
 /// `document` must be a live handle from `zmark_parse`; `out` must be
@@ -863,9 +912,31 @@ pub unsafe extern "C" fn zmark_document_problems(
         set_error(err, err_cap, "output pointer is null");
         return Status::ZMARK_ERR_NULL;
     }
-    let list = ZMarkProblemList {
-        items: document.problems.as_ptr(),
-        len: document.problems.len(),
+    // A render may have latched errors since the last list: lay out a
+    // new list when the problems grew (they only ever grow), keeping the
+    // earlier ones alive. A lock poisoned by a panic still holds whole
+    // tables.
+    let reports = document.owned.problems();
+    let mut tables = document
+        .problems
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let list = match tables.last() {
+        Some(current) if current.entries.len() == reports.len() => ZMarkProblemList {
+            items: current.entries.as_ptr(),
+            len: current.entries.len(),
+        },
+        _ => {
+            let table = ProblemTable::new(&reports);
+            let list = ZMarkProblemList {
+                items: table.entries.as_ptr(),
+                len: table.entries.len(),
+            };
+            // Moving the table moves its boxes' pointers, never the
+            // allocations the list points into.
+            tables.push(table);
+            list
+        }
     };
     // SAFETY: `out` was checked non-null and is writable.
     unsafe { *out = list };
@@ -979,6 +1050,166 @@ pub unsafe extern "C" fn zmark_render_html(
         Err(panic) => {
             set_error(err, err_cap, &panic.message);
             Status::ZMARK_ERR_PANIC
+        }
+    }
+}
+
+/// Renders a parsed document in one of the output formats
+/// (`ZMARK_FORMAT_*`) into an owned string.
+///
+/// `flags` is zero or `ZMARK_RENDER_PRETTY`. The JSON tree and mdast
+/// formats return JSON text without a trailing line ending; the
+/// `CommonMark` writer's output ends with its own. On failure `out` is
+/// untouched.
+///
+/// # Safety
+/// `document` must be a live handle from `zmark_parse` or
+/// `zmark_update`; `out` must be writable; `err` must be null or
+/// writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_document_render(
+    document: *const DocumentHandle,
+    format: i32,
+    flags: u32,
+    out: *mut ZMarkString,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(document) = (unsafe { document.as_ref() }) else {
+        set_error(err, err_cap, "document handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    if out.is_null() {
+        set_error(err, err_cap, "output pointer is null");
+        return Status::ZMARK_ERR_NULL;
+    }
+    let (format, pretty) = match render_request(format, flags) {
+        Ok(request) => request,
+        Err(message) => {
+            set_error(err, err_cap, &message);
+            return Status::ZMARK_ERR_INVALID;
+        }
+    };
+    match document.owned.render(format, pretty) {
+        Ok(text) => write_string(text, out, err, err_cap),
+        Err(panic) => {
+            set_error(err, err_cap, &panic.message);
+            Status::ZMARK_ERR_PANIC
+        }
+    }
+}
+
+/// Parses and renders in one call, in one of the output formats
+/// (`ZMARK_FORMAT_*`), without a document handle. Semantics match
+/// `zmark_parse` followed by `zmark_document_render`.
+///
+/// # Safety
+/// `data` must be readable for `len` bytes for the duration of the
+/// call, or null when `len` is zero; `options` must be null or a live
+/// handle; `out` must be writable; `err` must be null or writable for
+/// `err_cap` bytes.
+#[unsafe(no_mangle)]
+#[allow(clippy::too_many_arguments)]
+pub unsafe extern "C" fn zmark_render(
+    options: *const OptionsHandle,
+    data: *const c_char,
+    len: usize,
+    format: i32,
+    flags: u32,
+    out: *mut ZMarkString,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let source = match validate_input(data, len, err, err_cap) {
+        Ok(source) => source,
+        Err(status) => return status,
+    };
+    if out.is_null() {
+        set_error(err, err_cap, "output pointer is null");
+        return Status::ZMARK_ERR_NULL;
+    }
+    let (format, pretty) = match render_request(format, flags) {
+        Ok(request) => request,
+        Err(message) => {
+            set_error(err, err_cap, &message);
+            return Status::ZMARK_ERR_INVALID;
+        }
+    };
+    let options_ref: &Options = if options.is_null() {
+        &PLAIN
+    } else {
+        // SAFETY: non-null, from zmark_options_create, still live.
+        unsafe { &(*options).options }
+    };
+    let document = match safe::OwnedDocument::parse_inner(source, options_ref) {
+        Ok(document) => document,
+        Err(error) => {
+            set_error(err, err_cap, &parse_error_message(&error));
+            return match error {
+                safe::ParseError::Panic(_) => Status::ZMARK_ERR_PANIC,
+                safe::ParseError::TooLarge(_) => Status::ZMARK_ERR_TOO_LARGE,
+            };
+        }
+    };
+    match document.render(format, pretty) {
+        Ok(text) => write_string(text, out, err, err_cap),
+        Err(panic) => {
+            set_error(err, err_cap, &panic.message);
+            Status::ZMARK_ERR_PANIC
+        }
+    }
+}
+
+/// Reads a render call's format and flags.
+fn render_request(format: i32, flags: u32) -> Result<(safe::Format, bool), String> {
+    let format = safe::Format::from_tag(format).ok_or_else(|| {
+        format!("unknown output format {format}; use one of the ZMARK_FORMAT_* constants")
+    })?;
+    if flags & !ZMARK_RENDER_PRETTY != 0 {
+        return Err(format!("unknown render flags {flags:#x}"));
+    }
+    Ok((format, flags & ZMARK_RENDER_PRETTY != 0))
+}
+
+/// Sets the code highlighter fenced blocks render through, replacing
+/// any previous one (`zmark_options_enable_highlighting` included).
+///
+/// The engine copies the struct; the callbacks and `ctx` stay the
+/// host's, under the contract `ZMarkHighlighter` states. Documents
+/// parsed with these options keep the highlighter alive after the
+/// options are freed. A failed callback renders its block as plain
+/// code, and the document's problems report the failure. On failure
+/// nothing is registered and `free_ctx` has not run.
+///
+/// # Safety
+/// `options` must be a live handle from `zmark_options_create`;
+/// `highlighter` must be readable; its callbacks and `ctx` must stay
+/// valid as `ZMarkHighlighter` describes; `err` must be null or
+/// writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_options_set_highlighter(
+    options: *mut OptionsHandle,
+    highlighter: *const highlighter::ZMarkHighlighter,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    let Some(options) = (unsafe { options.as_mut() }) else {
+        set_error(err, err_cap, "options handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    let Some(highlighter) = (unsafe { highlighter.as_ref() }) else {
+        set_error(err, err_cap, "highlighter pointer is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    // SAFETY: the caller's contract, passed through.
+    match unsafe { highlighter::HostHighlighter::from_c(highlighter) } {
+        Ok(built) => {
+            options.options.highlighter(Arc::new(built));
+            Status::ZMARK_OK
+        }
+        Err(message) => {
+            set_error(err, err_cap, &message);
+            Status::ZMARK_ERR_INVALID
         }
     }
 }
@@ -1119,6 +1350,7 @@ pub mod safe {
     // its extension against one surface: `zmark_ffi::safe`. The C
     // types stay behind the C ABI; these are the shapes the closure
     // surface hands callbacks.
+    pub use super::highlighter::{HighlightHook, HostHighlighter};
     pub use super::host::{
         BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
         ContinueHook, HostError, HostExtension, HostHooks, InitHook, LookHook, NodeClaim,
@@ -1128,11 +1360,64 @@ pub mod safe {
         ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess, ZMarkHookRender, ZMarkHookRenderKind,
         ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger, incremental_from_name,
     };
+    pub use zmark_core::extension::CodeHighlighter;
     pub use zmark_core::extension::{
         AttrValue, CoreNode, Extension, Incremental, KindDecl, OptionDecl, OptionError,
         OptionValue, RawHtml,
     };
     pub use zmark_core::parser::InputTooLarge;
+
+    /// The output formats every binding renders (decision 0060).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Format {
+        /// The HTML the renderer produces.
+        Html,
+        /// The JSON tree format, `zmark/tree@1`.
+        Json,
+        /// The mdast (unist) export as JSON.
+        Mdast,
+        /// Normalized Markdown from the `CommonMark` writer.
+        CommonMark,
+    }
+
+    impl Format {
+        /// Every format, in tag order.
+        pub const ALL: [Format; 4] = [
+            Format::Html,
+            Format::Json,
+            Format::Mdast,
+            Format::CommonMark,
+        ];
+
+        /// The format a `ZMARK_FORMAT_*` tag names.
+        #[must_use]
+        pub fn from_tag(tag: i32) -> Option<Self> {
+            match tag {
+                super::ZMARK_FORMAT_HTML => Some(Format::Html),
+                super::ZMARK_FORMAT_JSON => Some(Format::Json),
+                super::ZMARK_FORMAT_MDAST => Some(Format::Mdast),
+                super::ZMARK_FORMAT_COMMONMARK => Some(Format::CommonMark),
+                _ => None,
+            }
+        }
+
+        /// The format's name, as the CLI's `--format` spells it.
+        #[must_use]
+        pub fn name(self) -> &'static str {
+            match self {
+                Format::Html => "html",
+                Format::Json => "json",
+                Format::Mdast => "mdast",
+                Format::CommonMark => "commonmark",
+            }
+        }
+
+        /// The format a name spells, as the CLI's `--format` takes it.
+        #[must_use]
+        pub fn from_name(name: &str) -> Option<Self> {
+            Self::ALL.into_iter().find(|format| format.name() == name)
+        }
+    }
 
     /// A caught engine panic: always an engine bug, never an expected
     /// outcome. The C ABI reports it as `ZMARK_ERR_PANIC`; this module
@@ -1426,6 +1711,16 @@ pub mod safe {
             self
         }
 
+        /// Sets a host-supplied code highlighter, replacing any previous
+        /// one (the built-in engine included). Every fenced block with a
+        /// language token goes through `hook`; `Ok(None)` renders the
+        /// block as plain code, and `Err` does too, with the message in
+        /// the document's problems.
+        pub fn set_highlighter(&mut self, hook: HighlightHook) -> &mut Self {
+            self.inner.highlighter(Arc::new(HostHighlighter::new(hook)));
+            self
+        }
+
         /// The preset for untrusted Markdown: raw HTML omitted and
         /// container nesting limited to 100, with no extension
         /// registered and no input size limit (decision 0054).
@@ -1490,6 +1785,20 @@ pub mod safe {
         #[must_use]
         pub fn max_input_bytes(&self) -> Option<usize> {
             self.inner.input_limit()
+        }
+
+        /// Limits highlighting to fenced code of at most `bytes` bytes:
+        /// a longer block renders as plain code and is never offered to
+        /// the highlighter. Unlimited by default.
+        pub fn set_max_highlight_bytes(&mut self, bytes: usize) -> &mut Self {
+            self.inner.max_highlight_bytes(bytes);
+            self
+        }
+
+        /// The highlighting budget in bytes, `None` when unlimited.
+        #[must_use]
+        pub fn max_highlight_bytes(&self) -> Option<usize> {
+            self.inner.highlight_limit()
         }
     }
 
@@ -1587,6 +1896,12 @@ pub mod safe {
             if let Some(error) = extension.take_error() {
                 out.push(format!("extension '{}': {error}", extension.name()));
             }
+        }
+        if let Some(error) = options
+            .code_highlighter()
+            .and_then(|highlighter| highlighter.take_error())
+        {
+            out.push(format!("highlighter: {error}"));
         }
     }
 
@@ -1717,22 +2032,43 @@ pub mod safe {
         /// # Errors
         /// [`PanicReport`] when the engine panicked — always a bug.
         pub fn render_html(&self) -> Result<String, PanicReport> {
-            let rendered = catch_unwind(AssertUnwindSafe(|| {
-                basic_html::render_with(&self.document, &self.options)
+            self.render(Format::Html, false)
+        }
+
+        /// Renders the document in `format`. `pretty` indents the JSON
+        /// tree and mdast output, as the CLI's `--pretty` does; HTML and
+        /// `CommonMark` ignore it. The output is byte for byte what
+        /// `zmark render --format` prints, less the line ending the CLI
+        /// adds after JSON.
+        ///
+        /// # Errors
+        /// [`PanicReport`] when the engine panicked — always a bug.
+        pub fn render(&self, format: Format, pretty: bool) -> Result<String, PanicReport> {
+            let source: &str = &self.input;
+            let rendered = catch_unwind(AssertUnwindSafe(|| match format {
+                Format::Html => basic_html::render_with(&self.document, &self.options),
+                Format::Json => zmark_json::to_json(&self.document, source, pretty),
+                Format::Mdast => {
+                    zmark_mdast::to_json(&zmark_mdast::to_mdast(source, &self.document), pretty)
+                }
+                Format::CommonMark => {
+                    zmark_writer::to_common_mark_with(&self.document, source, &self.options)
+                }
             }));
-            let html = rendered.map_err(|panic| PanicReport {
+            let text = rendered.map_err(|panic| PanicReport {
                 message: panic_message(&panic),
             })?;
-            // Render hooks can latch too: drain after the render, so
-            // the next `problems` call reports what failed. A lock
-            // poisoned by a hook panic still holds consistent data —
-            // the drain is a plain append loop — so recover it.
+            // Render hooks and the highlighter can latch too: drain
+            // after the render, so the next `problems` call reports what
+            // failed. A lock poisoned by a hook panic still holds
+            // consistent data — the drain is a plain append loop — so
+            // recover it.
             let mut drained = self
                 .extension_errors
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             drain_extension_errors(&self.options, &mut drained);
-            Ok(html)
+            Ok(text)
         }
 
         /// The problems the parse noticed: broken references and
@@ -1788,6 +2124,26 @@ pub mod safe {
             None => OwnedDocument::parse_inner(source, &super::PLAIN)?,
         };
         Ok(document.render_html()?)
+    }
+
+    /// Parses and renders in one call, in `format`; `pretty` as in
+    /// [`OwnedDocument::render`].
+    ///
+    /// # Errors
+    /// [`ParseError::TooLarge`] when the source is over the options'
+    /// input limit, [`ParseError::Panic`] when the engine panicked —
+    /// always a bug.
+    pub fn render(
+        source: &str,
+        options: Option<&Options>,
+        format: Format,
+        pretty: bool,
+    ) -> Result<String, ParseError> {
+        let document = match options {
+            Some(options) => OwnedDocument::parse_inner(source, &options.inner)?,
+            None => OwnedDocument::parse_inner(source, &super::PLAIN)?,
+        };
+        Ok(document.render(format, pretty)?)
     }
 
     /// The version of the engine, as in the C header's `zmark_version`.

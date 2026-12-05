@@ -43,6 +43,7 @@ pub fn render_with(
             .cloned()
             .collect(),
         highlighter: options.code_highlighter().cloned(),
+        highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
         kind_hooks: kind_hooks(options.extensions()),
         prerendered: Vec::new(),
@@ -106,6 +107,9 @@ pub(crate) struct Renderer<'a> {
     /// The fenced-code highlighter, `None` by default: every fenced
     /// block then renders as plain escaped code.
     pub(crate) highlighter: Option<std::sync::Arc<dyn crate::extension::CodeHighlighter>>,
+    /// The longest code offered to the highlighter, `None` when
+    /// unlimited; longer blocks render as plain code.
+    pub(crate) highlight_limit: Option<usize>,
     /// What raw HTML from the source becomes (decision 0054).
     pub(crate) raw_html: crate::extension::RawHtml,
     /// The kinds extensions render through `render_kind`, each with
@@ -230,6 +234,7 @@ impl Renderer<'_> {
             extensions: self.extensions,
             filters: self.filters.clone(),
             highlighter: self.highlighter.clone(),
+            highlight_limit: self.highlight_limit,
             raw_html: self.raw_html,
             kind_hooks: self.kind_hooks.clone(),
             prerendered: Vec::new(),
@@ -666,8 +671,12 @@ impl Renderer<'_> {
                 // hook answers for the language token of the info
                 // string, and a decline (unknown language) or a fenced
                 // flag of false falls through to plain escaped code —
-                // byte-identical to the non-highlighting output.
-                let highlighted = if data.fenced {
+                // byte-identical to the non-highlighting output. A
+                // block over the highlighting budget is never offered.
+                let within_budget = self
+                    .highlight_limit
+                    .is_none_or(|limit| data.literal.len() <= limit);
+                let highlighted = if data.fenced && within_budget {
                     let language = data.info.as_ref().map(|info| {
                         let word_end = info.find([' ', '\t']).unwrap_or(info.len());
                         &info[..word_end]

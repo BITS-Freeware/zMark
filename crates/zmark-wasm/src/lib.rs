@@ -17,8 +17,8 @@ use js_sys::{Array, Function, Object, Reflect};
 use wasm_bindgen::prelude::*;
 use zmark_ffi::safe::{
     AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
-    ContinueDecision, ContinueHook, CoreNode, HostExtension as SafeHostExtension, HostHooks,
-    Incremental, InitHook, KindDecl, LookHook, NodeClaim, OptionDecl, OptionValue,
+    ContinueDecision, ContinueHook, CoreNode, Format, HostExtension as SafeHostExtension,
+    HostHooks, Incremental, InitHook, KindDecl, LookHook, NodeClaim, OptionDecl, OptionValue,
     Options as SafeOptions, OverrideHook, OwnedDocument, PostHook, RenderKindHook, RenderNodeHook,
     StartConsume, StartDecision, StartHook, SuffixHook, TriggerDecision, TriggerHook,
     incremental_from_name,
@@ -129,6 +129,35 @@ impl Options {
         self.inner.enable_highlighting();
     }
 
+    /// Sets a code highlighter for fenced blocks in HTML output,
+    /// replacing any previous one. `highlight(code, language)` returns
+    /// the inner HTML of the block's `<code>` element, escaping its own
+    /// text, or `null` or `undefined` to render the block as plain code.
+    /// A highlighter that throws renders that block as plain code, and
+    /// the document's problems report the error.
+    #[wasm_bindgen(js_name = setHighlighter)]
+    pub fn set_highlighter(&mut self, highlight: &Function) {
+        let index = table_index(highlight);
+        self.inner
+            .set_highlighter(Box::new(move |code: &str, language: &str| {
+                let hook = table_call(index);
+                let answer = hook
+                    .call2(
+                        &JsValue::UNDEFINED,
+                        &JsValue::from(code),
+                        &JsValue::from(language),
+                    )
+                    .map_err(js_message)?;
+                if declined(&answer) {
+                    return Ok(None);
+                }
+                answer
+                    .as_string()
+                    .map(Some)
+                    .ok_or_else(|| "the highlighter must return a string or null".to_string())
+            }));
+    }
+
     /// The preset for untrusted Markdown: raw HTML omitted and
     /// container nesting limited to 100, with no extension registered
     /// and no input size limit.
@@ -165,6 +194,15 @@ impl Options {
     #[wasm_bindgen(js_name = setMaxInputBytes)]
     pub fn set_max_input_bytes(&mut self, bytes: usize) {
         self.inner.set_max_input_bytes(bytes);
+    }
+
+    /// Limits highlighting to fenced code of at most `bytes` bytes of
+    /// UTF-8: a longer block renders as plain code, and the highlighter
+    /// is never called for it, so its code is never copied into
+    /// JavaScript.
+    #[wasm_bindgen(js_name = setMaxHighlightBytes)]
+    pub fn set_max_highlight_bytes(&mut self, bytes: usize) {
+        self.inner.set_max_highlight_bytes(bytes);
     }
 }
 
@@ -279,6 +317,33 @@ impl UpdatedDocument {
             .map_err(|error| JsError::new(&error.to_string()))
     }
 
+    /// The document as the JSON tree format, as `Document.json` gives
+    /// it.
+    ///
+    /// # Errors
+    /// Only an engine bug would throw here.
+    pub fn json(&self, pretty: Option<bool>) -> Result<String, JsError> {
+        render_owned(&self.inner, Format::Json, pretty)
+    }
+
+    /// The document as mdast JSON, as `Document.mdast` gives it.
+    ///
+    /// # Errors
+    /// Only an engine bug would throw here.
+    pub fn mdast(&self, pretty: Option<bool>) -> Result<String, JsError> {
+        render_owned(&self.inner, Format::Mdast, pretty)
+    }
+
+    /// The document as normalized Markdown, as `Document.commonMark`
+    /// gives it.
+    ///
+    /// # Errors
+    /// Only an engine bug would throw here.
+    #[wasm_bindgen(js_name = commonMark)]
+    pub fn common_mark(&self) -> Result<String, JsError> {
+        render_owned(&self.inner, Format::CommonMark, None)
+    }
+
     /// The problems the parse noticed, in document order.
     pub fn problems(&self) -> Vec<Problem> {
         self.inner
@@ -379,6 +444,36 @@ impl Document {
             .map_err(|error| JsError::new(&error.to_string()))
     }
 
+    /// The document as the JSON tree format, `zmark/tree@1`, byte for
+    /// byte as `zmark render --format json` prints it (less the final
+    /// line ending). `pretty` indents it.
+    ///
+    /// # Errors
+    /// Only an engine bug would throw here.
+    pub fn json(&self, pretty: Option<bool>) -> Result<String, JsError> {
+        render_owned(&self.inner, Format::Json, pretty)
+    }
+
+    /// The document as mdast (unist) JSON, byte for byte as `zmark
+    /// render --format mdast` prints it (less the final line ending).
+    /// `pretty` indents it.
+    ///
+    /// # Errors
+    /// Only an engine bug would throw here.
+    pub fn mdast(&self, pretty: Option<bool>) -> Result<String, JsError> {
+        render_owned(&self.inner, Format::Mdast, pretty)
+    }
+
+    /// The document as normalized Markdown from the CommonMark writer,
+    /// byte for byte as `zmark format` prints it.
+    ///
+    /// # Errors
+    /// Only an engine bug would throw here.
+    #[wasm_bindgen(js_name = commonMark)]
+    pub fn common_mark(&self) -> Result<String, JsError> {
+        render_owned(&self.inner, Format::CommonMark, None)
+    }
+
     /// The problems the parse noticed: broken references and similar
     /// issues the tree absorbed without changing the output, in
     /// document order.
@@ -415,6 +510,61 @@ pub fn render_html(source: &str) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = renderHtmlWith)]
 pub fn render_html_with(source: &str, options: &Options) -> Result<String, JsError> {
     zmark_ffi::safe::render_html(source, Some(&options.inner))
+        .map_err(|error| JsError::new(&error.to_string()))
+}
+
+/// Renders an owned document in `format` for the two document types.
+fn render_owned(
+    document: &OwnedDocument,
+    format: Format,
+    pretty: Option<bool>,
+) -> Result<String, JsError> {
+    document
+        .render(format, pretty.unwrap_or(false))
+        .map_err(|error| JsError::new(&error.to_string()))
+}
+
+/// Parses and renders in one call as plain CommonMark, in the format
+/// named `format`: `"html"`, `"json"`, `"mdast"` or `"commonmark"`, the
+/// names the CLI's `--format` takes. `pretty` indents the JSON and mdast
+/// output. The `renderWith` form takes an options object.
+///
+/// # Errors
+/// An unknown format name; otherwise only an engine bug would throw
+/// here.
+#[wasm_bindgen]
+pub fn render(source: &str, format: &str, pretty: Option<bool>) -> Result<String, JsError> {
+    render_source(source, None, format, pretty)
+}
+
+/// Parses and renders in one call with the given options, in the format
+/// named `format`, as `render` does.
+///
+/// # Errors
+/// An unknown format name, a source over the options' input limit;
+/// otherwise only an engine bug would throw here.
+#[wasm_bindgen(js_name = renderWith)]
+pub fn render_with(
+    source: &str,
+    format: &str,
+    options: &Options,
+    pretty: Option<bool>,
+) -> Result<String, JsError> {
+    render_source(source, Some(&options.inner), format, pretty)
+}
+
+fn render_source(
+    source: &str,
+    options: Option<&SafeOptions>,
+    format: &str,
+    pretty: Option<bool>,
+) -> Result<String, JsError> {
+    let format = Format::from_name(format).ok_or_else(|| {
+        JsError::new(&format!(
+            "unknown format \"{format}\"; use html, json, mdast or commonmark"
+        ))
+    })?;
+    zmark_ffi::safe::render(source, options, format, pretty.unwrap_or(false))
         .map_err(|error| JsError::new(&error.to_string()))
 }
 

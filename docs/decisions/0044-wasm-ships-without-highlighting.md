@@ -53,3 +53,8 @@ browser), which keeps the module at the decision-0029 budget.
 - `zmark-ffi`'s C-ABI status enum gains `ZMARK_ERR_UNSUPPORTED = 7`,
   the first status that depends on the build configuration, not the
   call's arguments.
+
+Amended by decision 0060: the host hook exists in every binding as a
+highlighter callback (`setHighlighter`, `set_highlighter`,
+`zmark_options_set_highlighter`), so a page highlights fenced code with
+its own highlighter.

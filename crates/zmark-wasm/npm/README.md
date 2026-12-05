@@ -1,6 +1,6 @@
 # @bits-freeware/zmark
 
-zMark is a Markdown engine that follows the [CommonMark](https://spec.commonmark.org/) specification exactly, compiled to WebAssembly, with TypeScript types. The module is about 190 KiB gzipped and has no dependencies.
+zMark is a Markdown engine that follows the [CommonMark](https://spec.commonmark.org/) specification exactly, compiled to WebAssembly, with TypeScript types. The module is about 390 KiB gzipped and has no dependencies.
 
 ```sh
 npm install @bits-freeware/zmark
@@ -42,6 +42,8 @@ Raw HTML in the source renders as written by default, as CommonMark requires. Fo
 ## More
 
 - `Options.enableBuiltin(name)` takes `gfm`, `all`, or one built-in: `tables`, `strikethrough`, `autolink`, `tasklist`, `tagfilter`, `footnotes`, `front_matter`, `heading_identifiers`, `description_lists`, `math`, `wiki_links`, `highlight` or `smart_typography`.
+- `Document.json()`, `mdast()` and `commonMark()` return the JSON tree, the mdast tree and normalized Markdown, and `render(source, format)` and `renderWith(source, format, options)` do the same in one call. Each is byte for byte what the other bindings and the `zmark` CLI produce.
+- `Options.setHighlighter((code, language) => html)` highlights fenced code with your own highlighter, such as Shiki or Prism. Return `null` to leave a block plain. `Options.setMaxHighlightBytes(bytes)` leaves longer blocks plain without calling it.
 - `Document.update(source)` reparses an edited document, reusing the blocks the edit did not touch. `changedSpans()` on the result says which parts of the source changed.
 - `Options.enablePackage(manifest, spec)` loads a declarative extension package from the text of its `extension.toml` and `spec.md`, and it renders exactly as it does in every other binding.
 - `HostExtension` adds your own syntax with JavaScript callbacks, with options (`Options.setExtensionOption`) and an incremental class so editor updates stay fast.

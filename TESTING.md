@@ -25,7 +25,8 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Pathological inputs | Linear time on hostile input; limits behave as documented | `crates/zmark-core/tests/pathological.rs` | every CI run |
 | Differential tests | Same output as the reference C implementation on generated input, except documented differences, and the `omit` policy the same as its safe mode | `crates/zmark-core/tests/differential.rs`, `crates/zmark-incremental/tests/differential.rs` | every CI run |
 | Fuzzing | No crash, hang or limit breach on mutated input | `fuzz/` (`cargo-fuzz`) | a few minutes per target in CI; an hour per target locally per milestone |
-| Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
+| Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does, as HTML, the JSON tree, mdast and CommonMark; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
+| Binding parity | Every C ABI entry point has a counterpart in every binding, or a stated reason it needs none, and `docs/bindings.md` is the table generated from the check | `tools/parity.py` | every CI run |
 | C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
 | Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI | `crates/zmark-wasm/node-tests/` | every CI run |
 | Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
@@ -241,6 +242,17 @@ wasm module, which deliberately ships without the engine (decision
 gate in `scripts/check.sh` proves the pack never enters the artifact —
 415,020 raw / 170,665 gzipped against 0029's 524,288 / 180,224).
 
+A host highlighter (decision 0060) replaces the engine wherever a
+binding supplies one: `zmark-ffi/tests/outputs.rs` pins the safe
+surface (highlighting, declining, a failure rendering plain code and
+reaching the problems, replacement, a document keeping its
+highlighter), the C test pins the C struct and `free_ctx`, and the
+Python, JavaScript and Swift suites each highlight a fenced block
+through their own callback. `zmark-core/tests/highlight_budget.rs`
+pins the highlighting budget (a block over it renders plain and is
+never offered, counted in UTF-8 bytes), and each binding's suite and
+the CLI test check it once more through their own setter.
+
 ### Incremental reparsing (M11)
 
 The editor crate `zmark-incremental` turns a previous parse and the
@@ -347,8 +359,9 @@ HTML for plain and GFM rendering, one problem per author mistake,
 unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
 enforces the size budget from decision 0029: the `.wasm` stays under
-768 KiB raw and 320 KiB (327,680 bytes) gzipped (amended by decision
-0059 when the manifest parser joined the module). It then packs the npm
+1 MiB raw and 400 KiB (409,600 bytes) gzipped (amended by decision
+0059 when the manifest parser joined the module, and by decision 0060
+when the JSON, mdast and CommonMark exporters did). It then packs the npm
 package from the same glue, installs the tarball into an empty project,
 imports it by name and runs the harness against the installed copy
 (`scripts/pack-npm.sh`, decision 0057). There are no Rust unit tests inside
@@ -412,6 +425,13 @@ Unicode, so the C-only cases (null input, invalid UTF-8) are
 unreachable from Python, as from Swift. `scripts/check.sh` builds the
 wheel, installs it into a throwaway venv, and runs the suite on every
 platform CI runs the gate on.
+
+`test_stubs.py` checks the package's type information against the
+installed module (decision 0060): `py.typed` and `_zmark.pyi` ship in
+the wheel, and every public name, parameter, parameter kind and default
+position in the stub matches the compiled module, in both directions.
+It uses the standard library only, so the release workflow runs it on
+every wheel and on the sdist with the rest of the suite.
 
 ### The mdast export fixtures
 
@@ -525,9 +545,11 @@ the driver requires the core's output to equal before comparing the
 bindings with the core (decision 0059). The reference is `zmark-ffi`'s `cross_reference`
 binary, which renders each case through the same safe surface every
 binding calls. Each
-binding's runner reads the cases and writes one JSON line per case,
-and `tools/cross_binding.py` requires every binding's html for every
-case to equal the reference's:
+binding's runner reads the cases, parses each one into a document, and
+writes one JSON line per case with all four outputs: `html`, `json`
+(the tree format), `mdast` and `commonmark` (decision 0060).
+`tools/cross_binding.py` requires every binding's output in every
+format for every case to equal the reference's:
 
 ```sh
 cargo build --release -p zmark-ffi --bin cross_reference
@@ -548,6 +570,27 @@ pinned by the C contract test's byte-exact cases, and the Swift runner
 exercises that same ABI directly, so the native path is covered without
 a second C driver; the reference binary is also the ABI's own render
 path.
+
+### Binding parity
+
+`tools/parity.py` reads every entry point from the generated
+`zmark.h` and requires a counterpart in every binding, or a stated
+reason it needs none (decision 0060). It reads JavaScript's surface
+from the generated `zmark.d.ts`, Python's from the stub the Python
+suite checks, and Swift's from the public declarations, argument
+labels included. It writes the table in `docs/bindings.md`;
+`scripts/check.sh` runs it with `--check`, which also fails when the
+table is stale:
+
+```sh
+python3 tools/parity.py          # check, and rewrite docs/bindings.md
+python3 tools/parity.py --check  # check, and require the table current
+```
+
+`zmark-ffi/tests/outputs.rs` pins the outputs beneath every binding:
+each format through the safe surface is byte for byte what the
+exporter crates (and so the CLI) produce, after a parse and after an
+update, and one-shot and document renders agree.
 
 ## Host extensions from each binding (m7-5)
 

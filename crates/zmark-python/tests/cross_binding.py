@@ -2,7 +2,8 @@
 through the installed wheel and writes one JSON line per case, the same
 shape the Rust reference (`cross_reference`) and the other bindings'
 runners write. The driver (`tools/cross_binding.py`) requires every
-binding's html for every case to match the reference's byte for byte.
+binding's output in every format (HTML, the JSON tree, mdast,
+CommonMark) for every case to match the reference's byte for byte.
 
 Usage: python cross_binding.py <cases.jsonl> <results.jsonl>
 
@@ -60,12 +61,18 @@ def main() -> int:
             if not line:
                 continue
             case = json.loads(line)
+            # Every output, from one document (decision 0060).
+            record = {"name": case["name"], "html": None, "json": None, "mdast": None, "commonmark": None}
             try:
-                html = zmark.render_html(case["source"], options_for(case.get("options", []), case.get("settings", {}), case.get("packages", [])))
+                options = options_for(case.get("options", []), case.get("settings", {}), case.get("packages", []))
+                document = zmark.Document(case["source"], options)
+                record["html"] = document.html()
+                record["json"] = document.json()
+                record["mdast"] = document.mdast()
+                record["commonmark"] = document.commonmark()
             except Exception as error:
                 failures.append(f"{case['name']}: {error}")
-                html = None
-            out.write(json.dumps({"name": case["name"], "html": html}, ensure_ascii=False) + "\n")
+            out.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     if failures:
         for failure in failures:

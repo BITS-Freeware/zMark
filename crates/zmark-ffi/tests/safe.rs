@@ -420,5 +420,5 @@ fn utf16_offsets_count_code_units() {
         vec![0, 1, 2, 3, 5, 6]
     );
     assert_eq!(zmark_ffi::safe::utf16_offsets(source, &[11, 0]), vec![6, 0]);
-    assert!(zmark_ffi::safe::utf16_offsets("", &[]).is_empty());
+    assert_eq!(zmark_ffi::safe::utf16_offsets("", &[]), Vec::<usize>::new());
 }

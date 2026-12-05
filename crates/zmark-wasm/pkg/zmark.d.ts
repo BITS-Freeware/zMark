@@ -14,12 +14,38 @@ export class Document {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The document as normalized Markdown from the CommonMark writer,
+     * byte for byte as `zmark format` prints it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     */
+    commonMark(): string;
+    /**
      * The document's HTML, byte for byte as the Rust core renders it.
      *
      * # Errors
      * Only an engine bug would throw here.
      */
     html(): string;
+    /**
+     * The document as the JSON tree format, `zmark/tree@1`, byte for
+     * byte as `zmark render --format json` prints it (less the final
+     * line ending). `pretty` indents it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     */
+    json(pretty?: boolean | null): string;
+    /**
+     * The document as mdast (unist) JSON, byte for byte as `zmark
+     * render --format mdast` prints it (less the final line ending).
+     * `pretty` indents it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     */
+    mdast(pretty?: boolean | null): string;
     /**
      * Parses `source` with the given options.
      *
@@ -187,6 +213,22 @@ export class Options {
      */
     setExtensionOption(extension: string, name: string, value: any): void;
     /**
+     * Sets a code highlighter for fenced blocks in HTML output,
+     * replacing any previous one. `highlight(code, language)` returns
+     * the inner HTML of the block's `<code>` element, escaping its own
+     * text, or `null` or `undefined` to render the block as plain code.
+     * A highlighter that throws renders that block as plain code, and
+     * the document's problems report the error.
+     */
+    setHighlighter(highlight: Function): void;
+    /**
+     * Limits highlighting to fenced code of at most `bytes` bytes of
+     * UTF-8: a longer block renders as plain code, and the highlighter
+     * is never called for it, so its code is never copied into
+     * JavaScript.
+     */
+    setMaxHighlightBytes(bytes: number): void;
+    /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
      * or rendering a longer source throws.
      */
@@ -261,12 +303,35 @@ export class UpdatedDocument {
      */
     changedSpans(): Uint32Array;
     /**
+     * The document as normalized Markdown, as `Document.commonMark`
+     * gives it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     */
+    commonMark(): string;
+    /**
      * The document's HTML, byte for byte as the Rust core renders it.
      *
      * # Errors
      * Only an engine bug would throw here.
      */
     html(): string;
+    /**
+     * The document as the JSON tree format, as `Document.json` gives
+     * it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     */
+    json(pretty?: boolean | null): string;
+    /**
+     * The document as mdast JSON, as `Document.mdast` gives it.
+     *
+     * # Errors
+     * Only an engine bug would throw here.
+     */
+    mdast(pretty?: boolean | null): string;
     /**
      * The problems the parse noticed, in document order.
      */
@@ -279,6 +344,18 @@ export class UpdatedDocument {
      */
     update(new_source: string): UpdatedDocument;
 }
+
+/**
+ * Parses and renders in one call as plain CommonMark, in the format
+ * named `format`: `"html"`, `"json"`, `"mdast"` or `"commonmark"`, the
+ * names the CLI's `--format` takes. `pretty` indents the JSON and mdast
+ * output. The `renderWith` form takes an options object.
+ *
+ * # Errors
+ * An unknown format name; otherwise only an engine bug would throw
+ * here.
+ */
+export function render(source: string, format: string, pretty?: boolean | null): string;
 
 /**
  * Parses and renders in one call, as plain CommonMark.
@@ -301,6 +378,16 @@ export function renderHtml(source: string): string;
 export function renderHtmlWith(source: string, options: Options): string;
 
 /**
+ * Parses and renders in one call with the given options, in the format
+ * named `format`, as `render` does.
+ *
+ * # Errors
+ * An unknown format name, a source over the options' input limit;
+ * otherwise only an engine bug would throw here.
+ */
+export function renderWith(source: string, format: string, options: Options, pretty?: boolean | null): string;
+
+/**
  * The engine version, as in the C header's `zmark_version`.
  */
 export function version(): string;
@@ -314,7 +401,10 @@ export interface InitOutput {
     readonly __wbg_options_free: (a: number, b: number) => void;
     readonly __wbg_problem_free: (a: number, b: number) => void;
     readonly __wbg_updateddocument_free: (a: number, b: number) => void;
+    readonly document_commonMark: (a: number) => [number, number, number, number];
     readonly document_html: (a: number) => [number, number, number, number];
+    readonly document_json: (a: number, b: number) => [number, number, number, number];
+    readonly document_mdast: (a: number, b: number) => [number, number, number, number];
     readonly document_parse: (a: number, b: number) => [number, number, number];
     readonly document_parseWith: (a: number, b: number, c: number) => [number, number, number];
     readonly document_problems: (a: number) => [number, number];
@@ -328,23 +418,31 @@ export interface InitOutput {
     readonly options_new: () => number;
     readonly options_safe: () => number;
     readonly options_setExtensionOption: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number];
+    readonly options_setHighlighter: (a: number, b: any) => void;
+    readonly options_setMaxHighlightBytes: (a: number, b: number) => void;
     readonly options_setMaxInputBytes: (a: number, b: number) => void;
     readonly options_setMaxNesting: (a: number, b: number) => void;
     readonly options_setRawHtml: (a: number, b: number, c: number) => [number, number];
     readonly problem_end: (a: number) => number;
     readonly problem_message: (a: number) => [number, number];
     readonly problem_start: (a: number) => number;
+    readonly render: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly renderHtml: (a: number, b: number) => [number, number, number, number];
     readonly renderHtmlWith: (a: number, b: number, c: number) => [number, number, number, number];
+    readonly renderWith: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly updateddocument_changedSpans: (a: number) => [number, number];
     readonly updateddocument_changedSpansUtf16: (a: number) => [number, number];
+    readonly updateddocument_commonMark: (a: number) => [number, number, number, number];
     readonly updateddocument_html: (a: number) => [number, number, number, number];
+    readonly updateddocument_json: (a: number, b: number) => [number, number, number, number];
+    readonly updateddocument_mdast: (a: number, b: number) => [number, number, number, number];
     readonly updateddocument_problems: (a: number) => [number, number];
     readonly updateddocument_update: (a: number, b: number, c: number) => [number, number, number];
     readonly version: () => [number, number];
     readonly zmark_document_free: (a: number) => void;
     readonly zmark_document_html: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_document_problems: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_document_render: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zmark_document_spans: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_create: () => number;
     readonly zmark_options_create_safe: () => number;
@@ -353,11 +451,14 @@ export interface InitOutput {
     readonly zmark_options_enable_host: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_enable_package: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => number;
     readonly zmark_options_free: (a: number) => void;
+    readonly zmark_options_set_highlighter: (a: number, b: number, c: number, d: number) => number;
+    readonly zmark_options_set_max_highlight_bytes: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_max_input_bytes: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_max_nesting: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_options_set_option: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zmark_options_set_raw_html: (a: number, b: number, c: number, d: number) => number;
     readonly zmark_parse: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly zmark_render: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => number;
     readonly zmark_render_html: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zmark_string_free: (a: number) => void;
     readonly zmark_update: (a: number, b: number, c: number, d: number, e: number) => number;

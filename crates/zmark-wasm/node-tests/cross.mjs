@@ -2,8 +2,9 @@
 // through the WebAssembly binding and writes one JSON line per case,
 // the same shape the Rust reference (`cross_reference`) and the other
 // bindings' runners write. The driver (`tools/cross_binding.py`)
-// requires every binding's html for every case to match the reference's
-// byte for byte.
+// requires every binding's output in every format (HTML, the JSON tree,
+// mdast, CommonMark) for every case to match the reference's byte for
+// byte.
 //
 // Usage: node cross.mjs <cases.jsonl> <results.jsonl>
 //
@@ -28,7 +29,7 @@ const glue = await import(pathToFileURL(join(pkgDir, "zmark.js")).href);
 await glue.default({
   module_or_path: readFileSync(join(pkgDir, "zmark_bg.wasm")),
 });
-const { Options, renderHtmlWith } = glue;
+const { Document, Options } = glue;
 
 const optionsCache = new Map();
 
@@ -71,9 +72,10 @@ if (lines.at(-1) === "") lines.pop();
 const out = lines.map((line) => {
   if (!line) return line;
   const testCase = JSON.parse(line);
-  let html;
+  // Every output, from one document (decision 0060).
+  const record = { name: testCase.name, html: null, json: null, mdast: null, commonmark: null };
   try {
-    html = renderHtmlWith(
+    const document = Document.parseWith(
       testCase.source,
       optionsFor(
         testCase.options ?? [],
@@ -81,11 +83,15 @@ const out = lines.map((line) => {
         testCase.packages ?? [],
       ),
     );
+    record.html = document.html();
+    record.json = document.json();
+    record.mdast = document.mdast();
+    record.commonmark = document.commonMark();
+    document.free();
   } catch (error) {
     failures.push(`${testCase.name}: ${error.message ?? error}`);
-    html = null;
   }
-  return JSON.stringify({ name: testCase.name, html });
+  return JSON.stringify(record);
 });
 
 writeFileSync(resultsPath, out.join("\n") + "\n");

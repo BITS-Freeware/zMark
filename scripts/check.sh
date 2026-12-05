@@ -108,19 +108,20 @@ done
     echo '  wasm-opt -Oz --enable-bulk-memory --strip-debug -o crates/zmark-wasm/pkg/zmark_bg.wasm crates/zmark-wasm/pkg/zmark_bg.wasm' >&2
     exit 1
 }
-# The size budget from decision 0029: the .wasm stays under 768 KiB raw
-# and 320 KiB gzipped (amended in m7-5 when the host-extension callback
+# The size budget from decision 0029: the .wasm stays under 1 MiB raw
+# and 400 KiB gzipped (amended in m7-5 when the host-extension callback
 # surface joined the module, in 0.3.0 when the editor built-ins did,
-# and in M17 when the manifest parser did; see decisions 0029 and
-# 0059), the transfer size an editor's page load pays.
+# in M17 when the manifest parser did, and in M18 when the JSON, mdast
+# and CommonMark exporters did; see decisions 0029, 0059 and 0060), the
+# transfer size an editor's page load pays.
 wasm_bytes=$(wc -c < "$pkg_tmp/zmark_bg.wasm" | tr -d ' ')
 gzip_bytes=$(gzip -9 -c "$pkg_tmp/zmark_bg.wasm" | wc -c | tr -d ' ')
-[ "$wasm_bytes" -le 786432 ] || {
-    echo "the wasm is $wasm_bytes bytes; decision 0029's budget is 786432 raw" >&2
+[ "$wasm_bytes" -le 1048576 ] || {
+    echo "the wasm is $wasm_bytes bytes; decision 0029's budget is 1048576 raw" >&2
     exit 1
 }
-[ "$gzip_bytes" -le 327680 ] || {
-    echo "the gzipped wasm is $gzip_bytes bytes; decision 0029's budget is 327680" >&2
+[ "$gzip_bytes" -le 409600 ] || {
+    echo "the gzipped wasm is $gzip_bytes bytes; decision 0029's budget is 409600" >&2
     exit 1
 }
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs
@@ -188,6 +189,12 @@ Darwin)
 esac
 # shellcheck disable=SC2086
 "$PYTHON" tools/cross_binding.py $cross_args
+
+echo '== binding parity =='
+# Every C entry point has a counterpart in every binding, or a stated
+# reason it needs none, and docs/bindings.md is the table it generates
+# (decision 0060).
+"$PYTHON" tools/parity.py --check
 
 echo '== conformance kit =='
 sh conformance/run.sh
