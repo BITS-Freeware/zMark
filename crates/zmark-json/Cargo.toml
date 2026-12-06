@@ -25,5 +25,5 @@ default = ["serde"]
 serde = ["dep:serde_json"]
 
 [dev-dependencies]
-jsonschema = "0.63"
+jsonschema = "0.64"
 zmark-ext = { path = "../zmark-ext" }
