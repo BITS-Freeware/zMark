@@ -99,13 +99,19 @@ by a lazy `: def` stays one paragraph inside the quote.
 A `post_process` hook sees the finished tree and may rewrite it:
 change a node's kind, splice children in or out
 (`Arena::insert_child`/`remove_child`), or split one node into
-several. The autolink built-in is the worked example: it first merges
-every run of adjacent text nodes (the reference's
-`cmark_consolidate_text_nodes`), then walks the tree skipping the
-subtrees of links, and replaces each email-bearing text node with
-text, link, text. A hook that walks children should collect the child
-list first — the walk visits the node's children as they were, while
-splices add new ones beside them.
+several. The autolink built-in is the worked example: it walks the
+tree skipping the subtrees of links, scans each run of adjacent text
+nodes as one text (as the reference scans the node
+`cmark_consolidate_text_nodes` makes), merges only the nodes an email
+address touches, and replaces each of those with text, link, text. A
+hook that walks children should collect the child list first — the
+walk visits the node's children as they were, while splices add new
+ones beside them.
+
+Leave alone the nodes a pass does not rewrite: the passes after it may
+need them as the inline parser left them. Smart typography finds the
+replacements it undoes inside math as whole text nodes, which a pass
+that merged every run of text before it would hide (decision 0067).
 
 Inline trigger hooks and post-process hooks see the source at
 different stages: a trigger hook sees the raw subject bytes (escapes
