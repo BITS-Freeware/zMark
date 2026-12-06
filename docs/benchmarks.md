@@ -80,6 +80,12 @@ instructions over the same corpus (callgrind, one parse and render of
 every document), zmark went from 150.0M to 96.0M, against 47.3M for
 pulldown-cmark and 103.7M for comrak.
 
+The CI gate's own counts (`benches/iai.rs`, measured by CI's runner,
+decision 0038) moved the same way: the spec parse and render from
+27,540,069 to 20,643,244 instructions, and the gate's corpus from
+17,292,643 to 9,515,948. `bench/iai-baseline.txt` holds the new
+counts.
+
 The work (decision 0068): text borrows the source instead of being
 copied into each node, children share one list per arena instead of
 a vector per node, line ends and escapable bytes are found eight bytes

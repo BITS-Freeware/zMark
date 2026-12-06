@@ -1,8 +1,9 @@
 # Instruction counts from `cargo bench -p zmark-bench --bench iai` (iai-callgrind, Linux).
 # Update with tools/update_iai_baseline.py after a deliberate, reviewed performance change.
-# Decision 0038: the block-side TextMap (0036) and the reference-correct span
-# ends raise the counted work; the quadratic anchor lookup and the per-line
-# hashing found on the way are fixed, and these are the runner's measured
-# counts of the fix commit.
-iai::parse_to_html_group::spec_parse_to_html spec 27540069
-iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 17292643
+# Decision 0038: these are the runner's measured counts, never a local
+# machine's. Decision 0068 (M21): borrowed text, the shared child list
+# and word-at-a-time scans took the spec from 27,540,069 to 20,643,244
+# and the corpus from 17,292,643 to 9,515,948, measured by CI on the
+# M21 pull request.
+iai::parse_to_html_group::spec_parse_to_html spec 20643244
+iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 9515948
