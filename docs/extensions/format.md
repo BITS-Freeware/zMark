@@ -411,6 +411,17 @@ incremental` follow: at most 32 options with typed defaults, and one
 of `full_parse`, `block_local` or `block_local_pass` (decision 0059).
 Its `init` callback receives every option's value for the parse.
 
+A host extension built through a binding may also render any core or
+extension node kind (`render_kinds` and a `render_kind` callback),
+claim a whole inline span from its trigger callback, run callbacks at
+the start and end of every render, and claim a front matter
+delimiter (decision 0061; `api.md`, "Rendering any node kind"). These
+are host-only for now and are not part of the manifest's hook
+vocabulary, so a manifest that names them is rejected as before.
+Each binding counts the trigger's column and a claim's length in its
+own string units: UTF-16 code units in JavaScript, characters in
+Python, UTF-8 bytes in Swift and C.
+
 ## Loading a package
 
 The CLI and the Rust loader load a package from its directory. Every

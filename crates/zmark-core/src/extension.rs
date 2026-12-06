@@ -126,6 +126,9 @@ pub struct OverrideChildren<'c, 'doc> {
     pub(crate) children: &'c [crate::arena::NodeId],
     pub(crate) tight: bool,
     pub(crate) inline: bool,
+    /// Whether the children are a list's items, which render as items
+    /// rather than as plain blocks.
+    pub(crate) items: bool,
     pub(crate) next: usize,
 }
 
@@ -136,6 +139,23 @@ impl OverrideChildren<'_, '_> {
         self.children.len() - self.next
     }
 
+    /// The kind of every child, rendered or not, in order: a core kind
+    /// name as [`crate::node::Node::kind_name`] spells it, or an
+    /// extension node's kind. A hook reads it to decide on the shape of
+    /// its content (a paragraph that is a single text, say) before it
+    /// writes anything.
+    #[must_use]
+    pub fn kinds(&self) -> Vec<&str> {
+        let arena = self.renderer.arena;
+        self.children
+            .iter()
+            .map(|&child| match arena.kind(child) {
+                crate::node::Node::Extension(ext) => ext.kind.as_str(),
+                core => core.kind_name(),
+            })
+            .collect()
+    }
+
     /// Renders the next child into `out` with the built-in renderer's
     /// conventions. Returns false when no child remains.
     pub fn render_next(&mut self, out: &mut String) -> bool {
@@ -143,11 +163,15 @@ impl OverrideChildren<'_, '_> {
             return false;
         };
         self.next += 1;
-        if self.inline {
-            self.renderer.render_inline_into(child, out);
+        let mode = if self.inline {
+            crate::basic_html::ChildMode::Inline
+        } else if self.items {
+            crate::basic_html::ChildMode::Item
         } else {
-            self.renderer.render_block_into(child, self.tight, out);
-        }
+            crate::basic_html::ChildMode::Block
+        };
+        self.renderer
+            .render_child_once(child, mode, self.tight, out);
         true
     }
 }
@@ -556,6 +580,46 @@ pub trait Extension: Send + Sync {
         out: &mut String,
     ) {
         let _ = (node, children, out);
+    }
+
+    /// The node kinds this extension renders through
+    /// [`render_kind`](Self::render_kind): core kind names as
+    /// [`crate::node::Node::kind_name`] spells them (`"link"`,
+    /// `"paragraph"`, `"inline_html"`) or kinds another extension
+    /// declared (`"footnote_reference"`). An extension that lists
+    /// none renders only its own kinds and its claims. `"document"`
+    /// is never rendered as a node and is ignored here.
+    fn render_kinds(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Renders one node of a kind this extension listed in
+    /// [`render_kinds`](Self::render_kinds), before any other
+    /// rendering of it: the node's own extension and any claim are
+    /// consulted only when every listing extension declines. The node
+    /// arrives with its data as attributes (see
+    /// `docs/extensions/api.md`, "Rendering any node kind") followed
+    /// by the attributes a claim or its extension set, and the hook
+    /// pulls its children in with [`OverrideChildren::render_next`].
+    ///
+    /// Returns true when the hook wrote the node's whole output, or
+    /// false to decline, in which case whatever it wrote is dropped and
+    /// the node renders as it would without the hook. Extensions are
+    /// asked in registration order; the first that renders wins.
+    ///
+    /// The output is the extension's own: the URL safety policy does
+    /// not apply to it, and raw HTML kinds (`html_block`,
+    /// `inline_html`) reach the hook only under the `allow` raw HTML
+    /// policy, so `escape`, `omit` and the safe preset keep their
+    /// guarantees.
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        let _ = (node, children, out);
+        false
     }
 
     /// Runs where a new block could start, after the built-in block

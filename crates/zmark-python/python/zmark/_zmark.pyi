@@ -47,11 +47,16 @@ class HostExtension:
         block_start: Optional[Callable[[str, bool, int, Optional[str]], Optional[Mapping[str, Any]]]] = None,
         block_continue: Optional[Callable[[str, bool, int, bool], Optional[Mapping[str, Any]]]] = None,
         block_close: Optional[Callable[[], Optional[str]]] = None,
-        inline_trigger: Optional[Callable[[str, int], Optional[Mapping[str, Any]]]] = None,
+        inline_trigger: Optional[Callable[[str, int], Union[str, Mapping[str, Any], None]]] = None,
         inline_bracket: Optional[Callable[[str], Optional[Mapping[str, Any]]]] = None,
         post_process: Optional[Callable[[str], Optional[str]]] = None,
         render: Optional[Callable[[str, Dict[str, AttrValue], str], Optional[str]]] = None,
         render_override: Optional[Callable[[str, Dict[str, AttrValue], List[str]], Optional[str]]] = None,
+        front_matter: Optional[str] = None,
+        render_kinds: Optional[Sequence[str]] = None,
+        render_kind: Optional[Callable[[str, Dict[str, AttrValue], List[Tuple[str, str]]], Optional[str]]] = None,
+        begin_render: Optional[Callable[[], None]] = None,
+        document_suffix: Optional[Callable[[], Optional[str]]] = None,
     ) -> None: ...
     @property
     def name(self) -> str: ...

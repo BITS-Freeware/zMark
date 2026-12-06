@@ -277,6 +277,79 @@ run("host post-process rewrites text but not code") {
         "text nodes are offered; code is not")
 }
 
+run("one host extension uses every generic hook") {
+    // Decision 0061: a trigger claims a whole span, renderKind renders
+    // core and extension kinds or declines, the begin and suffix hooks
+    // bracket every render, and the extension claims a front matter
+    // delimiter. Trigger offsets count UTF-8 bytes, as `line.utf8` does.
+    var collected: [String] = []
+    let ext = ZMarkHostExtension(
+        name: "site",
+        kinds: [ZMarkKindSpec(name: "variable", attributes: ["name"])],
+        triggers: ["{"],
+        frontMatter: "+++",
+        renderKinds: ["variable", "link"])
+    ext.hooks.inlineTrigger = { line, pos in
+        let rest = Array(line.utf8)[pos...]
+        guard rest.starts(with: Array("{{".utf8)) else { return nil }
+        var at = rest.startIndex + 2
+        while at + 1 < rest.endIndex {
+            if rest[at] == UInt8(ascii: "}") && rest[at + 1] == UInt8(ascii: "}") {
+                let name = String(decoding: rest[(rest.startIndex + 2)..<at], as: UTF8.self)
+                return ZMarkInline.node(
+                    kind: "variable", end: UInt32(at + 2 - rest.startIndex),
+                    attributes: [ZMarkAttribute(name: "name", value: .text(name))])
+            }
+            at += 1
+        }
+        return nil
+    }
+    ext.hooks.renderKind = { kind, attributes, children in
+        let text = { (name: String) -> String? in
+            for attribute in attributes where attribute.name == name {
+                if case .text(let value) = attribute.value { return value }
+            }
+            return nil
+        }
+        if kind == "variable", let name = text("name") {
+            collected.append(name)
+            return "<var>\(name)</var>"
+        }
+        if kind == "link", let destination = text("destination"),
+           destination.hasSuffix(".md") {
+            let page = destination.dropLast(3)
+            return "<a href=\"/p/\(page)\">" + children.map { $0.html }.joined() + "</a>"
+        }
+        return nil
+    }
+    ext.hooks.beginRender = { collected.removeAll() }
+    ext.hooks.documentSuffix = {
+        collected.isEmpty ? nil : "<!-- \(collected.count) -->\n"
+    }
+    let options = try ZMarkOptions()
+    try ext.register(on: options)
+    let source = "+++\na = 1\n+++\nHi {{user}} [a](x.md) [b](y.html) {{site}}\n"
+    let expected = "<p>Hi <var>user</var> <a href=\"/p/x\">a</a> <a href=\"y.html\">b</a> "
+        + "<var>site</var></p>\n<!-- 2 -->\n"
+    try requireEqual(try renderHTML(source, options: options), expected, "the first render")
+    try requireEqual(try renderHTML(source, options: options), expected, "a second render")
+    try requireEqual(
+        try renderHTML("plain {x}\n", options: options), "<p>plain {x}</p>\n",
+        "the suffix declines when nothing was collected")
+}
+
+run("heading and footnote ids take a prefix") {
+    let options = try ZMarkOptions()
+    try options.enable(builtin: "heading_identifiers")
+    try options.enable(builtin: "footnotes")
+    try options.setOption("id_prefix", ofExtension: "heading_identifiers",
+                          to: .string("user-content-"))
+    try options.setOption("id_prefix", ofExtension: "footnotes", to: .string("user-content-"))
+    let html = try renderHTML("# Hi\n\nA[^1]\n\n[^1]: n\n", options: options)
+    try require(html.contains("<h1 id=\"user-content-hi\">"), html)
+    try require(html.contains("href=\"#user-content-fn-1\""), html)
+}
+
 run("a failing host hook declines and surfaces through problems") {
     let ext = ZMarkHostExtension(name: "boom")
     ext.hooks.postProcess = { _ in

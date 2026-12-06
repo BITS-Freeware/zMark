@@ -36,6 +36,7 @@ export const renderHtml: (a: number, b: number) => [number, number, number, numb
 export const renderHtmlWith: (a: number, b: number, c: number) => [number, number, number, number];
 export const renderWith: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const updateddocument_changedSpans: (a: number) => [number, number];
+export const updateddocument_changedSpansUtf16: (a: number) => [number, number];
 export const updateddocument_commonMark: (a: number) => [number, number, number, number];
 export const updateddocument_html: (a: number) => [number, number, number, number];
 export const updateddocument_json: (a: number, b: number) => [number, number, number, number];

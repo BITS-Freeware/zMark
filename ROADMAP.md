@@ -529,6 +529,29 @@ build for size), a JavaScript test highlights a fenced block through the
 callback, the parity check passes, and `scripts/check.sh` stays
 identical to CI and green.
 
+### M18a: The extension system carries an application's own rules
+
+An application keeps its own syntax, markup and sanitizing through
+extensions, never through features in the engine for it. Measured
+against the first adopter's list (tags, variables, link rewriting,
+embeds, its own footnote markup, a sanitizer allowlist, front matter),
+the extension system had gaps (decision 0061).
+
+- Render any core or extension node kind through a hook that may
+  decline, with each node rendered once whatever the hooks decide.
+- Claim a whole inline span from a trigger as one node.
+- Hooks at the start and end of every render.
+- All of it, and the front matter delimiter, for host extensions in
+  C, Swift, Python and JavaScript, with offsets in each language's own
+  string units.
+- What belongs in any engine: an `id_prefix` option for heading and
+  footnote ids, and UTF-16 change spans in JavaScript.
+
+**Done when:** a neutral example of each adopter need passes through
+the Rust API and every binding's contract suite, the C header and the
+wasm package are regenerated within the size budget, and
+`scripts/check.sh` stays identical to CI and green.
+
 ### M19: Tested where it runs
 
 The main consumer renders in browsers and in JavaScriptCore inside
