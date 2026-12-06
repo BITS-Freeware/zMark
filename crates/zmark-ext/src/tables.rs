@@ -301,8 +301,10 @@ impl Tables {
         };
         let aligns = state.aligns.clone();
         let columns = aligns.len();
-        let line_start = ctx.line_offset();
-        let row_span = Span::new(line_start, line_start + ctx.line().len());
+        // Positions in the line map to the source through the parser's
+        // map: a NUL in the line was replaced with three bytes.
+        let source = ctx.line_source_offsets();
+        let row_span = Span::new(source[0], source[source.len() - 1]);
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(ExtNode {
@@ -319,7 +321,7 @@ impl Tables {
             let (content, span) = match cells.get(index) {
                 Some(cell) => (
                     cell.text.clone(),
-                    Span::new(line_start + cell.start, line_start + cell.end),
+                    Span::new(source[cell.start], source[cell.end]),
                 ),
                 None => (String::new(), Span::empty(row_span.end)),
             };
@@ -341,7 +343,7 @@ impl Tables {
             let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
             if let Some(cell) = cells.get(index) {
-                let offsets = cell.offsets.iter().map(|at| line_start + at).collect();
+                let offsets = cell.offsets.iter().map(|&at| source[at]).collect();
                 cell_offsets.push((cell_id, offsets));
             }
         }

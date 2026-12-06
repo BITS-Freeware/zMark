@@ -174,3 +174,77 @@ fn email_autolinks_get_their_own_spans() {
         assert_eq!(slice, text, "a text node's span must slice its text");
     }
 }
+
+/// Asserts that every node's span lies within `source` on character
+/// boundaries.
+fn assert_spans_on_boundaries(document: &Document<'_>, source: &str) {
+    let mut stack = vec![document.root];
+    while let Some(id) = stack.pop() {
+        let span = document.arena.span(id);
+        assert!(
+            span.start <= span.end
+                && span.end <= source.len()
+                && source.is_char_boundary(span.start)
+                && source.is_char_boundary(span.end),
+            "{:?} has span {span:?} in {source:?}",
+            document.arena.kind(id)
+        );
+        stack.extend(document.arena.children(id).iter().copied());
+    }
+}
+
+fn all() -> Options {
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("all").expect("a built-in name") {
+        options.extension(extension);
+    }
+    options
+}
+
+#[test]
+fn table_rows_after_a_nul_map_back_to_the_source() {
+    // Regression (found by fuzzing the exporters): the parser replaces a
+    // NUL with the three bytes of U+FFFD, and the row's cell positions,
+    // counted in the replaced line, were used as source offsets. The
+    // row ran two bytes past the end of the source.
+    let source = "| a | b |\n| --- | --- |\n+\0*c* | [d](/e) |\n";
+    let document = parse_with(source, &all());
+    assert_spans_on_boundaries(&document, source);
+    let mut emphasis = None;
+    let mut stack = vec![document.root];
+    while let Some(id) = stack.pop() {
+        if matches!(document.arena.kind(id), Node::Emphasis) {
+            let span = document.arena.span(id);
+            emphasis = Some((span.start, span.end));
+        }
+        stack.extend(document.arena.children(id).iter().copied());
+    }
+    assert_eq!(emphasis, Some((26, 29)), "`*c*` sits at 26..29");
+    let cells = texts_of(&document, source, "table_cell");
+    assert_eq!(cells.last().map(|(slice, _)| *slice), Some("[d](/e)"));
+}
+
+#[test]
+fn autolink_pieces_split_only_text_that_is_its_source() {
+    // Regression: a text run whose text and source merely had equal
+    // lengths was split at its email addresses as if byte for byte.
+    // `&amp;` decodes four bytes shorter and the two NULs' replacements
+    // add four, so the lengths match while every offset between them
+    // is off. A piece of a run that is not its source keeps the run's
+    // whole span, which encloses the address.
+    for source in [
+        "&amp; alice@example.com x\0\0\n",
+        "&lt;&gt; bob@example.com \0\0\0\0\n",
+    ] {
+        let document = parse_with(source, &all());
+        assert_spans_on_boundaries(&document, source);
+        let links = texts_of(&document, source, "link");
+        assert_eq!(links.len(), 1, "{source:?}");
+        for (slice, _) in links {
+            assert!(
+                slice.contains("@example.com"),
+                "{source:?}: the link's span slices {slice:?}"
+            );
+        }
+    }
+}

@@ -62,6 +62,19 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   or a stated reason, and the generated table in `docs/bindings.md`.
 - The cross-binding suite compares HTML, the JSON tree, mdast and
   CommonMark for all 1,411 cases.
+- `Arena::set_children`, which replaces a node's child list at once,
+  so a pass that rebuilds a long list stays linear.
+- `BlockStartCtx::line_source_offsets`, the source offset of every
+  byte of a block hook's line. Past a NUL, which the parser replaces
+  with the three bytes of U+FFFD, a line position is ahead of the
+  source, so `line_offset` plus a position is only right on a line
+  without NUL bytes.
+- Five fuzz targets (M20): `edit_sequence` (incremental updates
+  checked against full parses), `exports` (the JSON tree and mdast
+  against serde_json), `safe_preset` (no raw tag survives `escape` or
+  `omit`, and no dangerous URL survives), `load_package` (packages
+  loaded from memory) and `host_boundary` (a C host answering every
+  hook from the input). All eleven targets run in the Fuzz workflow.
 
 ### Changed
 
@@ -79,6 +92,25 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   raised to 1 MiB raw and 400 KiB gzipped (decision 0060).
 - `CodeHighlighter` gains a defaulted `take_error`, so a highlighter
   can report a failure into the document's problems.
+- Breaking for code that matches `Mdast` exhaustively: the enum
+  gains a hidden `Deferred` variant, which the export uses while it
+  builds and never leaves in a finished tree.
+- `zmark_json::to_value` says that it recurses once per level of
+  nesting; `to_json`, which the bindings and the CLI use, does not.
+- Only ASCII bytes are inline triggers. The parser ignores a
+  non-ASCII byte in `inline_triggers` or `inline_skip_bytes`, and a
+  manifest's `[[inline_span]]` open must start with a printable ASCII
+  byte, as `[wasm] inline_triggers` already had to (conformance case
+  21).
+- A count an extension gives in bytes or columns never leaves the
+  parser inside a character: `consume` and `seek_content` run on to
+  the end of a character a byte count ends inside, and `consume_cols`
+  counts a character as one column. An inline claim
+  (`claim_with_content`) cannot cut a character reference or an
+  escape, which stays whole after the claimed node.
+- The mdast and JSON exports take a span an extension set past the
+  end of the source, or inside a character, back to the nearest
+  boundary before it instead of panicking.
 - Releases publish from the Release workflow through trusted
   publishing, after the maintainer approves them, instead of by hand
   with registry tokens (decision 0057's amendment). npm packages carry
@@ -93,6 +125,31 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   errors a host extension latched while rendering never reached C or
   Swift. `zmark_document_problems` now returns a list that includes
   them; earlier lists stay valid until the document is freed.
+- Deep nesting no longer overflows the call stack anywhere: the JSON
+  and mdast exports, the CommonMark writer and its verification,
+  extension rendering, nested footnote definitions and the autolink
+  passes all work from explicit stacks. Each is tested at tens of
+  thousands of levels.
+- Inputs that were quadratic or worse are linear: a line of nested
+  list markers (the thematic break scan), long lines full of
+  extension triggers (line bounds), many text runs with email
+  addresses (autolink merges), long lines and many nodes in the mdast
+  positions, many link definitions in the mdast export, deep
+  CommonMark writing, and deeply indented lists and footnotes, whose
+  indentation every container rescanned (cubic: 2.8 s at depth 2,000,
+  now 0.05 s).
+- A list nested in a list decided the marker of its parent's next
+  sibling list, so `- a\n  1. b\n\n+ c` was written with the wrong
+  marker and read back as one list.
+- Found by the new fuzz targets, each with a regression test: a table
+  row after a NUL ran past the end of the source; an incremental
+  update panicked when the old document's prefix ended inside a
+  character of the new one; a non-ASCII trigger byte panicked the
+  inline parser; a block hook's prefix that ended inside a character
+  shifted every later span; an email autolink split a run that was
+  not its source byte for byte as if it were; and an inline claim
+  gave part of a decoded character reference the span of its first
+  bytes.
 - `zmark_options_enable_host` freed the host's context when it refused
   a duplicate name but not when it refused invalid data, and the Swift
   binding leaked its box on a refusal. Every refusal now leaves the

@@ -569,9 +569,11 @@ impl Autolink {
 
         let span = ctx.arena.span(id);
         // Each piece gets its own source span when the text is the
-        // source byte for byte; text that escapes or character
-        // references changed keeps the whole run's span on every piece.
-        let exact = span.end - span.start == content.len();
+        // source byte for byte; text that escapes, character references
+        // or NUL replacements changed keeps the whole run's span on
+        // every piece. Equal lengths are not enough: changes that grow
+        // and shrink the text can cancel out.
+        let exact = ctx.source.get(span.start..span.end) == Some(content.as_str());
         let piece = |start: usize, end: usize| {
             if exact {
                 Span::new(span.start + start, span.start + end)

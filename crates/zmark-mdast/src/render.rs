@@ -172,9 +172,16 @@ impl<'a> Cx<'a> {
         position_for(self.src, self.lines, start, end)
     }
 
-    /// The node's span.
+    /// The node's span, on the source's character boundaries. The
+    /// parser keeps every span there, but an extension can set any span
+    /// it likes; one past the end or inside a character is taken back
+    /// to the nearest boundary before it, so the export never slices
+    /// the source inside a character.
     fn span(&self, id: NodeId) -> Span {
-        self.doc.arena.span(id)
+        let span = self.doc.arena.span(id);
+        let start = crate::clamp_to_boundary(self.src, span.start);
+        let end = crate::clamp_to_boundary(self.src, span.end).max(start);
+        Span::new(start, end)
     }
 
     /// The node's kind.

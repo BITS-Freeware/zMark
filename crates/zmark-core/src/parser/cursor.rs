@@ -149,9 +149,24 @@ impl<'t> Cursor<'t> {
                 self.col += 1;
                 left -= 1;
                 self.partial_tab = 0;
+                // A character is one column, however many bytes it
+                // takes: the cursor never stops inside one.
+                self.finish_char();
             }
         }
         true
+    }
+
+    /// Steps over the continuation bytes of a UTF-8 character the
+    /// cursor stands inside, without counting a column for them, so a
+    /// count a hook gave in bytes or columns never leaves the cursor
+    /// inside a character. Every position past the cursor is then a
+    /// boundary of the line, and the line maps back to the source one
+    /// character at a time.
+    pub(crate) fn finish_char(&mut self) {
+        while self.line.get(self.pos).is_some_and(|&b| b & 0xC0 == 0x80) {
+            self.pos += 1;
+        }
     }
 
     /// Moves the cursor to the first non-space byte from here.
@@ -181,6 +196,7 @@ impl<'t> Cursor<'t> {
                 self.col += 1;
             }
         }
+        self.finish_char();
     }
 
     /// The line's bytes, without its line ending.

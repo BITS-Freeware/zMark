@@ -19,6 +19,22 @@ path = "../crates/zmark-ext"
 [dependencies.zmark-writer]
 path = "../crates/zmark-writer"
 
+[dependencies.zmark-incremental]
+path = "../crates/zmark-incremental"
+
+[dependencies.zmark-json]
+path = "../crates/zmark-json"
+
+[dependencies.zmark-mdast]
+path = "../crates/zmark-mdast"
+
+[dependencies.zmark-ffi]
+path = "../crates/zmark-ffi"
+default-features = false
+
+[dependencies.serde_json]
+version = "1"
+
 [dependencies.zmark-ext-loader]
 path = "../crates/zmark-ext-loader"
 features = ["sandbox"]
@@ -61,6 +77,41 @@ bench = false
 [[bin]]
 name = "round_trip"
 path = "fuzz_targets/round_trip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "edit_sequence"
+path = "fuzz_targets/edit_sequence.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "exports"
+path = "fuzz_targets/exports.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "safe_preset"
+path = "fuzz_targets/safe_preset.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "load_package"
+path = "fuzz_targets/load_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "host_boundary"
+path = "fuzz_targets/host_boundary.rs"
 test = false
 doc = false
 bench = false

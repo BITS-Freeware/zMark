@@ -80,6 +80,12 @@ pub struct LineIndex {
 const CHECKPOINT: usize = 64;
 
 /// The character boundary at or before byte `at`.
+/// `at`, taken back to the source's end and then to the start of the
+/// character it falls inside.
+pub(crate) fn clamp_to_boundary(src: &str, at: usize) -> usize {
+    floor_boundary(src, at.min(src.len()))
+}
+
 fn floor_boundary(src: &str, mut at: usize) -> usize {
     while !src.is_char_boundary(at) {
         at -= 1;
@@ -140,10 +146,14 @@ impl LineIndex {
         }
     }
 
-    /// The point for the byte offset `at`, which must be at a character
-    /// boundary or the source's end.
+    /// The point for the byte offset `at`. An offset past the source's
+    /// end is taken at the end, and one inside a character at the
+    /// character's start: the parser keeps every span on character
+    /// boundaries, but an extension can set any span it likes, and an
+    /// export must not panic on it.
     #[must_use]
     pub fn point(&self, src: &str, at: usize) -> Point {
+        let at = clamp_to_boundary(src, at);
         let line = match self.starts.binary_search(&at) {
             Ok(found) => found,
             Err(insert) => insert - 1,
@@ -244,5 +254,16 @@ mod tests {
                 assert_eq!(index.point(&src, at), naive(&src, at), "at {at} in {src:?}");
             }
         }
+    }
+
+    #[test]
+    fn points_off_the_boundaries_are_taken_back_to_one() {
+        let src = "a\u{e9}b\n\u{1f600}\n";
+        let index = LineIndex::new(src);
+        // Inside `é` (bytes 1..3) and inside the emoji (bytes 5..9).
+        assert_eq!(index.point(src, 2), naive(src, 1));
+        assert_eq!(index.point(src, 7), naive(src, 5));
+        // Past the end.
+        assert_eq!(index.point(src, src.len() + 5), naive(src, src.len()));
     }
 }

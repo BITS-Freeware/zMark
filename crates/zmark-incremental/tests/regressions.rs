@@ -166,3 +166,36 @@ fn a_prologue_grows_by_the_blank_line_an_edit_brings_up() {
     let new = "---\n```\n\n\n\n\n---\n\n```\n";
     assert_update_matches(old, new, &editor_options());
 }
+
+/// Every built-in extension, as the edit-sequence fuzz target's first
+/// option set registers them.
+fn all_options() -> zmark_core::extension::Options {
+    let mut options = zmark_core::extension::Options::new();
+    for extension in zmark_ext::by_name("all").expect("a built-in name") {
+        options.extension(extension);
+    }
+    options
+}
+
+/// The prefix check compared `old_source[..prefix_end]` with
+/// `new_source[..prefix_end]` as strings. `prefix_end` follows a line
+/// ending in the old source, but in the new one it can fall inside a
+/// character, and slicing there panicked. The prefixes are compared
+/// as bytes now, and a candidate boundary inside a character is no
+/// boundary. The sequence is the edit-sequence fuzz target's crash,
+/// verbatim.
+#[test]
+fn a_prefix_end_inside_a_new_character_does_not_panic() {
+    let sources = [
+        "--| def |\n| -- |\n| ---| -- |\n| --- | --- |\n",
+        "--| def |\n| --x\n\u{1}",
+        " def |\n| --x\n\u{1}",
+        "\n-\u{fffd}x\n\u{1}",
+        "\u{fffd}x\n\u{1}",
+        "\na: ",
+    ];
+    let options = all_options();
+    for pair in sources.windows(2) {
+        assert_update_matches(pair[0], pair[1], &options);
+    }
+}

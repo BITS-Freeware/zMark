@@ -332,7 +332,10 @@ impl Editor {
         // line's indentation as a full parse does. Anything other than
         // spaces and tabs before the block on its line takes the full
         // parse.
-        let line_begin = old_source[..block_start]
+        // An extension's span is not trusted to fall on a character
+        // boundary: one that does not takes the full parse.
+        let line_begin = old_source
+            .get(..block_start)?
             .rfind(['\n', '\r'])
             .map_or(0, |at| at + 1);
         if !old_source[line_begin..block_start]
@@ -341,10 +344,14 @@ impl Editor {
         {
             return None;
         }
+        // Compared as bytes: `prefix_end` follows a line ending in the
+        // old source, but in the new one it may fall inside a
+        // character, and only once the bytes before it match is it a
+        // boundary there too.
         let prefix_end = line_begin;
         if old_source.len() < prefix_end
             || new_source.len() < prefix_end
-            || old_source[..prefix_end] != new_source[..prefix_end]
+            || old_source.as_bytes()[..prefix_end] != new_source.as_bytes()[..prefix_end]
         {
             return None;
         }
@@ -412,11 +419,18 @@ impl Editor {
             // document start) has no blank line before it either, so
             // the checks below would reject it — skip it explicitly to
             // avoid the underflow.
-            if index == 0
-                || checkpoint.blocks[index - 1].tail_continues
-                || !ends_with_blank_line(&old_source[..candidate_old])
-                || !ends_with_blank_line(&new_source[..candidate_new])
-            {
+            if index == 0 || checkpoint.blocks[index - 1].tail_continues {
+                continue;
+            }
+            // A boundary inside a character (an extension's span can
+            // name one) is no boundary.
+            let (Some(old_head), Some(new_head)) = (
+                old_source.get(..candidate_old),
+                new_source.get(..candidate_new),
+            ) else {
+                continue;
+            };
+            if !ends_with_blank_line(old_head) || !ends_with_blank_line(new_head) {
                 continue;
             }
             if !brackets_allowed && new_source[prefix_end..candidate_new].contains('[') {

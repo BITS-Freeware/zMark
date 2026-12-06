@@ -141,7 +141,9 @@ Semantics, exactly:
 - The span is found during inline parsing at the open delimiter's
   first byte (the trigger), like the emphasis machinery: the engine
   registers the open delimiter's first byte as the extension's inline
-  trigger.
+  trigger. That byte must be printable ASCII (`!` through `~`), as
+  every inline trigger must; the rest of the delimiter may be any
+  UTF-8.
 - `can_open`/`can_close` are the CommonMark flanking rules applied to
   the delimiter: an opener cannot follow whitespace, a closer cannot
   precede whitespace, and a delimiter that is both punctuation-flanked
@@ -373,6 +375,12 @@ this section describes its shape and the rules around it.
   `&`, `<`, `*`, `_`, `[`, `!`, `]`), which the loader rejects. At
   each registered byte the engine calls `inline-trigger` in
   registration order; several extensions may share a byte.
+- Counts a hook hands back in bytes or columns (`consume`, a
+  continuation's columns, an inline claim's `end`) never split a
+  character: a byte count that ends inside a UTF-8 character runs on
+  to its end, a character is one column however many bytes it takes,
+  and an inline claim cannot cut a character reference or escape,
+  which stays whole after the claimed node.
 - Hooks' state is the component's own memory, per parse; the engine
   holds an opaque store handle across a document's calls and drops it
   after.

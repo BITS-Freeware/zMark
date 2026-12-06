@@ -361,7 +361,10 @@ pub trait Extension: Send + Sync {
     /// The bytes at which the inline parser hands control to this
     /// extension's [`inline_trigger`](Extension::inline_trigger) hook.
     /// Built-in trigger bytes (`\`, `` ` ``, `&`, `<`, `*`, `_`, `[`,
-    /// `!`, `]`, line breaks) never reach the hook.
+    /// `!`, `]`, line breaks) never reach the hook. Only ASCII bytes
+    /// trigger: a byte of a multi-byte UTF-8 character is not a
+    /// character of its own, so the parser ignores a non-ASCII byte
+    /// here (and in [`inline_skip_bytes`](Extension::inline_skip_bytes)).
     fn inline_triggers(&self) -> &[u8] {
         &[]
     }
@@ -811,7 +814,8 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// content of the open container as usual — typically a paragraph
     /// — and no further block-start scanning happens on the line. A
     /// hook that peels a prefix off a line the container itself keeps
-    /// uses this, as the task list marker does.
+    /// uses this, as the task list marker does. A count that ends
+    /// inside a UTF-8 character runs on to the character's end.
     pub fn consume(&mut self, bytes: usize) {
         self.inner.consume(bytes);
     }
@@ -844,10 +848,27 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
 
     /// The source byte offset of [`line`](Self::line)'s first byte, so
     /// a hook that builds nodes out of the line can give them real
-    /// spans.
+    /// spans. A position further into the line maps to the source
+    /// through [`line_source_offsets`](Self::line_source_offsets).
     #[must_use]
     pub fn line_offset(&self) -> usize {
         self.inner.line_start_offset()
+    }
+
+    /// The source byte offset of every byte of [`line`](Self::line),
+    /// and one more entry for the line's end, so a hook can give the
+    /// nodes it builds out of the line their exact spans.
+    ///
+    /// The line is the source line from its first non-space byte,
+    /// except that the parser replaced each NUL byte with the three
+    /// bytes of U+FFFD: past a NUL, a position in the line is ahead of
+    /// its source offset by two bytes for each NUL before it, and the
+    /// three replacement bytes all map to the NUL's offset. Adding a
+    /// line position to [`line_offset`](Self::line_offset) is only
+    /// right for a line without NUL bytes.
+    #[must_use]
+    pub fn line_source_offsets(&self) -> Vec<usize> {
+        self.inner.line_source_offsets()
     }
 
     /// The source span of the byte range `[start, end)` of the open
@@ -913,6 +934,8 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// `n` bytes further — the content after the marker bytes the hook
     /// matched. The hook opened its block with
     /// [`open_extension_keep_rest`](Self::open_extension_keep_rest).
+    /// A count that ends inside a UTF-8 character runs on to the
+    /// character's end.
     pub fn seek_content(&mut self, n: usize) {
         self.inner.cursor.skip_to_content();
         self.inner.cursor.advance_bytes(n);
@@ -958,7 +981,8 @@ impl<'c, 's, 'l> BlockContinueCtx<'c, 's, 'l> {
     }
 
     /// Consumes `n` more columns off the line, advancing the cursor
-    /// the way a container prefix does — through tabs, in columns. The
+    /// the way a container prefix does — through tabs, in columns. A
+    /// character is one column however many bytes it takes. The
     /// parser opens whatever follows the consumed prefix inside the
     /// block.
     pub fn consume_cols(&mut self, n: usize) {

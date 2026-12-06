@@ -89,6 +89,7 @@ CASES = {
             .replace('kind = "sample"\nopen = "=="\nclose = "=="\nhtml = "<sample>{children}</sample>"',
                      'kind = "boxed"\nmarker = "::"\ntemplate = "<boxed>\\n{children}</boxed>\\n"'),
         "bad-marker"),
+    "21-delimiter-not-ascii": (BASE.replace('open = "=="', 'open = "\u00e9="'), "bad-delimiter"),
 }
 
 def main():

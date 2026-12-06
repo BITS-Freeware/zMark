@@ -527,6 +527,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// behavior for hooks that peel a prefix off a kept line.
     pub(crate) fn consume(&mut self, bytes: usize) {
         self.cursor.bump_n(bytes);
+        self.cursor.finish_char();
     }
 
     /// The full current line, from its first byte, without its line
@@ -562,7 +563,48 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
 
     /// The source offset of the line content's first byte.
     pub(crate) fn line_start_offset(&self) -> usize {
-        self.line_offset + (self.cursor.line().len() - self.line.len())
+        let prefix = self.cursor.line().len() - self.line.len();
+        if self.parser.line_is_src {
+            return self.line_offset + prefix;
+        }
+        // The parser replaced each NUL with the three bytes of U+FFFD,
+        // and an extension's container prefix can hold one, so the
+        // prefix is walked back to the source through the expansions.
+        let src = self.parser.src.as_bytes();
+        let mut replaced = 0;
+        let mut at = self.line_offset;
+        while replaced < prefix && at < src.len() {
+            replaced += if src[at] == 0 { 3 } else { 1 };
+            at += 1;
+        }
+        at
+    }
+
+    /// The source offset of every byte of the hook's line, and of its
+    /// end. After a NUL, which the parser replaced with the three bytes
+    /// of U+FFFD, positions in the line run ahead of the source, and
+    /// each replacement byte maps to the NUL's own offset.
+    pub(crate) fn line_source_offsets(&self) -> Vec<usize> {
+        let start = self.line_start_offset();
+        let len = self.line.len();
+        if self.parser.line_is_src {
+            return (start..=start + len).collect();
+        }
+        let src = self.parser.src.as_bytes();
+        let mut offsets = Vec::with_capacity(len + 1);
+        let mut at = start;
+        while offsets.len() < len && at < src.len() {
+            if src[at] == 0 {
+                offsets.extend([at; 3]);
+            } else {
+                offsets.push(at);
+            }
+            at += 1;
+        }
+        offsets.truncate(len);
+        offsets.resize(len, at);
+        offsets.push(at);
+        offsets
     }
 
     /// The source span of the open paragraph text's buffer range

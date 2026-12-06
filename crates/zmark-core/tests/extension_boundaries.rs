@@ -1,0 +1,250 @@
+//! Positions an extension hands the parser in bytes or columns can
+//! name a point inside a UTF-8 character. The parser must never act on
+//! such a point: it would slice text inside a character, or give a node
+//! a span that no exporter can turn into a line and column. Each case
+//! here was found by fuzzing the host boundary and the package loader.
+
+use std::sync::Arc;
+use zmark_core::Document;
+use zmark_core::arena::NodeId;
+use zmark_core::basic_html::render_with;
+use zmark_core::extension::{
+    BlockContinueCtx, BlockStartCtx, ContinueOutcome, Extension, InlineBracketCtx,
+    InlineTriggerCtx, KindDecl, Options, RenderedChild,
+};
+use zmark_core::node::Node;
+use zmark_core::parser::parse_with;
+
+fn options_with(extension: impl Extension + 'static) -> Options {
+    let mut options = Options::new();
+    options.extension(Arc::new(extension));
+    options
+}
+
+/// Every node's span, in document order, with its kind.
+fn spans(document: &Document<'_>) -> Vec<(String, usize, usize)> {
+    let mut out = Vec::new();
+    let mut stack: Vec<NodeId> = vec![document.root];
+    while let Some(id) = stack.pop() {
+        let span = document.arena.span(id);
+        out.push((
+            format!("{:?}", document.arena.kind(id)),
+            span.start,
+            span.end,
+        ));
+        stack.extend(document.arena.children(id).iter().rev().copied());
+    }
+    out
+}
+
+/// Asserts that every span lies within `source` on character
+/// boundaries.
+fn assert_spans_on_boundaries(source: &str, document: &Document<'_>) {
+    for (kind, start, end) in spans(document) {
+        assert!(
+            start <= end
+                && end <= source.len()
+                && source.is_char_boundary(start)
+                && source.is_char_boundary(end),
+            "{kind} has span {start}..{end}, not on {source:?}'s character boundaries"
+        );
+    }
+}
+
+/// The span of the first text node holding exactly `text`.
+fn text_span(document: &Document<'_>, text: &str) -> (usize, usize) {
+    let mut stack: Vec<NodeId> = vec![document.root];
+    while let Some(id) = stack.pop() {
+        if let Node::Text(found) = document.arena.kind(id) {
+            if found == text {
+                let span = document.arena.span(id);
+                return (span.start, span.end);
+            }
+        }
+        stack.extend(document.arena.children(id).iter().rev().copied());
+    }
+    panic!("no text node {text:?}");
+}
+
+/// Scans a delimiter run at each of its trigger bytes and offers it to
+/// the emphasis machinery, like a declarative inline span.
+struct Triggers(&'static [u8]);
+
+impl Extension for Triggers {
+    fn name(&self) -> &str {
+        "triggers"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "span".to_owned(),
+            container: true,
+            inline_text: true,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        self.0
+    }
+
+    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
+        let run = ctx.scan_run();
+        ctx.push_delim(&run, "span");
+    }
+}
+
+#[test]
+fn a_non_ascii_trigger_byte_never_triggers() {
+    // 0xC3 is the first byte of `é`. Scanning a delimiter run from it
+    // ended the run inside the character and panicked slicing it.
+    let options = options_with(Triggers(&[0xC3, 0xA9, b'%']));
+    for source in ["\u{e9}\u{e9}x\u{e9}\u{e9}\n", "a \u{e9}b\u{e9} %c%\n"] {
+        let document = parse_with(source, &options);
+        assert_spans_on_boundaries(source, &document);
+        let html = render_with(&document, &options);
+        assert!(html.contains('\u{e9}'), "{html}");
+    }
+    // The ASCII trigger beside them still works.
+    let html = render_with(&parse_with("%c%\n", &options), &options);
+    assert!(!html.contains('%'), "{html}");
+}
+
+/// Opens a `box` at a line starting with `marker`, after `skip` bytes
+/// of it, keeping the rest of the line as the box's first paragraph.
+struct Boxer {
+    marker: &'static [u8],
+    skip: usize,
+}
+
+impl Extension for Boxer {
+    fn name(&self) -> &str {
+        "boxer"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "box".to_owned(),
+            container: true,
+            inline_text: false,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn contains_blocks(&self) -> bool {
+        true
+    }
+
+    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        if ctx.line().starts_with(self.marker) {
+            ctx.seek_content(self.skip);
+            ctx.open_extension_keep_rest("box".to_owned(), Box::new(()));
+        }
+    }
+
+    fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+        // One column of prefix, which a multi-byte character fills.
+        if ctx.line().starts_with(self.marker) {
+            ctx.consume_cols(1);
+            ContinueOutcome::Continue
+        } else {
+            ContinueOutcome::Close
+        }
+    }
+
+    fn render(
+        &self,
+        _: &zmark_core::extension::ExtNode,
+        children: &[RenderedChild<'_>],
+        out: &mut String,
+    ) {
+        out.push_str("<box>");
+        for child in children {
+            out.push_str(&child.html);
+        }
+        out.push_str("</box>");
+    }
+}
+
+#[test]
+fn a_block_prefix_never_ends_inside_a_character() {
+    // One byte into `é`: the rest of the line started with a stray
+    // continuation byte, which became U+FFFD, and every span after it
+    // was off.
+    let options = options_with(Boxer {
+        marker: "\u{e9}".as_bytes(),
+        skip: 1,
+    });
+    let source = "\u{e9}x <y\n\u{e9}z\n";
+    let document = parse_with(source, &options);
+    assert_spans_on_boundaries(source, &document);
+    assert_eq!(
+        render_with(&document, &options),
+        "<box><p>x &lt;y\nz</p>\n</box>"
+    );
+    assert_eq!(text_span(&document, "x "), (2, 4));
+    assert_eq!(text_span(&document, "z"), (9, 10));
+}
+
+#[test]
+fn a_block_prefix_over_a_nul_maps_back_to_the_source() {
+    // The parser replaces a NUL with the three bytes of U+FFFD. Four
+    // bytes into `\0\0` (as replaced) is inside the second
+    // replacement; the prefix runs on to its end, and the content after
+    // it starts at source offset 2, not 6.
+    let options = options_with(Boxer {
+        marker: "\u{fffd}".as_bytes(),
+        skip: 4,
+    });
+    let source = "\0\0x <y\n";
+    let document = parse_with(source, &options);
+    assert_spans_on_boundaries(source, &document);
+    assert_eq!(
+        render_with(&document, &options),
+        "<box><p>x &lt;y</p>\n</box>"
+    );
+    assert_eq!(text_span(&document, "x "), (2, 4));
+}
+
+/// Claims every `[`…`]` group, keeping its content's first `end`
+/// bytes as the node's children.
+struct Claimer {
+    end: usize,
+}
+
+impl Extension for Claimer {
+    fn name(&self) -> &str {
+        "claimer"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "claimed".to_owned(),
+            container: true,
+            inline_text: true,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
+        ctx.claim_with_content("claimed".to_owned(), Vec::new(), self.end);
+    }
+}
+
+#[test]
+fn a_claim_never_cuts_a_decoded_character_reference() {
+    // `&eacute;` decodes to the two bytes of `é` but spans eight source
+    // bytes. A claim ending one byte in once kept the whole `é` outside
+    // the node with the span of `&e`; a decoded cell cannot be cut, so
+    // it stays literal after the node with its own full span.
+    let source = "[&eacute;x]\n";
+    let document = parse_with(source, &options_with(Claimer { end: 1 }));
+    assert_spans_on_boundaries(source, &document);
+    assert_eq!(text_span(&document, "\u{e9}"), (1, 9));
+    assert_eq!(text_span(&document, "x"), (9, 10));
+    // Undecoded text still splits where the claim ends.
+    let source = "[abc]\n";
+    let document = parse_with(source, &options_with(Claimer { end: 2 }));
+    assert_eq!(text_span(&document, "ab"), (1, 3));
+    assert_eq!(text_span(&document, "c"), (3, 4));
+}

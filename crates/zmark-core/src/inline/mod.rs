@@ -288,10 +288,13 @@ pub(crate) fn parse_inlines_into(
     // Each extension's trigger bytes join the dispatch table; the same
     // byte from several extensions calls each hook in registration
     // order.
+    // Only ASCII bytes trigger: a byte of a multi-byte character is
+    // not a character of its own, and a delimiter run scanned from one
+    // would end inside the character.
     let mut triggers: Vec<(u8, usize)> = Vec::new();
     if let Some(extensions) = extensions {
         for (index, ext) in extensions.iter().enumerate() {
-            for byte in ext.inline_triggers() {
+            for byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
                 triggers.push((*byte, index));
             }
         }
@@ -308,7 +311,11 @@ pub(crate) fn parse_inlines_into(
     let mut skip_bytes: Vec<u8> = Vec::new();
     if let Some(extensions) = extensions {
         for ext in extensions.iter() {
-            for byte in ext.inline_skip_bytes() {
+            for byte in ext
+                .inline_skip_bytes()
+                .iter()
+                .filter(|byte| byte.is_ascii())
+            {
                 if !skip_bytes.contains(byte) {
                     skip_bytes.push(*byte);
                 }
@@ -1821,13 +1828,26 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                 // The cell straddles `end`: split it.
                                 // A cut inside a character rounds down,
                                 // so both halves stay valid UTF-8 no
-                                // matter what `end` named.
+                                // matter what `end` named. The cut maps
+                                // onto the cell's span only when its
+                                // text is the subject's bytes there; a
+                                // decoded cell (a character reference,
+                                // an escape) is not, and cannot be cut
+                                // without a span inside what it decoded,
+                                // so it rounds down whole and stays
+                                // literal after the node.
                                 let (head, rest, cut) = {
-                                    let text = match &self.pool[cur as usize].kind {
+                                    let cell = &self.pool[cur as usize];
+                                    let text = match &cell.kind {
                                         Kind::Text(t) | Kind::Html(t) => t,
                                         _ => unreachable!("handled above"),
                                     };
-                                    let mut cut = end - consumed;
+                                    let exact = self
+                                        .input
+                                        .as_bytes()
+                                        .get(cell.start as usize..cell.end as usize)
+                                        == Some(text.as_bytes());
+                                    let mut cut = if exact { end - consumed } else { 0 };
                                     if cut > text.len() {
                                         cut = text.len();
                                     }
@@ -1837,6 +1857,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                     (text[..cut].to_owned(), text[cut..].to_owned(), cut)
                                 };
                                 self.pool[cur as usize].kind = Kind::Text(head);
+                                let cell_end = self.pool[cur as usize].end;
                                 {
                                     let cell = &mut self.pool[cur as usize];
                                     cell.end = cell.start + cut as u32;
@@ -1844,13 +1865,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                 kept.push(cur);
                                 consumed = end;
                                 if !rest.is_empty() {
-                                    let rest_len = rest.len() as u32;
                                     let rest_id = self.alloc(Kind::Text(rest));
                                     {
                                         let head_end = self.pool[cur as usize].end;
                                         let rc = &mut self.pool[rest_id as usize];
                                         rc.start = head_end;
-                                        rc.end = head_end + rest_len;
+                                        rc.end = cell_end;
                                     }
                                     let cur_next = self.pool[cur as usize].next;
                                     self.pool[cur as usize].next = Some(rest_id);
