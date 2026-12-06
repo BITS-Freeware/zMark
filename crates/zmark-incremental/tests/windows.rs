@@ -7,7 +7,8 @@
 //!
 //! The cases are generated deterministically: documents built from
 //! blocks of every kind (with LF and CRLF endings), each edited
-//! once at a random place, under three option sets. Each case's
+//! once at a random place, under plain CommonMark, GFM and every
+//! built-in extension (footnotes' document pass included). Each case's
 //! changed spans are recorded in `tests/windows.golden`, whose first
 //! line is a hash of every case's inputs, so a change to the generator
 //! shows up as such. When the planner changes on purpose, review the
@@ -155,20 +156,7 @@ fn edit(rng: &mut Rng, old: &str) -> String {
 
 fn options(name: &str) -> Options {
     let mut options = Options::new();
-    let names: &[&str] = match name {
-        "core" => &[],
-        "gfm" => &["gfm"],
-        _ => &[
-            "front_matter",
-            "gfm",
-            "math",
-            "wiki_links",
-            "highlight",
-            "heading_identifiers",
-            "description_lists",
-        ],
-    };
-    for name in names {
+    if name != "core" {
         for extension in zmark_ext::by_name(name).expect("a built-in name") {
             options.extension(extension);
         }
@@ -271,4 +259,23 @@ fn reparse_windows_match_the_record() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+/// Deleting the last block leaves an empty window at the start of its
+/// line, not a full parse: the new source ends exactly where the
+/// prefix does.
+#[test]
+fn deleting_the_last_block_reports_an_empty_window() {
+    // kills: lib.rs `new_source.len() < prefix_end` with `<=`
+    let old = "a\n\nb\n";
+    let new = "a\n\n";
+    let options = Options::new();
+    let previous = parse_with(old, &options);
+    let (document, spans) = Editor::new(options.clone()).update(&previous, old, new);
+    let full = parse_with(new, &options);
+    assert_eq!(
+        dump_tree(&document.arena, document.root),
+        dump_tree(&full.arena, full.root)
+    );
+    assert_eq!(spans, vec![Span::new(3, 3)]);
 }

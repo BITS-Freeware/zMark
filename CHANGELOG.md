@@ -119,6 +119,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   raw and 320 KiB gzipped for the parser (decisions 0029 and 0059).
 - The wasm module carries the three exporters, and its size budget is
   raised to 1 MiB raw and 400 KiB gzipped (decision 0060).
+- The wasm module's gzipped size budget is raised to 432 KiB for the
+  iterative rewrites that fixed deep nesting (decision 0029).
 - `CodeHighlighter` gains a defaulted `take_error`, so a highlighter
   can report a failure into the document's problems.
 - Breaking for code that matches `Mdast` exhaustively: the enum
