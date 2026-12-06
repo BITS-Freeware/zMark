@@ -33,6 +33,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/zmark-python/tests/` | every CI run |
 | mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe, and on the GFM, footnotes, front matter and math spec files except differences listed with a label and a reason | `crates/zmark-mdast/tests/` | every CI run |
 | micromark differential | zMark's HTML equals micromark's on the spec examples, the mdast probes and the GFM and front matter spec files, except differences listed with a label and a reason | `crates/zmark-ext/tests/micromark.rs`, `crates/zmark-ext/tests/micromark/` | every CI run |
+| cmark-gfm differential | zMark's HTML with the GFM extensions equals cmark-gfm's on generated documents and the fuzz seed corpora, except differences listed with their causes, labels and reasons | `crates/zmark-ext/tests/cmark_gfm.rs`, `tests/cmark-gfm/`, `tools/cmark-gfm/` | every CI run |
 | Host extensions from the bindings | The Rust battery, and its mirrors in Python, JavaScript and Swift, exercise the same host-extension contract (fenced blocks, claim+override, inline triggers, latched errors, validation) through each binding's callback surface | `crates/zmark-ffi/tests/host_extension.rs`, `crates/zmark-python/tests/test_host_extensions.py`, `crates/zmark-wasm/node-tests/run.mjs`, `bindings/swift` (`ZMarkContract`) | every CI run |
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
 | Round trip | `format` is idempotent and keeps the rendered HTML the same, for the core and with built-in and loaded extensions: every CommonMark and built-in spec example (with its own extension, the GFM set, every built-in and none), the conformance kit's behavior packages, the fuzz seed corpus, and seeded generated documents under seven extension sets | `crates/zmark-writer/tests/` | every CI run |
@@ -62,6 +63,11 @@ cargo fuzz run parse_with_extension    -- -max_total_time=3600  # every built-in
 cargo fuzz run parse_manifest          -- -max_total_time=3600  # extension manifest parser
 cargo fuzz run load_component          -- -max_total_time=3600  # WebAssembly component loader
 cargo fuzz run round_trip              -- -max_total_time=3600  # the writer's round trip
+cargo fuzz run edit_sequence           -- -max_total_time=3600  # incremental updates vs full parses
+cargo fuzz run exports                 -- -max_total_time=3600  # JSON tree and mdast vs serde_json
+cargo fuzz run safe_preset             -- -max_total_time=3600  # no raw tag or dangerous URL survives
+cargo fuzz run load_package            -- -max_total_time=3600  # packages loaded from memory
+cargo fuzz run host_boundary           -- -max_total_time=3600  # a C host answering every hook
 cargo fuzz cmin to_html                                         # minimize the corpus
 ```
 
@@ -77,7 +83,9 @@ every built-in, the GFM set or none (the first byte picks) and fails
 when the written text renders differently or writes differently a
 second time. `parse_manifest` holds the manifest parser to its promise of a manifest
 or a one-line error with a span inside the input, and `load_component`
-holds the component loader to a working, capped sandbox or an error.
+holds the component loader to a working, capped sandbox or an error. The
+five M20 targets are described in `docs/security-model.md`, under
+the surfaces they cover.
 
 The minimized corpus is not committed in full (it is tens of megabytes
 of near-duplicate files); instead a deterministic subset is checked in
@@ -160,6 +168,74 @@ KILLABLE but was once "caught" only by a wall-clock scaling test
 the same tree — timing catches do not count as kills (decision 0040).
 `DelimList::push` `115:13`/`114:13`-style field-deletion mutants are
 absorbed by struct-update syntax that re-supplies the field.
+
+#### M20: the renderer, `zmark-ext` and `zmark-incremental`
+
+M20 extended the runs to `basic_html.rs` (again, after the adopter
+hooks rewrote much of it), every source file of `zmark-ext` and
+`zmark-incremental`'s `lib.rs`, one file per run, under the same
+policy. A file in `zmark-core` runs against the tests of `zmark-core`
+and `zmark-ext`; a file in `zmark-ext` against `zmark-ext`'s; the
+incremental crate against its own. Each run skips the wall-clock
+scaling tests (`--skip scale_linearly --skip scales_linearly --skip
+costs_the_same`), whose catches do not count:
+
+```sh
+cargo mutants --jobs 2 --timeout 60 --minimum-test-timeout 20 \
+    --file crates/zmark-ext/src/tables.rs --test-package zmark-ext \
+    --output mutants-out/tables \
+    -- -- --skip scale_linearly --skip scales_linearly --skip costs_the_same
+```
+
+Results (2026-12-06; `autolink.rs` was run again after decision 0067
+rewrote its email pass):
+
+| File | Mutants | Caught | Missed | Unviable | Timeouts |
+| --- | --- | --- | --- | --- | --- |
+| `zmark-core` `basic_html.rs` | 165 | 149 | 6 | 8 | 2 |
+| `autolink.rs` | 394 | 334 | 25 | 5 | 30 |
+| `deflists.rs` | 61 | 56 | 2 | 3 | 0 |
+| `footnotes.rs` | 156 | 137 | 9 | 8 | 2 |
+| `front_matter.rs` | 18 | 14 | 0 | 4 | 0 |
+| `heading_identifiers.rs` | 30 | 27 | 1 | 2 | 0 |
+| `highlight.rs` | 15 | 13 | 0 | 2 | 0 |
+| `lib.rs` | 46 | 30 | 0 | 16 | 0 |
+| `math.rs` | 24 | 22 | 0 | 2 | 0 |
+| `slug_table.rs` | 10 | 9 | 1 | 0 | 0 |
+| `slugger.rs` | 11 | 11 | 0 | 0 | 0 |
+| `smart_typography.rs` | 53 | 48 | 4 | 1 | 0 |
+| `tables.rs` | 195 | 160 | 12 | 6 | 17 |
+| `tagfilter.rs` | 31 | 29 | 1 | 1 | 0 |
+| `tasklist.rs` | 75 | 68 | 2 | 1 | 4 |
+| `wiki_links.rs` | 15 | 13 | 0 | 2 | 0 |
+| `zmark-incremental` `lib.rs` | 284 | 231 | 25 | 11 | 17 |
+| **Total** | **1583** | **1351** | **88** | **72** | **72** |
+
+That is 93.9% of the mutants that compiled and finished (1351 of
+1439). Every one of the 160 survivors has its own verdict and
+rationale in `docs/testing/mutation-survivors-M20.json`:
+
+- **19 killed** by tests written after the run, each confirmed by a
+  targeted run against its mutants. They live in the `mutants_*.rs`
+  files, `footnote_nesting.rs`, `email_runs.rs` and the incremental
+  crate's `extensions.rs` and `windows.rs`, with `// kills:` comments.
+- **1 fixed.** The survivor at `basic_html.rs` 493:13 showed that a
+  hook declining a list item an extension had moved out of its list
+  changed how the item rendered. A second survivor, in smart
+  typography's check for its own replacements, led to a bug in
+  autolink's email pass, which merged the text nodes smart typography
+  looks for inside math (decision 0067). Both have regression tests.
+- **67 equivalent**, mostly bounds that the values reaching them never
+  test (a block's start is always inside the source; a table row never
+  ends in a line feed), capacity hints, window-end choices in the
+  incremental planner that change only how much is reparsed, and
+  merges of a single node.
+- **1 killable**: `zmark-incremental` 452:22 stops counting window
+  attempts, so a long edit reparses quadratically with the same
+  output. `tests/pathological.rs` catches it in 30 seconds against
+  0.3, but timing catches do not count.
+- **72 hangs**, decision 0040's class: each stops a scan position from
+  advancing.
 
 ### Coverage
 
@@ -359,9 +435,10 @@ HTML for plain and GFM rendering, one problem per author mistake,
 unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
 enforces the size budget from decision 0029: the `.wasm` stays under
-1 MiB raw and 400 KiB (409,600 bytes) gzipped (amended by decision
-0059 when the manifest parser joined the module, and by decision 0060
-when the JSON, mdast and CommonMark exporters did). It then packs the npm
+1 MiB raw and 432 KiB (442,368 bytes) gzipped (amended by decision
+0059 when the manifest parser joined the module, by decision 0060
+when the JSON, mdast and CommonMark exporters did, and in M20 when the
+deep-nesting fixes made them iterative). It then packs the npm
 package from the same glue, installs the tarball into an empty project,
 imports it by name and runs the harness against the installed copy
 (`scripts/pack-npm.sh`, decision 0057). There are no Rust unit tests inside
@@ -532,6 +609,46 @@ or `zmark-bug`, which fails the test until fixed) and whose reason
 says why. As with the mdast fixtures, the test holds both directions.
 Decision 0052 records the groups.
 
+### The cmark-gfm differential (M20)
+
+cmark-gfm is the reference implementation of the GFM extensions. The
+corpus (`tests/cmark-gfm/cases.jsonl`, 3,511 cases) holds the HTML that
+cmark-gfm 0.29.0.gfm.13 (through `cmarkgfm` 2025.10.22, pinned in
+`tools/cmark-gfm/requirements.txt`) renders with the tables,
+strikethrough, autolink, task list and tag filter extensions on and raw
+HTML allowed: 2,000 documents from a fixed-seed generator over a GFM
+vocabulary (a quarter with footnotes on), and the seed corpora of the
+`to_html`, `parse_document` and `round_trip` fuzz targets. It is
+generated by the checked-in generator:
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r tools/cmark-gfm/requirements.txt
+.venv/bin/python tools/cmark-gfm/gen_cases.py
+```
+
+`cargo test -p zmark-ext --test cmark_gfm` renders every case with
+zMark's matching built-ins. cmark-gfm forks cmark at CommonMark 0.29
+where zMark follows 0.31.2, so the two differ in places. Each
+differing case is listed in `tests/cmark-gfm/differences.json` with
+every cause it differs for, and each cause is a group with a label
+(`interpretation`, `spec-version`, `reference-quirk`, `extension`,
+`cmark-gfm-bug`, `reference-bug`, or `zmark-bug`, which fails the test
+until fixed)
+and a reason. As with the micromark differential, the test holds both
+directions.
+
+`tools/cmark-gfm/triage.py` finds a case's causes one at a time: it
+shrinks the input to a minimal one that still differs, names the cause,
+removes it from the case, and repeats until the outputs agree. Every
+cause was then checked by hand against CommonMark 0.31.2, the GFM
+specification, cmark 0.31.2 and commonmark.js 0.31.2. The first run
+found four zMark bugs, all fixed with regression tests (the autolink
+triggers changed emphasis flanking, a domain scan stopped at the end of
+a line, a one-character URL host, a leading byte order mark), and one
+place where zMark is deliberately stricter than cmark-gfm: the tag
+filter checks every `<` in inline raw HTML, because cmark-gfm's
+start-only check lets a `<script>` through after a comment's `--!>`.
+
 ### The CommonMark writer (M16)
 
 `crates/zmark-writer/tests/` holds four suites. `round_trip.rs` and
@@ -668,28 +785,68 @@ demonstration.
 
 ## Known Differences
 
-Against cmark, the reference implementation for plain CommonMark, there is no difference: every spec example and every differential case matches byte for byte. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
+Against cmark, the reference implementation for plain CommonMark, every spec example matches byte for byte, and so does every differential case except in three explained ways that `crates/zmark-core/tests/differential.rs` checks case by case: a link to a dangerous URL, which zMark's renderer empties (the safe forms are compared instead); a link reference definition whose title has text after it on its line, whose title is not part of the definition, as the specification, commonmark.js and cmark after 0.31.2 agree, though cmark 0.31.2 as released still resolves links with it; and a lazy continuation line's leading spaces and tabs, which the specification and commonmark.js remove as on any paragraph line and cmark 0.31.2 keeps (decision 0066). Where cmark 0.31.2 departs from the specification's text and commonmark.js does not, zMark follows the specification: the two cases so far are these lazy lines and a whitespace-only line after an empty list item's first line (decision 0066), and each has a regression fixture. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
 
 - micromark's HTML: 188 cases in 24 groups, in `crates/zmark-ext/tests/micromark/differences.json` (decision 0052).
 - remark's mdast trees for the GFM, footnote, front matter and math spec files: 49 cases in 16 groups, in `crates/zmark-mdast/tests/differences.json` (decision 0055).
+- cmark-gfm's HTML with the GFM extensions: 187 cases in 14 groups, in `tests/cmark-gfm/differences.json` (decision 0064). cmark-gfm follows CommonMark 0.29, so most are core rule changes since then.
 
 None of them is labeled a zMark bug. The built-in extensions' own choices of reference (cmark-gfm, comrak, GitHub's slugger) are listed in `docs/migration-guide.md`, "Known output differences".
 
 ## Results
 
-Latest long-run results (2026-11-13). These hour-long runs cover the
-first two fuzz targets only. All five targets (`to_html`,
-`parse_document`, `parse_with_extension`, `parse_manifest`,
-`load_component`) run for three minutes each in the Fuzz workflow on
+All eleven targets run for three minutes each in the Fuzz workflow on
 every pull request and every push to `main`, from their committed
-seeds. Hour-long runs of the other
-three have not been recorded yet.
+seeds. The hour-long runs recorded so far:
 
-- `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
+- M20 (2026-12-06), the five new targets, one hour each with
+  `-max_len=4096`, each finishing with no crash, hang, slow input or
+  out-of-memory:
+  - `edit_sequence`: 578,819 executions.
+  - `safe_preset`: 3,869,314 executions.
+  - `load_package`: 4,363,148 executions.
+  - `host_boundary`: 928,487 executions. The first hour ran only
+    72,239, because two 47-byte inputs took 15 and 20 seconds each: a
+    host's block-start count of `u32::MAX` was walked one step at a
+    time past the end of the line. Counts now stop at the line's end
+    (regression test in `extension_boundaries.rs`), and the rerun
+    hour is the one recorded.
+  - `exports`: 656,869 executions. The first hour crashed after 18
+    minutes on a wiki link in the text a table keeps in front of its
+    header, which had no source map (fixed, regression tests in
+    `spans.rs` and `untrusted_spans.rs`). The second stopped on the
+    harness itself: `serde_json`'s reader refuses JSON nested past
+    128 levels, which a few kilobytes of block quotes exceed, so the
+    target now reads back with the limit off and a growing stack.
+    The third hour is the one recorded.
+
+  `edit_sequence`, `safe_preset` and `load_package` ran on the code
+  before the count fix, which only stops a walk at the end of its
+  line; the two reruns ran on the final parser.
+
+  The adopter hooks (decision 0061) then added fields to the C vtable,
+  which `host_boundary` did not mirror, so CI's three-minute run found
+  the engine reading past the target's shorter struct. The target now
+  mirrors every field, fuzzes `render_kind`, `begin_render`,
+  `document_suffix` and the front matter delimiter, and checks each
+  copied struct's size against `zmark_ffi`'s at compile time. Its
+  first hour on the new hooks crashed within seconds: a node decision
+  reached `emit_node` with a count ending inside a character, and the
+  next text scan panicked slicing there (fixed for every trigger count,
+  regression test in `extension_boundaries.rs`). The rerun hour ran
+  718,293 executions with no finding.
+
+  The final fixes (decision 0067's email pass and the renderer's path
+  for a misplaced list item) touch what four of the targets cover, so
+  those four ran another hour together on the final code, four cores
+  shared, with no finding: `edit_sequence` 507,944 executions,
+  `exports` 364,113, `safe_preset` 2,146,439 and `host_boundary`
+  554,511.
+- 2026-11-13: `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
   hangs, 0 OOMs. One real panic found in an earlier run (title
   post-processing slicing past a one-byte quoted title) fixed and made a
   regression test.
-- `parse_document` (parser only): 1 hour, 11.67M executions, 0 crashes,
+- 2026-11-13: `parse_document` (parser only): 1 hour, 11.67M executions, 0 crashes,
   0 hangs, 0 OOMs.
 - Corpora after `cargo fuzz cmin`: 9,334 files (`to_html`), 8,919 files
   (`parse_document`), from ~35k raw files per target.
@@ -724,3 +881,14 @@ for method and policy):
   `docs/testing/mutation-survivors-0.1.0.json`), the remaining 110 by
   mutation class with the run-data patterns given above. 32 concrete
   kill-test candidates are recorded there for follow-up after 0.1.0.
+
+Mutation testing, 2026-12-06 (M20; see "M20: the renderer, `zmark-ext`
+and `zmark-incremental`" above):
+
+- 1583 mutants across `basic_html.rs`, every `zmark-ext` source file
+  and `zmark-incremental`'s `lib.rs`: **1351 caught / 88 missed / 72
+  unviable / 72 timeouts**.
+- All 160 survivors have individual verdicts in
+  `docs/testing/mutation-survivors-M20.json`: 19 killed by new tests,
+  1 fixed, 67 equivalent, 1 killable only by timing, 72 hangs. Two
+  survivors led to bugs, both fixed with regression tests.

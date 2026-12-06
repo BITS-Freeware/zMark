@@ -79,8 +79,13 @@ pub const ID_PREFIX: &str = "id_prefix";
 /// any single render. `begin_render` resets it.
 #[derive(Default)]
 struct RenderState {
-    /// How many definitions the render has entered.
+    /// How many definitions the render has entered (the reference's
+    /// `footnote_ix`).
     ix: u32,
+    /// The `ix` the last backrefs were written for (the reference's
+    /// `written_footnote_ix`): a definition whose nested definition
+    /// already wrote them at the same count writes none.
+    written: u32,
     /// The referenced definitions, rendered at the end of the
     /// document, with their first-reference numbers.
     deferred: Vec<(i64, Item)>,
@@ -102,9 +107,53 @@ struct Item {
 
 /// What a nested definition leaves in its parent's HTML. Rendered
 /// output never holds a NUL: the parser replaces every one in the
-/// source.
+/// source. It ends with the line ending the definition's own HTML ends
+/// with, so the block after it starts without another.
 fn placeholder(index: usize) -> String {
-    format!("\u{0}{index}\u{0}")
+    format!("\u{0}{index}\u{0}\n")
+}
+
+/// The first placeholder in `html` at or after byte `from` that names a
+/// nested definition still waiting to render: where it starts, where
+/// the text after it resumes, and the definition's index.
+fn next_nested(state: &RenderState, html: &str, from: usize) -> Option<(usize, usize, usize)> {
+    let mut search = from;
+    while let Some(offset) = html[search..].find('\u{0}') {
+        let at = search + offset;
+        let after = &html[at + 1..];
+        let close = after.find('\u{0}')?;
+        let resume = at + 1 + close + 1;
+        let resume = resume + usize::from(html[resume..].starts_with('\n'));
+        if let Ok(index) = after[..close].parse::<usize>() {
+            if state.nested.get(index).is_some_and(Option::is_some) {
+                return Some((at, resume, index));
+            }
+        }
+        search = resume;
+    }
+    None
+}
+
+/// `html` without the placeholders of definitions that are not there
+/// to render; an unterminated NUL stays as it is.
+fn strip_placeholders(html: &str) -> std::borrow::Cow<'_, str> {
+    if !html.contains('\u{0}') {
+        return std::borrow::Cow::Borrowed(html);
+    }
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find('\u{0}') {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + 1..];
+        let Some(close) = after.find('\u{0}') else {
+            out.push_str(&rest[at..]);
+            return std::borrow::Cow::Owned(out);
+        };
+        rest = &after[close + 1..];
+        rest = rest.strip_prefix('\n').unwrap_or(rest);
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
 }
 
 impl Extension for Footnotes {
@@ -478,103 +527,129 @@ impl Footnotes {
         self.id_prefix.lock().unwrap().clone()
     }
 
-    /// Writes one definition's list item. The definitions nested in it
-    /// render first, in document order, exactly when a render that
-    /// meets them in its children would have entered them.
+    /// Writes one definition's list item the way the reference's
+    /// renderer walks it: entering a definition opens the section
+    /// before the first one and numbers it, its blocks follow (each on
+    /// its own line, a nested definition right where it was written),
+    /// and leaving it writes its backrefs, inside its last paragraph
+    /// when it ends with one. A definition whose nested definition
+    /// wrote backrefs at the same number writes none.
+    ///
+    /// Nested definitions can go arbitrarily deep, so the walk keeps
+    /// its own stack and writes straight into `out`: depth costs heap,
+    /// and no definition's HTML is copied into its parent's.
     fn write_item(&self, state: &mut RenderState, item: Item, out: &mut String) {
-        let children: Vec<(Option<&'static str>, String)> = item
-            .children
-            .into_iter()
-            .map(|(kind, html)| (kind, self.fill_nested(state, &html)))
-            .collect();
-        let name = item.name.as_str();
-        if state.ix == 0 {
-            out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+        /// What is left to write.
+        enum Work {
+            /// A definition's list item, from its start.
+            Start(Item),
+            /// Content HTML from byte `from` on, with the placeholders
+            /// of nested definitions still in it.
+            Html { html: String, from: usize },
+            /// A definition's backrefs and closing tags, after its
+            /// content; `in_paragraph` puts the backrefs inside the
+            /// definition's last paragraph.
+            End {
+                name: String,
+                total_references: i64,
+                in_paragraph: bool,
+            },
         }
-        state.ix += 1;
-        let fnix = state.ix;
-        out.push_str("<li id=\"");
-        out.push_str(&escape_href(&self.prefix()));
-        out.push_str("fn-");
-        out.push_str(&escape_href(name));
-        out.push_str("\">");
-        // A definition's first block starts on its own line, exactly as
-        // any block after a mid-line tag does; with no children the
-        // backrefs follow the tag directly.
-        if !children.is_empty() {
-            out.push('\n');
-        }
-        // A definition whose last child is a paragraph carries the
-        // backrefs inside that paragraph; after any other tail they go
-        // bare on their own line.
-        let last_para = children
-            .last()
-            .filter(|(kind, _)| *kind == Some("paragraph"))
-            .map(|(_, html)| html.as_str());
-        match last_para {
-            Some(html) if html.ends_with("</p>\n") => {
-                for (_, html) in &children[..children.len() - 1] {
-                    out.push_str(html);
+        let mut stack = vec![Work::Start(item)];
+        while let Some(work) = stack.pop() {
+            match work {
+                Work::Start(item) => {
+                    if state.ix == 0 {
+                        out.push_str("<section class=\"footnotes\" data-footnotes>\n<ol>\n");
+                    }
+                    state.ix += 1;
+                    out.push_str("<li id=\"");
+                    out.push_str(&escape_href(&self.prefix()));
+                    out.push_str("fn-");
+                    out.push_str(&escape_href(&item.name));
+                    out.push_str("\">");
+                    // A first block starts on its own line, as any block
+                    // after a mid-line tag does; a nested definition
+                    // follows the tag directly, and with no children
+                    // the backrefs do.
+                    let mut children = item.children;
+                    if children
+                        .first()
+                        .is_some_and(|(_, html)| !html.starts_with('\u{0}'))
+                    {
+                        out.push('\n');
+                    }
+                    // A definition whose last child is a paragraph
+                    // carries the backrefs inside that paragraph; after
+                    // any other tail they go bare on their own line. A
+                    // paragraph holds no nested definition, so its HTML
+                    // ends as written.
+                    let in_paragraph = children.last().is_some_and(|(kind, html)| {
+                        *kind == Some("paragraph") && html.ends_with("</p>\n")
+                    });
+                    if in_paragraph {
+                        if let Some((_, html)) = children.last_mut() {
+                            html.truncate(html.len() - "</p>\n".len());
+                        }
+                    }
+                    stack.push(Work::End {
+                        name: item.name,
+                        total_references: item.total_references,
+                        in_paragraph,
+                    });
+                    stack.extend(
+                        children
+                            .into_iter()
+                            .rev()
+                            .map(|(_, html)| Work::Html { html, from: 0 }),
+                    );
                 }
-                out.push_str(&html[..html.len() - "</p>\n".len()]);
-                out.push(' ');
-                self.write_backrefs(out, name, item.total_references, fnix);
-                out.push_str("</p>\n");
+                Work::Html { html, from } => match next_nested(state, &html, from) {
+                    Some((at, resume, index)) => {
+                        out.push_str(&html[from..at]);
+                        let nested = state.nested[index].take();
+                        stack.push(Work::Html { html, from: resume });
+                        if let Some(nested) = nested {
+                            stack.push(Work::Start(nested));
+                        }
+                    }
+                    None => out.push_str(&strip_placeholders(&html[from..])),
+                },
+                Work::End {
+                    name,
+                    total_references,
+                    in_paragraph,
+                } => {
+                    if in_paragraph {
+                        out.push(' ');
+                        self.write_backrefs(state, out, &name, total_references);
+                        out.push_str("</p>\n");
+                    } else if self.write_backrefs(state, out, &name, total_references) {
+                        out.push('\n');
+                    }
+                    out.push_str("</li>\n");
+                }
             }
-            _ => {
-                for (_, html) in &children {
-                    out.push_str(html);
-                }
-                if self.write_backrefs(out, name, item.total_references, fnix) {
-                    out.push('\n');
-                }
-            }
         }
-        out.push_str("</li>\n");
     }
 
-    /// Replaces each nested definition's placeholder in `html` with its
-    /// rendering, in order.
-    fn fill_nested(&self, state: &mut RenderState, html: &str) -> String {
-        if !html.contains('\u{0}') {
-            return html.to_owned();
-        }
-        let mut out = String::with_capacity(html.len());
-        let mut rest = html;
-        while let Some(at) = rest.find('\u{0}') {
-            out.push_str(&rest[..at]);
-            let after = &rest[at + 1..];
-            let Some(close) = after.find('\u{0}') else {
-                out.push_str(&rest[at..]);
-                return out;
-            };
-            let item = after[..close]
-                .parse::<usize>()
-                .ok()
-                .and_then(|index| state.nested.get_mut(index)?.take());
-            if let Some(item) = item {
-                self.write_item(state, item, &mut out);
-            }
-            rest = &after[close + 1..];
-        }
-        out.push_str(rest);
-        out
-    }
-
-    /// Writes the definition's backrefs; returns whether any were
-    /// written, mirroring the reference's put-footnote-backref.
+    /// Writes the definition's backrefs, numbered with the current
+    /// `ix`, unless backrefs were already written at that number;
+    /// returns whether it wrote, mirroring the reference's
+    /// `put_footnote_backref`. A nested definition with no references
+    /// writes none and still counts as having written.
     fn write_backrefs(
         &self,
+        state: &mut RenderState,
         out: &mut String,
         name: &str,
         total_references: i64,
-        fnix: u32,
     ) -> bool {
-        // A definition in the output always has at least one
-        // reference; the zero case stays unreachable but harmless.
-        if total_references <= 0 {
-            return true;
+        if state.written >= state.ix {
+            return false;
         }
+        state.written = state.ix;
+        let fnix = state.ix;
         for ref_num in 1..=total_references {
             // The first backref is bare; each later one separates with
             // a space and carries its number as a suffix and a mark.

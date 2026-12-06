@@ -5,6 +5,8 @@
 //! the cursor stays on the tab byte and records how many columns of it
 //! remain; those become spaces when the line's content is taken.
 
+use std::cell::Cell;
+
 /// A cursor over a line of source text.
 #[derive(Debug, Clone)]
 pub(crate) struct Cursor<'t> {
@@ -18,6 +20,12 @@ pub(crate) struct Cursor<'t> {
     /// partially consumed tab. Zero when `pos` is not on a tab or the tab was
     /// not partially consumed.
     partial_tab: usize,
+    /// The last whitespace run [`find_nonspace`](Self::find_nonspace)
+    /// crossed: where it started, and the position and column of the
+    /// byte after it. Every container on a line asks for the next
+    /// non-space byte; without this, deep indentation is scanned once
+    /// per container, which is quadratic in the depth on every line.
+    nonspace: Cell<Option<(usize, usize, usize)>>,
 }
 
 impl<'t> Cursor<'t> {
@@ -28,6 +36,7 @@ impl<'t> Cursor<'t> {
             pos: 0,
             col: 0,
             partial_tab: 0,
+            nonspace: Cell::new(None),
         }
     }
 
@@ -80,6 +89,15 @@ impl<'t> Cursor<'t> {
     /// The position and virtual column of the next byte that is not a space
     /// or tab, counting from the cursor.
     pub(crate) fn find_nonspace(&self) -> (usize, usize) {
+        // Anywhere inside a run already crossed, the answer is the same:
+        // the bytes up to its end are spaces and tabs, and the column
+        // after them is the natural one, whatever part of a tab the
+        // cursor stands in.
+        if let Some((start, pos, col)) = self.nonspace.get() {
+            if start <= self.pos && self.pos < pos {
+                return (pos, col);
+            }
+        }
         let mut pos = self.pos;
         let mut col = self.col;
         while let Some(&b) = self.line.get(pos) {
@@ -91,6 +109,9 @@ impl<'t> Cursor<'t> {
                 break;
             }
             pos += 1;
+        }
+        if pos > self.pos {
+            self.nonspace.set(Some((self.pos, pos, col)));
         }
         (pos, col)
     }
@@ -128,9 +149,24 @@ impl<'t> Cursor<'t> {
                 self.col += 1;
                 left -= 1;
                 self.partial_tab = 0;
+                // A character is one column, however many bytes it
+                // takes: the cursor never stops inside one.
+                self.finish_char();
             }
         }
         true
+    }
+
+    /// Steps over the continuation bytes of a UTF-8 character the
+    /// cursor stands inside, without counting a column for them, so a
+    /// count a hook gave in bytes or columns never leaves the cursor
+    /// inside a character. Every position past the cursor is then a
+    /// boundary of the line, and the line maps back to the source one
+    /// character at a time.
+    pub(crate) fn finish_char(&mut self) {
+        while self.line.get(self.pos).is_some_and(|&b| b & 0xC0 == 0x80) {
+            self.pos += 1;
+        }
     }
 
     /// Moves the cursor to the first non-space byte from here.
@@ -160,6 +196,7 @@ impl<'t> Cursor<'t> {
                 self.col += 1;
             }
         }
+        self.finish_char();
     }
 
     /// The line's bytes, without its line ending.
@@ -193,9 +230,12 @@ impl<'t> Cursor<'t> {
         self.partial_tab = 0;
     }
 
-    /// Advances `n` bytes, tabs expanding to tab stops of four.
+    /// Advances `n` bytes, tabs expanding to tab stops of four, and
+    /// stops at the end of the line. The count can come from a host
+    /// (up to `u32::MAX`), so the walk is bounded by the line, not by
+    /// the count.
     pub(super) fn bump_n(&mut self, n: usize) {
-        for _ in 0..n {
+        for _ in 0..n.min(self.line.len().saturating_sub(self.pos)) {
             self.bump();
         }
     }

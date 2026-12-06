@@ -1504,6 +1504,14 @@ fn validate_inline_span(
             format!("{key}.open: must be 1-{MAX_SPAN_DELIMITER} bytes"),
         ));
     }
+    // The open's first byte is the span's inline trigger, and a trigger
+    // is one printable ASCII byte, as for `wasm.inline_triggers`.
+    if !open.as_bytes()[0].is_ascii_graphic() {
+        return Err(err(
+            Some(open_v.span()),
+            format!("{key}.open: must start with a printable ASCII byte"),
+        ));
+    }
     let close_v = leaf(
         &raw.close,
         entry.span(),

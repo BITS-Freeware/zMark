@@ -163,10 +163,12 @@ pub struct SpannedDef<'a> {
     /// bracket through the end of the line the definition ends on,
     /// excluding that line's ending.
     pub span: Span,
-    /// Whether the definition's construct consumed its title. A title
-    /// that failed its own end-of-line check stays captured in `def`
-    /// for link resolution, as the reference implementations resolve
-    /// it, but the definition the export shows carries no title.
+    /// `false` when what looked like a title followed the destination
+    /// but had more text after it on its line. Such a title is not part
+    /// of the definition: `def` has no title, and the title's line stays
+    /// paragraph text. (Before M20, `def` kept that title for link
+    /// resolution, as cmark 0.31.2 as released does; the specification,
+    /// commonmark.js and later cmark do not.)
     pub titled: bool,
 }
 

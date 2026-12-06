@@ -1,0 +1,832 @@
+{
+ "run": "M20, 2026-12-06: basic_html.rs, every zmark-ext source file and zmark-incremental's lib.rs, under decision 0040's policy. Per-file counts are in TESTING.md.",
+ "verdicts": {
+  "KILLED": "A test written after the run catches it; kill_test names the test, and a targeted run confirmed it.",
+  "FIXED": "The survivor pointed at a bug; the code it mutated changed, and kill_test names the regression test.",
+  "EQUIVALENT": "No reachable input tells the mutant from the original; the rationale says why.",
+  "KILLABLE": "A test could tell it apart; the rationale says which and why it does not count.",
+  "HANG": "The mutant timed out, decision 0040's hang class."
+ },
+ "mutants": [
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:213:24: delete ! in kind_hooks",
+   "verdict": "KILLED",
+   "rationale": "With the negation gone, an extension listing a kind it already listed is added again and offered the node twice.",
+   "kill_test": "zmark-ext tests/mutants_basic_html.rs every_extension_listing_a_kind_is_offered_it_once"
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:256:21: replace < with <= in Renderer<'_>::push_filtered",
+   "verdict": "EQUIVALENT",
+   "rationale": "At start == len the find over the empty rest finds no `<`, pushes the empty rest and breaks, which is what the original's loop exit leaves."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:493:13: delete match arm Node::Item(_) in Renderer<'_>::hooked_child_mode",
+   "verdict": "FIXED",
+   "rationale": "The arm gave a hooked item's children the enclosing block's tight, but it was reached only by an item an extension moved out of its list, which renders loose; so a hook that declined such an item inside a tight item changed the output. Such an item now goes to the item path, where the hooks see it as any item, and the arm is gone.",
+   "kill_test": "zmark-ext tests/mutants_basic_html.rs a_declined_item_out_of_its_list_renders_loose"
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:497:13: delete match arm Node::Extension(ext) in Renderer<'_>::hooked_child_mode",
+   "verdict": "KILLED",
+   "rationale": "Without the extension arm an inline_text extension block's hooked children render as blocks.",
+   "kill_test": "zmark-ext tests/mutants_basic_html.rs a_hooked_inline_text_extension_block_renders_its_children_inline"
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:498:36: replace || with && in Renderer<'_>::hooked_child_mode",
+   "verdict": "KILLED",
+   "rationale": "With && only a node both inline_text and a container renders its children inline.",
+   "kill_test": "zmark-ext tests/mutants_basic_html.rs a_hooked_inline_text_extension_block_renders_its_children_inline"
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:583:20: replace && with || in Renderer<'_>::offer_block_kind",
+   "verdict": "KILLED",
+   "rationale": "With || a hooked block after inline output does not start on its own line.",
+   "kill_test": "zmark-ext tests/mutants_basic_html.rs a_hooked_block_starts_on_its_own_line"
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:268:24: replace + with * in Renderer<'_>::push_filtered",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:552:20: delete ! in Renderer<'_>::offer",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:76:22: replace > with >= in sd_autolink_issafe",
+   "verdict": "EQUIVALENT",
+   "rationale": "When the URL is exactly the scheme, is_valid_hostchar reads an empty slice and returns false, so accepting the equal length changes nothing."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:149:13: delete match arm b'<' in autolink_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "No match reaching autolink_delim holds a `<`: both scheme and www scans stop at one, check_domain stops at any punctuation, and an email match holds only letters, digits, `.`, `-`, `_` and `/`."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:159:20: replace > with >= in autolink_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "Every match starts with a byte the trim stops at (`w` of www, `/` after the scheme's colon, the `@` of an email), so link_end and the entity walk never reach index 0."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:175:31: replace > with >= in autolink_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "Every match starts with a byte the trim stops at (`w` of www, `/` after the scheme's colon, the `@` of an email), so link_end and the entity walk never reach index 0."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:234:42: replace || with && in url_match",
+   "verdict": "EQUIVALENT",
+   "rationale": "With && a colon followed by one slash passes the early check, but sd_autolink_issafe then requires `://` and rejects it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:301:27: replace - with + in validate_protocol",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two forms differ only when a protocol starts exactly at a window that starts after an alphanumeric byte. A window starts at the node's start, just past an `@`, or where the previous address ended, and the byte there is never the `m` of mailto or the `x` of xmpp: after an address comes a byte the forward scan stopped at or a trimmed one."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:333:28: replace - with + in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "start + offset never passes the node's end, so at the end the slice is empty, finds no `@`, and the loop ends either way."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:422:25: replace < with == in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "link_end below 2 or equal to 2 implies np == 0 (a period counts only with an alphanumeric byte after it, so np > 0 needs link_end >= 3), and np == 0 is checked beside it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:422:25: replace < with <= in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "link_end below 2 or equal to 2 implies np == 0 (a period counts only with an alphanumeric byte after it, so np > 0 needs link_end >= 3), and np == 0 is checked beside it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:429:24: replace += with -= in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "Unreachable: autolink_delim on text starting with `@` returns at least 1, since `@` is no byte it trims, so trimmed is never 0."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:429:24: replace += with *= in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "Unreachable: autolink_delim on text starting with `@` returns at least 1, since `@` is no byte it trims, so trimmed is never 0."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:429:38: replace + with - in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "Unreachable: autolink_delim on text starting with `@` returns at least 1, since `@` is no byte it trims, so trimmed is never 0."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:429:38: replace + with * in scan_emails",
+   "verdict": "EQUIVALENT",
+   "rationale": "Unreachable: autolink_delim on text starting with `@` returns at least 1, since `@` is no byte it trims, so trimmed is never 0."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:497:33: replace + with * in Autolink::split_children",
+   "verdict": "EQUIVALENT",
+   "rationale": "end starts at index instead of index + 1, and the loop that follows takes children[index], which is text, so end is the same."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:560:40: replace && with || in Autolink::split_run",
+   "verdict": "KILLED",
+   "rationale": "With || the group takes every node to the run's end, hiding the replacements after the address from smart typography.",
+   "kill_test": "zmark-ext tests/email_runs.rs the_nodes_after_an_address_stay_apart"
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:560:28: replace < with <= in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "At stop == run.len(), starts[stop] is the run's text length, which no address end passes, so the loop stops there either way."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:560:56: replace < with <= in Autolink::split_run",
+   "verdict": "KILLED",
+   "rationale": "With <= the node that starts right where the address ends joins the group.",
+   "kill_test": "zmark-ext tests/email_runs.rs the_nodes_after_an_address_stay_apart"
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:563:82: replace < with <= in Autolink::split_run",
+   "verdict": "KILLED",
+   "rationale": "With <= an address starting right at the group's end joins it, and its link takes the group's shared span.",
+   "kill_test": "zmark-ext tests/email_runs.rs an_address_right_after_a_group_keeps_its_own_span"
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:563:71: replace + with * in Autolink::split_run",
+   "verdict": "KILLED",
+   "rationale": "The test compares the current address's start, which always lies inside the group, so every later address joins it with the nodes between.",
+   "kill_test": "zmark-ext tests/email_runs.rs addresses_that_share_no_node_are_split_apart"
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:570:29: replace > with >= in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "Merging a group of one node writes the node's own text back and extends its span by nothing, so the extra merge changes nothing."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:570:21: replace - with + in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "Merging a group of one node writes the node's own text back and extends its span by nothing, so the extra merge changes nothing."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:573:42: replace + with * in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "The loop also extends the first node's span by its own span, which changes nothing."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:630:24: replace > with >= in Autolink::split_text",
+   "verdict": "KILLED",
+   "rationale": "With >= an address after another node of the run gets an empty text node before it.",
+   "kill_test": "zmark-ext tests/email_runs.rs an_address_after_another_node_has_no_empty_text_before_it"
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:690:9: replace <impl Extension for Autolink>::inline_skip_bytes -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "Returns the same empty slice."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:690:9: replace <impl Extension for Autolink>::inline_skip_bytes -> &[u8] with Vec::leak(vec![0])",
+   "verdict": "EQUIVALENT",
+   "rationale": "A NUL byte never reaches inline text: the parser replaces it with U+FFFD first, so skipping it changes no flanking verdict."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:107:15: replace += with -= in check_domain",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:122:11: replace += with *= in check_domain",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:171:26: replace -= with /= in autolink_delim",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:176:29: replace -= with /= in autolink_delim",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:181:30: replace -= with /= in autolink_delim",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:217:18: replace += with *= in www_match",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:242:16: replace += with *= in url_match",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:266:18: replace += with *= in url_match",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:354:32: replace + with * in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:362:28: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:368:32: replace += with -= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:368:32: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:374:32: replace += with -= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:374:32: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:382:24: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:382:38: replace + with * in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:394:30: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:398:28: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:398:42: replace + with - in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:407:30: replace += with -= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:407:30: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:409:30: replace += with -= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:409:30: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:413:30: replace += with -= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:413:30: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:423:24: replace += with *= in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:423:38: replace + with - in scan_emails",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:499:21: replace += with *= in Autolink::split_children",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:561:26: replace += with *= in Autolink::split_run",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:564:32: replace += with *= in Autolink::split_run",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/deflists.rs:231:45: replace match guard ext.kind == KIND_LIST with true in <impl Extension for DescriptionLists>::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only a description_list has items as children and only an item has details, so descending from any other extension node finds no details and returns as the original does."
+  },
+  {
+   "id": "crates/zmark-ext/src/deflists.rs:240:53: replace match guard ext.kind == KIND_DETAILS_LOOSE with true in <impl Extension for DescriptionLists>::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "A closed item's children are its optional term and then its details node, pushed last at close, so the last child is always a details kind."
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:122:25: replace + with - in next_nested",
+   "verdict": "KILLED",
+   "rationale": "The placeholder index is read from the wrong offset, so a nested definition after a container's first block renders elsewhere.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definition_after_a_containers_first_block_renders_in_place"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:122:25: replace + with * in next_nested",
+   "verdict": "KILLED",
+   "rationale": "As the - mutant: the placeholder index is read from the wrong offset.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definition_after_a_containers_first_block_renders_in_place"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:140:8: delete ! in strip_placeholders",
+   "verdict": "KILLED",
+   "rationale": "strip_placeholders mis-skips a placeholder that an extension wrote twice, leaving a NUL or a second copy in the output.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definitions_place_written_twice_renders_it_once"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:147:30: replace + with - in strip_placeholders",
+   "verdict": "KILLED",
+   "rationale": "strip_placeholders mis-skips a placeholder that an extension wrote twice, leaving a NUL or a second copy in the output.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definitions_place_written_twice_renders_it_once"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:147:30: replace + with * in strip_placeholders",
+   "verdict": "KILLED",
+   "rationale": "strip_placeholders mis-skips a placeholder that an extension wrote twice, leaving a NUL or a second copy in the output.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definitions_place_written_twice_renders_it_once"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:152:29: replace + with - in strip_placeholders",
+   "verdict": "KILLED",
+   "rationale": "strip_placeholders mis-skips a placeholder that an extension wrote twice, leaving a NUL or a second copy in the output.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definitions_place_written_twice_renders_it_once"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:152:29: replace + with * in strip_placeholders",
+   "verdict": "KILLED",
+   "rationale": "strip_placeholders mis-skips a placeholder that an extension wrote twice, leaving a NUL or a second copy in the output.",
+   "kill_test": "zmark-ext tests/footnote_nesting.rs a_nested_definitions_place_written_twice_renders_it_once"
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:407:69: replace match guard name == ID_PREFIX with true in <impl Extension for Footnotes>::begin_parse_with",
+   "verdict": "EQUIVALENT",
+   "rationale": "begin_parse_with receives exactly the declared options, and footnotes declares only id_prefix, so every name the guard sees is id_prefix."
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:735:48: replace == with != in payload_remove",
+   "verdict": "EQUIVALENT",
+   "rationale": "Every footnote node carries `label` besides the attribute being removed, so `any(key != name)` is true whenever the node has that attribute and the filter removes the same attribute."
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:773:11: replace += with *= in scan_definition",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:784:13: replace += with *= in scan_definition",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/heading_identifiers.rs:208:13: delete match arm Node::SoftBreak | Node::HardBreak in collect_text",
+   "verdict": "EQUIVALENT",
+   "rationale": "Without the arm a line break adds nothing instead of U+000A, which the slug removes (slug_table 0x0000-0x001F), and the text before a break carries no trailing spaces, so the id is the same."
+  },
+  {
+   "id": "crates/zmark-ext/src/slug_table.rs:751:7: replace < with <= in slug_removed",
+   "verdict": "EQUIVALENT",
+   "rationale": "The last range ends at U+10FFFF, the largest code point, so partition_point never returns the length and the bounds check is true either way."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:82:5: replace is_replacement -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "Differs only on a text node inside math or a loaded extension's node whose source is only quote, hyphen and period bytes but whose text is not only replacements. Since decision 0067 no built-in pass merges text nodes there, so such a node is either smart typography's own replacement or the source verbatim, and restoring it changes nothing. Before 0067 the email pass produced such nodes, which is how this survivor found that bug (regression tests in tests/email_runs.rs)."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:83:9: replace && with || in is_replacement",
+   "verdict": "EQUIVALENT",
+   "rationale": "Differs only on a text node inside math or a loaded extension's node whose source is only quote, hyphen and period bytes but whose text is not only replacements. Since decision 0067 no built-in pass merges text nodes there, so such a node is either smart typography's own replacement or the source verbatim, and restoring it changes nothing. Before 0067 the email pass produced such nodes, which is how this survivor found that bug (regression tests in tests/email_runs.rs)."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:117:9: replace <impl Extension for SmartTypography>::inline_skip_bytes -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "Returns the same empty slice."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:117:9: replace <impl Extension for SmartTypography>::inline_skip_bytes -> &[u8] with Vec::leak(vec![0])",
+   "verdict": "EQUIVALENT",
+   "rationale": "A NUL byte never reaches inline text: the parser replaces it with U+FFFD first, so skipping it changes no flanking verdict."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:121:49: replace match guard index == ctx.extension() with true in <impl Extension for Tables>::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "For another extension's block, try_row reads the open node's state as TableState, finds none, and returns before writing anything."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:230:65: replace + with * in Tables::try_header",
+   "verdict": "KILLED",
+   "rationale": "An empty range maps to the byte after the previous one, which at a line join is the line's start, not the header's first byte.",
+   "kill_test": "zmark-ext tests/mutants_ext.rs a_header_after_a_line_join_maps_its_first_byte_to_the_source"
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:374:32: replace + with * in unescape_pipes",
+   "verdict": "KILLED",
+   "rationale": "The unescaped pipe maps to the backslash instead of the pipe.",
+   "kill_test": "zmark-ext tests/mutants_ext.rs an_escaped_pipe_maps_to_the_pipe"
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:517:24: replace && with || in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The row scanner's input never holds a carriage return (line endings are stripped and paragraph lines are joined with line feeds) and never ends in a line feed. So after a cell without a pipe the next byte is a line feed in mid-input or the input's end, and a step that matches neither cell nor pipe happens only at a mid-input line feed, whose restart clears the cells."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:517:18: replace < with <= in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The row scanner's input never holds a carriage return (line endings are stripped and paragraph lines are joined with line feeds) and never ends in a line feed. So after a cell without a pipe the next byte is a line feed in mid-input or the input's end, and a step that matches neither cell nor pipe happens only at a mid-input line feed, whose restart clears the cells."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:520:25: replace > with >= in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The row scanner's input never holds a carriage return (line endings are stripped and paragraph lines are joined with line feeds) and never ends in a line feed. So after a cell without a pipe the next byte is a line feed in mid-input or the input's end, and a step that matches neither cell nor pipe happens only at a mid-input line feed, whose restart clears the cells."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:520:45: replace > with >= in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The row scanner's input never holds a carriage return (line endings are stripped and paragraph lines are joined with line feeds) and never ends in a line feed. So after a cell without a pipe the next byte is a line feed in mid-input or the input's end, and a step that matches neither cell nor pipe happens only at a mid-input line feed, whose restart clears the cells."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:533:31: replace + with - in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "A cell's leading trim is always 0: a pipe takes the spaces, tabs, vertical tabs and form feeds after it, and a row's first cell starts at the line's first non-space byte (block lines and paragraph lines lose their leading whitespace). So offset - lead equals offset + lead."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:543:28: replace && with || in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The row scanner's input never holds a carriage return (line endings are stripped and paragraph lines are joined with line feeds) and never ends in a line feed. So after a cell without a pipe the next byte is a line feed in mid-input or the input's end, and a step that matches neither cell nor pipe happens only at a mid-input line feed, whose restart clears the cells."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:543:24: replace > with >= in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The row scanner's input never holds a carriage return (line endings are stripped and paragraph lines are joined with line feeds) and never ends in a line feed. So after a cell without a pipe the next byte is a line feed in mid-input or the input's end, and a step that matches neither cell nor pipe happens only at a mid-input line feed, whose restart clears the cells."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:605:45: replace && with || in render_cell",
+   "verdict": "EQUIVALENT",
+   "rationale": "The table extension writes `head` only with the value \"true\", and no other attribute of a row or cell has the value \"true\" (alignments are left, center or right), so || and && agree."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:630:53: replace && with || in is_head_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The table extension writes `head` only with the value \"true\", and no other attribute of a row or cell has the value \"true\" (alignments are left, center or right), so || and && agree."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:354:5: replace is_scanner_space -> bool with true",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:413:31: replace + with - in scan_delimiter_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:418:23: replace += with *= in scan_delimiter_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:432:16: replace += with *= in marker_at",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:438:29: replace == with != in marker_at",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:439:16: replace += with -= in marker_at",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:439:16: replace += with *= in marker_at",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:448:16: replace += with *= in marker_at",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:460:13: replace += with *= in scan_cell_end",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:475:17: replace += with -= in scan_cell",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:477:17: replace += with *= in scan_cell",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:538:25: replace > with == in scan_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:538:25: replace > with >= in scan_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:542:20: replace += with -= in scan_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:542:20: replace += with *= in scan_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:547:24: replace += with -= in scan_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:547:24: replace += with *= in scan_row",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tagfilter.rs:69:22: replace < with <= in starts_with_tag",
+   "verdict": "EQUIVALENT",
+   "rationale": "The shortest blacklisted tag is `xmp`, so no literal of three bytes can start with a blacklisted tag; rejecting them early changes nothing."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:127:20: replace match guard c.is_ascii_digit() with true in scan_tasklist",
+   "verdict": "EQUIVALENT",
+   "rationale": "A non-digit byte has an empty digit run, so the candidate loop runs zero times and the arm returns false like the catch-all."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:138:31: replace > with >= in scan_tasklist",
+   "verdict": "EQUIVALENT",
+   "rationale": "At marker_end == len, scan_box_after finds no space at the line's end and returns false, as the skipped candidate does."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:123:11: replace += with *= in scan_tasklist",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:133:21: replace += with *= in scan_tasklist",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:157:11: replace += with *= in scan_box_after",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:176:11: replace += with *= in scan_box_after",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:327:29: replace < with == in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A checkpoint block starts at a non-space byte of the old source, so block_start is less than the old length and the guard is false in every form."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:327:29: replace < with <= in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A checkpoint block starts at a non-space byte of the old source, so block_start is less than the old length and the guard is false in every form."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:343:46: replace == with != in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes between a top-level block's line start and its first byte are spaces, or a byte order mark before the first block, which the blank-prefix guard sends to the full parse anyway. A tab never appears there: a tab within a line's first three columns makes indented code, whose span starts at the line start."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:352:29: replace < with == in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "prefix_end is the line start at or before block_start, which is less than the old length, so the comparison with the old length is false in every form."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:352:29: replace < with <= in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "prefix_end is the line start at or before block_start, which is less than the old length, so the comparison with the old length is false in every form."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:385:37: replace > with >= in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "The mutant also takes the full parse when prefix_end is 0, where blank_prefix of the empty prefix is false; the window then starts at 0 too, so the report and the tree are the same."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:416:55: replace < with <= in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A choice of where the reparse window ends. A candidate the original rejects fails closes_at in the mutant too, the tree is checked against a full parse, and the changed span always runs to the end of the document, so only the cost differs."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:423:49: replace || with && in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A choice of where the reparse window ends. A candidate the original rejects fails closes_at in the mutant too, the tree is checked against a full parse, and the changed span always runs to the end of the document, so only the cost differs."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:423:30: replace > with == in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A choice of where the reparse window ends. A candidate the original rejects fails closes_at in the mutant too, the tree is checked against a full parse, and the changed span always runs to the end of the document, so only the cost differs."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:423:30: replace > with >= in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A choice of where the reparse window ends. A candidate the original rejects fails closes_at in the mutant too, the tree is checked against a full parse, and the changed span always runs to the end of the document, so only the cost differs."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:430:27: replace || with && in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "A choice of where the reparse window ends. A candidate the original rejects fails closes_at in the mutant too, the tree is checked against a full parse, and the changed span always runs to the end of the document, so only the cost differs."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:452:22: replace += with *= in Editor::update_region",
+   "verdict": "KILLABLE",
+   "rationale": "attempts stays 0, so the cap on window parses never applies: the output is the same and the cost is quadratic. tests/pathological.rs an_edit_that_keeps_every_boundary_open_scales_linearly catches it (0.3 s against 30 s), but mutation runs skip timing tests and decision 0040 does not count timing catches."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:453:25: replace > with == in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cap on window parses moves by one (the counter rises one at a time, so == still stops it); past the cap the end-of-document window gives the same tree and report."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:453:25: replace > with >= in Editor::update_region",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cap on window parses moves by one (the counter rises one at a time, so == still stops it); past the cap the end-of-document window gives the same tree and report."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:600:17: replace || with && in first_changed_prefix_block",
+   "verdict": "KILLED",
+   "rationale": "A whole-tree pass that rewrites only an attribute of a prefix block is not reported, so the changed span starts too late.",
+   "kill_test": "zmark-incremental tests/extensions.rs a_whole_tree_pass_that_changes_a_prefix_attribute_reports_it"
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:702:53: replace > with >= in region_blocks",
+   "verdict": "EQUIVALENT",
+   "rationale": "Region starts are line starts and block spans end before their line ending, so no block span ends exactly at a region start."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:734:66: replace + with - in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint for the arena; the nodes allocated are the same."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:734:66: replace + with * in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint for the arena; the nodes allocated are the same."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:734:43: replace + with * in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint for the arena; the nodes allocated are the same."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:903:15: replace -= with /= in line_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "j stays on the carriage return of a CRLF instead of stepping before it; the scan loop then steps over it, since a carriage return followed by a line feed ends no line there."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:919:45: replace + with * in line_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "The backward scan returns at the first line-ending byte it meets, which for a CRLF is the line feed, so it never stands on a carriage return followed by a line feed."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:998:26: replace || with && in diff_regions",
+   "verdict": "EQUIVALENT",
+   "rationale": "Both forms end the loop on the same iteration, since the two cursors reach their ends together; the exhaustive line-diff contract test agrees."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1022:20: replace || with && in diff_regions",
+   "verdict": "EQUIVALENT",
+   "rationale": "Both forms end the loop on the same iteration, since the two cursors reach their ends together; the exhaustive line-diff contract test agrees."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1049:18: replace < with == in <impl IShift for usize>::ishift_add",
+   "verdict": "EQUIVALENT",
+   "rationale": "A moved value of exactly 0 gives 0 either way, and shifts never move a position below zero."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1049:18: replace < with <= in <impl IShift for usize>::ishift_add",
+   "verdict": "EQUIVALENT",
+   "rationale": "A moved value of exactly 0 gives 0 either way, and shifts never move a position below zero."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:316:23: replace -= with /= in Editor::update_region",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:868:5: replace line_end -> usize with 0",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:868:5: replace line_end -> usize with 1",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:871:31: replace + with - in line_end",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:871:31: replace + with * in line_end",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:878:20: replace += with *= in line_end",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:888:5: replace line_start -> usize with 1",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:894:17: replace == with != in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:898:11: replace -= with /= in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:903:15: replace -= with += in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:905:24: replace == with != in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:916:21: replace == with != in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:919:30: replace && with || in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:919:21: replace == with != in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:925:11: replace -= with += in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:925:11: replace -= with /= in line_start",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:949:20: replace += with *= in line_starts",
+   "verdict": "HANG",
+   "rationale": "Timed out: the mutant stops a scan's position from advancing, so the test never finishes (decision 0040's hang class)."
+  }
+ ]
+}

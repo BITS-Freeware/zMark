@@ -69,6 +69,45 @@ pub struct TextMap {
 }
 
 impl TextMap {
+    /// The map of a buffer that names each of its bytes' source offset:
+    /// `sources[i]` is where `text`'s byte `i` came from. Text the parser
+    /// rebuilt from a block's text (trimmed, unescaped) maps this way.
+    /// Each line keeps its bytes' offsets; a joining newline maps to its
+    /// own.
+    pub(crate) fn from_offsets(text: &str, sources: &[usize]) -> TextMap {
+        debug_assert_eq!(text.len(), sources.len());
+        let mut map = TextMap::default();
+        let mut line_start = 0usize;
+        for line in text.split('\n') {
+            let line_end = line_start + line.len();
+            // The byte past the line: its join, or for the last line the
+            // offset just past the last byte.
+            let past = match sources.get(line_end) {
+                Some(&join) => join + 1,
+                None => sources[..line_end].last().map_or(0, |&last| last + 1),
+            };
+            let first = sources
+                .get(line_start)
+                .copied()
+                .unwrap_or(past.saturating_sub(1));
+            let anchor = LineAnchor {
+                buf_start: 0,
+                src_start: first,
+                lin_start: first,
+                tab_span: 0,
+                src_end: past,
+                nul_map: Some(sources[line_start..line_end].into()),
+            };
+            if line_start == 0 {
+                map.record(line.len(), anchor);
+            } else {
+                map.record_after_join(line.len(), anchor);
+            }
+            line_start = line_end + 1;
+        }
+        map
+    }
+
     /// Records one appended line of `text_len` buffer bytes at the
     /// buffer's end.
     pub(crate) fn record(&mut self, text_len: usize, anchor: LineAnchor) {

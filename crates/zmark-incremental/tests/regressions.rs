@@ -166,3 +166,78 @@ fn a_prologue_grows_by_the_blank_line_an_edit_brings_up() {
     let new = "---\n```\n\n\n\n\n---\n\n```\n";
     assert_update_matches(old, new, &editor_options());
 }
+
+/// Every built-in extension, as the edit-sequence fuzz target's first
+/// option set registers them.
+fn all_options() -> zmark_core::extension::Options {
+    let mut options = zmark_core::extension::Options::new();
+    for extension in zmark_ext::by_name("all").expect("a built-in name") {
+        options.extension(extension);
+    }
+    options
+}
+
+/// The prefix check compared `old_source[..prefix_end]` with
+/// `new_source[..prefix_end]` as strings. `prefix_end` follows a line
+/// ending in the old source, but in the new one it can fall inside a
+/// character, and slicing there panicked. The prefixes are compared
+/// as bytes now, and a candidate boundary inside a character is no
+/// boundary. The sequence is the edit-sequence fuzz target's crash,
+/// verbatim.
+#[test]
+fn a_prefix_end_inside_a_new_character_does_not_panic() {
+    let sources = [
+        "--| def |\n| -- |\n| ---| -- |\n| --- | --- |\n",
+        "--| def |\n| --x\n\u{1}",
+        " def |\n| --x\n\u{1}",
+        "\n-\u{fffd}x\n\u{1}",
+        "\u{fffd}x\n\u{1}",
+        "\na: ",
+    ];
+    let options = all_options();
+    for pair in sources.windows(2) {
+        assert_update_matches(pair[0], pair[1], &options);
+    }
+}
+
+/// A full parse skips a leading byte order mark and a fragment parse
+/// does not, so an edit in the first block of a document that starts
+/// with one (or gains or loses one) must not reparse a window from the
+/// first byte.
+#[test]
+fn an_edit_near_a_leading_byte_order_mark_matches_a_full_parse() {
+    let options = all_options();
+    for (old, new) in [
+        ("\u{feff}# a\n\nb\n", "\u{feff}# ab\n\nb\n"),
+        ("\u{feff}# a\n\nb\n", "# a\n\nb\n"),
+        ("# a\n\nb\n", "\u{feff}# a\n\nb\n"),
+        ("\u{feff}a\n\nb\n", "\u{feff}- a\n\nb\n"),
+    ] {
+        assert_update_matches(old, new, &options);
+        assert_update_matches(old, new, &zmark_core::extension::Options::new());
+    }
+}
+
+/// An update copied the blocks it kept from the old tree with a
+/// recursive walk, so a deeply nested block before the edit overflowed
+/// the stack. The copy now runs on an explicit stack (decision 0063).
+#[test]
+fn a_deeply_nested_block_before_the_edit_is_copied_without_recursion() {
+    let deep = format!("{}a\n\npara\n", "> ".repeat(50_000));
+    let edited = deep.replace("para", "paragraph");
+    let options = zmark_core::extension::Options::new();
+    let editor = Editor::new(options.clone());
+    let previous = zmark_core::parser::parse_with(&deep, &options);
+    let (document, spans) = editor.update(&previous, &deep, &edited);
+    let full = zmark_core::parser::parse_with(&edited, &options);
+    assert_eq!(
+        zmark_core::basic_html::render(&document),
+        zmark_core::basic_html::render(&full),
+        "the update must match a full parse"
+    );
+    assert_eq!(
+        spans.len(),
+        1,
+        "only the edited paragraph changes, so the quote was copied"
+    );
+}

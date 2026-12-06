@@ -38,20 +38,21 @@ fn lazy_look_sees_own_item() {
     );
 }
 
-/// `block_start_looks` against this extension's list: a marker after a
-/// complete term-definition item joins the list; against a list whose
-/// last item has no definition (term only) the look declines and the
-/// marker line stays lazy text.
+/// Marker lines after a blank line, behind this extension's closed
+/// list. The lazy look never sees a list (a list is only built when its
+/// item closes, so it is never the open block a line fails to
+/// continue); these lines reach `try_start`, which continues the list
+/// after a complete item and takes a blank-closed term as a loose
+/// item's term.
 #[test]
-fn lazy_look_sees_own_list() {
+fn a_marker_after_a_blank_line_continues_the_list() {
     // A complete item: the marker line opens the next item.
     assert_eq!(
         dl_html("Term\n: def\n\nTerm2\n: def2\n: def3\n"),
         "<dl>\n<dt>Term</dt>\n<dd>def</dd>\n<dt>Term2</dt>\n<dd>def2</dd>\n<dd>def3</dd>\n</dl>\n",
         "a marker line after a complete item's blank line still starts an item"
     );
-    // An item that ended without any definition: the list look finds
-    // no details node, so the line stays lazy paragraph text.
+    // A term closed by a blank line: the paragraph is the term.
     assert_eq!(
         dl_html("Term\n\n: def\n"),
         "<dl>\n<dt>Term</dt>\n<dd>\n<p>def</p>\n</dd>\n</dl>\n",
@@ -200,4 +201,43 @@ fn foreign_kind_renders_nothing() {
     let mut out2 = String::new();
     extension.render(&term, &[] as &[RenderedChild<'_>], &mut out2);
     assert_eq!(out2, "<dt></dt>\n");
+}
+
+fn dl_footnote_html(src: &str) -> String {
+    let mut options = Options::new();
+    options.extension(zmark_ext::footnotes());
+    options.extension(zmark_ext::deflists());
+    render_with(&parse_with(src, &options), &options)
+}
+
+/// A footnote definition holds blocks like a block quote does, so a
+/// marker line inside it after a blank line takes the paragraph before
+/// it as a loose item's term, as comrak 0.51.0 renders it. (The marker
+/// used to start a plain paragraph there.)
+#[test]
+fn a_footnote_definition_holds_a_description_list() {
+    assert_eq!(
+        dl_footnote_html("[^1]: a\n\n    : b\n\n[^1]\n"),
+        "<p><sup class=\"footnote-ref\"><a href=\"#fn-1\" id=\"fnref-1\" data-footnote-ref>1</a></sup></p>\n\
+         <section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-1\">\n\
+         <dl>\n<dt>a</dt>\n<dd>\n<p>b</p>\n</dd>\n</dl>\n\
+         <a href=\"#fnref-1\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">\u{21a9}</a>\n\
+         </li>\n</ol>\n</section>\n"
+    );
+}
+
+/// A marker line that fails to continue a footnote definition lazily
+/// continues its paragraph: the look claims a line only against this
+/// extension's own item, never against another extension's block
+/// (comrak 0.51.0 agrees).
+#[test]
+fn a_marker_line_lazily_continues_a_footnote_definition() {
+    // kills: crates/zmark-ext/src/deflists.rs:178:37: replace match guard ext.kind == KIND_ITEM with true in <impl Extension for DescriptionLists>::block_start_looks
+    assert_eq!(
+        dl_footnote_html("[^1]: note\n: x\n\n[^1]\n"),
+        "<p><sup class=\"footnote-ref\"><a href=\"#fn-1\" id=\"fnref-1\" data-footnote-ref>1</a></sup></p>\n\
+         <section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-1\">\n\
+         <p>note\n: x <a href=\"#fnref-1\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">\u{21a9}</a></p>\n\
+         </li>\n</ol>\n</section>\n"
+    );
 }

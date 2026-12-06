@@ -118,3 +118,85 @@ fn edits_at_both_ends_yield_the_middle_region() {
     assert_eq!(bytes_of(old, region.old_start, region.old_end), "B\n");
     assert_eq!(bytes_of(new, region.new_start, region.new_end), "B!\n");
 }
+
+/// The lines of `src` as the diff splits them: each with its ending
+/// (`\n`, `\r\n` or a lone `\r`), the last one possibly without.
+fn lines(src: &str) -> Vec<&str> {
+    let bytes = src.as_bytes();
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let end = match bytes[i] {
+            b'\n' => i + 1,
+            b'\r' if bytes.get(i + 1) == Some(&b'\n') => i + 2,
+            b'\r' => i + 1,
+            _ => {
+                i += 1;
+                continue;
+            }
+        };
+        out.push(&src[start..end]);
+        start = end;
+        i = end;
+    }
+    if start < src.len() {
+        out.push(&src[start..]);
+    }
+    out
+}
+
+/// The diff's contract restated plainly: trim the common leading
+/// lines, then the common trailing lines without reaching back into
+/// the leading ones, and report what is left on each side.
+fn reference(old: &str, new: &str) -> Vec<(usize, usize, usize, usize)> {
+    if old == new {
+        return Vec::new();
+    }
+    let (a, b) = (lines(old), lines(new));
+    let lead = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let room = a.len().min(b.len()) - lead;
+    let trail = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(room)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let offset = |lines: &[&str], count: usize| lines[..count].iter().map(|l| l.len()).sum();
+    vec![(
+        offset(&a, lead),
+        offset(&a, a.len() - trail),
+        offset(&b, lead),
+        offset(&b, b.len() - trail),
+    )]
+}
+
+/// Every pair of short sources over a vocabulary of line endings
+/// (lone `\r`, `\r\n`, `\n`, a final line without one) diffs as the
+/// plain restatement says.
+#[test]
+fn the_diff_matches_its_contract_on_every_line_ending_shape() {
+    const PIECES: &[&str] = &["a", "b", "\n", "\r", "\r\n"];
+    let mut sources = vec![String::new()];
+    let mut layer = vec![String::new()];
+    for _ in 0..4 {
+        layer = layer
+            .iter()
+            .flat_map(|prefix| PIECES.iter().map(move |piece| format!("{prefix}{piece}")))
+            .collect();
+        sources.extend(layer.iter().cloned());
+    }
+    let mut checked = 0usize;
+    for old in &sources {
+        for new in &sources {
+            let got: Vec<_> = diff_regions(old, new)
+                .iter()
+                .map(|r| (r.old_start, r.old_end, r.new_start, r.new_end))
+                .collect();
+            assert_eq!(got, reference(old, new), "old {old:?}, new {new:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 600_000);
+}

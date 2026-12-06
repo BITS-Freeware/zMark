@@ -438,9 +438,9 @@ typedef struct ZMarkInlineDecision {
    */
   uint32_t end;
   /**
-   * The typed attributes for the node tag, read with
-   * [`read_attrs`]; null with zero length for none. Ignored for the
-   * other tags.
+   * The typed attributes for the node tag, read as
+   * [`ZMarkAttr`] describes; null with zero length for none. Ignored
+   * for the other tags.
    */
   const struct ZMarkAttr *attrs;
   /**

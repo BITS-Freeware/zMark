@@ -29,6 +29,20 @@ static SAFE_HIGHLIGHTER: zmark_highlight::SyntaxHighlighter = zmark_highlight::S
 mod highlighter;
 mod host;
 
+// The C structs and constants of the host extension boundary,
+// nameable from Rust so that a Rust program written as a C host (the
+// `host_boundary` fuzz target) can check its own copies of them against
+// the real layout.
+pub use host::{
+    ZMARK_ATTR_BOOL, ZMARK_ATTR_INT, ZMARK_ATTR_STR, ZMARK_CONTINUE_CLOSE_LINE,
+    ZMARK_CONTINUE_KEEP, ZMARK_INCREMENTAL_BLOCK_LOCAL, ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS,
+    ZMARK_INCREMENTAL_FULL_PARSE, ZMARK_INLINE_DELIMITER, ZMARK_INLINE_LITERAL, ZMARK_INLINE_NODE,
+    ZMARK_OPTION_BOOL, ZMARK_OPTION_NUMBER, ZMARK_OPTION_STRING, ZMARK_OUT_HTML, ZMARK_OUT_NONE,
+    ZMARK_START_CLAIM, ZMARK_START_COLUMNS, ZMARK_START_REST, ZMARK_START_WHOLE_LINE, ZMarkAttr,
+    ZMarkChild, ZMarkContinueDecision, ZMarkHostVTable, ZMarkInlineDecision, ZMarkKindDecl,
+    ZMarkOptionValue, ZMarkRendered, ZMarkSpan, ZMarkStartDecision,
+};
+
 /// The outcome of an FFI call.
 ///
 /// Every fallible entry point returns this; anything but `ZMARK_OK`

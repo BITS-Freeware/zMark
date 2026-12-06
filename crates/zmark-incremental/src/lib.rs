@@ -332,7 +332,10 @@ impl Editor {
         // line's indentation as a full parse does. Anything other than
         // spaces and tabs before the block on its line takes the full
         // parse.
-        let line_begin = old_source[..block_start]
+        // An extension's span is not trusted to fall on a character
+        // boundary: one that does not takes the full parse.
+        let line_begin = old_source
+            .get(..block_start)?
             .rfind(['\n', '\r'])
             .map_or(0, |at| at + 1);
         if !old_source[line_begin..block_start]
@@ -341,10 +344,14 @@ impl Editor {
         {
             return None;
         }
+        // Compared as bytes: `prefix_end` follows a line ending in the
+        // old source, but in the new one it may fall inside a
+        // character, and only once the bytes before it match is it a
+        // boundary there too.
         let prefix_end = line_begin;
         if old_source.len() < prefix_end
             || new_source.len() < prefix_end
-            || old_source[..prefix_end] != new_source[..prefix_end]
+            || old_source.as_bytes()[..prefix_end] != new_source.as_bytes()[..prefix_end]
         {
             return None;
         }
@@ -360,6 +367,14 @@ impl Editor {
             if prefix_end == 0 || (!claimed && plan.could_open_prologue(new_source)) {
                 return None;
             }
+        }
+        // Guard: a full parse skips a leading byte order mark, and a
+        // fragment parse does not, so a window from the first byte of a
+        // source that starts with one takes the full parse.
+        if prefix_end == 0
+            && (old_source.starts_with('\u{feff}') || new_source.starts_with('\u{feff}'))
+        {
+            return None;
         }
         // Guard: bytes before the first reparsed block belong to no
         // block. They are droppable only as whole blank lines — a full
@@ -412,11 +427,18 @@ impl Editor {
             // document start) has no blank line before it either, so
             // the checks below would reject it — skip it explicitly to
             // avoid the underflow.
-            if index == 0
-                || checkpoint.blocks[index - 1].tail_continues
-                || !ends_with_blank_line(&old_source[..candidate_old])
-                || !ends_with_blank_line(&new_source[..candidate_new])
-            {
+            if index == 0 || checkpoint.blocks[index - 1].tail_continues {
+                continue;
+            }
+            // A boundary inside a character (an extension's span can
+            // name one) is no boundary.
+            let (Some(old_head), Some(new_head)) = (
+                old_source.get(..candidate_old),
+                new_source.get(..candidate_new),
+            ) else {
+                continue;
+            };
+            if !ends_with_blank_line(old_head) || !ends_with_blank_line(new_head) {
                 continue;
             }
             if !brackets_allowed && new_source[prefix_end..candidate_new].contains('[') {
@@ -782,7 +804,10 @@ fn assemble<'doc>(
 }
 
 /// Mounts `source`'s subtree from `src` into `arena` under `parent`,
-/// shifting every span by `delta`. Returns the new root's id.
+/// shifting every span by `delta`. Returns the new root's id. Nodes are
+/// allocated in document order, as a recursive copy would, from an
+/// explicit stack, so nesting costs heap and never call stack
+/// (decision 0063).
 fn mount_subtree<'doc>(
     arena: &mut Arena<'doc>,
     src: &Arena<'doc>,
@@ -790,21 +815,29 @@ fn mount_subtree<'doc>(
     parent: NodeId,
     delta: isize,
 ) -> NodeId {
-    let new_id = arena.alloc(
-        src.kind(source).clone(),
-        shift_span(src.span(source), delta),
-    );
-    for (name, value) in src.attrs(source) {
-        arena.set_attr(new_id, name.clone(), value.clone());
+    let mut root = None;
+    let mut stack = vec![(source, parent)];
+    while let Some((source, parent)) = stack.pop() {
+        let new_id = arena.alloc(
+            src.kind(source).clone(),
+            shift_span(src.span(source), delta),
+        );
+        for (name, value) in src.attrs(source) {
+            arena.set_attr(new_id, name.clone(), value.clone());
+        }
+        if let Some(owner) = src.extension_of(source) {
+            arena.set_extension(new_id, owner);
+        }
+        arena.push_child(parent, new_id);
+        root.get_or_insert(new_id);
+        stack.extend(
+            src.children(source)
+                .iter()
+                .rev()
+                .map(|&child| (child, new_id)),
+        );
     }
-    if let Some(owner) = src.extension_of(source) {
-        arena.set_extension(new_id, owner);
-    }
-    arena.push_child(parent, new_id);
-    for child in src.children(source).to_vec() {
-        mount_subtree(arena, src, child, new_id, delta);
-    }
-    new_id
+    root.expect("the subtree has its root")
 }
 
 /// Extracts a checkpoint from a finished document: per-top-level-block

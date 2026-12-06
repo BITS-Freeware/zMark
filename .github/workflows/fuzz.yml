@@ -22,7 +22,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [to_html, parse_document, parse_with_extension, parse_manifest, load_component, round_trip]
+        target:
+          - to_html
+          - parse_document
+          - parse_with_extension
+          - parse_manifest
+          - load_component
+          - round_trip
+          - edit_sequence
+          - exports
+          - safe_preset
+          - load_package
+          - host_boundary
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

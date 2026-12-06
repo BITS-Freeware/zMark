@@ -1,7 +1,10 @@
 //! Differential tests against the reference implementation.
 //!
 //! Inputs are generated deterministically from a Markdown vocabulary and
-//! run through both engines; the HTML output must be byte-identical. The
+//! run through both engines; the HTML output must be byte-identical,
+//! except in the three ways `explained` checks: zMark's URL policy, a
+//! definition title that cmark 0.31.2 as released keeps by mistake, and
+//! the leading whitespace of a lazy continuation line, which it keeps. The
 //! test skips itself when the `cmark` binary is not on PATH (CI installs
 //! it on Linux and macOS; Windows has no package, so the differential
 //! layer runs only where the reference binary exists).
@@ -184,6 +187,118 @@ fn theirs_html(theirs: &str) -> &str {
     theirs
 }
 
+/// Every value of an `href` or `src` attribute in rendered HTML.
+fn url_attributes(html: &str) -> impl Iterator<Item = &str> {
+    ["href=\"", "src=\""]
+        .into_iter()
+        .flat_map(move |attribute| {
+            html.match_indices(attribute).filter_map(move |(at, _)| {
+                let value = &html[at + attribute.len()..];
+                value.find('"').map(|end| &value[..end])
+            })
+        })
+}
+
+/// `html` without its `title` attributes.
+fn without_titles(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(" title=\"") {
+        out.push_str(&rest[..at]);
+        let value = &rest[at + " title=\"".len()..];
+        match value.find('"') {
+            Some(end) => rest = &value[end + 1..],
+            None => {
+                rest = &rest[at..];
+                break;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `html` with the whitespace a lazy continuation line can carry taken
+/// out, outside code blocks: spaces and tabs at the start of a line or
+/// right after a tag go, and other runs of them shrink to one space (a
+/// code span turns the line ending before a lazy line into a space).
+fn without_lazy_whitespace(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let (prose, code) = match rest.find("<pre>") {
+            Some(at) => rest.split_at(at),
+            None => (rest, ""),
+        };
+        let mut after_break = true;
+        let mut in_run = false;
+        for c in prose.chars() {
+            if c == ' ' || c == '\t' {
+                in_run = true;
+                continue;
+            }
+            if in_run && !after_break {
+                out.push(' ');
+            }
+            in_run = false;
+            out.push(c);
+            after_break = c == '\n' || c == '>';
+        }
+        if code.is_empty() {
+            break;
+        }
+        let end = code
+            .find("</pre>")
+            .map_or(code.len(), |at| at + "</pre>".len());
+        out.push_str(&code[..end]);
+        rest = &code[end..];
+    }
+    out
+}
+
+/// Whether zMark's output for `input` is right where it differs from
+/// the reference's in one of the three known, explained ways:
+///
+/// - The source links to a dangerous URL. zMark's renderer writes an
+///   empty destination (decision 0010) where `cmark --unsafe` writes
+///   the URL, so the two are compared in their safe forms instead: the
+///   `omit` raw HTML policy against cmark's safe mode, which apply the
+///   same URL policy.
+/// - A link reference definition's title has more text after it on its
+///   line. That title is not part of the definition, as the
+///   specification, commonmark.js and cmark after 0.31.2 agree; cmark
+///   0.31.2 as released still resolves links with it. The outputs must
+///   then differ in `title` attributes only, and zMark must have dropped
+///   such a title.
+/// - A lazy continuation line starts with spaces or tabs. It is
+///   paragraph continuation text, so they are not content, as the
+///   specification and commonmark.js agree; cmark 0.31.2 keeps them
+///   (decision 0066). zMark's output must then be shorter, and the two
+///   must agree once that whitespace is taken out of both.
+fn explained(input: &str, ours: &str, theirs: &str) -> bool {
+    if url_attributes(theirs).any(zmark_core::basic_html::is_dangerous_url) {
+        let mut options = zmark_core::extension::Options::new();
+        options.raw_html(zmark_core::extension::RawHtml::Omit);
+        let safe = zmark_core::basic_html::render_with(
+            &zmark_core::parser::parse_with(input, &options),
+            &options,
+        );
+        return safe == reference_safe_html(input);
+    }
+    let lazy_whitespace = input.lines().any(|line| line.starts_with([' ', '\t']));
+    if lazy_whitespace
+        && ours.len() < theirs.len()
+        && without_lazy_whitespace(ours) == without_lazy_whitespace(theirs)
+    {
+        return true;
+    }
+    let dropped_title = zmark_core::parser::parse_document(input)
+        .defs
+        .iter()
+        .any(|def| !def.titled);
+    dropped_title && without_titles(ours) == without_titles(theirs)
+}
+
 #[test]
 fn differential_against_reference() {
     match cmark_version() {
@@ -209,8 +324,8 @@ fn differential_against_reference() {
         let theirs = reference_html(&input);
         let ours = ours_html(&input);
         // The outputs now agree byte for byte, trailing newline
-        // included.
-        if ours != theirs_html(&theirs) {
+        // included, except where `explained` says why not.
+        if ours != theirs_html(&theirs) && !explained(&input, &ours, &theirs) {
             failures += 1;
             if first_difference.is_none() {
                 first_difference = Some((input, ours, theirs));
@@ -310,7 +425,7 @@ fn differential_over_fuzz_corpus() {
         let theirs = reference_html(&input);
         let ours = ours_html(&input);
         checked += 1;
-        if ours != theirs_html(&theirs) {
+        if ours != theirs_html(&theirs) && !explained(&input, &ours, &theirs) {
             failures += 1;
             if std::env::var_os("ZMARK_DIFF_DUMP").is_some() {
                 let name = format!("{:04}", failures);

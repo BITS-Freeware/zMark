@@ -16,7 +16,7 @@ use zmark_core::arena::NodeId;
 use zmark_core::extension::{AttrValue, ExtNode};
 use zmark_core::node::Node;
 
-use super::{Cx, Inlines};
+use super::Cx;
 use crate::nodes::{
     Delete, Element, FootnoteDefinition, FootnoteReference, InlineMath, MathData, MathProperties,
     MathText, Mdast, Table, TableCell, TableRow, Text, Unknown, WikiLink, Yaml,
@@ -85,7 +85,7 @@ impl<'a> Cx<'a> {
             kind::TABLE_ROW => vec![self.table_row(id)],
             kind::TABLE_CELL => vec![Mdast::TableCell(TableCell {
                 type_: "tableCell",
-                children: self.inlines(id).nodes,
+                children: self.deferred_inlines(id),
                 position,
             })],
             kind::FOOTNOTE_DEFINITION => vec![self.footnote_definition(id, node)],
@@ -99,13 +99,13 @@ impl<'a> Cx<'a> {
             kind::DESCRIPTION_ITEM => self.ext_block_children(id),
             kind::DESCRIPTION_TERM => vec![Mdast::Element(Element {
                 type_: "descriptionTerm",
-                children: self.inlines(id).nodes,
+                children: self.deferred_inlines(id),
                 data: element_data("dt", json!({})),
                 position,
             })],
             kind::DESCRIPTION_DETAILS => vec![Mdast::Element(Element {
                 type_: "descriptionDetails",
-                children: self.block_children(id),
+                children: self.deferred_blocks(id),
                 data: element_data("dd", json!({})),
                 position,
             })],
@@ -180,7 +180,7 @@ impl<'a> Cx<'a> {
             };
             children.push(Mdast::TableCell(TableCell {
                 type_: "tableCell",
-                children: self.inlines(cell).nodes,
+                children: self.deferred_inlines(cell),
                 position: self.position(start, stop),
             }));
         }
@@ -274,7 +274,7 @@ impl<'a> Cx<'a> {
             type_: "footnoteDefinition",
             identifier: zmark_core::parser::normalize_label(label),
             label: label.to_string(),
-            children: self.block_children(id),
+            children: self.deferred_blocks(id),
             position: self.position(start, end.max(start)),
         })
     }
@@ -314,7 +314,7 @@ impl<'a> Cx<'a> {
         match node.kind.as_str() {
             kind::STRIKETHROUGH => Mdast::Delete(Delete {
                 type_: "delete",
-                children: self.inlines(id).nodes,
+                children: self.deferred_inlines(id),
                 position,
             }),
             kind::FOOTNOTE_REFERENCE => {
@@ -352,7 +352,7 @@ impl<'a> Cx<'a> {
             }
             kind::MARK => Mdast::Element(Element {
                 type_: "mark",
-                children: self.inlines(id).nodes,
+                children: self.deferred_inlines(id),
                 data: element_data("mark", json!({})),
                 position,
             }),
@@ -418,10 +418,9 @@ impl<'a> Cx<'a> {
             .first()
             .is_some_and(|&kid| super::is_inline_kind(self.kind(kid)));
         let children = if inline || inline_kids {
-            let Inlines { nodes, .. } = self.inlines(id);
-            nodes
+            self.deferred_inlines(id)
         } else {
-            self.block_children(id)
+            self.deferred_blocks(id)
         };
         Mdast::Unknown(Unknown {
             type_: node.kind.clone(),

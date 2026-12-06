@@ -99,13 +99,19 @@ by a lazy `: def` stays one paragraph inside the quote.
 A `post_process` hook sees the finished tree and may rewrite it:
 change a node's kind, splice children in or out
 (`Arena::insert_child`/`remove_child`), or split one node into
-several. The autolink built-in is the worked example: it first merges
-every run of adjacent text nodes (the reference's
-`cmark_consolidate_text_nodes`), then walks the tree skipping the
-subtrees of links, and replaces each email-bearing text node with
-text, link, text. A hook that walks children should collect the child
-list first — the walk visits the node's children as they were, while
-splices add new ones beside them.
+several. The autolink built-in is the worked example: it walks the
+tree skipping the subtrees of links, scans each run of adjacent text
+nodes as one text (as the reference scans the node
+`cmark_consolidate_text_nodes` makes), merges only the nodes an email
+address touches, and replaces each of those with text, link, text. A
+hook that walks children should collect the child list first — the
+walk visits the node's children as they were, while splices add new
+ones beside them.
+
+Leave alone the nodes a pass does not rewrite: the passes after it may
+need them as the inline parser left them. Smart typography finds the
+replacements it undoes inside math as whole text nodes, which a pass
+that merged every run of text before it would hide (decision 0067).
 
 Inline trigger hooks and post-process hooks see the source at
 different stages: a trigger hook sees the raw subject bytes (escapes
@@ -163,9 +169,16 @@ returns true, or returns false to decline; what it wrote is then
 dropped and the next listing extension, in registration order, is
 offered the node, and after the last the node renders as usual.
 
-- **Each node renders once.** A child a hook pulled is kept: a second
-  hook, or the usual rendering after a decline, reuses it. A hook can
-  therefore number or collect what it renders, in document order.
+- **Children render first, and once.** A node a hook may render has
+  its children rendered before it is offered, and kept: `render_next`
+  hands the hook a kept rendering, and a second hook, or the usual
+  rendering after a decline, reuses it. Rendering never nests a call
+  per level, so hooked nodes nest as deep as the input does. A hook can
+  number or collect what it renders: it sees each node once, in
+  document order, except that a node's descendants come before the
+  node itself (a quote inside a hooked quote is offered first). A
+  child renders, and meets its own hooks, even when the hook that
+  holds it never pulls it.
 - **The raw HTML policy wins.** `html_block` and `inline_html` reach
   a hook only under `RawHtml::Allow`, so a sanitizing hook replaces
   the built-in allowlist only where raw HTML is allowed at all.

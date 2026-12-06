@@ -191,16 +191,10 @@ impl Tables {
             return;
         };
         let text = text.to_owned();
-        // The reference's paragraph content ends with a newline; the
-        // row scan needs it to see the last line's row end.
-        let mut scanned = text.clone();
-        if !scanned.ends_with('\n') {
-            scanned.push('\n');
-        }
         // The header row is the paragraph's last row-shaped line;
         // scanning the whole accumulated text rewinds to it and
         // reports where it begins.
-        let Some((header_cells, pre_len)) = scan_row(scanned.as_bytes()) else {
+        let Some((header_cells, pre_len)) = scan_row(text.as_bytes()) else {
             ctx.visit_paragraph();
             return;
         };
@@ -301,8 +295,10 @@ impl Tables {
         };
         let aligns = state.aligns.clone();
         let columns = aligns.len();
-        let line_start = ctx.line_offset();
-        let row_span = Span::new(line_start, line_start + ctx.line().len());
+        // Positions in the line map to the source through the parser's
+        // map: a NUL in the line was replaced with three bytes.
+        let source = ctx.line_source_offsets();
+        let row_span = Span::new(source[0], source[source.len() - 1]);
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(ExtNode {
@@ -319,7 +315,7 @@ impl Tables {
             let (content, span) = match cells.get(index) {
                 Some(cell) => (
                     cell.text.clone(),
-                    Span::new(line_start + cell.start, line_start + cell.end),
+                    Span::new(source[cell.start], source[cell.end]),
                 ),
                 None => (String::new(), Span::empty(row_span.end)),
             };
@@ -341,7 +337,7 @@ impl Tables {
             let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
             if let Some(cell) = cells.get(index) {
-                let offsets = cell.offsets.iter().map(|at| line_start + at).collect();
+                let offsets = cell.offsets.iter().map(|&at| source[at]).collect();
                 cell_offsets.push((cell_id, offsets));
             }
         }
@@ -413,13 +409,9 @@ fn scan_delimiter_row(input: &[u8]) -> bool {
     if !marker_at(input, &mut index) {
         return false;
     }
-    loop {
-        if input.get(index) == Some(&b'|') {
-            let mut after = index + 1;
-            if marker_at(input, &mut after) {
-                index = after;
-                continue;
-            }
+    while input.get(index) == Some(&b'|') {
+        let mut after = index + 1;
+        if !marker_at(input, &mut after) {
             // The pipe may be the optional trailing pipe.
             after = index + 1;
             while is_scanner_space(input.get(after)) {
@@ -427,11 +419,9 @@ fn scan_delimiter_row(input: &[u8]) -> bool {
             }
             return after == input.len();
         }
-        break;
+        index = after;
     }
-    while is_scanner_space(input.get(index)) {
-        index += 1;
-    }
+    // A marker takes the spaces after it, so the row ends right here.
     index == input.len()
 }
 
@@ -490,19 +480,15 @@ fn scan_cell(input: &[u8], offset: usize) -> usize {
     end - offset
 }
 
-/// Spaces up to a line end: the reference's `scan_table_row_end`,
-/// whose match includes the newline byte itself. At the input's true
-/// end, which stands in for a missing terminator, nothing matches.
+/// A line end: the reference's `scan_table_row_end`, whose match
+/// includes the newline byte itself. The spaces and the carriage
+/// return its pattern allows before the newline never reach it here: a
+/// cell's content runs to the line end, a pipe takes the spaces after
+/// it, and the parser joins a paragraph's lines with line feeds alone.
+/// At the input's true end, which stands in for a missing terminator,
+/// nothing matches.
 fn scan_row_end(input: &[u8], offset: usize) -> usize {
-    let mut end = offset;
-    while is_scanner_space(input.get(end)) {
-        end += 1;
-    }
-    match input.get(end) {
-        Some(b'\n') => end + 1 - offset,
-        Some(b'\r') if input.get(end + 1) == Some(&b'\n') => end + 2 - offset,
-        _ => 0,
-    }
+    usize::from(input.get(offset) == Some(&b'\n'))
 }
 
 /// One scanned cell: its text, trimmed and with `\|` unescaped, and

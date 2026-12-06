@@ -232,3 +232,18 @@ fn stress_inputs_round_trip() {
         );
     }
 }
+
+/// A list nested inside a list does not decide its parent's marker for
+/// the parent's next sibling list: the sibling rotates away from the
+/// parent's own marker.
+#[test]
+fn a_nested_list_does_not_hide_its_parents_marker() {
+    assert_eq!(written("- a\n  1. b\n\n* c\n"), "- a\n  1. b\n\n+ c\n");
+    assert_eq!(written("1. a\n   - b\n\n1) c\n"), "1. a\n   - b\n\n1) c\n");
+    for source in ["- a\n  1. b\n\n* c\n", "1. a\n   - b\n\n1) c\n"] {
+        let doc1 = parse_document(source);
+        let once = to_common_mark(&doc1);
+        let doc2 = parse_document(&once);
+        assert_eq!(render(&doc2), render(&doc1), "for {source:?}");
+    }
+}

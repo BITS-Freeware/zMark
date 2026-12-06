@@ -12,27 +12,31 @@ use std::fmt::Write as _;
 #[must_use]
 pub fn print(arena: &Arena<'_>, root: NodeId) -> String {
     let mut out = String::new();
-    write_node(arena, root, 0, &mut out);
+    // An explicit stack, as every tree walk has (decision 0063).
+    let mut stack = vec![(root, 0usize)];
+    while let Some((id, depth)) = stack.pop() {
+        for _ in 0..depth {
+            out.push_str("  ");
+        }
+        let span = arena.span(id);
+        write!(
+            out,
+            "{} [{}, {}]",
+            kind_text(arena.kind(id)),
+            span.start,
+            span.end
+        )
+        .expect("writing to a string cannot fail");
+        out.push('\n');
+        stack.extend(
+            arena
+                .children(id)
+                .iter()
+                .rev()
+                .map(|&child| (child, depth + 1)),
+        );
+    }
     out
-}
-
-fn write_node(arena: &Arena<'_>, id: NodeId, depth: usize, out: &mut String) {
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-    let span = arena.span(id);
-    write!(
-        out,
-        "{} [{}, {}]",
-        kind_text(arena.kind(id)),
-        span.start,
-        span.end
-    )
-    .expect("writing to a string cannot fail");
-    out.push('\n');
-    for child in arena.children(id) {
-        write_node(arena, *child, depth + 1, out);
-    }
 }
 
 fn kind_text(kind: &Node<'_>) -> String {

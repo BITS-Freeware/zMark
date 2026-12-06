@@ -118,3 +118,48 @@ fn surface() {
     assert!(Tagfilter.filters_html());
     assert_eq!(Tagfilter.name(), "tagfilter");
 }
+
+fn gfm_html(source: &str) -> String {
+    let mut options = zmark_core::extension::Options::new();
+    for extension in zmark_ext::by_name("gfm").expect("a built-in name") {
+        options.extension(extension);
+    }
+    zmark_core::basic_html::render_with(&zmark_core::parser::parse_with(source, &options), &options)
+}
+
+/// Every `<` in inline raw HTML is checked, not only the node's start
+/// as cmark-gfm does: a browser ends a comment at `--!>` and a
+/// processing instruction or CDATA section at the first `>`, so a tag
+/// that CommonMark keeps inside one inline node can be a real tag to
+/// the browser.
+#[test]
+fn inline_raw_html_is_checked_at_every_tag_start() {
+    // The browser runs these scripts; the filter escapes them.
+    assert_eq!(
+        gfm_html("a <!-- x --!> <script>alert(1)</script> --> b\n"),
+        "<p>a <!-- x --!> &lt;script>alert(1)&lt;/script> --> b</p>\n"
+    );
+    assert_eq!(
+        gfm_html("a <? x > <script>alert(1)</script> ?> b\n"),
+        "<p>a <? x > &lt;script>alert(1)&lt;/script> ?> b</p>\n"
+    );
+    assert_eq!(
+        gfm_html("a <![CDATA[ x > <script>alert(1)</script> ]]> b\n"),
+        "<p>a <![CDATA[ x > &lt;script>alert(1)&lt;/script> ]]> b</p>\n"
+    );
+    // Inside a comment or an attribute value the escape changes nothing
+    // a browser shows.
+    assert_eq!(
+        gfm_html("a <!-- <title> --> b\n"),
+        "<p>a <!-- &lt;title> --> b</p>\n"
+    );
+    assert_eq!(
+        gfm_html("a <span title=\"<script>\">b</span>\n"),
+        "<p>a <span title=\"&lt;script>\">b</span></p>\n"
+    );
+    assert_eq!(gfm_html("a <title> b\n"), "<p>a &lt;title> b</p>\n");
+    assert_eq!(
+        gfm_html("<div>\n<!-- <title> --><script>\n</div>\n"),
+        "<div>\n<!-- &lt;title> -->&lt;script>\n</div>\n"
+    );
+}

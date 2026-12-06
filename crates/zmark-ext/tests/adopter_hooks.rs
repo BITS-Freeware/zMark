@@ -624,3 +624,134 @@ fn a_link_hook_tells_images_from_links() {
          <a href=\"u\">l</a></p>\n"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Children first: hooked nodes nest without growing the call stack.
+// ---------------------------------------------------------------------------
+
+/// Renders every block quote as an `aside`, pulling its children.
+struct Asides;
+
+impl Extension for Asides {
+    fn name(&self) -> &str {
+        "asides"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["blockquote".into()]
+    }
+
+    fn render_kind(
+        &self,
+        _node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        out.push_str("<aside>\n");
+        while children.render_next(out) {}
+        out.push_str("</aside>\n");
+        true
+    }
+}
+
+/// Runs `work` on a thread with a small stack, so a walk that recursed
+/// once per level would overflow it at the depths these tests use.
+fn on_small_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(work)
+        .expect("spawn the test thread")
+        .join()
+        .expect("the walk completes")
+}
+
+/// A hook pulled its children through a nested render, so each hooked
+/// level of nesting took a level of the call stack, and 50,000 nested
+/// quotes with a block quote hook overflowed it. The children now
+/// render through the work stack before the node is offered.
+#[test]
+fn hooked_nodes_nest_without_recursion() {
+    let out = on_small_stack(|| {
+        let mut options = Options::new();
+        options.extension(Arc::new(Asides));
+        html(&format!("{}a\n", "> ".repeat(50_000)), &options)
+    });
+    assert_eq!(out.matches("<aside>").count(), 50_000);
+    assert!(out.contains("<aside>\n<p>a</p>\n</aside>"));
+}
+
+/// Claimed items render through their extension's override, which
+/// pulled children the same nested way: task list items nested 1,000
+/// deep overflowed a small stack.
+#[test]
+fn claimed_items_nest_without_recursion() {
+    let out = on_small_stack(|| {
+        let mut options = Options::new();
+        for extension in zmark_ext::by_name("gfm").expect("a built-in name") {
+            options.extension(extension);
+        }
+        let source: String = (0..1_000)
+            .map(|depth| format!("{}- [ ] a\n", "  ".repeat(depth)))
+            .collect();
+        html(&source, &options)
+    });
+    assert_eq!(out.matches("type=\"checkbox\"").count(), 1_000);
+}
+
+/// Numbers block quotes in the order its hook sees them.
+#[derive(Default)]
+struct NumberedQuotes {
+    count: std::sync::Mutex<usize>,
+}
+
+impl Extension for NumberedQuotes {
+    fn name(&self) -> &str {
+        "numbered-quotes"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["blockquote".into()]
+    }
+
+    fn begin_render(&self) {
+        *self.count.lock().unwrap() = 0;
+    }
+
+    fn render_kind(
+        &self,
+        _node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        let n = {
+            let mut count = self.count.lock().unwrap();
+            *count += 1;
+            *count
+        };
+        out.push_str(&format!("<blockquote data-n=\"{n}\">\n"));
+        while children.render_next(out) {}
+        out.push_str("</blockquote>\n");
+        true
+    }
+}
+
+/// Children first sets the order hooks see nodes in: a hooked node's
+/// descendants are offered before it, so a quote inside a quote is
+/// numbered first. Quotes that do not nest still come in document
+/// order.
+#[test]
+fn a_hooked_nodes_children_are_offered_before_it() {
+    let mut options = Options::new();
+    options.extension(Arc::new(NumberedQuotes::default()));
+    assert_eq!(
+        html(
+            "> > a
+
+> b
+",
+            &options
+        ),
+        "<blockquote data-n=\"2\">\n<blockquote data-n=\"1\">\n<p>a</p>\n</blockquote>\n</blockquote>\n\
+         <blockquote data-n=\"3\">\n<p>b</p>\n</blockquote>\n"
+    );
+}
