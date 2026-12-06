@@ -41,7 +41,10 @@ struct Everything;
 
 impl CodeHighlighter for Everything {
     fn highlight(&self, code: &str, language: &str) -> Option<String> {
-        Some(format!("<b data-language=\"{language}\">{}</b>", code.trim_end()))
+        Some(format!(
+            "<b data-language=\"{language}\">{}</b>",
+            code.trim_end()
+        ))
     }
 }
 

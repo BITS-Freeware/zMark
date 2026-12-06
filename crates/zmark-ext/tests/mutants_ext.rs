@@ -204,3 +204,227 @@ fn footnote_labels_collapse_unicode_whitespace_as_comrak_does() {
         "a run of whitespace matches one"
     );
 }
+
+#[test]
+fn only_description_lists_take_a_preceding_paragraph() {
+    // kills: crates/zmark-ext/src/deflists.rs:106:9: replace <impl Extension for DescriptionLists>::takes_preceding_paragraph -> bool with false
+    // An incremental update reparses the paragraph before an edited
+    // description list item, which may be its term.
+    for &name in zmark_ext::BUILTIN_NAMES {
+        let extensions = zmark_ext::by_name(name).expect("a built-in");
+        assert_eq!(
+            extensions[0].takes_preceding_paragraph(),
+            name == "description_lists",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn every_built_in_declares_its_kinds() {
+    // kills: crates/zmark-ext/src/front_matter.rs:103:9: replace <impl Extension for FrontMatter>::kinds -> Vec<KindDecl> with vec![]
+    // kills: crates/zmark-ext/src/wiki_links.rs:48:9: replace <impl Extension for WikiLinks>::kinds -> Vec<KindDecl> with vec![]
+    // The declarations are what the exporters, the writer and the C
+    // ABI read; an extension's nodes are only ever of its own kinds.
+    let expected: [(&str, &[&str]); 13] = [
+        ("tables", &["table", "table_row", "table_cell"]),
+        ("strikethrough", &["strikethrough"]),
+        ("autolink", &[]),
+        ("tasklist", &[]),
+        ("tagfilter", &[]),
+        ("footnotes", &["footnote_definition", "footnote_reference"]),
+        ("front_matter", &["front_matter"]),
+        ("heading_identifiers", &[]),
+        (
+            "description_lists",
+            &[
+                "description_list",
+                "description_item",
+                "description_term",
+                "description_details",
+                "description_details_loose",
+            ],
+        ),
+        ("math", &["math_inline", "math_display"]),
+        ("wiki_links", &["wiki_link"]),
+        ("highlight", &["mark"]),
+        ("smart_typography", &[]),
+    ];
+    for (name, kinds) in expected {
+        let extensions = zmark_ext::by_name(name).expect("a built-in");
+        let declared: Vec<String> = extensions[0]
+            .kinds()
+            .into_iter()
+            .map(|decl| decl.kind)
+            .collect();
+        assert_eq!(declared, kinds, "{name}");
+    }
+}
+
+#[test]
+fn an_html_block_ending_a_definition_keeps_its_closing_tag() {
+    // kills: crates/zmark-ext/src/footnotes.rs:543:52: replace && with || in Footnotes::write_item
+    // Only a paragraph takes the backrefs inside it; raw HTML that
+    // ends with `</p>` is not one (comrak 0.51.0 agrees).
+    let mut options = Options::new();
+    options.extension(zmark_ext::footnotes());
+    let html = render_with(&parse_with("x[^1]\n\n[^1]: <p>y</p>\n", &options), &options);
+    assert!(
+        html.contains(
+            "<li id=\"fn-1\">\n<p>y</p>\n<a href=\"#fnref-1\" class=\"footnote-backref\""
+        ),
+        "{html}"
+    );
+}
+
+#[test]
+fn footnotes_own_the_broken_reference_problems_they_record() {
+    // kills: crates/zmark-ext/src/footnotes.rs:378:9: replace <impl Extension for Footnotes>::owns_problem -> bool with true
+    // kills: crates/zmark-ext/src/footnotes.rs:378:9: replace <impl Extension for Footnotes>::owns_problem -> bool with false
+    // An incremental update drops the problems the extension claims
+    // before running its document pass again, and only those.
+    let footnotes = zmark_ext::footnotes();
+    let mut options = Options::new();
+    options.extension(footnotes.clone());
+    let document = parse_with("a[^x]\n", &options);
+    assert_eq!(document.problems.len(), 1);
+    assert!(footnotes.owns_problem(&document.problems[0]));
+    let other =
+        zmark_core::problems::Problem::new("nesting limit reached", document.problems[0].span);
+    assert!(!footnotes.owns_problem(&other));
+}
+
+#[test]
+fn the_footnote_pass_starts_again_from_the_parse() {
+    // kills: crates/zmark-ext/src/footnotes.rs:686:5: replace payload_remove with ()
+    // kills: crates/zmark-ext/src/footnotes.rs:692:40: replace != with == in payload_remove
+    // An update runs the pass again over nodes an earlier run wrote to
+    // (decision 0056). With the definition gone, the reference it
+    // resolved must come out broken, its label kept.
+    use zmark_core::extension::TreeCtx;
+    let footnotes = zmark_ext::footnotes();
+    let mut options = Options::new();
+    options.extension(footnotes.clone());
+    let source = "x[^1]\n\n[^1]: a\n";
+    let mut document = parse_with(source, &options);
+    let root = document.root;
+    let first = document.arena.children(root)[0];
+    document.arena.set_children(root, vec![first]);
+    footnotes.post_process(&mut TreeCtx {
+        arena: &mut document.arena,
+        root,
+        source,
+        options: &options,
+        problems: &mut document.problems,
+    });
+    assert_eq!(render_with(&document, &options), "<p>x[^1]</p>\n");
+}
+
+#[test]
+fn a_tasklist_scan_reads_no_byte_past_the_line() {
+    // kills: crates/zmark-ext/src/tasklist.rs:122:13: replace < with <= in scan_tasklist
+    // kills: crates/zmark-ext/src/tasklist.rs:132:23: replace < with <= in scan_tasklist
+    // kills: crates/zmark-ext/src/tasklist.rs:138:31: replace > with == in scan_tasklist
+    // kills: crates/zmark-ext/src/tasklist.rs:156:13: replace < with <= in scan_box_after
+    // The scanner is public, so any line reaches it: one that is all
+    // spaces, ends in its digits or its marker's spaces, or holds only
+    // a digit is no task item.
+    use zmark_ext::tasklist::scan_tasklist;
+    for line in [&b"   "[..], b"12", b"1", b"- ", b"-"] {
+        assert!(!scan_tasklist(line), "{line:?}");
+    }
+    assert!(scan_tasklist(b"- [ ] a"));
+    assert!(scan_tasklist(b"12. [x] a"));
+}
+
+#[test]
+fn a_tasklist_marker_is_digits_and_one_character_that_is_no_line_end() {
+    // kills: crates/zmark-ext/src/tasklist.rs:135:30: replace - with + in scan_tasklist
+    // kills: crates/zmark-ext/src/tasklist.rs:138:44: replace || with && in scan_tasklist
+    // kills: crates/zmark-ext/src/tasklist.rs:138:63: replace - with + in scan_tasklist
+    // kills: crates/zmark-ext/src/tasklist.rs:138:63: replace - with / in scan_tasklist
+    // The reference's `[0-9]+ .` takes any one character but a line
+    // feed after the digits, wherever the digits start.
+    use zmark_ext::tasklist::scan_tasklist;
+    assert!(!scan_tasklist(b"1\n [ ] x"));
+    assert!(!scan_tasklist(b"  1xyz [ ] a"));
+    assert!(scan_tasklist(b"  1) [ ] a"));
+}
+
+#[test]
+fn a_heading_identifier_takes_the_text_of_extension_nodes() {
+    // kills: crates/zmark-ext/src/heading_identifiers.rs:203:13: delete match arm Node::Extension(_) in collect_text
+    let mut options = Options::new();
+    options.extension(zmark_ext::heading_identifiers());
+    options.extension(zmark_ext::strikethrough());
+    assert_eq!(
+        render_with(&parse_with("# a ~~b~~\n", &options), &options),
+        "<h1 id=\"a-b\">a <del>b</del></h1>\n"
+    );
+}
+
+#[test]
+fn smart_typography_leaves_math_as_written() {
+    // kills: crates/zmark-ext/src/smart_typography.rs:82:5: replace is_replacement -> bool with false
+    // kills: crates/zmark-ext/src/smart_typography.rs:82:5: delete ! in is_replacement
+    // kills: crates/zmark-ext/src/smart_typography.rs:93:5: replace is_replaced_source -> bool with false
+    // kills: crates/zmark-ext/src/smart_typography.rs:93:5: delete ! in is_replaced_source
+    // kills: crates/zmark-ext/src/smart_typography.rs:152:9: replace <impl Extension for SmartTypography>::post_process with ()
+    // kills: crates/zmark-ext/src/smart_typography.rs:155:31: replace && with || in <impl Extension for SmartTypography>::post_process
+    // kills: crates/zmark-ext/src/smart_typography.rs:163:17: replace || with && in <impl Extension for SmartTypography>::post_process
+    // Math content follows its own rules (decision 0051): the dashes
+    // and quotes the triggers made inside it go back to the source's
+    // characters, while the prose around it keeps them.
+    let mut options = Options::new();
+    options.extension(zmark_ext::smart_typography());
+    options.extension(zmark_ext::math());
+    assert_eq!(
+        render_with(
+            &parse_with("$a--b \"c\"$ and \"d\"--e\n", &options),
+            &options
+        ),
+        "<p><span data-math-style=\"inline\">a--b &quot;c&quot;</span> and \u{201c}d\u{201d}\u{2013}e</p>\n"
+    );
+}
+
+#[test]
+fn smart_typography_restores_only_what_it_replaced() {
+    // kills: crates/zmark-ext/src/smart_typography.rs:93:5: replace is_replaced_source -> bool with true
+    // kills: crates/zmark-ext/src/smart_typography.rs:94:9: replace && with || in is_replaced_source
+    // An en dash written as a character reference is the source's own
+    // character: math keeps it.
+    let mut options = Options::new();
+    options.extension(zmark_ext::smart_typography());
+    options.extension(zmark_ext::math());
+    assert_eq!(
+        render_with(&parse_with("$a&ndash;b$\n", &options), &options),
+        "<p><span data-math-style=\"inline\">a\u{2013}b</span></p>\n"
+    );
+}
+
+#[test]
+fn smart_typography_treats_other_built_ins_as_prose() {
+    // kills: crates/zmark-ext/src/smart_typography.rs:155:21: replace != with == in <impl Extension for SmartTypography>::post_process
+    let mut options = Options::new();
+    options.extension(zmark_ext::smart_typography());
+    options.extension(zmark_ext::tables());
+    options.extension(zmark_ext::math());
+    assert_eq!(
+        render_with(&parse_with("| \"a\"--b |\n| - |\n", &options), &options),
+        "<table>\n<thead>\n<tr>\n<th>\u{201c}a\u{201d}\u{2013}b</th>\n</tr>\n</thead>\n</table>\n"
+    );
+}
+
+#[test]
+fn smart_typography_skips_no_bytes_in_the_flanking_walk() {
+    // kills: crates/zmark-ext/src/smart_typography.rs:117:9: replace <impl Extension for SmartTypography>::inline_skip_bytes -> &[u8] with Vec::leak(vec![1])
+    // The character before the closer is the control character, not
+    // the space before it, so the closer is right-flanking (cmark
+    // 0.31.2 --smart agrees).
+    let mut options = Options::new();
+    options.extension(zmark_ext::smart_typography());
+    assert_eq!(
+        render_with(&parse_with("*a \u{1}*\n", &options), &options),
+        "<p><em>a \u{1}</em></p>\n"
+    );
+}

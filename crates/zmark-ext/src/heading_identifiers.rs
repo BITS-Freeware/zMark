@@ -195,34 +195,28 @@ fn level_of(attrs: &[(String, AttrValue)]) -> Option<u8> {
 /// Collects the inline text a heading's identifier is generated from:
 /// the heading's decoded text content in document order, with raw HTML
 /// nodes and images contributing nothing and line breaks contributing
-/// newlines.
+/// newlines. It walks an explicit stack, since emphasis can nest as
+/// deep as the heading is long.
 fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: &mut String) {
-    for &child in children {
+    let mut stack: Vec<NodeId> = children.iter().rev().copied().collect();
+    while let Some(child) = stack.pop() {
         match arena.kind(child) {
             Node::Text(text) => out.push_str(text),
             Node::CodeSpan(text) => out.push_str(&zmark_core::normalize_code(text)),
             // Both break forms leave a newline in the reference's
             // output; the removal step drops it either way.
             Node::SoftBreak | Node::HardBreak => out.push('\n'),
-            Node::Emphasis | Node::Strong => {
-                let inner = arena.children(child).to_vec();
-                collect_text(arena, &inner, out);
+            // Emphasis, a link and an extension's inline node contribute
+            // their children's text; an image contributes nothing.
+            Node::Emphasis | Node::Strong | Node::Extension(_) => {
+                stack.extend(arena.children(child).iter().rev());
             }
-            // A link contributes its text; an image contributes nothing.
             Node::Link(data) if !data.image => {
-                let inner = arena.children(child).to_vec();
-                collect_text(arena, &inner, out);
+                stack.extend(arena.children(child).iter().rev());
             }
-            // Raw HTML — a tag, comment or processing instruction —
-            // contributes nothing, like its DOM counterpart.
-            Node::InlineHtml(_) => {}
-            // An extension's inline node contributes whatever its
-            // children's text amounts to.
-            Node::Extension(_) => {
-                let inner = arena.children(child).to_vec();
-                collect_text(arena, &inner, out);
-            }
-            // Blocks cannot appear in a heading's inline content.
+            // Raw HTML (a tag, comment or processing instruction)
+            // contributes nothing, like its DOM counterpart, and blocks
+            // cannot appear in a heading's inline content.
             _ => {}
         }
     }

@@ -486,6 +486,17 @@ fn deep_nesting_with_every_built_in_completes() {
         &all,
     );
     assert_eq!(out.matches("<strong>").count(), 10_000);
+    // A heading's identifier walks its inline text, as deep as the
+    // emphasis nests.
+    let out = html(
+        &format!(
+            "# {}b{}",
+            "*a **a ".repeat(10_000),
+            " a** a*".repeat(10_000)
+        ),
+        &all,
+    );
+    assert!(out.starts_with("<h1 id=\"a-a-a-a"), "{}", &out[..40]);
     assert!(
         start.elapsed() < Duration::from_secs(60),
         "deep nesting took too long"
