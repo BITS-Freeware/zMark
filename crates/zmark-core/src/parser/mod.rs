@@ -1961,12 +1961,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 _ => false,
             };
             if is_leaf {
-                // One append per text part: the parts already borrow the
-                // source, so no intermediate strings are built.
+                // A paragraph's one owned text part becomes the inline
+                // text as it is; otherwise one append per text part.
                 text.clear();
-                for child in self.arena.children(id) {
-                    if let Node::Text(part) = self.arena.kind(*child) {
-                        text.push_str(part);
+                let kids = self.arena.children(id);
+                let owned = kids.len() == 1
+                    && matches!(self.arena.kind(kids[0]), Node::Text(Cow::Owned(_)));
+                if owned {
+                    let part = kids[0];
+                    if let Node::Text(Cow::Owned(part)) = &mut self.arena.entry_mut(part).kind {
+                        std::mem::swap(&mut text, part);
+                    }
+                } else {
+                    for child in kids {
+                        if let Node::Text(part) = self.arena.kind(*child) {
+                            text.push_str(part);
+                        }
                     }
                 }
                 self.arena.clear_children(id);
@@ -2528,9 +2538,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     if let Some(map) = map {
                         *self.text_map_slot(frame.id) = Some(map);
                     }
-                    let text_id = self
-                        .arena
-                        .alloc(Node::Text(Cow::Owned(remainder.to_string())), text_span);
+                    let mut text = text;
+                    text.drain(..consumed);
+                    let text_id = self.arena.alloc(Node::Text(Cow::Owned(text)), text_span);
                     self.arena.push_child(frame.id, text_id);
                 }
             }

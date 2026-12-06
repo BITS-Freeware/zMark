@@ -75,6 +75,11 @@ pub fn render_with(
     renderer.out
 }
 
+/// The closing tags of headings, by level.
+const HEADING_CLOSE: [&str; 6] = [
+    "</h1>\n", "</h2>\n", "</h3>\n", "</h4>\n", "</h5>\n", "</h6>\n",
+];
+
 /// One pending piece of rendering work.
 #[derive(Debug)]
 enum Step {
@@ -82,6 +87,12 @@ enum Step {
     Cr,
     /// Writes pre-rendered text.
     Text(String),
+    /// Writes fixed markup: a closing tag, a line break.
+    Static(&'static str),
+    /// Writes a text node's text, escaped.
+    Escaped(NodeId),
+    /// Writes a code span, its content normalized and escaped.
+    Code(NodeId),
     /// Writes pre-rendered raw HTML text, running each `<` past the
     /// filtering extensions when any are registered.
     Filtered(String),
@@ -595,6 +606,19 @@ impl Renderer<'_> {
         match step {
             Step::Cr => self.cr(),
             Step::Text(text) => self.out.push_str(&text),
+            Step::Static(text) => self.out.push_str(text),
+            Step::Escaped(id) => {
+                if let Node::Text(text) = self.arena.kind(id) {
+                    escape_html_into(&mut self.out, text);
+                }
+            }
+            Step::Code(id) => {
+                if let Node::CodeSpan(text) = self.arena.kind(id) {
+                    self.out.push_str("<code>");
+                    escape_html_into(&mut self.out, &crate::inline::normalize_code(text));
+                    self.out.push_str("</code>");
+                }
+            }
             Step::Filtered(text) => self.push_filtered(&text),
             Step::Block(id, tight) => {
                 if !self.replay(id) {
@@ -731,7 +755,7 @@ impl Renderer<'_> {
             Node::BlockQuote => {
                 self.cr();
                 self.out.push_str("<blockquote>\n");
-                stack.push(Step::Text("</blockquote>\n".to_owned()));
+                stack.push(Step::Static("</blockquote>\n"));
                 stack.push(Step::Cr);
                 self.push_children(id, false, stack);
             }
@@ -740,10 +764,10 @@ impl Renderer<'_> {
                 let open = self.list_open_tag(data);
                 self.cr();
                 self.out.push_str(&open);
-                stack.push(Step::Text(if data.ordered {
-                    "</ol>\n".to_owned()
+                stack.push(Step::Static(if data.ordered {
+                    "</ol>\n"
                 } else {
-                    "</ul>\n".to_owned()
+                    "</ul>\n"
                 }));
                 for item in self.arena.children(id).iter().rev() {
                     stack.push(Step::Item(*item, item_tight));
@@ -771,7 +795,12 @@ impl Renderer<'_> {
                 self.out.push_str("<h");
                 self.out.push(level_char);
                 self.out.push('>');
-                stack.push(Step::Text(format!("</h{level_char}>\n")));
+                stack.push(
+                    match HEADING_CLOSE.get(usize::from(level).wrapping_sub(1)) {
+                        Some(close) => Step::Static(close),
+                        None => Step::Text(format!("</h{level_char}>\n")),
+                    },
+                );
                 stack.push(Step::Inline(id));
             }
             Node::ThematicBreak => {
@@ -784,7 +813,7 @@ impl Renderer<'_> {
                 } else {
                     self.cr();
                     self.out.push_str("<p>");
-                    stack.push(Step::Text("</p>\n".to_owned()));
+                    stack.push(Step::Static("</p>\n"));
                     stack.push(Step::Inline(id));
                 }
             }
@@ -886,7 +915,7 @@ impl Renderer<'_> {
         }
         self.cr();
         self.out.push_str("<li>");
-        stack.push(Step::Text("</li>\n".to_owned()));
+        stack.push(Step::Static("</li>\n"));
         self.push_children(id, tight, stack);
     }
 
@@ -995,23 +1024,20 @@ impl Renderer<'_> {
     fn inline_child_plain(&mut self, child: NodeId, stack: &mut Vec<Step>) {
         {
             match self.arena.kind(child) {
-                Node::Text(text) => stack.push(Step::Text(escape_html(text))),
-                Node::CodeSpan(text) => stack.push(Step::Text(format!(
-                    "<code>{}</code>",
-                    escape_html(&crate::inline::normalize_code(text))
-                ))),
+                Node::Text(_) => stack.push(Step::Escaped(child)),
+                Node::CodeSpan(_) => stack.push(Step::Code(child)),
                 Node::InlineHtml(raw) => stack.push(Step::Filtered(raw.to_string())),
-                Node::SoftBreak => stack.push(Step::Text("\n".to_owned())),
-                Node::HardBreak => stack.push(Step::Text("<br />\n".to_owned())),
+                Node::SoftBreak => stack.push(Step::Static("\n")),
+                Node::HardBreak => stack.push(Step::Static("<br />\n")),
                 Node::Emphasis => {
-                    stack.push(Step::Text("</em>".to_owned()));
+                    stack.push(Step::Static("</em>"));
                     stack.push(Step::Inline(child));
-                    stack.push(Step::Text("<em>".to_owned()));
+                    stack.push(Step::Static("<em>"));
                 }
                 Node::Strong => {
-                    stack.push(Step::Text("</strong>".to_owned()));
+                    stack.push(Step::Static("</strong>"));
                     stack.push(Step::Inline(child));
-                    stack.push(Step::Text("<strong>".to_owned()));
+                    stack.push(Step::Static("<strong>"));
                 }
                 Node::Link(data) if data.image => {
                     let mut tag = String::from("<img src=\"");
@@ -1037,7 +1063,7 @@ impl Renderer<'_> {
                         tag.push_str(&escape_html(title));
                     }
                     tag.push_str("\">");
-                    stack.push(Step::Text("</a>".to_owned()));
+                    stack.push(Step::Static("</a>"));
                     stack.push(Step::Inline(child));
                     stack.push(Step::Text(tag));
                 }
@@ -1177,11 +1203,19 @@ pub fn escape_href(url: &str) -> String {
 /// on what is escaped, or a highlighted block and a plain block would
 /// differ outside the spans.
 pub fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 16);
+    escape_html_into(&mut out, text);
+    out
+}
+
+/// Appends `text` to `out` with `&`, `<`, `>` and `"` escaped, as
+/// [`escape_html`] returns it, without a string of its own.
+pub fn escape_html_into(out: &mut String, text: &str) {
     // Byte-level scan with bulk runs between escapes: the escapable bytes
     // are all ASCII, so a non-ASCII byte can never start an escape and
     // runs may be copied verbatim, including multi-byte characters.
     let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len() + 16);
+    out.reserve(text.len());
     let mut run = 0usize;
     for (i, &byte) in bytes.iter().enumerate() {
         match byte {
@@ -1209,5 +1243,4 @@ pub fn escape_html(text: &str) -> String {
         }
     }
     out.push_str(&text[run..]);
-    out
 }

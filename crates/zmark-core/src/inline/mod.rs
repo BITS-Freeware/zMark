@@ -253,6 +253,11 @@ pub(crate) struct InlineSession {
     memo_gen: u64,
     /// Scratch buffer reused for normalized link-label lookups.
     label_scratch: String,
+    /// The span-widening walk's stack, reused across leaf blocks.
+    visits: Vec<Visit>,
+    /// The attach walk's work stack and child list, reused likewise.
+    work: Vec<(crate::arena::NodeId, u32)>,
+    kids: Vec<u32>,
 }
 
 impl InlineSession {
@@ -264,6 +269,9 @@ impl InlineSession {
             backticks_memo: Vec::new(),
             memo_gen: 0,
             label_scratch: String::new(),
+            visits: Vec::new(),
+            work: Vec::new(),
+            kids: Vec::new(),
         }
     }
 }
@@ -358,7 +366,7 @@ pub(crate) fn parse_inlines_into<'a>(
     // A container's span must enclose its children even when delimiter
     // runs interleave across nested matches, so widen each container's
     // range over its subtree before the ranges are mapped to the source.
-    widen_container_spans(&mut parser.pool);
+    widen_container_spans(&mut parser.pool, &mut session.visits);
     // Move the surviving cells straight into the arena: no intermediate
     // node tree, no second copy of the text. Cells' byte ranges map back
     // to source offsets through the block's text map, falling back to the
@@ -371,6 +379,7 @@ pub(crate) fn parse_inlines_into<'a>(
         parent,
         span_map,
         block_span.start,
+        (&mut session.work, &mut session.kids),
     );
     // Give the grown buffers back to the session so the next leaf block
     // reuses their capacity instead of allocating from scratch.
@@ -385,18 +394,20 @@ pub(crate) fn parse_inlines_into<'a>(
     session.label_scratch = parser.label_scratch;
 }
 
+/// One step of the span-widening walk.
+pub(crate) enum Visit {
+    Enter(u32),
+    Exit(u32),
+}
+
 /// Widens every alive container cell's byte range to cover its whole
 /// subtree, bottom-up. Nested emphasis matches can share a delimiter run,
 /// so a child's matched range may reach past its parent's own closer;
 /// the union keeps every container's span enclosing its content.
-fn widen_container_spans(pool: &mut [Cell]) {
-    enum Visit {
-        Enter(u32),
-        Exit(u32),
-    }
+fn widen_container_spans(pool: &mut [Cell], stack: &mut Vec<Visit>) {
     // Dead cells' ranges are stale; only alive subtrees matter, and the
     // attach walk below visits exactly those.
-    let mut stack: Vec<Visit> = Vec::new();
+    stack.clear();
     for (id, cell) in pool.iter().enumerate() {
         if cell.alive && cell.parent.is_none() {
             stack.push(Visit::Enter(id as u32));
@@ -452,6 +463,7 @@ fn widen_container_spans(pool: &mut [Cell]) {
 /// covers borrow those bytes instead of keeping their own copy, so a
 /// tree's nodes own memory only where the text differs from its source
 /// (decision 0068).
+#[allow(clippy::too_many_arguments)]
 fn attach_pool<'a>(
     pool: &mut [Cell],
     head: Option<u32>,
@@ -460,9 +472,10 @@ fn attach_pool<'a>(
     parent: crate::arena::NodeId,
     span_map: Option<&crate::parser::TextMap>,
     fallback_start: usize,
+    (work, kids): (&mut Vec<(crate::arena::NodeId, u32)>, &mut Vec<u32>),
 ) {
-    let mut work: Vec<(crate::arena::NodeId, u32)> = Vec::new();
-    let mut kids: Vec<u32> = Vec::new();
+    work.clear();
+    kids.clear();
     // Roots in reverse, so the LIFO stack emits document order.
     let mut id = head;
     while let Some(current) = id {
@@ -2768,8 +2781,7 @@ pub(crate) fn clean_url(url: &str) -> String {
     // whitespace and trim away.
     let trimmed =
         url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    let decoded = entities::unescape_html_f(trimmed);
-    unescape_backslashes(&decoded)
+    unescape_all(trimmed)
 }
 
 /// Cleans a link title: removes the surrounding quotes when present, then
@@ -2787,8 +2799,7 @@ pub(crate) fn clean_title(title: &str) -> Option<String> {
         }
         _ => title,
     };
-    let decoded = entities::unescape_html_f(inner);
-    Some(unescape_backslashes(&decoded))
+    Some(unescape_all(inner))
 }
 
 /// Cleans an autolink destination: trims, prepends `mailto:` for email
@@ -2807,25 +2818,35 @@ fn clean_autolink(url: &str, is_email: bool) -> String {
     out
 }
 
-/// Removes backslashes that escape ASCII punctuation.
+/// Removes backslashes that escape ASCII punctuation, copying the text
+/// between them a run at a time.
 fn unescape_backslashes(text: &str) -> String {
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
+    let mut run = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() && is_ascii_punct_byte(bytes[i + 1]) {
-            out.push(bytes[i + 1] as char);
+            // Both bytes are ASCII, so the run ends on a boundary.
+            out.push_str(&text[run..i]);
+            out.push(char::from(bytes[i + 1]));
             i += 2;
+            run = i;
         } else {
-            let start = i;
             i += 1;
-            while i < bytes.len() && bytes[i] & 0xC0 == 0x80 {
-                i += 1;
-            }
-            out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or("\u{FFFD}"));
         }
     }
+    out.push_str(&text[run..]);
     out
+}
+
+/// Decodes entities, then removes backslash escapes; text holding
+/// neither an `&` nor a backslash is copied as it is.
+fn unescape_all(text: &str) -> String {
+    if !text.bytes().any(|byte| byte == b'&' || byte == b'\\') {
+        return text.to_owned();
+    }
+    unescape_backslashes(&entities::unescape_html_f(text))
 }
 
 /// Scans a URI autolink body (after `<`). Returns the length including
