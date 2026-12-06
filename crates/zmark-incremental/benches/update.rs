@@ -281,10 +281,92 @@ fn footnotes_update_vs_full(criterion: &mut Criterion) {
     }
 }
 
+/// One section of the large-note document (decision 0068): a heading,
+/// short paragraphs (one with a footnote reference), a two-item list,
+/// a quote and the footnote's definition: nine top-level blocks in
+/// about 380 bytes, so 1 MiB holds about 25,000 blocks.
+fn note_section(index: usize, out: &mut String) {
+    out.push_str(&format!("## Topic {index}\n\n"));
+    out.push_str(&format!(
+        "A short note about topic {index} and its parts.[^t{index}]\n\n"
+    ));
+    out.push_str("It keeps *one* thought per line, as notes do.\n\n");
+    out.push_str("- the first point to make\n- the second point to make\n\n");
+    out.push_str(&format!("Typing happens here {index}, at the end.\n\n"));
+    out.push_str("> A quoted line from elsewhere.\n\n");
+    out.push_str("Another line with `some code` in it.\n\n");
+    out.push_str("A last line, ~~struck~~ through for now.\n\n");
+    out.push_str(&format!("[^t{index}]: The footnote for topic {index}.\n\n"));
+}
+
+/// The large-note document of about `bytes` bytes.
+fn build_notes(bytes: usize) -> String {
+    let mut out = String::new();
+    let mut index = 0;
+    while out.len() < bytes {
+        note_section(index, &mut out);
+        index += 1;
+    }
+    out
+}
+
+/// A typing chain: `steps` sources after the first, each one character
+/// longer, typed at the end of the middle section's typing line.
+fn keystroke_chain(source: &str, steps: usize) -> Vec<String> {
+    let sections = source.matches("## Topic ").count();
+    let line = format!("Typing happens here {}, at the end", sections / 2);
+    let at = source.find(&line).expect("the middle section") + line.len();
+    let mut sources = vec![source.to_owned()];
+    for step in 0..steps {
+        let mut next = sources.last().expect("nonempty").clone();
+        next.insert(at + step, char::from(b'a' + (step % 26) as u8));
+        sources.push(next);
+    }
+    sources
+}
+
+/// The large note an editor holds open: 1 MiB in about 25,000 blocks,
+/// with GFM, heading identifiers and footnotes registered (decision
+/// 0068). Each update of a 16-keystroke chain is one character typed
+/// into a paragraph in the middle; the budget an adopter set is one
+/// frame per update. The full-chain baseline parses every source.
+fn large_note_keystrokes(criterion: &mut Criterion) {
+    // The canonical order, the one the `all` set registers: a
+    // whole-tree pass registered before a document pass would make
+    // every update a full parse.
+    let mut options = Options::new();
+    for name in ["gfm", "footnotes", "heading_identifiers"] {
+        for extension in zmark_ext::by_name(name).expect("a built-in name") {
+            options.extension(extension);
+        }
+    }
+    let editor = Editor::new(options.clone());
+    let steps = 16;
+    let sources = keystroke_chain(&build_notes(1024 * 1024), steps);
+    let mut group = criterion.benchmark_group("note-1m");
+    group.sample_size(20);
+    group.bench_function("parse", |bencher| {
+        bencher.iter(|| black_box(parse_with(&sources[0], &options)));
+    });
+    group.bench_function("keystroke-chain", |bencher| {
+        bencher.iter(|| {
+            let mut previous = parse_with(&sources[0], &options);
+            for pair in sources.windows(2) {
+                let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
+                black_box(&changed);
+                previous = document;
+            }
+            black_box(&previous);
+        });
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     update_vs_full,
     gfm_update_vs_full,
-    footnotes_update_vs_full
+    footnotes_update_vs_full,
+    large_note_keystrokes
 );
 criterion_main!(benches);

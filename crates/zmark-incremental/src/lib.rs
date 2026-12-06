@@ -774,7 +774,6 @@ fn assemble<'old, 'new>(
     let root = arena.alloc(Node::Document, Span::new(0, new_source.len()));
     let tail_blocks = tail.map_or(0, |(from, _, _)| checkpoint.blocks.len() - from);
     arena.reserve_children(root, first + window_blocks + tail_blocks);
-    let mut stack = Vec::new();
     // The prefix is byte-identical at the same offsets; the tail at
     // offsets moved by its delta.
     let prefix = Moved {
@@ -784,16 +783,14 @@ fn assemble<'old, 'new>(
         delta: 0,
         text_delta: 0,
     };
-    for meta in &checkpoint.blocks[..first] {
-        mount_subtree(
-            &mut arena,
-            &previous.arena,
-            meta.root,
-            root,
-            &prefix,
-            &mut stack,
-        );
-    }
+    let previous_blocks = previous.arena.children(previous.root);
+    mount(
+        &mut arena,
+        &previous.arena,
+        &previous_blocks[..first],
+        root,
+        &prefix,
+    );
     let window = Moved {
         old: new_source,
         new: new_source,
@@ -801,9 +798,13 @@ fn assemble<'old, 'new>(
         delta,
         text_delta: 0,
     };
-    for &top in &fragment.arena.children(fragment.root)[..window_blocks] {
-        mount_subtree(&mut arena, &fragment.arena, top, root, &window, &mut stack);
-    }
+    mount(
+        &mut arena,
+        &fragment.arena,
+        &fragment.arena.children(fragment.root)[..window_blocks],
+        root,
+        &window,
+    );
     if let Some((from, window_end_old, tail_delta)) = tail {
         let moved = Moved {
             old: old_source,
@@ -812,16 +813,13 @@ fn assemble<'old, 'new>(
             delta: tail_delta,
             text_delta: tail_delta,
         };
-        for meta in &checkpoint.blocks[from..] {
-            mount_subtree(
-                &mut arena,
-                &previous.arena,
-                meta.root,
-                root,
-                &moved,
-                &mut stack,
-            );
-        }
+        mount(
+            &mut arena,
+            &previous.arena,
+            &previous_blocks[from..],
+            root,
+            &moved,
+        );
     }
 
     // Definitions: the prefix's carry verbatim (its bytes are
@@ -984,47 +982,19 @@ impl<'new> Moved<'_, 'new> {
     }
 }
 
-/// Mounts `source`'s subtree from `src` into `arena` under `parent`,
-/// moving every span and borrowed text as `moved` says. Returns the
-/// new root's id. Nodes are allocated in document order, as a
-/// recursive copy would, from an explicit stack, so nesting costs heap
-/// and never call stack (decision 0063). `stack` is scratch space the
-/// caller reuses across subtrees; it is empty again on return.
-fn mount_subtree<'new>(
+/// Mounts the subtrees under `blocks` in `src` into `arena` as
+/// `parent`'s next children, moving every span and borrowed text as
+/// `moved` says (decision 0068).
+fn mount<'new>(
     arena: &mut Arena<'new>,
     src: &Arena<'_>,
-    source: NodeId,
+    blocks: &[NodeId],
     parent: NodeId,
     moved: &Moved<'_, 'new>,
-    stack: &mut Vec<(NodeId, NodeId)>,
-) -> NodeId {
-    let mut root = None;
-    stack.push((source, parent));
-    while let Some((source, parent)) = stack.pop() {
-        let new_id = arena.alloc(
-            moved.node(src.kind(source)),
-            shift_span(src.span(source), moved.delta),
-        );
-        for (name, value) in src.attrs(source) {
-            arena.set_attr(new_id, name.clone(), value.clone());
-        }
-        if let Some(owner) = src.extension_of(source) {
-            arena.set_extension(new_id, owner);
-        }
-        arena.push_child(parent, new_id);
-        root.get_or_insert(new_id);
-        let children = src.children(source).len();
-        if children > 0 {
-            arena.reserve_children(new_id, children);
-        }
-        stack.extend(
-            src.children(source)
-                .iter()
-                .rev()
-                .map(|&child| (child, new_id)),
-        );
-    }
-    root.expect("the subtree has its root")
+) {
+    arena.copy_subtrees(src, blocks, parent, |kind, span| {
+        (moved.node(kind), shift_span(span, moved.delta))
+    });
 }
 
 /// Extracts a checkpoint from a finished document: per-top-level-block

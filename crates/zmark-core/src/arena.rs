@@ -193,6 +193,69 @@ impl<'a> Arena<'a> {
         kids
     }
 
+    /// Copies the subtrees under `roots` in `src` into this arena and
+    /// appends the copies, in order, to `parent`'s children. `convert`
+    /// gives each copied node its kind and span from the original's;
+    /// the attributes and the owning extension come along as they are.
+    ///
+    /// The copies take ids in document order, as appending them one by
+    /// one would, and each copied node's children take one range of
+    /// exactly their number, filled as they are copied, so a copy moves
+    /// no child list and leaves no spare room (decision 0068). The walk
+    /// runs from an explicit stack, so nesting costs heap, never call
+    /// stack.
+    pub fn copy_subtrees<'b>(
+        &mut self,
+        src: &Arena<'b>,
+        roots: &[NodeId],
+        parent: NodeId,
+        mut convert: impl FnMut(&Node<'b>, Span) -> (Node<'a>, Span),
+    ) {
+        self.reserve_children(parent, roots.len());
+        // `(original, where its id goes in a child range, parent copy)`;
+        // the roots go to the end of `parent`'s list instead.
+        let mut stack: Vec<(NodeId, Option<usize>, NodeId)> = Vec::new();
+        for &root in roots {
+            stack.push((root, None, parent));
+            while let Some((original, slot, above)) = stack.pop() {
+                let entry = &src.nodes[original.0];
+                let (kind, span) = convert(&entry.kind, entry.span);
+                let id = self.alloc(kind, span);
+                let attrs = src.attrs(original);
+                if !attrs.is_empty() {
+                    self.attr_slot(id).extend_from_slice(attrs);
+                }
+                if let Some(owner) = src.extension_of(original) {
+                    self.set_extension(id, owner);
+                }
+                match slot {
+                    Some(at) => {
+                        self.kids[at] = id;
+                        self.parents[id.0] = Some(above);
+                    }
+                    None => self.push_child(above, id),
+                }
+                let children = src.children(original);
+                if !children.is_empty() {
+                    let start = self.kids.len();
+                    self.kids.resize(start + children.len(), NodeId(0));
+                    self.ranges[id.0] = Kids {
+                        start,
+                        len: children.len(),
+                        cap: children.len(),
+                    };
+                    stack.extend(
+                        children
+                            .iter()
+                            .enumerate()
+                            .rev()
+                            .map(|(at, &child)| (child, Some(start + at), id)),
+                    );
+                }
+            }
+        }
+    }
+
     /// Makes room for `additional` more children of `parent`, so a pass
     /// that knows how many it will append moves the list at most once.
     pub fn reserve_children(&mut self, parent: NodeId, additional: usize) {

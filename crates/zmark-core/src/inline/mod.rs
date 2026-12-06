@@ -189,15 +189,8 @@ struct Parser<'defs, 'a, 'ext> {
     /// The registered extensions, or `None` on the plain path; the
     /// hook sites short-circuit on `None`.
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
-    /// `(trigger byte, extension index)` pairs, in registration order;
-    /// empty on the plain path.
-    triggers: Vec<(u8, usize)>,
-    /// The distinct trigger bytes; text runs stop at them so their
-    /// hooks can fire. Empty on the plain path.
-    trigger_bytes: Vec<u8>,
-    /// The extension bytes the flanking walk steps over (see
-    /// `Extension::inline_skip_bytes`).
-    skip_bytes: Vec<u8>,
+    /// The extensions' trigger and skip bytes, built once per parse.
+    dispatch: &'defs Dispatch,
     /// Positions of backtick runs seen while scanning for code-span
     /// closers, as in the reference parser's memo table, with the
     /// recording call's generation in the high bits. Entries persist
@@ -266,6 +259,8 @@ pub(crate) struct InlineSession {
     /// The attach walk's work stack and child list, reused likewise.
     work: Vec<(crate::arena::NodeId, u32)>,
     kids: Vec<u32>,
+    /// The extensions' dispatch tables, built on the first leaf block.
+    dispatch: Option<Dispatch>,
 }
 
 impl InlineSession {
@@ -280,6 +275,7 @@ impl InlineSession {
             visits: Vec::new(),
             work: Vec::new(),
             kids: Vec::new(),
+            dispatch: None,
         }
     }
 }
@@ -303,43 +299,9 @@ pub(crate) fn parse_inlines_into<'a>(
     // `cmark_isspace` rtrim does; the spec's whitespace definition
     // includes vertical tab and form feed.
     let text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C', '\r', '\n']);
-    // Each extension's trigger bytes join the dispatch table; the same
-    // byte from several extensions calls each hook in registration
-    // order.
-    // Only ASCII bytes trigger: a byte of a multi-byte character is
-    // not a character of its own, and a delimiter run scanned from one
-    // would end inside the character.
-    let mut triggers: Vec<(u8, usize)> = Vec::new();
-    if let Some(extensions) = extensions {
-        for (index, ext) in extensions.iter().enumerate() {
-            for byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
-                triggers.push((*byte, index));
-            }
-        }
-    }
-    let trigger_bytes: Vec<u8> = {
-        let mut bytes = Vec::new();
-        for (byte, _) in &triggers {
-            if !bytes.contains(byte) {
-                bytes.push(*byte);
-            }
-        }
-        bytes
-    };
-    let mut skip_bytes: Vec<u8> = Vec::new();
-    if let Some(extensions) = extensions {
-        for ext in extensions.iter() {
-            for byte in ext
-                .inline_skip_bytes()
-                .iter()
-                .filter(|byte| byte.is_ascii())
-            {
-                if !skip_bytes.contains(byte) {
-                    skip_bytes.push(*byte);
-                }
-            }
-        }
-    }
+    let dispatch = &*session
+        .dispatch
+        .get_or_insert_with(|| Dispatch::new(extensions));
     let mut parser = Parser {
         input: text,
         bytes: text.as_bytes(),
@@ -355,9 +317,7 @@ pub(crate) fn parse_inlines_into<'a>(
         skip_declaration: false,
         skip_pi: false,
         extensions,
-        triggers,
-        trigger_bytes,
-        skip_bytes,
+        dispatch,
         backticks_memo: std::mem::take(&mut session.backticks_memo),
         memo_gen: session.memo_gen.wrapping_add(1),
         scanned_for_backticks: false,
@@ -399,6 +359,54 @@ pub(crate) fn parse_inlines_into<'a>(
     session.brackets = parser.brackets;
     session.backticks_memo = parser.backticks_memo;
     session.label_scratch = parser.label_scratch;
+}
+
+/// What the registered extensions add to the inline scan, the same for
+/// every leaf block of a parse, so a session builds it once.
+pub(crate) struct Dispatch {
+    /// `(trigger byte, extension index)` pairs, in registration order;
+    /// empty on the plain path. Only ASCII bytes trigger: a byte of a
+    /// multi-byte character is not a character of its own, and a
+    /// delimiter run scanned from one would end inside the character.
+    triggers: Vec<(u8, usize)>,
+    /// The bytes a text run stops at: the core's special characters
+    /// and every trigger byte, so the triggers' hooks can fire.
+    stops: [bool; 256],
+    /// The bytes the flanking walk steps over: UTF-8 continuation bytes
+    /// and the extensions' skip bytes (see
+    /// `Extension::inline_skip_bytes`).
+    walk_through: [bool; 256],
+}
+
+impl Dispatch {
+    fn new(extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>) -> Self {
+        let mut triggers = Vec::new();
+        let mut stops = SPECIAL_CHARS;
+        let mut walk_through = [false; 256];
+        for (byte, flag) in walk_through.iter_mut().enumerate() {
+            *flag = byte & 0xC0 == 0x80;
+        }
+        for (index, ext) in extensions.unwrap_or_default().iter().enumerate() {
+            // The same byte from several extensions calls each hook in
+            // registration order.
+            for &byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
+                triggers.push((byte, index));
+                stops[usize::from(byte)] = true;
+            }
+            for &byte in ext
+                .inline_skip_bytes()
+                .iter()
+                .filter(|byte| byte.is_ascii())
+            {
+                walk_through[usize::from(byte)] = true;
+            }
+        }
+        Dispatch {
+            triggers,
+            stops,
+            walk_through,
+        }
+    }
 }
 
 /// One step of the span-widening walk.
@@ -1200,21 +1208,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// here, or takes the byte as literal text.
     fn handle_text_or_trigger(&mut self) {
         let byte = self.bytes[self.pos];
-        if self.triggers.is_empty() {
-            self.handle_text();
-            return;
-        }
-        let hits: Vec<usize> = self
-            .triggers
-            .iter()
-            .filter(|(trigger, _)| *trigger == byte)
-            .map(|(_, index)| *index)
-            .collect();
-        if hits.is_empty() {
-            self.handle_text();
-            return;
-        }
-        for index in hits {
+        let mut fired = false;
+        for slot in 0..self.dispatch.triggers.len() {
+            let (trigger, index) = self.dispatch.triggers[slot];
+            if trigger != byte {
+                continue;
+            }
+            fired = true;
             let before = self.pos;
             let ext =
                 std::sync::Arc::clone(&self.extensions.expect("triggers imply extensions")[index]);
@@ -1232,6 +1232,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.handle_text();
                 return;
             }
+        }
+        if !fired {
+            self.handle_text();
         }
     }
 
@@ -1385,13 +1388,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans plain text up to the next special character.
     fn handle_text(&mut self) {
         let start = self.pos;
-        let mut end = self.pos + 1;
-        while end < self.bytes.len()
-            && !SPECIAL_CHARS[self.bytes[end] as usize]
-            && (self.triggers.is_empty() || !self.trigger_bytes.contains(&self.bytes[end]))
-        {
-            end += 1;
-        }
+        let (bytes, stops) = (self.bytes, &self.dispatch.stops);
+        let end = bytes[start + 1..]
+            .iter()
+            .position(|&byte| stops[usize::from(byte)])
+            .map_or(bytes.len(), |at| start + 1 + at);
         let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace
@@ -1699,7 +1700,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// continuation byte, or an extension trigger byte on the
     /// extension path.
     fn is_walk_through(&self, byte: u8) -> bool {
-        byte & 0xC0 == 0x80 || (!self.skip_bytes.is_empty() && self.skip_bytes.contains(&byte))
+        self.dispatch.walk_through[usize::from(byte)]
     }
 
     /// The character before `pos`, or a newline stand-in at the start.
