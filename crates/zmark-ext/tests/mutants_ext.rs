@@ -438,7 +438,7 @@ fn table_spans(source: &str) -> Vec<String> {
     let mut stack = vec![document.root];
     while let Some(id) = stack.pop() {
         let label = match document.arena.kind(id) {
-            zmark_core::node::Node::Extension(ext) => ext.kind.clone(),
+            zmark_core::node::Node::Extension(ext) => ext.kind.to_string(),
             zmark_core::node::Node::Text(text) => format!("text {text:?}"),
             zmark_core::node::Node::Paragraph => "paragraph".to_owned(),
             zmark_core::node::Node::Document => "document".to_owned(),

@@ -2,15 +2,20 @@
 //! character references. The name and code point tables live in the
 //! generated `entity_table` module (see `tools/gen_entities.py`).
 
-use super::entity_table::{ENTITY_CODEPOINTS, ENTITY_NAMES};
+use std::borrow::Cow;
+
+use super::entity_table::{
+    ENTITY_COUNT, ENTITY_NAME_ENDS, ENTITY_NAMES, ENTITY_VALUE_ENDS, ENTITY_VALUES,
+};
 
 /// The longest entity name, limiting the scan for the semicolon.
 const MAX_NAME_LENGTH: usize = 32;
 
 /// Decodes one entity at the start of `src`, which directly follows an
 /// `&`. Returns the decoded text and the bytes consumed, including the
-/// terminating semicolon.
-pub(crate) fn scan_entity(src: &str) -> Option<(String, usize)> {
+/// terminating semicolon. A named reference's text is the table's
+/// own, so decoding one allocates nothing.
+pub(crate) fn scan_entity(src: &str) -> Option<(Cow<'static, str>, usize)> {
     let bytes = src.as_bytes();
     if bytes.first() == Some(&b'#') && bytes.len() >= 3 {
         return scan_numeric_entity(bytes);
@@ -21,12 +26,7 @@ pub(crate) fn scan_entity(src: &str) -> Option<(String, usize)> {
     for i in 2..max {
         match bytes[i] {
             b';' => {
-                let replacement = lookup(&src[..i])?;
-                let text: String = replacement
-                    .iter()
-                    .filter_map(|&c| char::from_u32(c))
-                    .collect();
-                return Some((text, i + 1));
+                return Some((Cow::Borrowed(lookup(&src[..i])?), i + 1));
             }
             b' ' => return None,
             _ => {}
@@ -36,7 +36,7 @@ pub(crate) fn scan_entity(src: &str) -> Option<(String, usize)> {
 }
 
 /// Decodes a numeric character reference (`&#dd;` or `&#xhh;`).
-fn scan_numeric_entity(bytes: &[u8]) -> Option<(String, usize)> {
+fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
     let mut codepoint: u32 = 0;
     let mut i = 1usize;
 
@@ -75,7 +75,7 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(String, usize)> {
                 codepoint
             };
         let text = char::from_u32(cp).unwrap_or('\u{FFFD}').to_string();
-        return Some((text, i + 1));
+        return Some((Cow::Owned(text), i + 1));
     }
     None
 }
@@ -88,41 +88,58 @@ fn hex_value(b: u8) -> u32 {
     }
 }
 
-/// Looks up a named entity by its exact name.
-fn lookup(name: &str) -> Option<&'static [u32]> {
-    let index = ENTITY_NAMES.binary_search(&name).ok()?;
-    Some(ENTITY_CODEPOINTS[index])
+/// Looks up a named entity by its exact name; returns its replacement
+/// text.
+fn lookup(name: &str) -> Option<&'static str> {
+    // A binary search over the entry indices; `entry` reads a name or a
+    // replacement text out of its packed string.
+    let (mut low, mut high) = (0, ENTITY_COUNT);
+    while low < high {
+        let mid = low + (high - low) / 2;
+        match entry(ENTITY_NAMES, &ENTITY_NAME_ENDS, mid).cmp(name) {
+            std::cmp::Ordering::Less => low = mid + 1,
+            std::cmp::Ordering::Greater => high = mid,
+            std::cmp::Ordering::Equal => {
+                return Some(entry(ENTITY_VALUES, &ENTITY_VALUE_ENDS, mid));
+            }
+        }
+    }
+    None
+}
+
+/// Entry `index` of a packed table: the text between the previous
+/// entry's end and its own.
+fn entry(packed: &'static str, ends: &[u16], index: usize) -> &'static str {
+    let start = index
+        .checked_sub(1)
+        .map_or(0, |before| usize::from(ends[before]));
+    &packed[start..usize::from(ends[index])]
 }
 
 /// Decodes every entity in `text`, leaving unparseable `&` characters
-/// alone.
-pub(crate) fn unescape_html_f(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_string();
-    }
-    let bytes = text.as_bytes();
+/// alone; text without an `&` comes back borrowed.
+pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
+    let Some(first) = text.find('&') else {
+        return Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'&' {
-            match scan_entity(&text[i + 1..]) {
-                Some((replacement, consumed)) => {
-                    out.push_str(&replacement);
-                    i += 1 + consumed;
-                }
-                None => {
-                    out.push('&');
-                    i += 1;
-                }
+    out.push_str(&text[..first]);
+    let mut rest = &text[first..];
+    // `rest` starts at an `&` on every pass.
+    while !rest.is_empty() {
+        match scan_entity(&rest[1..]) {
+            Some((replacement, consumed)) => {
+                out.push_str(&replacement);
+                rest = &rest[1 + consumed..];
             }
-        } else {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] & 0xC0 == 0x80 {
-                i += 1;
+            None => {
+                out.push('&');
+                rest = &rest[1..];
             }
-            out.push_str(&text[start..i]);
         }
+        let run = rest.find('&').unwrap_or(rest.len());
+        out.push_str(&rest[..run]);
+        rest = &rest[run..];
     }
-    out
+    Cow::Owned(out)
 }

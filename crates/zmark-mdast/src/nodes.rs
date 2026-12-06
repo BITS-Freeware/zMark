@@ -2,10 +2,8 @@
 //! implementation serializes them, so the exported trees match its JSON
 //! byte for byte.
 
-use serde::Serialize;
-use serde_json::Value;
-
-use crate::Position;
+use crate::json_writer::JsonWriter;
+use crate::{Json, Point, Position};
 
 /// One field of a node, as the export's own serializer and tree walks
 /// see it: a shallow value, or the node's children, which they visit
@@ -15,20 +13,115 @@ pub(crate) enum Field<'a> {
     Children(&'a [Mdast]),
 }
 
-/// A shallow field value as JSON text, through `serde` so struct
-/// fields keep their declaration order.
+/// A shallow field value, written as JSON: struct fields in their
+/// declaration order, as `serde` would write them.
 pub(crate) trait FieldJson {
-    fn json(&self, pretty: bool) -> String;
+    fn write_json(&self, out: &mut JsonWriter);
 }
 
-impl<T: Serialize> FieldJson for T {
-    fn json(&self, pretty: bool) -> String {
-        if pretty {
-            serde_json::to_string_pretty(self)
-        } else {
-            serde_json::to_string(self)
+impl FieldJson for &'static str {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self);
+    }
+}
+
+impl FieldJson for String {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.string(self);
+    }
+}
+
+impl FieldJson for bool {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.bool(*self);
+    }
+}
+
+impl FieldJson for u8 {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.number(i64::from(*self));
+    }
+}
+
+impl FieldJson for u64 {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.unsigned(*self);
+    }
+}
+
+impl FieldJson for Json {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.value(self);
+    }
+}
+
+impl<T: FieldJson> FieldJson for Option<T> {
+    fn write_json(&self, out: &mut JsonWriter) {
+        match self {
+            Some(value) => value.write_json(out),
+            None => out.null(),
         }
-        .expect("an mdast field serializes")
+    }
+}
+
+impl<T: FieldJson> FieldJson for Vec<T> {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_array();
+        for item in self {
+            out.element();
+            item.write_json(out);
+        }
+        out.end_array();
+    }
+}
+
+impl FieldJson for Point {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_object();
+        out.key("line");
+        out.number(i64::from(self.line));
+        out.key("column");
+        out.number(i64::from(self.column));
+        out.key("offset");
+        out.number(i64::from(self.offset));
+        out.end_object();
+    }
+}
+
+impl FieldJson for Position {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_object();
+        out.key("start");
+        self.start.write_json(out);
+        out.key("end");
+        self.end.write_json(out);
+        out.end_object();
+    }
+}
+
+impl FieldJson for MathData {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_object();
+        out.key("hName");
+        out.string(self.h_name);
+        out.key("hProperties");
+        out.begin_object();
+        out.key("className");
+        self.h_properties.class_name.write_json(out);
+        out.end_object();
+        out.key("hChildren");
+        out.begin_array();
+        for text in &self.h_children {
+            out.element();
+            out.begin_object();
+            out.key("type");
+            out.string(text.type_);
+            out.key("value");
+            out.string(&text.value);
+            out.end_object();
+        }
+        out.end_array();
+        out.end_object();
     }
 }
 
@@ -61,14 +154,14 @@ value_field!(
     Option<u64>,
     Option<bool>,
     Option<String>,
-    Value,
+    Json,
     Position,
     MathData,
     Vec<Option<&'static str>>,
 );
 
-/// `Option<Value>` is the heading's `data`, which is left out when unset.
-impl NodeField for Option<Value> {
+/// `Option<Json>` is the heading's `data`, which is left out when unset.
+impl NodeField for Option<Json> {
     fn field(&self) -> Option<Field<'_>> {
         self.as_ref()
             .map(|value| Field::Value(value as &dyn FieldJson))
@@ -119,11 +212,12 @@ macro_rules! mdast_struct {
         }
     ) => {
         $(#[$doc])*
-        #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+        #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
         pub struct $name {
-            #[serde(rename = "type")]
+            #[cfg_attr(feature = "serde", serde(rename = "type"))]
             pub type_: &'static str,
-            $(#[serde(rename = $serde)] pub $field: $ty,)*
+            $(#[cfg_attr(feature = "serde", serde(rename = $serde))] pub $field: $ty,)*
         }
 
         node_fields!($name { $([$serde] $field),* });
@@ -159,17 +253,21 @@ mdast_struct!(
 );
 /// An ATX or setext heading. `data` carries the `id` the heading
 /// identifiers extension assigns, as `hProperties`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Heading {
-    #[serde(rename = "type")]
+    #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub type_: &'static str,
-    #[serde(rename = "depth")]
+    #[cfg_attr(feature = "serde", serde(rename = "depth"))]
     pub depth: u8,
-    #[serde(rename = "children")]
+    #[cfg_attr(feature = "serde", serde(rename = "children"))]
     pub children: Vec<Mdast>,
-    #[serde(rename = "data", skip_serializing_if = "Option::is_none")]
-    pub data: Option<Value>,
-    #[serde(rename = "position")]
+    #[cfg_attr(
+        feature = "serde",
+        serde(rename = "data", skip_serializing_if = "Option::is_none")
+    )]
+    pub data: Option<Json>,
+    #[cfg_attr(feature = "serde", serde(rename = "position"))]
     pub position: Position,
 }
 node_fields!(Heading { ["depth"] depth, ["children"] children, ["data"] data, ["position"] position });
@@ -315,29 +413,32 @@ mdast_struct!(
 
 /// A math span's HTML, in the shape remark's math extension writes it:
 /// a `code` element with the math classes, holding the value as text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MathData {
-    #[serde(rename = "hName")]
+    #[cfg_attr(feature = "serde", serde(rename = "hName"))]
     pub h_name: &'static str,
-    #[serde(rename = "hProperties")]
+    #[cfg_attr(feature = "serde", serde(rename = "hProperties"))]
     pub h_properties: MathProperties,
-    #[serde(rename = "hChildren")]
+    #[cfg_attr(feature = "serde", serde(rename = "hChildren"))]
     pub h_children: Vec<MathText>,
 }
 
 /// The classes of a math span's element.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MathProperties {
-    #[serde(rename = "className")]
+    #[cfg_attr(feature = "serde", serde(rename = "className"))]
     pub class_name: Vec<&'static str>,
 }
 
 /// The text inside a math span's element, without a position.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct MathText {
-    #[serde(rename = "type")]
+    #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub type_: &'static str,
-    #[serde(rename = "value")]
+    #[cfg_attr(feature = "serde", serde(rename = "value"))]
     pub value: String,
 }
 mdast_struct!(
@@ -347,7 +448,7 @@ mdast_struct!(
     /// (`hProperties`), so mdast-to-HTML tools render what zMark does.
     Element {
         ["children"] children: Vec<Mdast>,
-        ["data"] data: Value,
+        ["data"] data: Json,
         ["position"] position: Position
     }
 );
@@ -357,7 +458,7 @@ mdast_struct!(
     WikiLink {
         ["target"] target: String,
         ["children"] children: Vec<Mdast>,
-        ["data"] data: Value,
+        ["data"] data: Json,
         ["position"] position: Position
     }
 );
@@ -365,15 +466,16 @@ mdast_struct!(
 /// A node of an extension the export has no mapping for, such as a host
 /// or loadable extension's: its kind name as the `type`, its attributes
 /// in declaration order, and its children.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Unknown {
-    #[serde(rename = "type")]
+    #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub type_: String,
-    #[serde(rename = "attributes")]
-    pub attributes: Value,
-    #[serde(rename = "children")]
+    #[cfg_attr(feature = "serde", serde(rename = "attributes"))]
+    pub attributes: Json,
+    #[cfg_attr(feature = "serde", serde(rename = "children"))]
     pub children: Vec<Mdast>,
-    #[serde(rename = "position")]
+    #[cfg_attr(feature = "serde", serde(rename = "position"))]
     pub position: Position,
 }
 node_fields!(Unknown { ["attributes"] attributes, ["children"] children, ["position"] position });
@@ -382,12 +484,14 @@ node_fields!(Unknown { ["attributes"] attributes, ["children"] children, ["posit
 /// none is left in a finished tree. It lets the export build one level
 /// at a time from a work list instead of recursing.
 #[doc(hidden)]
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Deferred(pub(crate) usize);
 
 /// One mdast node: any of the types the export produces.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum Mdast {
     /// The document root.
     Root(Root),

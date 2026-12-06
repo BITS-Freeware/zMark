@@ -17,6 +17,7 @@ mod inline;
 pub mod node;
 pub mod parser;
 pub mod problems;
+mod scan;
 pub mod span;
 
 /// Unicode classification for extension scanners, the same classes the

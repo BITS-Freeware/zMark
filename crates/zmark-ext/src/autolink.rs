@@ -462,6 +462,28 @@ impl Autolink {
         let mut pending = vec![(root, false)];
         while let Some((id, inside_link)) = pending.pop() {
             let in_link = inside_link || matches!(ctx.arena.kind(id), Node::Link(_));
+            // An address needs an `@`, so a node whose text children
+            // hold none has nothing to split; only its other children
+            // need a visit. Most nodes are such, and they cost no
+            // allocation.
+            let children = ctx.arena.children(id);
+            let has_at = !in_link
+                && children.iter().any(|&child| {
+                    matches!(ctx.arena.kind(child), Node::Text(text) if text.contains('@'))
+                });
+            if !has_at {
+                let before = pending.len();
+                pending.extend(
+                    children
+                        .iter()
+                        .filter(|&&child| {
+                            in_link || !matches!(ctx.arena.kind(child), Node::Text(_))
+                        })
+                        .map(|&child| (child, in_link)),
+                );
+                pending[before..].reverse();
+                continue;
+            }
             for child in self.split_children(ctx, id, in_link).into_iter().rev() {
                 pending.push((child, in_link));
             }

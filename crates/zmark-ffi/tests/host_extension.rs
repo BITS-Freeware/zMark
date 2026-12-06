@@ -44,7 +44,7 @@ fn fenced_block_starts_continues_and_renders() {
                     Ok(Some(StartDecision {
                         consume: StartConsume::WholeLine,
                         kind: "note".to_string(),
-                        attrs: vec![("class".to_string(), AttrValue::Str("tip".to_string()))],
+                        attrs: vec![("class".into(), AttrValue::Str("tip".to_string()))],
                     }))
                 } else {
                     Ok(None)
@@ -151,7 +151,7 @@ fn claim_marks_the_container_and_the_override_renders() {
                     Ok(Some(StartDecision {
                         consume: StartConsume::Claim(6),
                         kind: String::new(),
-                        attrs: vec![("data-todo".to_string(), AttrValue::Bool(true))],
+                        attrs: vec![("data-todo".into(), AttrValue::Bool(true))],
                     }))
                 } else {
                     Ok(None)
@@ -443,7 +443,7 @@ fn trigger_claims_a_whole_span_as_one_node() {
             };
             Ok(Some(TriggerDecision::Node(NodeClaim {
                 kind: "variable".to_string(),
-                attrs: vec![("name".to_string(), AttrValue::Str(inner[..end].to_string()))],
+                attrs: vec![("name".into(), AttrValue::Str(inner[..end].to_string()))],
                 take: u32::try_from(end + 4).unwrap(),
             })))
         })),

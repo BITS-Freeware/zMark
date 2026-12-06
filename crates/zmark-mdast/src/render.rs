@@ -23,7 +23,7 @@ use crate::nodes::{
     ImageReference, InlineCode, Link, LinkReference, List, ListItem, Mdast, Paragraph, Root,
     SHORTCUT, Strong, Text, ThematicBreak,
 };
-use crate::{LineIndex, Position, position_for};
+use crate::{Json, LineIndex, Position, position_for};
 
 /// Exports a parsed document as an mdast tree.
 ///
@@ -533,9 +533,10 @@ impl<'a> Cx<'a> {
         // The heading identifiers extension sets the heading's `id`.
         let ids = match self.doc.arena.extension_of(id) {
             Some(_) => match self.doc.arena.attr(id, "id") {
-                Some(zmark_core::extension::AttrValue::Str(heading_id)) => {
-                    Some(serde_json::json!({ "hProperties": { "id": heading_id } }))
-                }
+                Some(zmark_core::extension::AttrValue::Str(heading_id)) => Some(Json::object([(
+                    "hProperties",
+                    Json::object([("id", Json::from(heading_id.as_str()))]),
+                )])),
                 _ => None,
             },
             None => None,
@@ -1104,7 +1105,7 @@ pub fn to_json(mdast: &Mdast, pretty: bool) -> String {
             match field {
                 Field::Value(value) => {
                     out.key(key);
-                    out.raw(&value.json(pretty));
+                    value.write_json(&mut out);
                 }
                 Field::Children(children) => {
                     out.key(key);

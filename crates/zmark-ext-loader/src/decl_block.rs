@@ -21,7 +21,7 @@ use std::borrow::Cow;
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
-    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, LookCtx,
+    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, LookCtx, Name,
     RenderedChild, TreeCtx,
 };
 use zmark_core::node::Node;
@@ -33,7 +33,7 @@ use crate::types::{AttributeList, Behavior, Manifest, Replace};
 #[derive(Debug, Clone)]
 struct ContainerRule {
     /// The kind of the container node.
-    kind: String,
+    kind: Name,
     /// The marker run, one character class repeated.
     marker: String,
     /// The word after the marker that opens the container.
@@ -91,7 +91,7 @@ impl BlockTier {
             .iter()
             .filter_map(|behavior| match behavior {
                 Behavior::BlockContainer(entry) => Some(ContainerRule {
-                    kind: entry.kind.clone(),
+                    kind: entry.kind.as_str().into(),
                     marker: entry.marker.clone(),
                     name: entry.name.clone(),
                     html: entry.html.clone(),
@@ -405,7 +405,7 @@ impl PostTier {
             let mut spans = Vec::new();
             for id in walk_all(ctx.arena, ctx.root) {
                 if let Node::Extension(ext) = ctx.arena.kind(id) {
-                    if self.span_kinds.contains(&ext.kind) {
+                    if self.span_kinds.iter().any(|kind| ext.kind == *kind) {
                         spans.push(id);
                     }
                 }
@@ -862,7 +862,7 @@ fn set_attribute(arena: &mut Arena<'_>, target: NodeId, name: &str, value: Strin
         };
         match attrs.iter_mut().find(|(attr, _)| attr == name) {
             Some(slot) => slot.1 = AttrValue::Str(value),
-            None => attrs.push((name.to_owned(), AttrValue::Str(value))),
+            None => attrs.push((name.into(), AttrValue::Str(value))),
         }
         arena.set_kind(target, Node::Extension(ExtNode { kind, attrs }));
     } else {
@@ -906,7 +906,7 @@ fn set_ext_attr(arena: &mut Arena<'_>, target: NodeId, name: &str, value: String
     };
     match attrs.iter_mut().find(|(attr, _)| attr == name) {
         Some(slot) => slot.1 = AttrValue::Str(value),
-        None => attrs.push((name.to_owned(), AttrValue::Str(value))),
+        None => attrs.push((name.into(), AttrValue::Str(value))),
     }
     arena.set_kind(target, Node::Extension(ExtNode { kind, attrs }));
 }

@@ -12,18 +12,20 @@ mod entity_table;
 pub(crate) mod fold;
 pub(crate) mod unicode;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
+use crate::parser::gathered::{drop_front, truncate, within};
 use unicode::{is_ascii_punct_byte, is_punct_or_symbol, is_space};
 
 /// The longest link label the inline phase will scan.
 const MAX_LINK_LABEL_LENGTH: usize = 1000;
 
 /// An inline node in the parser's working pool.
-struct Cell {
+struct Cell<'a> {
     alive: bool,
-    kind: Kind,
+    kind: Kind<'a>,
     prev: Option<u32>,
     next: Option<u32>,
     first_child: Option<u32>,
@@ -41,13 +43,17 @@ struct Cell {
 }
 
 /// What a [`Cell`] holds.
-pub(crate) enum Kind {
+///
+/// Text borrows the block's inline text wherever it is that text's bytes
+/// unchanged, so most cells own nothing; only decoded text (a character
+/// reference, an escape) and an extension's replacement own a copy.
+pub(crate) enum Kind<'a> {
     /// Literal text; emphasis processing shortens these in place.
-    Text(String),
-    /// A code span's content, already normalized.
-    Code(String),
+    Text(Cow<'a, str>),
+    /// A code span's raw content; the renderers normalize it.
+    Code(Cow<'a, str>),
     /// Raw inline HTML, verbatim.
-    Html(String),
+    Html(Cow<'a, str>),
     /// A line break inside a paragraph.
     SoftBreak,
     /// A hard line break.
@@ -65,19 +71,19 @@ pub(crate) enum Kind {
     /// name selects the extension's renderer.
     Ext {
         /// The kind name, as the extension declared it.
-        kind: String,
+        kind: crate::extension::Name,
         /// Attributes the creating hook set; empty for the built-in
         /// wraps.
-        attrs: Vec<(String, crate::extension::AttrValue)>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
     },
     /// A link or image; children are its content.
     Link {
-        url: String,
-        title: Option<String>,
+        url: Cow<'a, str>,
+        title: Option<Cow<'a, str>>,
         image: bool,
         /// The reference provenance when the link resolved through a
         /// link reference definition, `None` for inline links.
-        reference: Option<crate::node::LinkRef<'static>>,
+        reference: Option<crate::node::LinkRef<'a>>,
     },
 }
 
@@ -95,7 +101,7 @@ pub(crate) struct DelimCell {
     /// For a run an extension pushed: the extension node kind its
     /// pairs wrap their content in. `None` for the built-in emphasis
     /// delimiters, whose pairing the engine owns.
-    ext_kind: Option<String>,
+    ext_kind: Option<crate::extension::Name>,
     /// For a quote an extension pushed: the texts its text node takes
     /// when it opens and when it closes a matched pair.
     quote: Option<(&'static str, &'static str)>,
@@ -167,7 +173,7 @@ struct Parser<'defs, 'a, 'ext> {
     input: &'a str,
     bytes: &'a [u8],
     pos: usize,
-    pool: Vec<Cell>,
+    pool: Vec<Cell<'a>>,
     /// The first and last nodes of the output list.
     head: Option<u32>,
     tail: Option<u32>,
@@ -183,15 +189,8 @@ struct Parser<'defs, 'a, 'ext> {
     /// The registered extensions, or `None` on the plain path; the
     /// hook sites short-circuit on `None`.
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
-    /// `(trigger byte, extension index)` pairs, in registration order;
-    /// empty on the plain path.
-    triggers: Vec<(u8, usize)>,
-    /// The distinct trigger bytes; text runs stop at them so their
-    /// hooks can fire. Empty on the plain path.
-    trigger_bytes: Vec<u8>,
-    /// The extension bytes the flanking walk steps over (see
-    /// `Extension::inline_skip_bytes`).
-    skip_bytes: Vec<u8>,
+    /// The extensions' trigger and skip bytes, built once per parse.
+    dispatch: &'defs Dispatch,
     /// Positions of backtick runs seen while scanning for code-span
     /// closers, as in the reference parser's memo table, with the
     /// recording call's generation in the high bits. Entries persist
@@ -245,13 +244,23 @@ const MEMO_POS_MASK: u64 = (1 << 40) - 1;
 /// pool, delimiter list, bracket stack and backtick memo would otherwise
 /// be reallocated for every leaf block.
 pub(crate) struct InlineSession {
-    pool: Vec<Cell>,
+    /// The cell pool's storage, empty between leaf blocks; its cells
+    /// borrow each block's text, so it changes lifetime on the way in
+    /// and out (see [`recycle`]).
+    pool: Vec<Cell<'static>>,
     delims: DelimList,
     brackets: Vec<Bracket>,
     backticks_memo: Vec<u64>,
     memo_gen: u64,
     /// Scratch buffer reused for normalized link-label lookups.
     label_scratch: String,
+    /// The span-widening walk's stack, reused across leaf blocks.
+    visits: Vec<Visit>,
+    /// The attach walk's work stack and child list, reused likewise.
+    work: Vec<(crate::arena::NodeId, u32)>,
+    kids: Vec<u32>,
+    /// The extensions' dispatch tables, built on the first leaf block.
+    dispatch: Option<Dispatch>,
 }
 
 impl InlineSession {
@@ -263,6 +272,10 @@ impl InlineSession {
             backticks_memo: Vec::new(),
             memo_gen: 0,
             label_scratch: String::new(),
+            visits: Vec::new(),
+            work: Vec::new(),
+            kids: Vec::new(),
+            dispatch: None,
         }
     }
 }
@@ -270,11 +283,12 @@ impl InlineSession {
 // The parse-scoped arguments are all needed and read in one place;
 // bundling them would trade a clear call for an args struct.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn parse_inlines_into(
+pub(crate) fn parse_inlines_into<'a>(
     session: &mut InlineSession,
     text: &str,
+    source: &'a str,
     link_defs: &HashMap<String, LinkDef<'_>>,
-    arena: &mut crate::arena::Arena<'_>,
+    arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
     block_span: crate::span::Span,
     problems: &mut Vec<crate::problems::Problem>,
@@ -285,48 +299,14 @@ pub(crate) fn parse_inlines_into(
     // `cmark_isspace` rtrim does; the spec's whitespace definition
     // includes vertical tab and form feed.
     let text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C', '\r', '\n']);
-    // Each extension's trigger bytes join the dispatch table; the same
-    // byte from several extensions calls each hook in registration
-    // order.
-    // Only ASCII bytes trigger: a byte of a multi-byte character is
-    // not a character of its own, and a delimiter run scanned from one
-    // would end inside the character.
-    let mut triggers: Vec<(u8, usize)> = Vec::new();
-    if let Some(extensions) = extensions {
-        for (index, ext) in extensions.iter().enumerate() {
-            for byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
-                triggers.push((*byte, index));
-            }
-        }
-    }
-    let trigger_bytes: Vec<u8> = {
-        let mut bytes = Vec::new();
-        for (byte, _) in &triggers {
-            if !bytes.contains(byte) {
-                bytes.push(*byte);
-            }
-        }
-        bytes
-    };
-    let mut skip_bytes: Vec<u8> = Vec::new();
-    if let Some(extensions) = extensions {
-        for ext in extensions.iter() {
-            for byte in ext
-                .inline_skip_bytes()
-                .iter()
-                .filter(|byte| byte.is_ascii())
-            {
-                if !skip_bytes.contains(byte) {
-                    skip_bytes.push(*byte);
-                }
-            }
-        }
-    }
+    let dispatch = &*session
+        .dispatch
+        .get_or_insert_with(|| Dispatch::new(extensions));
     let mut parser = Parser {
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        pool: std::mem::take(&mut session.pool),
+        pool: recycle(std::mem::take(&mut session.pool)),
         head: None,
         tail: None,
         delims: std::mem::take(&mut session.delims),
@@ -337,9 +317,7 @@ pub(crate) fn parse_inlines_into(
         skip_declaration: false,
         skip_pi: false,
         extensions,
-        triggers,
-        trigger_bytes,
-        skip_bytes,
+        dispatch,
         backticks_memo: std::mem::take(&mut session.backticks_memo),
         memo_gen: session.memo_gen.wrapping_add(1),
         scanned_for_backticks: false,
@@ -356,7 +334,7 @@ pub(crate) fn parse_inlines_into(
     // A container's span must enclose its children even when delimiter
     // runs interleave across nested matches, so widen each container's
     // range over its subtree before the ranges are mapped to the source.
-    widen_container_spans(&mut parser.pool);
+    widen_container_spans(&mut parser.pool, &mut session.visits);
     // Move the surviving cells straight into the arena: no intermediate
     // node tree, no second copy of the text. Cells' byte ranges map back
     // to source offsets through the block's text map, falling back to the
@@ -364,15 +342,16 @@ pub(crate) fn parse_inlines_into(
     attach_pool(
         &mut parser.pool,
         parser.head,
+        source,
         arena,
         parent,
         span_map,
         block_span.start,
+        (&mut session.work, &mut session.kids),
     );
     // Give the grown buffers back to the session so the next leaf block
     // reuses their capacity instead of allocating from scratch.
-    parser.pool.clear();
-    session.pool = parser.pool;
+    session.pool = recycle(parser.pool);
     parser.delims.cells.clear();
     parser.delims.last = None;
     session.delims = parser.delims;
@@ -382,18 +361,68 @@ pub(crate) fn parse_inlines_into(
     session.label_scratch = parser.label_scratch;
 }
 
+/// What the registered extensions add to the inline scan, the same for
+/// every leaf block of a parse, so a session builds it once.
+pub(crate) struct Dispatch {
+    /// `(trigger byte, extension index)` pairs, in registration order;
+    /// empty on the plain path. Only ASCII bytes trigger: a byte of a
+    /// multi-byte character is not a character of its own, and a
+    /// delimiter run scanned from one would end inside the character.
+    triggers: Vec<(u8, usize)>,
+    /// The bytes a text run stops at: the core's special characters
+    /// and every trigger byte, so the triggers' hooks can fire.
+    stops: [bool; 256],
+    /// The bytes the flanking walk steps over: UTF-8 continuation bytes
+    /// and the extensions' skip bytes (see
+    /// `Extension::inline_skip_bytes`).
+    walk_through: [bool; 256],
+}
+
+impl Dispatch {
+    fn new(extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>) -> Self {
+        let mut triggers = Vec::new();
+        let mut stops = SPECIAL_CHARS;
+        let mut walk_through = [false; 256];
+        for (byte, flag) in walk_through.iter_mut().enumerate() {
+            *flag = byte & 0xC0 == 0x80;
+        }
+        for (index, ext) in extensions.unwrap_or_default().iter().enumerate() {
+            // The same byte from several extensions calls each hook in
+            // registration order.
+            for &byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
+                triggers.push((byte, index));
+                stops[usize::from(byte)] = true;
+            }
+            for &byte in ext
+                .inline_skip_bytes()
+                .iter()
+                .filter(|byte| byte.is_ascii())
+            {
+                walk_through[usize::from(byte)] = true;
+            }
+        }
+        Dispatch {
+            triggers,
+            stops,
+            walk_through,
+        }
+    }
+}
+
+/// One step of the span-widening walk.
+pub(crate) enum Visit {
+    Enter(u32),
+    Exit(u32),
+}
+
 /// Widens every alive container cell's byte range to cover its whole
 /// subtree, bottom-up. Nested emphasis matches can share a delimiter run,
 /// so a child's matched range may reach past its parent's own closer;
 /// the union keeps every container's span enclosing its content.
-fn widen_container_spans(pool: &mut [Cell]) {
-    enum Visit {
-        Enter(u32),
-        Exit(u32),
-    }
+fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
     // Dead cells' ranges are stale; only alive subtrees matter, and the
     // attach walk below visits exactly those.
-    let mut stack: Vec<Visit> = Vec::new();
+    stack.clear();
     for (id, cell) in pool.iter().enumerate() {
         if cell.alive && cell.parent.is_none() {
             stack.push(Visit::Enter(id as u32));
@@ -444,16 +473,24 @@ fn widen_container_spans(pool: &mut [Cell]) {
 /// siblings on one stack — so a 10,000-deep emphasis tree cannot overflow
 /// the call stack. Consumed cells become empty text cells; the pool is
 /// cleared right after, so the placeholder is never observed.
-fn attach_pool(
-    pool: &mut [Cell],
+///
+/// Text and inline HTML that read exactly as the source bytes their span
+/// covers borrow those bytes instead of keeping their own copy, so a
+/// tree's nodes own memory only where the text differs from its source
+/// (decision 0068).
+#[allow(clippy::too_many_arguments)]
+fn attach_pool<'a>(
+    pool: &mut [Cell<'_>],
     head: Option<u32>,
-    arena: &mut crate::arena::Arena<'_>,
+    source: &'a str,
+    arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
     span_map: Option<&crate::parser::TextMap>,
     fallback_start: usize,
+    (work, kids): (&mut Vec<(crate::arena::NodeId, u32)>, &mut Vec<u32>),
 ) {
-    let mut work: Vec<(crate::arena::NodeId, u32)> = Vec::new();
-    let mut kids: Vec<u32> = Vec::new();
+    work.clear();
+    kids.clear();
     // Roots in reverse, so the LIFO stack emits document order.
     let mut id = head;
     while let Some(current) = id {
@@ -466,7 +503,7 @@ fn attach_pool(
     work.extend(kids.drain(..).map(|cell| (parent, cell)));
     while let Some((arena_parent, cell_id)) = work.pop() {
         let cell = &mut pool[cell_id as usize];
-        let kind = std::mem::replace(&mut cell.kind, Kind::Text(String::new()));
+        let kind = std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")));
         let first_child = cell.first_child;
         // An escaped character's wrapper dissolves here: its text
         // joins the wrapper's siblings in its place, so nothing past
@@ -483,7 +520,6 @@ fn attach_pool(
             work.extend(kids.drain(..).map(|child| (arena_parent, child)));
             continue;
         }
-        let node = node_from_kind(kind);
         let span = match span_map {
             Some(map) => {
                 let cell = &pool[cell_id as usize];
@@ -497,6 +533,7 @@ fn attach_pool(
                 )
             }
         };
+        let node = node_from_kind(kind, source.get(span.start..span.end), source);
         let id = arena.alloc(node, span);
         arena.push_child(arena_parent, id);
         // Children in reverse, for the same reason as the roots.
@@ -512,12 +549,47 @@ fn attach_pool(
     }
 }
 
-/// The node of one pool cell, moving the cell's strings into it.
-fn node_from_kind(kind: Kind) -> Node<'static> {
+/// The node of one pool cell. A string that reads as bytes of
+/// `source` borrows them instead of owning a copy (decision 0068):
+/// text and inline HTML when they equal `spanned`, the bytes their span
+/// covers; a code span's content when it sits centered between the
+/// span's backtick runs; a link's fields when they came from a
+/// definition that borrows the source, or appear in the link's span.
+fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str) -> Node<'a> {
+    let whole = |text: Cow<'_, str>| -> Cow<'a, str> {
+        match spanned {
+            Some(bytes) if bytes == text => Cow::Borrowed(bytes),
+            _ => Cow::Owned(text.into_owned()),
+        }
+    };
+    let found = |text: Cow<'_, str>| -> Cow<'a, str> {
+        if text.is_empty() {
+            return Cow::Borrowed("");
+        }
+        if let Some(bytes) = within(&text, source) {
+            return Cow::Borrowed(bytes);
+        }
+        match spanned.and_then(|bytes| bytes.find(&*text).map(|at| &bytes[at..at + text.len()])) {
+            Some(bytes) => Cow::Borrowed(bytes),
+            None => Cow::Owned(text.into_owned()),
+        }
+    };
     match kind {
-        Kind::Text(text) => Node::Text(text.into()),
-        Kind::Code(text) => Node::CodeSpan(text.into()),
-        Kind::Html(text) => Node::InlineHtml(text.into()),
+        Kind::Text(text) => Node::Text(whole(text)),
+        Kind::Code(text) => {
+            let centered = spanned.and_then(|bytes| {
+                let pad = bytes.len().checked_sub(text.len())?;
+                (pad % 2 == 0)
+                    .then(|| bytes.get(pad / 2..pad / 2 + text.len()))
+                    .flatten()
+                    .filter(|middle| *middle == text)
+            });
+            Node::CodeSpan(match centered {
+                Some(bytes) => Cow::Borrowed(bytes),
+                None => Cow::Owned(text.into_owned()),
+            })
+        }
+        Kind::Html(text) => Node::InlineHtml(whole(text)),
         Kind::SoftBreak => Node::SoftBreak,
         Kind::HardBreak => Node::HardBreak,
         Kind::Emph => Node::Emphasis,
@@ -532,11 +604,43 @@ fn node_from_kind(kind: Kind) -> Node<'static> {
             image,
             reference,
         } => Node::Link(crate::node::LinkData {
-            url: url.into(),
-            title: title.map(std::borrow::Cow::Owned),
+            url: found(url),
+            title: title.map(found),
             image,
-            reference,
+            reference: reference.map(|reference| crate::node::LinkRef {
+                label: found(reference.label),
+                kind: reference.kind,
+            }),
         }),
+    }
+}
+
+/// Moves a pool's storage to a pool of another lifetime: the cells are
+/// dropped and the allocation is kept, so each leaf block reuses the
+/// capacity the ones before it grew. Collecting an emptied vector's
+/// iterator into one of a type with the same layout reuses the
+/// allocation in place.
+fn recycle<'to>(mut pool: Vec<Cell<'_>>) -> Vec<Cell<'to>> {
+    pool.clear();
+    pool.into_iter()
+        .map(|_| unreachable!("the pool was cleared"))
+        .collect()
+}
+
+/// Splits `text` at `cut`: both halves borrow what a borrowed text
+/// borrowed.
+fn split_text<'a>(text: &Cow<'a, str>, cut: usize) -> (Cow<'a, str>, Cow<'a, str>, usize) {
+    match text {
+        Cow::Borrowed(slice) => (
+            Cow::Borrowed(&slice[..cut]),
+            Cow::Borrowed(&slice[cut..]),
+            cut,
+        ),
+        Cow::Owned(owned) => (
+            Cow::Owned(owned[..cut].to_owned()),
+            Cow::Owned(owned[cut..].to_owned()),
+            cut,
+        ),
     }
 }
 
@@ -561,8 +665,8 @@ pub(crate) struct BracketInner<'p, 'defs, 'a, 'ext> {
 /// bytes a decision keeps as the node's inline children — `None`
 /// discards the content, the footnote marker's shape.
 type BracketClaim = (
-    String,
-    Vec<(String, crate::extension::AttrValue)>,
+    crate::extension::Name,
+    Vec<(crate::extension::Name, crate::extension::AttrValue)>,
     Option<usize>,
 );
 
@@ -633,9 +737,13 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineBracketCtx<'p, 'defs, 'a, 'ext
     /// `kind` with `attrs`, discarding the content: the marker-node
     /// shape the footnote reference uses, where the label lives in the
     /// extension's own state, not in the tree.
-    pub fn claim(&mut self, kind: String, attrs: Vec<(String, crate::extension::AttrValue)>) {
+    pub fn claim(
+        &mut self,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+    ) {
         if self.inner.claimed.is_none() {
-            self.inner.claimed = Some((kind, attrs, None));
+            self.inner.claimed = Some((kind.into(), attrs, None));
         }
     }
 
@@ -647,12 +755,12 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineBracketCtx<'p, 'defs, 'a, 'ext
     /// carries this `end`.
     pub fn claim_with_content(
         &mut self,
-        kind: String,
-        attrs: Vec<(String, crate::extension::AttrValue)>,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
         end: usize,
     ) {
         if self.inner.claimed.is_none() {
-            self.inner.claimed = Some((kind, attrs, Some(end)));
+            self.inner.claimed = Some((kind.into(), attrs, Some(end)));
         }
     }
 }
@@ -688,8 +796,9 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// decides whether it joins the delimiter stack.
     pub fn scan_run(&mut self) -> crate::extension::Run {
         let (length, can_open, can_close) = self.inner.parser.scan_delims(self.inner.byte);
-        let text = self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos]
-            .to_string();
+        let text = Cow::Borrowed(
+            &self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos],
+        );
         let node = self.inner.parser.push_spanned(
             Kind::Text(text),
             self.inner.parser.pos - length,
@@ -711,7 +820,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     pub fn scan_one(&mut self) -> crate::extension::Run {
         let (can_open, can_close) = self.inner.parser.scan_one_delim();
         let end = self.inner.parser.pos;
-        let text = self.inner.parser.input[end - 1..end].to_string();
+        let text = Cow::Borrowed(&self.inner.parser.input[end - 1..end]);
         let node = self
             .inner
             .parser
@@ -747,7 +856,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let Some((node, position)) = self.inner.pending.take() else {
             panic!("push_quote without a pending scan_one");
         };
-        self.inner.parser.pool[node as usize].kind = Kind::Text(unmatched.to_owned());
+        self.inner.parser.pool[node as usize].kind = Kind::Text(Cow::Borrowed(unmatched));
         if run.can_open || run.can_close {
             self.inner.parser.delims.push(DelimCell {
                 alive: true,
@@ -774,7 +883,9 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let start = self.inner.parser.pos;
         let end = self.inner.parser.char_end(start.saturating_add(take));
         self.inner.parser.pos = end;
-        self.inner.parser.push_spanned(Kind::Text(text), start, end);
+        self.inner
+            .parser
+            .push_spanned(Kind::Text(Cow::Owned(text)), start, end);
     }
 
     /// Consumes the next `take` bytes from the cursor (at least the
@@ -788,8 +899,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     pub fn emit_node(
         &mut self,
         take: usize,
-        kind: &str,
-        attrs: Vec<(String, crate::extension::AttrValue)>,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
     ) {
         let start = self.inner.parser.pos;
         let end = self
@@ -799,7 +910,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.parser.pos = end;
         self.inner.parser.push_spanned(
             Kind::Ext {
-                kind: kind.to_owned(),
+                kind: kind.into(),
                 attrs,
             },
             start,
@@ -817,7 +928,11 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     ///
     /// Panics when no run was scanned, or when `scan_run` was followed
     /// by another `scan_run` without an intervening `push_delim`.
-    pub fn push_delim(&mut self, run: &crate::extension::Run, kind: &str) {
+    pub fn push_delim(
+        &mut self,
+        run: &crate::extension::Run,
+        kind: impl Into<crate::extension::Name>,
+    ) {
         let Some((node, position)) = self.inner.pending.take() else {
             panic!("push_delim without a pending scan_run");
         };
@@ -829,7 +944,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             length: run.length,
             position,
             node,
-            ext_kind: Some(kind.to_owned()),
+            ext_kind: Some(kind.into()),
             quote: None,
             prev: None,
             next: None,
@@ -964,7 +1079,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             if text.len() < n {
                 n -= text.len();
                 unwritten += text.len();
-                text.clear();
+                truncate(text, 0);
                 cell.end = cell.start;
                 cursor = cell.prev;
             } else {
@@ -973,7 +1088,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
                     keep -= 1;
                 }
                 let gone = text.len() - keep;
-                text.truncate(keep);
+                truncate(text, keep);
                 cell.end -= gone as u32;
                 unwritten += gone;
                 n = 0;
@@ -985,6 +1100,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     /// Emits a link around the span `[pos - rewind, pos + take)`,
     /// unwriting the rewind first and consuming the whole span.
     fn emit_link(&mut self, rewind: usize, take: usize, url: String) {
+        let url = Cow::Owned(url);
         let mut rewind = if rewind > 0 { self.unput(rewind) } else { 0 };
         // Unwritten text is normally the source's bytes before the
         // cursor; after an escape or a character reference it is
@@ -994,7 +1110,8 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             rewind += 1;
         }
         let take = self.parser.char_end(self.parser.pos.saturating_add(take)) - self.parser.pos;
-        let text = self.parser.input[self.parser.pos - rewind..self.parser.pos + take].to_string();
+        let text =
+            Cow::Borrowed(&self.parser.input[self.parser.pos - rewind..self.parser.pos + take]);
         let link = self.parser.alloc(Kind::Link {
             url,
             title: None,
@@ -1070,16 +1187,22 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // The image marker stays a text node of its own,
                         // as the reference keeps it: a footnote claim
                         // leaves it behind, a matched link removes it.
-                        let bang =
-                            self.push_spanned(Kind::Text("!".to_string()), self.pos, self.pos + 1);
+                        let bang = self.push_spanned(
+                            Kind::Text(Cow::Borrowed("!")),
+                            self.pos,
+                            self.pos + 1,
+                        );
                         self.pos += 1;
-                        let id =
-                            self.push_spanned(Kind::Text("[".to_string()), self.pos, self.pos + 1);
+                        let id = self.push_spanned(
+                            Kind::Text(Cow::Borrowed("[")),
+                            self.pos,
+                            self.pos + 1,
+                        );
                         self.pos += 1;
                         self.push_bracket(true, id, Some(bang));
                     } else {
                         self.pos += 1;
-                        self.push_spanned(Kind::Text("!".to_string()), self.pos - 1, self.pos);
+                        self.push_spanned(Kind::Text(Cow::Borrowed("!")), self.pos - 1, self.pos);
                     }
                 }
                 b']' => self.handle_close_bracket(),
@@ -1093,21 +1216,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// here, or takes the byte as literal text.
     fn handle_text_or_trigger(&mut self) {
         let byte = self.bytes[self.pos];
-        if self.triggers.is_empty() {
-            self.handle_text();
-            return;
-        }
-        let hits: Vec<usize> = self
-            .triggers
-            .iter()
-            .filter(|(trigger, _)| *trigger == byte)
-            .map(|(_, index)| *index)
-            .collect();
-        if hits.is_empty() {
-            self.handle_text();
-            return;
-        }
-        for index in hits {
+        let mut fired = false;
+        for slot in 0..self.dispatch.triggers.len() {
+            let (trigger, index) = self.dispatch.triggers[slot];
+            if trigger != byte {
+                continue;
+            }
+            fired = true;
             let before = self.pos;
             let ext =
                 std::sync::Arc::clone(&self.extensions.expect("triggers imply extensions")[index]);
@@ -1126,10 +1241,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 return;
             }
         }
+        if !fired {
+            self.handle_text();
+        }
     }
 
     /// Allocates a cell and appends it to the output list.
-    fn push(&mut self, kind: Kind) -> u32 {
+    fn push(&mut self, kind: Kind<'a>) -> u32 {
         let id = self.pool.len() as u32;
         self.pool.push(Cell {
             alive: true,
@@ -1153,7 +1271,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Allocates a cell with its byte range in the inline text and
     /// appends it to the output list.
-    fn push_spanned(&mut self, kind: Kind, start: usize, end: usize) -> u32 {
+    fn push_spanned(&mut self, kind: Kind<'a>, start: usize, end: usize) -> u32 {
         let id = self.push(kind);
         let cell = &mut self.pool[id as usize];
         cell.start = start as u32;
@@ -1162,7 +1280,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     }
 
     /// Allocates a detached container cell (not in any list yet).
-    fn alloc(&mut self, kind: Kind) -> u32 {
+    fn alloc(&mut self, kind: Kind<'a>) -> u32 {
         let id = self.pool.len() as u32;
         self.pool.push(Cell {
             alive: true,
@@ -1278,24 +1396,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans plain text up to the next special character.
     fn handle_text(&mut self) {
         let start = self.pos;
-        let mut end = self.pos + 1;
-        while end < self.bytes.len()
-            && !SPECIAL_CHARS[self.bytes[end] as usize]
-            && (self.triggers.is_empty() || !self.trigger_bytes.contains(&self.bytes[end]))
-        {
-            end += 1;
-        }
-        let mut text = self.input[start..end].to_string();
+        let (bytes, stops) = (self.bytes, &self.dispatch.stops);
+        let end = bytes[start + 1..]
+            .iter()
+            .position(|&byte| stops[usize::from(byte)])
+            .map_or(bytes.len(), |at| start + 1 + at);
+        let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace
         // definition includes vertical tab and form feed.
         if end < self.bytes.len() && matches!(self.bytes[end], b'\n' | b'\r') {
-            while matches!(
-                text.as_bytes().last(),
-                Some(b' ') | Some(b'\t') | Some(b'\x0B') | Some(b'\x0C')
-            ) {
-                text.pop();
-            }
+            text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C']);
         }
         let text_len = text.len();
         self.pos = end;
@@ -1305,7 +1416,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         if text_len == 0 {
             return;
         }
-        self.push_spanned(Kind::Text(text), start, start + text_len);
+        self.push_spanned(Kind::Text(Cow::Borrowed(text)), start, start + text_len);
     }
 
     /// Handles a line break inside the block's text.
@@ -1355,7 +1466,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // matching the reference's node for an escape: hooks
                 // reading the sibling chain see the wrapper, not text.
                 let esc = self.alloc(Kind::Escaped);
-                let text = self.alloc(Kind::Text((next as char).to_string()));
+                let text = self.alloc(Kind::Text(Cow::Borrowed(
+                    &self.input[self.pos - 1..self.pos],
+                )));
                 {
                     let cell = &mut self.pool[esc as usize];
                     cell.start = (self.pos - 2) as u32;
@@ -1381,7 +1494,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.push_spanned(Kind::HardBreak, bs as usize, nl_end as usize);
             }
             _ => {
-                self.push_spanned(Kind::Text("\\".to_string()), self.pos - 1, self.pos);
+                self.push_spanned(Kind::Text(Cow::Borrowed("\\")), self.pos - 1, self.pos);
             }
         }
     }
@@ -1431,7 +1544,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         };
         if numticks > MAXBACKTICKS || optimistic_fail {
             let tstart = self.pos - numticks;
-            self.push_spanned(Kind::Text("`".repeat(numticks)), tstart, self.pos);
+            self.push_spanned(
+                Kind::Text(Cow::Borrowed(&self.input[tstart..self.pos])),
+                tstart,
+                self.pos,
+            );
             return;
         }
         match self.scan_to_closing_backticks(numticks) {
@@ -1442,13 +1559,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // per CommonMark when they emit.
                 let content = &self.input[startpos..closer - numticks];
                 self.pos = closer;
-                self.push_spanned(Kind::Code(content.to_string()), startpos - numticks, closer);
+                self.push_spanned(
+                    Kind::Code(Cow::Borrowed(content)),
+                    startpos - numticks,
+                    closer,
+                );
             }
             None => {
                 self.scanned_for_backticks = true;
                 self.pos = startpos;
                 self.push_spanned(
-                    Kind::Text("`".repeat(numticks)),
+                    Kind::Text(Cow::Borrowed(&self.input[startpos - numticks..startpos])),
                     startpos - numticks,
                     startpos,
                 );
@@ -1497,7 +1618,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.push_spanned(Kind::Text(text), amp, self.pos);
             }
             None => {
-                self.push_spanned(Kind::Text("&".to_string()), amp, self.pos);
+                self.push_spanned(Kind::Text(Cow::Borrowed("&")), amp, self.pos);
             }
         }
     }
@@ -1505,7 +1626,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans an emphasis delimiter run and records it.
     fn handle_delim(&mut self, ch: u8) {
         let (numdelims, can_open, can_close) = self.scan_delims(ch);
-        let text = self.input[self.pos - numdelims..self.pos].to_string();
+        let text = Cow::Borrowed(&self.input[self.pos - numdelims..self.pos]);
         let id = self.push_spanned(Kind::Text(text), self.pos - numdelims, self.pos);
         if can_open || can_close {
             self.delims.push(DelimCell {
@@ -1587,7 +1708,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// continuation byte, or an extension trigger byte on the
     /// extension path.
     fn is_walk_through(&self, byte: u8) -> bool {
-        byte & 0xC0 == 0x80 || (!self.skip_bytes.is_empty() && self.skip_bytes.contains(&byte))
+        self.dispatch.walk_through[usize::from(byte)]
     }
 
     /// The character before `pos`, or a newline stand-in at the start.
@@ -1635,7 +1756,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Opens a link or image bracket.
     fn handle_open_bracket(&mut self) {
-        let id = self.push_spanned(Kind::Text("[".to_string()), self.pos, self.pos + 1);
+        let id = self.push_spanned(Kind::Text(Cow::Borrowed("[")), self.pos, self.pos + 1);
         self.pos += 1;
         self.push_bracket(false, id, None);
     }
@@ -1645,19 +1766,19 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.pos += 1;
         let initial_pos = self.pos;
         let Some(opener_index) = (self.brackets.len()).checked_sub(1) else {
-            self.push_spanned(Kind::Text("]".to_string()), initial_pos - 1, initial_pos);
+            self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
             return;
         };
         let is_image = self.brackets[opener_index].image;
         if !is_image && self.no_link_openers {
             self.brackets.pop();
-            self.push_spanned(Kind::Text("]".to_string()), initial_pos - 1, initial_pos);
+            self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
             return;
         }
         let after_link_text_pos = self.pos;
 
         // An inline link: `(url "title")`.
-        let mut matched: Option<(String, Option<String>)> = None;
+        let mut matched: Option<(Cow<'a, str>, Option<Cow<'a, str>>)> = None;
         if self.bytes.get(self.pos) == Some(&b'(') {
             let after_paren = self.pos + 1;
             let sps = scan_spacechars(self.bytes, after_paren);
@@ -1695,48 +1816,45 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // definition: the exported trees show `linkReference` nodes for
         // these, with the label as written and the reference form the
         // source used.
-        let mut reference: Option<crate::node::LinkRef<'static>> = None;
+        let mut reference: Option<crate::node::LinkRef<'a>> = None;
         if matched.is_none() {
             // A reference link: a following label or the link text itself.
             self.pos = after_link_text_pos;
-            let mut scanned_label: Option<String> = None;
-            if let Some((label, len)) = scan_link_label(self.bytes, self.pos) {
+            let mut scanned_label: Option<&'a str> = None;
+            if let Some((label, len)) = scan_link_label(self.input, self.pos) {
                 self.pos += len;
                 scanned_label = Some(label);
             } else {
                 self.pos = initial_pos;
             }
-            let shortcut = scanned_label.as_ref().is_none_or(String::is_empty)
+            let shortcut = scanned_label.is_none_or(str::is_empty)
                 && !self.brackets[opener_index].bracket_after;
-            let mut raw_label = scanned_label.clone();
+            let mut raw_label = scanned_label;
             if shortcut {
                 // The link text itself becomes the label.
                 let text_start = self.brackets[opener_index].position;
-                raw_label = Some(self.input[text_start..initial_pos - 1].to_string());
+                raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
-            if let Some(label) = &raw_label {
+            if let Some(label) = raw_label {
                 self.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.label_scratch);
                 if let Some(def) = self.link_defs.get(self.label_scratch.as_str()) {
-                    matched = Some((
-                        def.destination.to_string(),
-                        def.title.as_ref().map(|t| t.to_string()),
-                    ));
+                    matched = Some((def.destination.clone(), def.title.clone()));
                     // The scanned label decides the form: a non-empty
                     // one is a full reference, an empty one a collapsed
                     // reference, none a shortcut reference.
-                    let kind = match &scanned_label {
+                    let kind = match scanned_label {
                         Some(label) if !label.is_empty() => crate::node::LinkRefKind::Full,
                         Some(_) => crate::node::LinkRefKind::Collapsed,
                         None => crate::node::LinkRefKind::Shortcut,
                     };
                     reference = Some(crate::node::LinkRef {
-                        label: raw_label.clone().unwrap_or_default().into(),
+                        label: Cow::Borrowed(label),
                         kind,
                     });
                 }
             }
-            broken_label = raw_label;
+            broken_label = raw_label.map(str::to_owned);
         }
 
         match matched {
@@ -1925,7 +2043,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                     while cut > 0 && !text.is_char_boundary(cut) {
                                         cut -= 1;
                                     }
-                                    (text[..cut].to_owned(), text[cut..].to_owned(), cut)
+                                    split_text(text, cut)
                                 };
                                 self.pool[cur as usize].kind = Kind::Text(head);
                                 let cell_end = self.pool[cur as usize].end;
@@ -2009,7 +2127,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     let retried = self.brackets[opener_index].rescued;
                     self.brackets.pop();
                     self.pos = initial_pos;
-                    self.push_spanned(Kind::Text("]".to_string()), initial_pos - 1, initial_pos);
+                    self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
                     if !retried {
                         // The group matched nothing: no inline link, no
                         // reference definition, no extension claim. The
@@ -2121,18 +2239,18 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // A closing quote takes its closing text whether or not
                 // it found an opener; a pair also turns the opener's.
                 let closer_node = self.delims.cells[closer_id as usize].node;
-                self.pool[closer_node as usize].kind = Kind::Text(close.to_owned());
+                self.pool[closer_node as usize].kind = Kind::Text(Cow::Borrowed(close));
                 closer = next_of(self, closer_id);
                 if let Some(opener_id) = opener_id {
                     let opener_node = self.delims.cells[opener_id as usize].node;
-                    self.pool[opener_node as usize].kind = Kind::Text(open.to_owned());
+                    self.pool[opener_node as usize].kind = Kind::Text(Cow::Borrowed(open));
                     self.delims.remove(opener_id);
                     self.delims.remove(closer_id);
                 }
             } else if let Some(kind) = closer_ext_kind {
                 if opener_found {
                     let opener_id = opener_id.expect("checked above");
-                    closer = self.insert_extension(opener_id, closer_id, &kind);
+                    closer = self.insert_extension(opener_id, closer_id, kind);
                 } else {
                     closer = next_of(self, closer_id);
                 }
@@ -2174,7 +2292,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// mismatched pair — different run lengths — wraps nothing but
     /// still clears the whole range, so a failed match cannot rescan.
     /// Returns the delimiter to continue from.
-    fn insert_extension(&mut self, opener: u32, closer: u32, kind: &str) -> Option<u32> {
+    fn insert_extension(
+        &mut self,
+        opener: u32,
+        closer: u32,
+        kind: crate::extension::Name,
+    ) -> Option<u32> {
         let opener_cell = &self.delims.cells[opener as usize];
         let opener_node = opener_cell.node;
         let closer_node = self.delims.cells[closer as usize].node;
@@ -2197,7 +2320,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             }
             // The opener's text node becomes the extension container.
             self.pool[opener_node as usize].kind = Kind::Ext {
-                kind: kind.to_owned(),
+                kind,
                 attrs: Vec::new(),
             };
             {
@@ -2279,7 +2402,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             // them.
             let cell = &mut self.pool[closer_node as usize];
             if let Kind::Text(text) = &mut cell.kind {
-                text.replace_range(..use_delims, "");
+                drop_front(text, use_delims);
             }
             cell.start += use_delims as u32;
         }
@@ -2359,7 +2482,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Shortens a text cell in place, keeping the first `len` bytes.
     fn set_text_len(&mut self, id: u32, len: usize) {
         if let Kind::Text(text) = &mut self.pool[id as usize].kind {
-            text.truncate(len);
+            truncate(text, len);
         }
         let cell = &mut self.pool[id as usize];
         cell.end = cell.start + len as u32;
@@ -2382,34 +2505,34 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.pos += 1; // past '<'
         let lt = self.pos - 1;
         if let Some(len) = scan_autolink_uri(self.bytes, self.pos) {
-            let contents = self.input[self.pos..self.pos + len - 1].to_string();
+            let contents = &self.input[self.pos..self.pos + len - 1];
             self.pos += len;
-            let url = clean_autolink(&contents, false);
-            let text = entities::unescape_html_f(&contents);
+            let url = clean_autolink(contents, false);
+            let text = entities::unescape_html_f(contents);
             self.append_autolink(url, text, lt, self.pos);
             return;
         }
         if let Some(len) = scan_autolink_email(self.bytes, self.pos) {
-            let contents = self.input[self.pos..self.pos + len - 1].to_string();
+            let contents = &self.input[self.pos..self.pos + len - 1];
             self.pos += len;
-            let url = clean_autolink(&contents, true);
-            let text = entities::unescape_html_f(&contents);
+            let url = clean_autolink(contents, true);
+            let text = entities::unescape_html_f(contents);
             self.append_autolink(url, text, lt, self.pos);
             return;
         }
         if let Some(len) = self.scan_inline_html() {
-            let raw = self.input[self.pos - 1..self.pos - 1 + len].to_string();
+            let raw = Cow::Borrowed(&self.input[self.pos - 1..self.pos - 1 + len]);
             self.pos += len - 1;
             self.push_spanned(Kind::Html(raw), lt, self.pos);
         } else {
-            self.push_spanned(Kind::Text("<".to_string()), lt, self.pos);
+            self.push_spanned(Kind::Text(Cow::Borrowed("<")), lt, self.pos);
         }
     }
 
     /// Builds an autolink node with its single text child and appends it.
     /// The node's range is `[lt, end)`; the child covers the angle
     /// brackets' contents.
-    fn append_autolink(&mut self, url: String, text: String, lt: usize, end: usize) {
+    fn append_autolink(&mut self, url: Cow<'a, str>, text: Cow<'a, str>, lt: usize, end: usize) {
         let link = self.alloc(Kind::Link {
             url,
             title: None,
@@ -2645,7 +2768,8 @@ fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
 
 /// Scans a link label. Returns the raw label text and the number of bytes
 /// consumed, including the brackets. Unescaped brackets are not allowed.
-fn scan_link_label(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
+    let bytes = input.as_bytes();
     let len = bytes.len();
     if bytes.get(start) != Some(&b'[') {
         return None;
@@ -2673,23 +2797,11 @@ fn scan_link_label(bytes: &[u8], start: usize) -> Option<(String, usize)> {
         }
     }
     if bytes.get(i) == Some(&b']') {
-        let label = trim_ascii_spaces(&bytes[start + 1..i]);
+        // `[` and `]` are ASCII, so both ends sit on boundaries.
+        let label = input[start + 1..i].trim_matches(|c: char| c.is_ascii_whitespace());
         return Some((label, i + 1 - start));
     }
     None
-}
-
-/// Trims ASCII whitespace from both ends of a byte slice.
-fn trim_ascii_spaces(bytes: &[u8]) -> String {
-    let mut start = 0usize;
-    let mut end = bytes.len();
-    while start < end && bytes[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    while end > start && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    String::from_utf8_lossy(&bytes[start..end]).into_owned()
 }
 
 /// Decodes every HTML entity in `text` using the full entity table.
@@ -2747,19 +2859,18 @@ pub(crate) fn decode_label(raw: &str) -> String {
 
 /// Cleans a link destination: trims whitespace, decodes entities, then
 /// removes backslash escapes.
-pub(crate) fn clean_url(url: &str) -> String {
+pub(crate) fn clean_url(url: &str) -> Cow<'_, str> {
     // The trim follows the reference's `cmark_isspace`, whose class is
     // the spec's whitespace definition: vertical tab and form feed are
     // whitespace and trim away.
     let trimmed =
         url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    let decoded = entities::unescape_html_f(trimmed);
-    unescape_backslashes(&decoded)
+    unescape_all(trimmed)
 }
 
 /// Cleans a link title: removes the surrounding quotes when present, then
 /// decodes entities and removes backslash escapes.
-pub(crate) fn clean_title(title: &str) -> Option<String> {
+pub(crate) fn clean_title(title: &str) -> Option<Cow<'_, str>> {
     let bytes = title.as_bytes();
     if bytes.is_empty() {
         return None;
@@ -2772,45 +2883,58 @@ pub(crate) fn clean_title(title: &str) -> Option<String> {
         }
         _ => title,
     };
-    let decoded = entities::unescape_html_f(inner);
-    Some(unescape_backslashes(&decoded))
+    Some(unescape_all(inner))
 }
 
 /// Cleans an autolink destination: trims, prepends `mailto:` for email
 /// autolinks, then decodes entities.
-fn clean_autolink(url: &str, is_email: bool) -> String {
+fn clean_autolink(url: &str, is_email: bool) -> Cow<'_, str> {
     // The trim follows the reference's `cmark_isspace`, whose class is
     // the spec's whitespace definition: vertical tab and form feed are
     // whitespace and trim away.
     let trimmed =
         url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    let mut out = String::new();
+    let decoded = entities::unescape_html_f(trimmed);
     if is_email {
-        out.push_str("mailto:");
+        Cow::Owned(format!("mailto:{decoded}"))
+    } else {
+        decoded
     }
-    out.push_str(&entities::unescape_html_f(trimmed));
-    out
 }
 
-/// Removes backslashes that escape ASCII punctuation.
-fn unescape_backslashes(text: &str) -> String {
+/// Removes backslashes that escape ASCII punctuation, copying the text
+/// between them a run at a time; text without one comes back borrowed.
+fn unescape_backslashes(text: &str) -> Cow<'_, str> {
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
+    let mut run = 0usize;
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'\\' && i + 1 < bytes.len() && is_ascii_punct_byte(bytes[i + 1]) {
-            out.push(bytes[i + 1] as char);
+            // Both bytes are ASCII, so the run ends on a boundary.
+            out.push_str(&text[run..i]);
+            out.push(char::from(bytes[i + 1]));
             i += 2;
+            run = i;
         } else {
-            let start = i;
             i += 1;
-            while i < bytes.len() && bytes[i] & 0xC0 == 0x80 {
-                i += 1;
-            }
-            out.push_str(std::str::from_utf8(&bytes[start..i]).unwrap_or("\u{FFFD}"));
         }
     }
-    out
+    out.push_str(&text[run..]);
+    Cow::Owned(out)
+}
+
+/// Decodes entities, then removes backslash escapes; text holding
+/// neither comes back borrowed.
+fn unescape_all(text: &str) -> Cow<'_, str> {
+    let decoded = entities::unescape_html_f(text);
+    match unescape_backslashes(&decoded) {
+        Cow::Borrowed(_) => decoded,
+        Cow::Owned(unescaped) => Cow::Owned(unescaped),
+    }
 }
 
 /// Scans a URI autolink body (after `<`). Returns the length including

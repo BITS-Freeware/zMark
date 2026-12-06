@@ -61,7 +61,7 @@ fn ext_under(doc: &Document<'_>, para: NodeId) -> (String, NodeId, Vec<String>) 
                     other => panic!("unexpected extension child {other:?}"),
                 })
                 .collect();
-            return (ext.kind.clone(), child, texts);
+            return (ext.kind.to_string(), child, texts);
         }
     }
     panic!("no extension node under the paragraph");

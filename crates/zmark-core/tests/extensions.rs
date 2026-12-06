@@ -52,12 +52,12 @@ impl Extension for Marker {
                 .alloc(Node::Text(text.into()), zmark_core::span::Span::empty(0));
             let ext_id = ctx.arena.alloc(
                 Node::Extension(ExtNode {
-                    kind: "marked".to_owned(),
-                    attrs: vec![("label".to_owned(), AttrValue::Str("seen".to_owned()))],
+                    kind: "marked".into(),
+                    attrs: vec![("label".into(), AttrValue::Str("seen".to_owned()))],
                 }),
                 zmark_core::span::Span::empty(0),
             );
-            ctx.arena.entry_mut(id).children.clear();
+            ctx.arena.clear_children(id);
             ctx.arena.push_child(id, ext_id);
             ctx.arena.push_child(ext_id, text_id);
         }

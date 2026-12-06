@@ -88,6 +88,34 @@ fn an_updated_document_renders_like_a_fresh_parse() {
 }
 
 #[test]
+fn a_chained_update_outlives_the_documents_before_it() {
+    // Each update mounts blocks of the document before it. Text nodes
+    // borrow their source, so the newest document must not point into
+    // an older source once the older documents are gone.
+    let options = gfm();
+    let sources: Vec<String> = (0..4)
+        .map(|step| SOURCE.replacen("Some", &format!("Some{step}"), 1))
+        .collect();
+    let mut document = OwnedDocument::parse(&sources[0], Some(&options)).expect("parse");
+    for source in &sources[1..] {
+        let updated = document.update(source).expect("update").into_document();
+        drop(document);
+        // Reuse the freed memory, so a dangling borrow would read it.
+        let reuse: Vec<String> = (0..256).map(|_| "Z".repeat(source.len())).collect();
+        std::hint::black_box(&reuse);
+        document = updated;
+    }
+    let fresh = OwnedDocument::parse(&sources[3], Some(&options)).expect("parse");
+    for format in Format::ALL {
+        assert_eq!(
+            document.render(format, false).expect("render"),
+            fresh.render(format, false).expect("render"),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
 fn format_names_and_tags_round_trip() {
     for (tag, format) in (0..).zip(Format::ALL) {
         assert_eq!(Format::from_tag(tag), Some(format));

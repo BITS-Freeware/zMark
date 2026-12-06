@@ -129,6 +129,11 @@ COUNTERPARTS = {
         "python": ["Document.update"],
         "swift": ["ZMarkDocument.update(_:)"],
     },
+    "zmark_update_in_place": {
+        "javascript": ["Document.updateInPlace", "UpdatedDocument.updateInPlace"],
+        "python": ["Document.update_in_place"],
+        "swift": ["ZMarkDocument.updateInPlace(_:)"],
+    },
     "zmark_document_html": {
         "javascript": ["Document.html", "UpdatedDocument.html"],
         "python": ["Document.html"],
@@ -157,7 +162,7 @@ COUNTERPARTS = {
         "swift": ["ZMarkDocument.problems()"],
     },
     "zmark_document_spans": {
-        "javascript": ["UpdatedDocument.changedSpans"],
+        "javascript": ["Document.changedSpans", "UpdatedDocument.changedSpans"],
         "python": ["Document.changed_spans"],
         "swift": ["ZMarkDocument.changedSpans()"],
     },

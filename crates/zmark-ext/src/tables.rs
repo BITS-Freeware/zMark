@@ -16,7 +16,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    KindDecl, RenderedChild, StartContainer,
+    KindDecl, Name, RenderedChild, StartContainer,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -153,7 +153,10 @@ impl Extension for Tables {
             .collect();
         if let Node::Extension(ext) = ctx.arena.kind(ctx.node) {
             let mut attrs = ext.attrs.clone();
-            attrs.push(("aligns".to_owned(), AttrValue::Str(joined.join(","))));
+            attrs.push((
+                Name::from_static("aligns"),
+                AttrValue::Str(joined.join(",")),
+            ));
             ctx.arena.set_kind(
                 ctx.node,
                 Node::Extension(ExtNode {
@@ -232,7 +235,7 @@ impl Tables {
             })
             .collect();
         let table = ctx.convert_paragraph(
-            Self::KIND.to_owned(),
+            Name::from_static(Self::KIND),
             pre_len,
             Box::new(TableState {
                 columns: delim_cells.len(),
@@ -244,24 +247,24 @@ impl Tables {
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(ExtNode {
-                kind: Self::KIND_ROW.to_owned(),
-                attrs: vec![("head".to_owned(), AttrValue::Str("true".to_owned()))],
+                kind: Name::from_static(Self::KIND_ROW),
+                attrs: vec![(Name::from_static("head"), AttrValue::Str("true".to_owned()))],
             }),
             row_span,
         );
         arena.push_child(table, row);
         for (index, cell) in header_cells.iter().enumerate() {
             let span = cell_spans[index];
-            let mut attrs = vec![("head".to_owned(), AttrValue::Str("true".to_owned()))];
+            let mut attrs = vec![(Name::from_static("head"), AttrValue::Str("true".to_owned()))];
             if let Some(align) = aligns.get(index).and_then(|align| *align) {
                 attrs.push((
-                    "align".to_owned(),
+                    Name::from_static("align"),
                     AttrValue::Str(align.as_str().to_owned()),
                 ));
             }
             let cell_id = arena.alloc(
                 Node::Extension(ExtNode {
-                    kind: Self::KIND_CELL.to_owned(),
+                    kind: Name::from_static(Self::KIND_CELL),
                     attrs,
                 }),
                 span,
@@ -302,7 +305,7 @@ impl Tables {
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(ExtNode {
-                kind: Self::KIND_ROW.to_owned(),
+                kind: Name::from_static(Self::KIND_ROW),
                 attrs: Vec::new(),
             }),
             row_span,
@@ -322,13 +325,13 @@ impl Tables {
             let mut attrs = Vec::new();
             if let Some(align) = aligns.get(index).and_then(|align| *align) {
                 attrs.push((
-                    "align".to_owned(),
+                    Name::from_static("align"),
                     AttrValue::Str(align.as_str().to_owned()),
                 ));
             }
             let cell_id = arena.alloc(
                 Node::Extension(ExtNode {
-                    kind: Self::KIND_CELL.to_owned(),
+                    kind: Name::from_static(Self::KIND_CELL),
                     attrs,
                 }),
                 span,

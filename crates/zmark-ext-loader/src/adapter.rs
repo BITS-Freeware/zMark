@@ -329,7 +329,7 @@ impl zmark_core::extension::Extension for WasmExtension {
             StartContainer::Extension(_) => {
                 let open = ctx.open_node();
                 open.and_then(|node| match ctx.arena().kind(node) {
-                    Node::Extension(ext) => Some(ext.kind.clone()),
+                    Node::Extension(ext) => Some(ext.kind.to_string()),
                     _ => None,
                 })
             }
@@ -497,7 +497,7 @@ impl zmark_core::extension::Extension for WasmExtension {
         }
         let attrs = attrs
             .into_iter()
-            .map(|(name, value)| (name, AttrValue::Str(value)))
+            .map(|(name, value)| (name.into(), AttrValue::Str(value)))
             .collect();
         // The world's node decision keeps the group's content as the
         // node's inline children, up to the decision's `end`.
@@ -540,7 +540,7 @@ impl zmark_core::extension::Extension for WasmExtension {
         let attrs: Vec<(String, String)> = node
             .attrs
             .iter()
-            .map(|(name, value)| (name.clone(), attr_string(value)))
+            .map(|(name, value)| (name.to_string(), attr_string(value)))
             .collect();
         let children_html: String = children.iter().map(|child| child.html.as_str()).collect();
         if let Some(html) =
@@ -583,7 +583,7 @@ fn set_node_attrs(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(String, Strin
     };
     ext.attrs = attrs
         .into_iter()
-        .map(|(name, value)| (name, AttrValue::Str(value)))
+        .map(|(name, value)| (name.into(), AttrValue::Str(value)))
         .collect();
     arena.set_kind(node, Node::Extension(ext));
 }

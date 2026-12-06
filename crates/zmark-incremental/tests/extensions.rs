@@ -209,6 +209,11 @@ fn every_single_edit_matches_a_full_parse_under_every_option_set() {
                 let (document, changed) = editor.update(&previous, seed, &new);
                 let context = format!("options {name}, old {seed:?}, new {new:?}");
                 assert_same(&document, &parse_with(&new, &options), &context);
+                // The owned update gives the same document and report.
+                let (owned, owned_changed) =
+                    editor.update_owned(parse_with(seed, &options), seed, &new);
+                assert_same(&owned, &document, &format!("owned, {context}"));
+                assert_eq!(owned_changed, changed, "owned report: {context}");
                 total += 1;
                 if changed != vec![Span::new(0, new.len())] {
                     fast += 1;
@@ -238,11 +243,19 @@ fn an_edit_chain_matches_at_every_step_under_every_option_set() {
                 let pick = (step * 7919) % next.len();
                 sources.push(next[pick].clone());
             }
+            // The owned chain runs beside the copying one: its arena
+            // keeps released ids and window nodes out of document
+            // order, and compacts along the way.
             let mut previous = parse_with(&sources[0], &options);
+            let mut owned = parse_with(&sources[0], &options);
             for pair in sources.windows(2) {
-                let (document, _) = editor.update(&previous, &pair[0], &pair[1]);
+                let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
                 let context = format!("options {name}, old {:?}, new {:?}", pair[0], pair[1]);
                 assert_same(&document, &parse_with(&pair[1], &options), &context);
+                let (next, owned_changed) = editor.update_owned(owned, &pair[0], &pair[1]);
+                assert_same(&next, &document, &format!("owned chain, {context}"));
+                assert_eq!(owned_changed, changed, "owned chain report: {context}");
+                owned = next;
                 previous = document;
             }
         }
@@ -508,4 +521,80 @@ fn a_whole_tree_pass_that_changes_a_prefix_attribute_reports_it() {
     let (document, changed) = editor.update(&previous, old, new);
     assert_same(&document, &parse_with(new, &options), "census");
     assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
+/// Heading identifiers behind a wrapper that counts how often the
+/// update runs each of its passes.
+struct CountedHeadings {
+    inner: Arc<dyn Extension>,
+    full: std::sync::atomic::AtomicUsize,
+    window: std::sync::atomic::AtomicUsize,
+}
+
+impl CountedHeadings {
+    fn new() -> Arc<CountedHeadings> {
+        Arc::new(CountedHeadings {
+            inner: zmark_ext::heading_identifiers(),
+            full: std::sync::atomic::AtomicUsize::new(0),
+            window: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (self.full.swap(0, SeqCst), self.window.swap(0, SeqCst))
+    }
+}
+
+impl Extension for CountedHeadings {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        self.inner.incremental()
+    }
+
+    fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+        self.full.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.post_process(ctx);
+    }
+
+    fn post_process_window(&self, ctx: &mut zmark_core::extension::WindowCtx<'_, '_, '_>) -> bool {
+        self.window
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.post_process_window(ctx)
+    }
+}
+
+#[test]
+fn a_whole_tree_pass_settles_a_window_that_keeps_its_slugs() {
+    let counted = CountedHeadings::new();
+    let mut options = Options::new();
+    options.extension(counted.clone());
+    let old = "# Intro\n\nfirst\n\n# Intro\n\nmiddle text\n\n# Intro\n\nlast\n";
+    let previous = parse_with(old, &options);
+    assert_eq!(counted.counts(), (1, 0));
+    let editor = Editor::new(options.clone());
+    // Prose: the window holds no heading, and nothing runs in full.
+    let new = old.replace("middle text", "middle words");
+    let (document, changed) = editor.update(&previous, old, &new);
+    assert_eq!(counted.counts(), (0, 1), "the window settled it");
+    assert_same(&document, &parse_with(&new, &options), "prose edit");
+    assert_eq!(changed[0].start, new.find("middle").unwrap());
+    // A heading whose slug changes: the later duplicates renumber, so
+    // the pass runs over the whole document.
+    let renamed = old.replacen("# Intro\n\nmiddle", "# Other\n\nmiddle", 1);
+    counted.counts();
+    let (document, _) = editor.update(&previous, old, &renamed);
+    assert_eq!(
+        counted.counts(),
+        (1, 1),
+        "the window declined, the pass ran in full"
+    );
+    assert_same(
+        &document,
+        &parse_with(&renamed, &options),
+        "renamed heading",
+    );
 }

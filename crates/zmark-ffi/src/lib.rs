@@ -796,10 +796,10 @@ fn build_handle(
 ///
 /// `previous` must be a live document this library handed out. The new
 /// document keeps the previous document's options — the update call
-/// takes no options handle — and it retains the previous document's
-/// source for as long as it lives, because parts of the previous parse
-/// mount into the new tree; the caller may free the previous handle as
-/// soon as the call returns. The changed spans, read with
+/// takes no options handle — and holds its own copy of `data`, the only
+/// text it borrows; the caller may free the previous handle as soon as
+/// the call returns. `zmark_update_in_place` updates a handle without
+/// a second one. The changed spans, read with
 /// `zmark_document_spans`, are byte ranges of the new source that were
 /// reparsed or whose spans moved, for a renderer patching its output; a
 /// full-parse fallback reports the whole source and identical sources
@@ -830,6 +830,84 @@ pub unsafe extern "C" fn zmark_update(
         return ptr::null_mut();
     };
     build_update_handle(previous, source, err, err_cap)
+}
+
+/// Updates `document` to `data` in place: the same document
+/// `zmark_update` would return, without a second handle alongside this
+/// one. The unchanged blocks move to the new source instead of being
+/// copied, so an editor that keeps only the newest document saves the
+/// copy, and the free of the old handle, on every edit. The handle
+/// keeps its options; its changed spans, read with
+/// `zmark_document_spans`, become this update's.
+///
+/// The update replaces what the handle held, so every list read from it
+/// before the call (problems, changed spans) is invalid afterwards; read
+/// them again. Strings it returned are the caller's and stay valid.
+///
+/// On failure the error buffer explains why and the document keeps its
+/// source: a source over the limit is refused before anything changes,
+/// and after an engine panic the document is parsed again from its
+/// source and its changed spans cover all of it, as after a full-parse
+/// fallback.
+///
+/// # Safety
+/// `data` must be readable for `len` bytes for the duration of the
+/// call, or null when `len` is zero; `document` must be null or a live
+/// handle from `zmark_parse` or `zmark_update` that no other call uses
+/// during this one; `err` must be null or writable for `err_cap` bytes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zmark_update_in_place(
+    document: *mut DocumentHandle,
+    data: *const c_char,
+    len: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> Status {
+    // SAFETY: the caller promises a live handle no other call uses, so
+    // this is the only reference to it.
+    let Some(document) = (unsafe { document.as_mut() }) else {
+        set_error(err, err_cap, "document handle is null");
+        return Status::ZMARK_ERR_NULL;
+    };
+    let source = match validate_input(data, len, err, err_cap) {
+        Ok(source) => source,
+        Err(status) => return status,
+    };
+    let result = document.owned.update_in_place(source);
+    // Even a failed update may have reparsed after a panic: the lists
+    // describe whatever the handle holds now.
+    let problems = ProblemTable::new(&document.owned.problems());
+    *document
+        .problems
+        .get_mut()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = vec![problems];
+    match result {
+        Ok(spans) => {
+            document.spans = spans
+                .iter()
+                .map(|span| ZMarkChange {
+                    start: span.start,
+                    end: span.end,
+                })
+                .collect();
+            Status::ZMARK_OK
+        }
+        Err(error) => {
+            set_error(err, err_cap, &parse_error_message(&error));
+            match error {
+                safe::ParseError::Panic(_) => {
+                    // The document was parsed again in full, so, as
+                    // after a full-parse fallback, all of it changed.
+                    document.spans = Box::new([ZMarkChange {
+                        start: 0,
+                        end: document.owned.source().len(),
+                    }]);
+                    Status::ZMARK_ERR_PANIC
+                }
+                safe::ParseError::TooLarge(_) => Status::ZMARK_ERR_TOO_LARGE,
+            }
+        }
+    }
 }
 
 /// Builds the C handle around [`OwnedDocument::update`]: the safe
@@ -1376,7 +1454,7 @@ pub mod safe {
     };
     pub use zmark_core::extension::CodeHighlighter;
     pub use zmark_core::extension::{
-        AttrValue, CoreNode, Extension, Incremental, KindDecl, OptionDecl, OptionError,
+        AttrValue, CoreNode, Extension, Incremental, KindDecl, Name, OptionDecl, OptionError,
         OptionValue, RawHtml,
     };
     pub use zmark_core::parser::InputTooLarge;
@@ -1887,15 +1965,13 @@ pub mod safe {
         /// The input the document's borrows point into. It keeps the
         /// allocation alive for exactly the document's lifetime;
         /// dropping it after `document` is the whole soundness
-        /// argument. The `Arc` lets an incremental update retain the
-        /// previous document's allocation by reference count, sharing
-        /// it with its handle. [`source`](Self::source) reads it.
+        /// argument. An update's document borrows only its own new
+        /// input, so no handle ever needs another's. An `Arc` rather
+        /// than a `Box`: moving a `Box` asserts unique access to its
+        /// allocation, which the document's borrows contradict, and
+        /// moving an `Arc` asserts nothing. [`source`](Self::source)
+        /// reads it.
         input: Arc<str>,
-        /// The previous document's input an update mounted into this
-        /// document's tree: the prefix and tail borrows point into it.
-        /// Empty for a document from `parse`.
-        #[allow(dead_code)]
-        retained: Vec<Arc<str>>,
         /// The registration the document was parsed with.
         options: CoreOptions,
         /// Errors the extensions latched, drained after the parse and
@@ -1917,6 +1993,13 @@ pub mod safe {
         {
             out.push(format!("highlighter: {error}"));
         }
+    }
+
+    /// Drops the errors a panicked run latched: they describe a parse
+    /// that produced no document, and left latched they would be
+    /// reported with whatever the next call produces.
+    fn discard_extension_errors(options: &CoreOptions) {
+        drain_extension_errors(options, &mut Vec::new());
     }
 
     impl OwnedDocument {
@@ -1950,6 +2033,7 @@ pub mod safe {
             let document = match parsed {
                 Ok(document) => document,
                 Err(panic) => {
+                    discard_extension_errors(options);
                     return Err(ParseError::Panic(PanicReport {
                         message: panic_message(&panic),
                     }));
@@ -1967,7 +2051,6 @@ pub mod safe {
             Ok(Self {
                 document,
                 input,
-                retained: Vec::new(),
                 options: options.clone(),
                 extension_errors: Mutex::new(extension_errors),
             })
@@ -1979,9 +2062,9 @@ pub mod safe {
         /// falling back to a full parse otherwise. The result is
         /// value-identical to parsing `new_source` fresh.
         ///
-        /// The returned document keeps this document's options and
-        /// retains this document's input allocation for as long as it
-        /// lives — parts of this parse mount into its tree. The spans
+        /// The returned document keeps this document's options and owns
+        /// a copy of `new_source`, the only text it borrows; this
+        /// document can be dropped at any time. The spans
         /// list reports, in new-source coordinates, the byte ranges
         /// that were reparsed or whose spans moved; a full-parse
         /// fallback reports the whole source, and identical sources
@@ -1993,28 +2076,26 @@ pub mod safe {
         /// panicked — always a bug.
         pub fn update(&self, new_source: &str) -> Result<Updated, ParseError> {
             check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
-            // The previous document's input allocation, shared by
-            // reference count: the update's assembled tree borrows it.
-            // The allocation outlives the borrows as long as either
-            // document lives, and the new document keeps a handle to
-            // it in `retained` (dropped after its `document`, same
-            // field-order argument as `input`).
-            let old_input = self.input.clone();
+            // The new document borrows only the source it is updated
+            // to (the editor's signature says so), so that source goes
+            // into the allocation the new handle owns first.
+            let input: Arc<str> = Arc::from(new_source);
             let updated = catch_unwind(AssertUnwindSafe(|| {
-                self.editor().update(&self.document, &old_input, new_source)
+                self.editor().update(&self.document, &self.input, &input)
             }));
             let (document, spans) = match updated {
                 Ok(updated) => updated,
                 Err(panic) => {
+                    discard_extension_errors(&self.options);
                     return Err(ParseError::Panic(PanicReport {
                         message: panic_message(&panic),
                     }));
                 }
             };
-            // SAFETY: the new document's borrows point into two heap
-            // allocations: `retained`'s (the mounted prefix and tail)
-            // and the new input's own (the reparsed window). Both are
-            // kept alive by fields dropped after `document`. The
+            // SAFETY: the new document borrows only `input`'s heap
+            // allocation (`Editor::update` returns a document tied to
+            // the new source alone, decision 0068), which the handle
+            // keeps alive in a field dropped after `document`. The
             // `'static` is erased, not real, for exactly that span
             // (decision 0028).
             let document: Document<'static> =
@@ -2024,13 +2105,102 @@ pub mod safe {
             Ok(Updated {
                 owned: Self {
                     document,
-                    input: Arc::from(new_source),
-                    retained: vec![old_input],
+                    input,
                     options: self.options.clone(),
                     extension_errors: Mutex::new(extension_errors),
                 },
                 spans,
             })
+        }
+
+        /// Updates this document to `new_source` in place: the same
+        /// result as [`update`](Self::update), without a second
+        /// document alongside this one. The unchanged blocks move to
+        /// the new source rather than being copied, so an editor that
+        /// keeps only the newest document saves the copy and the drop
+        /// of the old one on every edit (decision 0068). Returns the
+        /// changed byte ranges, as `update` reports them.
+        ///
+        /// On an error the document keeps its source: a source over
+        /// the limit is refused before anything moves, and after an
+        /// engine panic the document is parsed again from its source,
+        /// so a binding reports all of it as changed.
+        ///
+        /// # Errors
+        /// [`ParseError::TooLarge`] when the new source is over the
+        /// options' input limit, [`ParseError::Panic`] when the engine
+        /// panicked — always a bug.
+        pub fn update_in_place(
+            &mut self,
+            new_source: &str,
+        ) -> Result<Vec<zmark_core::span::Span>, ParseError> {
+            check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
+            let input: Arc<str> = Arc::from(new_source);
+            // The update consumes the document; an empty parse of a
+            // static string holds its place meanwhile.
+            let previous = std::mem::replace(&mut self.document, parse_with("", &super::PLAIN));
+            let editor = self.editor();
+            let old: &str = &self.input;
+            let updated = catch_unwind(AssertUnwindSafe(|| {
+                editor.update_owned(previous, old, &input)
+            }));
+            let (document, spans) = match updated {
+                Ok(updated) => updated,
+                Err(panic) => {
+                    let report = PanicReport {
+                        message: panic_message(&panic),
+                    };
+                    discard_extension_errors(&self.options);
+                    self.recover();
+                    return Err(ParseError::Panic(report));
+                }
+            };
+            // SAFETY: as in `update`: the new document borrows only
+            // `input`'s heap allocation, which goes into `self.input`
+            // right after the document goes into `self.document`, and
+            // the field order drops the document first. The old input
+            // drops here, with nothing left borrowing it: the old
+            // document was consumed, and its placeholder borrows only
+            // static text.
+            let document: Document<'static> =
+                unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
+            self.document = document;
+            self.input = input;
+            let mut extension_errors = Vec::new();
+            drain_extension_errors(&self.options, &mut extension_errors);
+            *self
+                .extension_errors
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = extension_errors;
+            Ok(spans)
+        }
+
+        /// Restores the document after a panicked in-place update by
+        /// parsing its source again, with the extension errors that
+        /// parse latched. Should that panic too, the document becomes
+        /// the parse of an empty source, which holds nothing that
+        /// could, and has no extension errors.
+        fn recover(&mut self) {
+            let input = Arc::clone(&self.input);
+            let options = &self.options;
+            let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, options)));
+            let mut extension_errors = Vec::new();
+            if let Ok(document) = parsed {
+                // SAFETY: the document borrows `input`, the same
+                // allocation `self.input` holds, which stays in place
+                // and outlives it.
+                self.document =
+                    unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
+                drain_extension_errors(options, &mut extension_errors);
+            } else {
+                discard_extension_errors(options);
+                self.document = parse_with("", &super::PLAIN);
+                self.input = Arc::from("");
+            }
+            *self
+                .extension_errors
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = extension_errors;
         }
 
         /// The incremental editor over this document's options.
@@ -2164,5 +2334,105 @@ pub mod safe {
     #[must_use]
     pub fn version() -> &'static str {
         env!("CARGO_PKG_VERSION")
+    }
+}
+
+#[cfg(test)]
+mod panic_recovery {
+    //! An engine panic reaches the safe layer only through an engine
+    //! bug, so these tests plant one: an extension that panics on a
+    //! marker and, like a host extension, latches the first error of
+    //! every run until it is read.
+
+    use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use zmark_core::extension::TreeCtx;
+
+    #[derive(Default)]
+    struct Faulty {
+        runs: AtomicUsize,
+        latched: Mutex<Option<String>>,
+    }
+
+    impl Extension for Faulty {
+        fn name(&self) -> &'static str {
+            "faulty"
+        }
+
+        fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+            let run = self.runs.fetch_add(1, Ordering::SeqCst) + 1;
+            self.latched
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| format!("run {run}"));
+            assert!(!ctx.source.contains("boom"), "planted panic");
+        }
+
+        fn take_error(&self) -> Option<String> {
+            self.latched.lock().unwrap().take()
+        }
+    }
+
+    fn options() -> Options {
+        let mut options = Options::new();
+        options.extension(Arc::new(Faulty::default()));
+        options
+    }
+
+    fn messages(document: &OwnedDocument) -> Vec<String> {
+        document
+            .problems()
+            .into_iter()
+            .map(|problem| problem.message)
+            .collect()
+    }
+
+    #[test]
+    fn a_panicked_parse_leaves_no_error_for_the_next_one() {
+        let options = options();
+        assert!(OwnedDocument::parse_inner("boom\n", &options).is_err());
+        let document = OwnedDocument::parse_inner("one\n", &options).unwrap();
+        assert_eq!(messages(&document), ["extension 'faulty': run 2"]);
+    }
+
+    #[test]
+    fn a_panicked_update_leaves_no_error_for_the_document() {
+        let document = OwnedDocument::parse_inner("one\n", &options()).unwrap();
+        assert!(document.update("boom\n").is_err());
+        document.render_html().unwrap();
+        assert_eq!(messages(&document), ["extension 'faulty': run 1"]);
+    }
+
+    #[test]
+    fn a_panicked_in_place_update_reports_the_reparse() {
+        let source = "one\n\ntwo\n";
+        let handle = build_handle(source, &options(), ptr::null_mut(), 0);
+        assert!(!handle.is_null());
+        let boom = "one\n\nboom\n";
+        // SAFETY: `handle` is live and used by this call alone, and
+        // `boom` is readable for its length.
+        let status = unsafe {
+            zmark_update_in_place(handle, boom.as_ptr().cast(), boom.len(), ptr::null_mut(), 0)
+        };
+        assert_eq!(status, Status::ZMARK_ERR_PANIC);
+        // SAFETY: `handle` is live, and nothing else uses it.
+        let document = unsafe { &*handle };
+        assert_eq!(document.owned.source(), source);
+        // The document was parsed again in full: all of it changed,
+        // and its errors are the reparse's (the panicked run's error
+        // was dropped).
+        let spans: Vec<(usize, usize)> = document
+            .spans
+            .iter()
+            .map(|change| (change.start, change.end))
+            .collect();
+        assert_eq!(spans, [(0, source.len())]);
+        assert_eq!(messages(&document.owned), ["extension 'faulty': run 3"]);
+        let problems = document.problems.lock().unwrap();
+        assert_eq!(problems.len(), 1);
+        drop(problems);
+        // SAFETY: `handle` came from `build_handle` and is freed once.
+        unsafe { zmark_document_free(handle) };
     }
 }

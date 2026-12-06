@@ -475,13 +475,13 @@ pub(super) fn trim_ascii(bytes: &[u8]) -> &[u8] {
 }
 
 /// One link reference definition found by [`scan_link_def`].
-pub(super) struct ScannedDef {
+pub(super) struct ScannedDef<'t> {
     /// The label between the brackets.
-    pub label: String,
-    /// The destination, with backslash escapes resolved.
-    pub destination: String,
-    /// The optional title, with backslash escapes resolved.
-    pub title: Option<String>,
+    pub label: &'t str,
+    /// The destination as written, without its angle brackets.
+    pub destination: &'t str,
+    /// The optional title as written, quotes included.
+    pub title: Option<&'t str>,
     /// `false` when what looked like a title had text after it on its
     /// line, so the definition has no title and ends at the
     /// destination's line.
@@ -496,7 +496,7 @@ pub(super) struct ScannedDef {
 /// `text` holds paragraph content: each line's leading whitespace is already
 /// stripped and the lines are joined with `\n`, so a blank line can never
 /// appear and the parts may be separated by at most one newline.
-pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef> {
+pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     let bytes = text.as_bytes();
     if bytes.first() != Some(&b'[') {
         return None;
@@ -532,7 +532,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef> {
     if le == ls {
         return None;
     }
-    let label = text[ls..le].to_string();
+    let label = &text[ls..le];
     let mut i = label_end + 1;
     if bytes.get(i) != Some(&b':') {
         return None;
@@ -561,7 +561,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef> {
             j += 1;
         }
     }
-    let mut title: Option<(String, usize)> = None;
+    let mut title: Option<(&str, usize)> = None;
     if advanced {
         match scan_title(&text[j..]) {
             Some((found, len)) => {
@@ -625,14 +625,15 @@ fn scan_ws_gap(bytes: &[u8], mut i: usize) -> usize {
 
 /// Scans a link destination: an angle-bracket form or a bare form. Returns
 /// the unescaped destination and its byte length.
-fn scan_destination(text: &str) -> Option<(String, usize)> {
+fn scan_destination(text: &str) -> Option<(&str, usize)> {
     let bytes = text.as_bytes();
     if bytes.first() == Some(&b'<') {
         let mut i = 1usize;
         while i < bytes.len() {
             match bytes[i] {
                 b'\\' => i += escape_step(bytes, i),
-                b'>' => return Some((String::from_utf8_lossy(&bytes[1..i]).into_owned(), i + 1)),
+                // `<` and `>` are ASCII, so both ends sit on boundaries.
+                b'>' => return Some((&text[1..i], i + 1)),
                 b'<' | b'\n' => return None,
                 _ => i += 1,
             }
@@ -662,12 +663,13 @@ fn scan_destination(text: &str) -> Option<(String, usize)> {
     if i == 0 || depth != 0 {
         return None;
     }
-    Some((String::from_utf8_lossy(&bytes[..i]).into_owned(), i))
+    // The scan stops at an ASCII byte or the end, a boundary either way.
+    Some((&text[..i], i))
 }
 
 /// Scans a link title in double quotes, single quotes or parentheses.
 /// Returns the unescaped title and its byte length.
-fn scan_title(text: &str) -> Option<(String, usize)> {
+fn scan_title(text: &str) -> Option<(&str, usize)> {
     let bytes = text.as_bytes();
     let close = match bytes.first()? {
         b'"' => b'"',
@@ -684,7 +686,7 @@ fn scan_title(text: &str) -> Option<(String, usize)> {
                 // included: the caller strips exactly one pair, so
                 // title content that itself starts and ends with the
                 // same quote character is preserved.
-                return Some((String::from_utf8_lossy(&bytes[..=i]).into_owned(), i + 1));
+                return Some((&text[..=i], i + 1));
             }
             _ => i += 1,
         }

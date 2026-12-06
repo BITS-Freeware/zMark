@@ -14,6 +14,19 @@ export class Document {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * The same ranges as [`changed_spans`](Self::changed_spans) in
+     * UTF-16 code units, as `UpdatedDocument.changedSpansUtf16` gives
+     * them.
+     */
+    changedSpansUtf16(): Uint32Array;
+    /**
+     * The changed byte ranges of the last `updateInPlace`, each as
+     * `[start, end]` bytes into the current source, as
+     * `UpdatedDocument.changedSpans` gives them; empty for a fresh
+     * parse.
+     */
+    changedSpans(): Uint32Array;
+    /**
      * The document as normalized Markdown from the CommonMark writer,
      * byte for byte as `zmark format` prints it.
      *
@@ -70,6 +83,20 @@ export class Document {
      * document order.
      */
     problems(): Problem[];
+    /**
+     * Updates this document to `new_source` in place: the same
+     * document `update` returns, without a second one alongside it.
+     * The unchanged blocks move to the new source instead of being
+     * copied, so an editor that keeps only the newest document saves
+     * a copy and a free on every edit. `changedSpans` then reports
+     * this update's ranges.
+     *
+     * # Errors
+     * A new source over the options' input limit, which leaves the
+     * document as it was; otherwise only an engine bug would throw
+     * here.
+     */
+    updateInPlace(new_source: string): void;
     /**
      * Produces the document for `new_source` by updating `self`, the
      * way an editor drives the engine: the previous document stays
@@ -337,6 +364,17 @@ export class UpdatedDocument {
      */
     problems(): Problem[];
     /**
+     * Updates this document to `new_source` in place, as
+     * `Document.updateInPlace` does; `changedSpans` then reports this
+     * update's ranges.
+     *
+     * # Errors
+     * A new source over the options' input limit, which leaves the
+     * document as it was; otherwise only an engine bug would throw
+     * here.
+     */
+    updateInPlace(new_source: string): void;
+    /**
      * Updates again from this document, chaining an edit sequence.
      *
      * # Errors
@@ -401,6 +439,8 @@ export interface InitOutput {
     readonly __wbg_options_free: (a: number, b: number) => void;
     readonly __wbg_problem_free: (a: number, b: number) => void;
     readonly __wbg_updateddocument_free: (a: number, b: number) => void;
+    readonly document_changedSpans: (a: number) => [number, number];
+    readonly document_changedSpansUtf16: (a: number) => [number, number];
     readonly document_commonMark: (a: number) => [number, number, number, number];
     readonly document_html: (a: number) => [number, number, number, number];
     readonly document_json: (a: number, b: number) => [number, number, number, number];
@@ -409,6 +449,7 @@ export interface InitOutput {
     readonly document_parseWith: (a: number, b: number, c: number) => [number, number, number];
     readonly document_problems: (a: number) => [number, number];
     readonly document_update: (a: number, b: number, c: number) => [number, number, number];
+    readonly document_updateInPlace: (a: number, b: number, c: number) => [number, number];
     readonly hostextension_name: (a: number) => [number, number];
     readonly hostextension_new: (a: any) => [number, number, number];
     readonly options_enableBuiltin: (a: number, b: number, c: number) => [number, number];
@@ -438,6 +479,7 @@ export interface InitOutput {
     readonly updateddocument_mdast: (a: number, b: number) => [number, number, number, number];
     readonly updateddocument_problems: (a: number) => [number, number];
     readonly updateddocument_update: (a: number, b: number, c: number) => [number, number, number];
+    readonly updateddocument_updateInPlace: (a: number, b: number, c: number) => [number, number];
     readonly version: () => [number, number];
     readonly zmark_document_free: (a: number) => void;
     readonly zmark_document_html: (a: number, b: number, c: number, d: number) => number;
@@ -462,6 +504,7 @@ export interface InitOutput {
     readonly zmark_render_html: (a: number, b: number, c: number, d: number, e: number, f: number) => number;
     readonly zmark_string_free: (a: number) => void;
     readonly zmark_update: (a: number, b: number, c: number, d: number, e: number) => number;
+    readonly zmark_update_in_place: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_version: () => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

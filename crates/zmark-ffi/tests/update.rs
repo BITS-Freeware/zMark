@@ -390,3 +390,87 @@ fn update_keeps_the_previous_document_s_options() {
     unsafe { zmark_ffi::zmark_document_free(oracle) };
     unsafe { zmark_ffi::zmark_options_free(options) };
 }
+
+/// Updates `document` in place with `zmark_update_in_place`, returning
+/// the status and the error message.
+fn update_in_place(document: *mut DocumentHandle, source: &[u8]) -> (Status, String) {
+    let mut err = ErrBuf::new();
+    let status = unsafe {
+        zmark_ffi::zmark_update_in_place(
+            document,
+            source.as_ptr().cast(),
+            source.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    (status, err.message())
+}
+
+#[test]
+fn an_in_place_chain_matches_full_parses_and_copying_updates() {
+    // A chain through a problem appearing and going, a heading turning
+    // into a paragraph, and identical sources.
+    let sources = [
+        "# Title\n\n- one\n- two\n\nParagraph.\n",
+        "# Title\n\n- one\n- two\n\nParagraph [with.\n",
+        "# Title\n\n- one\n- two\n\nParagraph [with.\n",
+        "Title\n\n- one\n- two\n\nParagraph.\n",
+        "",
+        "after empty\n",
+    ];
+    let document = parse(sources[0].as_bytes());
+    let mut copying = parse(sources[0].as_bytes());
+    for source in &sources[1..] {
+        assert_eq!(
+            update_in_place(document, source.as_bytes()),
+            (Status::ZMARK_OK, String::new())
+        );
+        let next = update(copying, source.as_bytes());
+        unsafe { zmark_ffi::zmark_document_free(copying) };
+        copying = next;
+        let fresh = full(source);
+        assert_value_identical(document, fresh);
+        assert_eq!(spans(document), spans(copying), "{source:?}");
+        unsafe { zmark_ffi::zmark_document_free(fresh) };
+    }
+    unsafe { zmark_ffi::zmark_document_free(document) };
+    unsafe { zmark_ffi::zmark_document_free(copying) };
+}
+
+#[test]
+fn a_failed_in_place_update_leaves_the_document_as_it_was() {
+    let document = parse(b"hello\n\n[world\n");
+    let before = (render(document), problems(document));
+    let (status, message) = update_in_place(document, &[b'a', 0xFF, b'\n']);
+    assert_eq!(status, Status::ZMARK_ERR_UTF8);
+    assert_ne!(message, "");
+    let mut err = ErrBuf::new();
+    let status = unsafe {
+        zmark_ffi::zmark_update_in_place(document, std::ptr::null(), 3, err.ptr(), ERR_CAP)
+    };
+    assert_eq!(status, Status::ZMARK_ERR_NULL);
+    assert_eq!((render(document), problems(document)), before);
+    unsafe { zmark_ffi::zmark_document_free(document) };
+    let (status, message) = update_in_place(std::ptr::null_mut(), b"x\n");
+    assert_eq!(status, Status::ZMARK_ERR_NULL);
+    assert!(message.contains("null"), "{message}");
+}
+
+#[test]
+fn an_in_place_update_over_the_limit_is_refused() {
+    let options = zmark_ffi::zmark_options_create();
+    let mut err = ErrBuf::new();
+    let status =
+        unsafe { zmark_ffi::zmark_options_set_max_input_bytes(options, 6, err.ptr(), ERR_CAP) };
+    assert_eq!(status, Status::ZMARK_OK);
+    let document = parse_with(options, b"hey\n");
+    let (status, message) = update_in_place(document, b"too long\n");
+    assert_eq!(status, Status::ZMARK_ERR_TOO_LARGE);
+    assert!(message.contains("limit"), "{message}");
+    assert_eq!(render(document), "<p>hey</p>\n");
+    assert_eq!(update_in_place(document, b"hi\n").0, Status::ZMARK_OK);
+    assert_eq!(render(document), "<p>hi</p>\n");
+    unsafe { zmark_ffi::zmark_document_free(document) };
+    unsafe { zmark_ffi::zmark_options_free(options) };
+}

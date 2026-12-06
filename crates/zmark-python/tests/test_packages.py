@@ -113,6 +113,30 @@ class Updates(unittest.TestCase):
         self.assertTrue(all(0 <= start <= end <= len(new) for start, end in spans))
         self.assertNotEqual(spans, [(0, len(new))], "a paragraph edit is incremental")
 
+    def test_an_update_in_place_matches_a_copying_update(self):
+        options = zmark.Options()
+        options.enable_builtin("all")
+        old = "# One\n\nAlpha.[^n]\n\nBeta.\n\n[^n]: note\n"
+        new = "# One\n\nAlpha!![^n]\n\nBeta.\n\n[^n]: note\n"
+        updated = zmark.Document(old, options).update(new)
+        document = zmark.Document(old, options)
+        self.assertIsNone(document.update_in_place(new))
+        self.assertEqual(document.html(), updated.html())
+        self.assertEqual(document.changed_spans(), updated.changed_spans())
+        self.assertEqual(
+            [(p.start, p.end, p.message) for p in document.problems()],
+            [(p.start, p.end, p.message) for p in updated.problems()],
+        )
+
+    def test_a_refused_update_in_place_changes_nothing(self):
+        options = zmark.Options()
+        options.set_max_input_bytes(8)
+        document = zmark.Document("hey\n", options)
+        with self.assertRaises(zmark.ZMarkError):
+            document.update_in_place("far too long\n")
+        self.assertEqual(document.html(), "<p>hey</p>\n")
+        self.assertEqual(document.changed_spans(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

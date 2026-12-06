@@ -93,9 +93,47 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   for ids such as `user-content-intro` and `user-content-fn-1`.
 - JavaScript: `UpdatedDocument.changedSpansUtf16()`, the change spans
   as UTF-16 offsets a JS string indexes with.
+- An update in place (M21, decision 0068): `Editor::update_owned`
+  takes the previous document by value and moves its unchanged blocks
+  to the new source instead of copying them. Every binding has it:
+  `OwnedDocument::update_in_place`, `zmark_update_in_place` in C,
+  `updateInPlace` in JavaScript (with `changedSpans` and
+  `changedSpansUtf16` on `Document`), `update_in_place` in Python and
+  `updateInPlace(_:)` in Swift.
+- `Extension::post_process_window` and `WindowCtx`: a whole-tree pass
+  can settle an update's reparsed blocks alone. Heading identifiers
+  and footnotes do when the edit keeps their slugs or labels.
+- Arena methods for whole-subtree work: `copy_subtrees`,
+  `track_changes` and `take_changes`, `into_rebased`,
+  `release_subtrees`, `released` and `compact`, and the shared child
+  list's `clear_children`, `take_children`, `set_children_from` and
+  `reserve_children`.
+- A benchmark scenario for the large note an editor holds open: 1 MiB
+  in about 25,000 blocks, typed into a keystroke at a time.
 
 ### Changed
 
+- Faster parsing and updates (M21, decision 0068). Text borrows the
+  source wherever it reads as written, children live in one shared
+  list per arena, line ends and escapable bytes are found a word at a
+  time, and extension names are shared. A 1 MiB note with GFM,
+  footnotes and heading identifiers updates in about 6 ms natively,
+  or 3 to 4 ms in place, where it took 41 to 54 ms. Figures are in
+  `docs/benchmarks.md`.
+- An update's changed spans start at the first block a whole-tree pass
+  actually changed, not the first it touched.
+- The WebAssembly module is about 24 KB smaller: the entity table is
+  packed, and the bindings build the JSON and mdast exports without
+  `serde`.
+- API: `NodeEntry` no longer has a `children` field; read children
+  through the arena. `Editor::update` returns a document that borrows
+  only the new source. Extension kinds and attribute names are
+  `Name`s (`ExtNode.kind`, attribute keys), and hooks take
+  `impl Into<Name>`. Mdast fields that held a `serde_json::Value` hold
+  a `zmark_mdast::Json`, whose numbers are a `zmark_mdast::Number`
+  that holds only `i64` and `u64` values. `serde` is an optional default feature of
+  `zmark-mdast` (`Serialize` for the tree) and `zmark-json`
+  (`to_value`).
 - The JSON and mdast exports keep the inline parser's text nodes with
   autolink on, except around an email address, and a link split from
   text that a character reference changed gets its own span
@@ -157,6 +195,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- After an engine panic in a binding's parse or update, an error a
+  host extension had latched during the failed run stayed latched and
+  was reported with the next document. The bindings now drop it, and
+  a document recovered after a failed in-place update reports the
+  errors of the parse that recovered it.
 - With autolink registered before smart typography, as the `all` set
   registers them, smart typography's dashes, quotes and
   ellipses stayed inside math instead of going back to the source's

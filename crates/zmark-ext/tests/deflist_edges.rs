@@ -187,7 +187,7 @@ fn foreign_kind_renders_nothing() {
 
     let extension = zmark_ext::deflists();
     let node = ExtNode {
-        kind: "not_a_deflist_kind".to_owned(),
+        kind: "not_a_deflist_kind".into(),
         attrs: Vec::new(),
     };
     let mut out = String::new();
@@ -195,7 +195,7 @@ fn foreign_kind_renders_nothing() {
     assert_eq!(out, "", "a foreign kind renders nothing");
 
     let term = ExtNode {
-        kind: "description_term".to_owned(),
+        kind: "description_term".into(),
         attrs: Vec::new(),
     };
     let mut out2 = String::new();

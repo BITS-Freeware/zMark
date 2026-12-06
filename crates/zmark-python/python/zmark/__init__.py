@@ -8,7 +8,7 @@ extension package from memory), `set_extension_option`,
 the limits (`Options.safe()` is the preset for untrusted Markdown),
 `HostExtension` for host extensions with Python callbacks, and
 `Document` with `html`, `json`, `mdast`, `commonmark`, `problems`,
-`update` and `changed_spans`. Errors are one type, `ZMarkError`.
+`update`, `update_in_place` and `changed_spans`. Errors are one type, `ZMarkError`.
 """
 
 from ._zmark import (

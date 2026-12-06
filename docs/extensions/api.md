@@ -39,7 +39,10 @@ what it needs:
 ## Node kinds are data
 
 An extension node is `Node::Extension(ExtNode)`: the kind name, an
-ordered list of `(name, value)` attributes, and children. Kinds are
+ordered list of `(name, value)` attributes, and children. Kind and
+attribute names are `Name`s, a static or shared string that copies
+without allocating; hooks that take one accept any `&str` or
+`String` (decision 0068). Kinds are
 declared up front (name, container-or-leaf, attribute schema), which
 is what lets the JSON export, `mdast` export and the declarative tier
 (M6) treat extension nodes uniformly. Unknown kinds are not a parse
@@ -112,6 +115,29 @@ Leave alone the nodes a pass does not rewrite: the passes after it may
 need them as the inline parser left them. Smart typography finds the
 replacements it undoes inside math as whole text nodes, which a pass
 that merged every run of text before it would hide (decision 0067).
+
+A pass may run again over blocks it already settled: an incremental
+update runs the whole-tree passes over the assembled document, and
+reports as changed the blocks whose nodes differ afterwards. So a
+pass that finds a node already as it would make it should leave it,
+not rebuild it; a rebuilt equal node counts as a change and widens
+the span the update reports (decision 0068).
+
+A whole-tree pass can also settle an update's reparsed blocks alone,
+through `post_process_window`. It gets the new blocks and the ones
+they replaced, and returns `true` when it has given the new blocks
+exactly what a pass over the whole document would, having written
+nothing outside them; it returns `false` without writing anything
+when it cannot tell, and the update runs `post_process` over the
+whole tree instead. Heading identifiers settle a window whose slugs
+match the replaced blocks', and footnotes one whose labels do.
+
+Passes run in registration order, so an update stays incremental
+only when block-local passes come before whole-tree passes, and
+document passes before the other whole-tree passes. The `all` set
+registers the built-ins in that order (GFM, footnotes, heading
+identifiers); any other order still gives the right document, but
+through a full parse on every update.
 
 Inline trigger hooks and post-process hooks see the source at
 different stages: a trigger hook sees the raw subject bytes (escapes

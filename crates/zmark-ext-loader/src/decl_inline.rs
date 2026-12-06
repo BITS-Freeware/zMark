@@ -18,8 +18,8 @@
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
-    AttrValue, ExtNode, Extension, InlineBracketCtx, InlineTriggerCtx, KindDecl, RenderedChild,
-    Run, TreeCtx,
+    AttrValue, ExtNode, Extension, InlineBracketCtx, InlineTriggerCtx, KindDecl, Name,
+    RenderedChild, Run, TreeCtx,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -31,7 +31,7 @@ use crate::types::{Behavior, Manifest};
 #[derive(Debug, Clone)]
 struct SpanRule {
     /// The node kind the span wraps its content into.
-    kind: String,
+    kind: Name,
     /// The opening delimiter, one to sixteen bytes.
     open: String,
     /// The closing delimiter, one to sixteen bytes.
@@ -56,7 +56,7 @@ struct SpanRule {
 #[derive(Debug, Clone)]
 struct WikiRule {
     /// The node kind the link becomes.
-    kind: String,
+    kind: Name,
     /// The bracket prefix, `[[` by default. The group's own `[`
     /// consumes the prefix's first byte, so the group's content must
     /// start with the prefix's remainder.
@@ -108,7 +108,7 @@ impl InlineTier {
             .iter()
             .filter_map(|behavior| match behavior {
                 Behavior::InlineSpan(span) => Some(SpanRule {
-                    kind: span.kind.clone(),
+                    kind: span.kind.as_str().into(),
                     open: span.open.clone(),
                     close: span.close.clone(),
                     html: span.html.clone(),
@@ -126,7 +126,7 @@ impl InlineTier {
             .iter()
             .filter_map(|behavior| match behavior {
                 Behavior::WikiLink(wiki) => Some(WikiRule {
-                    kind: wiki.kind.clone(),
+                    kind: wiki.kind.as_str().into(),
                     prefix: wiki.prefix.clone(),
                     suffix: wiki.suffix.clone(),
                     html: wiki.html.clone(),
@@ -177,7 +177,7 @@ fn declared_kinds(manifest: &Manifest, spans: &[SpanRule], wikis: &[WikiRule]) -
     for span in spans {
         if !kinds.iter().any(|decl| decl.kind == span.kind) {
             kinds.push(KindDecl {
-                kind: span.kind.clone(),
+                kind: span.kind.to_string(),
                 container: false,
                 inline_text: true,
                 attrs: Vec::new(),
@@ -187,7 +187,7 @@ fn declared_kinds(manifest: &Manifest, spans: &[SpanRule], wikis: &[WikiRule]) -
     for wiki in wikis {
         if !kinds.iter().any(|decl| decl.kind == wiki.kind) {
             kinds.push(KindDecl {
-                kind: wiki.kind.clone(),
+                kind: wiki.kind.to_string(),
                 container: false,
                 inline_text: true,
                 attrs: Vec::new(),
@@ -240,7 +240,7 @@ impl Extension for InlineTier {
                 // entry declined.
                 run.can_open = can_open;
                 run.can_close = can_close;
-                ctx.push_delim(&run, &span.kind);
+                ctx.push_delim(&run, span.kind.clone());
             }
             // The first entry in declaration order that accepts the
             // run's shape owns it; entries later in the list sharing
@@ -285,8 +285,8 @@ impl Extension for InlineTier {
             ctx.claim(
                 wiki.kind.clone(),
                 vec![
-                    ("target".to_owned(), AttrValue::Str(target)),
-                    ("children".to_owned(), AttrValue::Str(label)),
+                    (Name::from_static("target"), AttrValue::Str(target)),
+                    (Name::from_static("children"), AttrValue::Str(label)),
                 ],
             );
             // The first matching entry claims the group.

@@ -116,7 +116,7 @@ impl Extension for Compiled {
     }
 
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        if self.block_kinds.contains(&node.kind) {
+        if self.block_kinds.iter().any(|kind| node.kind == *kind) {
             self.block.render(node, children, out);
         } else {
             self.inline.render(node, children, out);

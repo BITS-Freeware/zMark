@@ -23,7 +23,7 @@ use std::any::Any;
 use zmark_core::arena::NodeId;
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, KindDecl,
-    LookCtx, RenderedChild, StartContainer,
+    LookCtx, Name, RenderedChild, StartContainer,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -201,7 +201,7 @@ impl Extension for DescriptionLists {
                     marker_offset,
                     padding: matched,
                 };
-                ctx.open_extension_keep_rest(KIND_ITEM.to_owned(), Box::new(state));
+                ctx.open_extension_keep_rest(Name::from_static(KIND_ITEM), Box::new(state));
                 ctx.seek_content(matched);
             }
             // A marker line after closed blocks: behind a closed
@@ -248,7 +248,7 @@ impl Extension for DescriptionLists {
                     marker_offset,
                     padding: matched,
                 };
-                ctx.open_extension_keep_rest(KIND_ITEM.to_owned(), Box::new(state));
+                ctx.open_extension_keep_rest(Name::from_static(KIND_ITEM), Box::new(state));
                 ctx.seek_content(matched);
             }
         }
@@ -303,7 +303,7 @@ impl Extension for DescriptionLists {
                     // sit before a blank line ahead of the marker.
                     let term = arena.alloc(
                         Node::Extension(ExtNode {
-                            kind: KIND_TERM.to_owned(),
+                            kind: Name::from_static(KIND_TERM),
                             attrs: Vec::new(),
                         }),
                         arena.span(prev),
@@ -338,12 +338,11 @@ impl Extension for DescriptionLists {
         // node, tight or loose by how the item began.
         let details = arena.alloc(
             Node::Extension(ExtNode {
-                kind: if tight {
+                kind: Name::from_static(if tight {
                     KIND_DETAILS
                 } else {
                     KIND_DETAILS_LOOSE
-                }
-                .to_owned(),
+                }),
                 attrs: Vec::new(),
             }),
             Span::new(start, ctx.end_offset),
@@ -388,7 +387,7 @@ impl Extension for DescriptionLists {
         } else {
             let list = arena.alloc(
                 Node::Extension(ExtNode {
-                    kind: KIND_LIST.to_owned(),
+                    kind: Name::from_static(KIND_LIST),
                     attrs: Vec::new(),
                 }),
                 item_span,

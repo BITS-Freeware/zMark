@@ -58,6 +58,48 @@ MiB/s — a 1.60x improvement, now ahead of comrak and 2.6x behind
 pulldown-cmark. Decision 0013 records the approach and the reasons
 the remaining gap is not closed.
 
+### 2026-12-06 — before and after M21 (decision 0068)
+
+- Machine: a shared Linux x86_64 virtual machine, 4 cores. Both
+  states were measured on it back to back; compare the ratios, not
+  the absolute figures with the runs above.
+- Toolchain: stable rustc, release profile, criterion 0.7
+- Repository state: `main` at `d52c57bc` (M20) before, M21's branch
+  after
+
+| implementation   | before M21   | after M21    |
+| ---------------- | ------------ | ------------ |
+| pulldown-cmark   | 273.0 MiB/s  | 271.4 MiB/s  |
+| comrak           | 131.5 MiB/s  | 132.5 MiB/s  |
+| zmark            | 71.9 MiB/s   | 129.6 MiB/s  |
+| cmark (CLI)      | 2.6 MiB/s    | 2.5 MiB/s    |
+
+zmark is 1.80x faster than before M21 and 2.09x behind pulldown-cmark,
+where it was 3.80x behind; it is level with comrak. Counted in
+instructions over the same corpus (callgrind, one parse and render of
+every document), zmark went from 150.0M to 96.0M, against 47.3M for
+pulldown-cmark and 103.7M for comrak.
+
+The CI gate's own counts (`benches/iai.rs`, measured by CI's runner,
+decision 0038) moved the same way: the spec parse and render from
+27,540,069 to 20,643,244 instructions, and the gate's corpus from
+17,292,643 to 9,515,948. `bench/iai-baseline.txt` holds the new
+counts.
+
+The work (decision 0068): text borrows the source instead of being
+copied into each node, children share one list per arena instead of
+a vector per node, line ends and escapable bytes are found eight bytes
+at a time, extension names are shared instead of copied, and the
+renderer writes constant tags and escaped text straight to its output.
+
+What remains of the gap is mostly the tree. pulldown-cmark renders
+from a stream of events and never builds one; zmark builds an arena
+with a span, a parent and a child range for every node, because the
+exports, the extension hooks and incremental updates all need it. The
+rest is spread thin: the block parser's line handling, the delimiter
+pass, and keeping each inline node's source position (the text map);
+no function but `memcpy` takes more than 4% of the count.
+
 ## Incremental updates (M11)
 
 What an editor keystroke costs in `zmark-incremental`, measured as a
@@ -186,3 +228,73 @@ Per update, after taking out the chain's first full parse:
 
 The footnote pass walks the whole assembled tree on every update, so
 the gain is smaller than on GFM alone and shrinks with the document.
+
+### 2026-12-06 — the large note, before and after M21 (decision 0068)
+
+- Machine: the same kind of shared Linux x86_64 virtual machine, with
+  both states built and measured back to back. Compare the ratios.
+- Toolchain: stable rustc, release profile; Node for WebAssembly.
+- Before: `main` at `d52c57bc` (M20). After: M21's branch, with the
+  module built as `pkg/` is.
+
+The note an editor holds open, as an early adopter sized it: 1 MiB in
+about 25,000 top-level blocks (sections of a heading, short
+paragraphs with a footnote reference, a list, a quote, code and
+strikethrough, and the footnote's definition). GFM, footnotes and
+heading identifiers are registered in that order. Each run types 64
+characters one at a time, chaining every update on the last, and the
+table gives the mean of the last 48. "Paragraph" types into a
+paragraph in the middle, "heading" into the middle heading (so its
+slug changes and the heading pass runs over the whole tree), and
+"footnote" into the middle footnote's definition. The copying update
+keeps the previous document, which the caller then drops; the in-place
+update (`update_owned`, `updateInPlace`) hands it over.
+
+Native, per keystroke:
+
+| edit      | before: update + drop | after: update + drop | after: in place |
+| --------- | --------------------- | -------------------- | --------------- |
+| paragraph | 41.4 + 9.6 ms         | 6.0 + 2.1 ms         | 3.0 ms          |
+| heading   | 54.2 + 13.3 ms        | 6.8 + 1.7 ms         | 4.3 ms          |
+| footnote  | 49.4 + 10.9 ms        | 5.8 + 2.1 ms         | 2.6 ms          |
+
+WebAssembly in Node, per keystroke:
+
+| edit      | before: update + free | after: update + free | after: in place |
+| --------- | --------------------- | -------------------- | --------------- |
+| paragraph | 61.2 + 8.8 ms         | 7.7 + 1.1 ms         | 5.6 ms          |
+| heading   | 58.7 + 9.0 ms         | 9.8 + 1.0 ms         | 9.4 ms          |
+| footnote  | 47.8 + 7.0 ms         | 7.2 + 1.1 ms         | 6.1 ms          |
+
+With no extensions, natively: 15.6, 14.7 and 18.3 ms before (plus
+5 to 7 ms to drop), 3.6, 4.0 and 3.6 ms after (plus 0.6 to 0.7 ms),
+and 3.1, 2.5 and 3.1 ms in place.
+
+Every after figure is under the adopter's budget of one frame
+(16.7 ms at 60 Hz). Before, the update was cheap next to everything
+around it: copying every unchanged block into a new arena, dropping
+the old one, and running the footnote and heading passes over the
+whole tree. After, an update costs the reparsed window, one pass over
+the nodes to move them to the new source, and, when a heading's slug
+or a footnote's label changes, that extension's pass over the whole
+tree. The `note-1m` group in `crates/zmark-incremental/benches/update.rs`
+is this scenario under criterion, with a `keystroke-chain` and an
+`in-place-chain`.
+
+## WebAssembly module size
+
+The module as `pkg/` ships it (decision 0029), built from both states
+the same way:
+
+| state             | raw       | gzip -9 |
+| ----------------- | --------- | ------- |
+| M20 (`d52c57bc`)  | 1,033,336 | 425,719 |
+| M21               | 1,009,145 | 422,801 |
+| budget            | 1,048,576 | 442,368 |
+
+Packing the entity table into two strings and building the JSON and
+mdast exports without `serde` took the module to 992,633 raw / 414,440
+gzip, about 41 KB raw under M20. The in-place update in every
+binding, with the change tracking behind it, took back about 19 KB,
+and exact JSON numbers (a `Number` holding an `i64` or a `u64`
+instead of an `i128`) gave about 3 KB of that back again.

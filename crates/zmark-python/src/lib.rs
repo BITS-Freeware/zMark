@@ -290,9 +290,35 @@ impl Document {
         })
     }
 
+    /// Updates this document to `new_source` in place: the document
+    /// `update` would return, without a second one alongside it. The
+    /// unchanged blocks move to the new source instead of being
+    /// copied, so an editor that keeps only the newest document saves
+    /// a copy on every edit. `changed_spans` then reports this
+    /// update's ranges.
+    ///
+    /// Raises `ZMarkError` for a source over the input limit, which
+    /// leaves the document as it was, or on an engine panic, after
+    /// which the document is parsed again from its source and
+    /// `changed_spans` covers all of it.
+    fn update_in_place(&mut self, new_source: &str) -> PyResult<()> {
+        match self.inner.update_in_place(new_source) {
+            Ok(spans) => {
+                self.changed = spans.iter().map(|span| (span.start, span.end)).collect();
+                Ok(())
+            }
+            Err(error) => {
+                if matches!(error, zmark_ffi::safe::ParseError::Panic(_)) {
+                    self.changed = vec![(0, self.inner.source().len())];
+                }
+                Err(parse_error(error))
+            }
+        }
+    }
+
     /// The byte ranges, in this document's source, that the update
-    /// that made it reparsed or moved, as `(start, end)` pairs; an
-    /// empty list for a fresh parse. The ranges extend to block
+    /// that made it, or its last `update_in_place`, reparsed or moved,
+    /// as `(start, end)` pairs; an empty list for a fresh parse. The ranges extend to block
     /// boundaries, and cover the whole source when the update fell
     /// back to a full parse.
     fn changed_spans(&self) -> Vec<(usize, usize)> {
@@ -451,17 +477,17 @@ fn attr_from_py(value: &Bound<'_, PyAny>) -> Result<AttrValue, String> {
 /// Converts a Python mapping of attributes into the engine's list, in
 /// the mapping's order. Accepts a mapping from attribute names to
 /// values, or a sequence of `(name, value)` pairs.
-fn attrs_from_py(value: &Bound<'_, PyAny>) -> Result<Vec<(String, AttrValue)>, String> {
+fn attrs_from_py(value: &Bound<'_, PyAny>) -> Result<Vec<(safe::Name, AttrValue)>, String> {
     if let Ok(pairs) = value.extract::<Vec<(String, Bound<'_, PyAny>)>>() {
         return pairs
             .into_iter()
-            .map(|(name, value)| attr_from_py(&value).map(|value| (name, value)))
+            .map(|(name, value)| attr_from_py(&value).map(|value| (name.into(), value)))
             .collect();
     }
     let pairs = entry_pairs(Some(value), "attrs").map_err(py_message)?;
     pairs
         .into_iter()
-        .map(|(name, value)| attr_from_py(&value).map(|value| (name, value)))
+        .map(|(name, value)| attr_from_py(&value).map(|value| (name.into(), value)))
         .collect()
 }
 
@@ -1035,7 +1061,7 @@ impl HostExtension {
                                 let mapping = PyDict::new(py);
                                 for (name, value) in node.attrs {
                                     mapping
-                                        .set_item(name, value_to_py(py, value))
+                                        .set_item(name.as_str(), value_to_py(py, value))
                                         .map_err(py_message)?;
                                 }
                                 let answer = hook
@@ -1061,7 +1087,7 @@ impl HostExtension {
                             let mapping = PyDict::new(py);
                             for (name, value) in node.attrs {
                                 mapping
-                                    .set_item(name, value_to_py(py, value))
+                                    .set_item(name.as_str(), value_to_py(py, value))
                                     .map_err(py_message)?;
                             }
                             hook.bind(py)

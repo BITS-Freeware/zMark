@@ -49,8 +49,11 @@
 //! same text get `text` and `text-1`; the state lives on the stack of a
 //! single pass, and the extension keeps none between parses.
 
+use zmark_core::arena::Arena;
 use zmark_core::arena::NodeId;
-use zmark_core::extension::{AttrValue, CoreNode, Extension, OverrideChildren, TreeCtx};
+use zmark_core::extension::{
+    AttrValue, CoreNode, Extension, Name, OverrideChildren, TreeCtx, WindowCtx,
+};
 use zmark_core::node::Node;
 
 /// The GFM heading identifiers extension.
@@ -116,31 +119,68 @@ impl Extension for HeadingIdentifiers {
         // Depth-first pre-order over the tree visits headings in
         // document order; children are pushed reversed so they pop in
         // order.
-        let mut stack = vec![ctx.root];
-        while let Some(node) = stack.pop() {
-            let kind = ctx.arena.kind(node).clone();
-            match &kind {
-                Node::Heading(data) => {
-                    let level = data.level;
-                    let children = ctx.arena.children(node).to_vec();
-                    let mut text = String::new();
-                    collect_text(ctx.arena, &children, &mut text);
-                    // The extracted text is trimmed before slugging; the
-                    // slug itself never trims again.
-                    let id = format!("{prefix}{}", slugger.slug(text.trim(), false));
-                    ctx.arena.set_extension(node, index);
-                    ctx.arena.set_attr(node, Self::ID, AttrValue::Str(id));
-                    ctx.arena
-                        .set_attr(node, Self::LEVEL, AttrValue::Int(i64::from(level)));
-                }
-                // Block containers carry headings deeper in the tree.
-                Node::Document | Node::BlockQuote | Node::List(_) | Node::Item(_) => {
-                    stack.extend(ctx.arena.children(node).iter().rev().copied());
-                }
-                // Everything else holds no headings.
-                _ => {}
-            }
+        let mut text = String::new();
+        for node in headings(ctx.arena, &[ctx.root]) {
+            let Node::Heading(data) = ctx.arena.kind(node) else {
+                continue;
+            };
+            let level = data.level;
+            text.clear();
+            collect_text(ctx.arena, ctx.arena.children(node), &mut text);
+            // The extracted text is trimmed before slugging; the slug
+            // itself never trims again.
+            let id = format!("{prefix}{}", slugger.slug(text.trim(), false));
+            ctx.arena.set_extension(node, index);
+            ctx.arena
+                .set_attr(node, Name::from_static(Self::ID), AttrValue::Str(id));
+            ctx.arena.set_attr(
+                node,
+                Name::from_static(Self::LEVEL),
+                AttrValue::Int(i64::from(level)),
+            );
         }
+    }
+
+    fn post_process_window(&self, ctx: &mut WindowCtx<'_, '_, '_>) -> bool {
+        // An identifier depends on the slugs of the headings before it,
+        // so when the replaced blocks and the new ones hold headings
+        // with the same slugs in the same order, every identifier in
+        // the document stays as it was: the new headings take the
+        // replaced ones' identifiers.
+        let Some(index) = ctx
+            .options
+            .extensions()
+            .iter()
+            .position(|ext| ext.name() == self.name())
+        else {
+            return false;
+        };
+        let old = headings(ctx.previous, ctx.replaced);
+        let new = headings(ctx.arena, ctx.window);
+        if old.len() != new.len()
+            || old.iter().zip(&new).any(|(&before, &after)| {
+                base_slug(ctx.previous, before) != base_slug(ctx.arena, after)
+            })
+        {
+            return false;
+        }
+        for (&before, &after) in old.iter().zip(&new) {
+            let Some(id) = ctx.previous.attr(before, Self::ID).cloned() else {
+                return false;
+            };
+            let Node::Heading(data) = ctx.arena.kind(after) else {
+                return false;
+            };
+            let level = data.level;
+            ctx.arena.set_extension(after, index);
+            ctx.arena.set_attr(after, Name::from_static(Self::ID), id);
+            ctx.arena.set_attr(
+                after,
+                Name::from_static(Self::LEVEL),
+                AttrValue::Int(i64::from(level)),
+            );
+        }
+        true
     }
 
     fn render_override(
@@ -180,7 +220,7 @@ impl Extension for HeadingIdentifiers {
 
 /// The heading level the extension set on a claimed heading, if it is a
 /// plausible level of 1 to 6.
-fn level_of(attrs: &[(String, AttrValue)]) -> Option<u8> {
+fn level_of(attrs: &[(Name, AttrValue)]) -> Option<u8> {
     let value = attrs
         .iter()
         .find(|(name, _)| name == HeadingIdentifiers::LEVEL)
@@ -197,6 +237,33 @@ fn level_of(attrs: &[(String, AttrValue)]) -> Option<u8> {
 /// nodes and images contributing nothing and line breaks contributing
 /// newlines. It walks an explicit stack, since emphasis can nest as
 /// deep as the heading is long.
+/// The headings under `roots`, `roots` included, in document order:
+/// depth-first pre-order through the block containers that carry them
+/// (children pushed reversed so they pop in order). Nothing else holds
+/// a heading the pass names.
+fn headings(arena: &Arena<'_>, roots: &[NodeId]) -> Vec<NodeId> {
+    let mut found = Vec::new();
+    let mut stack: Vec<NodeId> = roots.iter().rev().copied().collect();
+    while let Some(node) = stack.pop() {
+        match arena.kind(node) {
+            Node::Heading(_) => found.push(node),
+            Node::Document | Node::BlockQuote | Node::List(_) | Node::Item(_) => {
+                stack.extend(arena.children(node).iter().rev().copied());
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The slug `heading`'s text gives before the slugger makes it unique:
+/// what the identifiers after it depend on.
+fn base_slug(arena: &Arena<'_>, heading: NodeId) -> String {
+    let mut text = String::new();
+    collect_text(arena, arena.children(heading), &mut text);
+    crate::slugger::slug(text.trim(), false)
+}
+
 fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: &mut String) {
     let mut stack: Vec<NodeId> = children.iter().rev().copied().collect();
     while let Some(child) = stack.pop() {

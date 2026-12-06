@@ -281,8 +281,9 @@ mutated while the engine runs.
 ### The tree exporters (`zmark-mdast`, `zmark-json`, `zmark-writer`)
 
 All three are pure functions of the parsed tree and source. The JSON
-exports go through `serde_json`'s escaping; mdast positions are plain
-integers. The writer emits Markdown *source* — text a later `parse`
+exports escape strings exactly as `serde_json` does, through a small
+writer of their own that is tested against `serde_json` byte for byte
+(decision 0068); mdast positions are plain integers. The writer emits Markdown *source* — text a later `parse`
 re-reads; it carries no execution semantics of its own, and its
 escaping is verified by the 652-example round-trip and idempotence
 gates. No exporter executes anything, reads anything, or touches the
