@@ -25,12 +25,13 @@ use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList};
 use std::sync::Arc;
 use zmark_ffi::safe::{
-    self, AttrValue, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
-    ContinueHook, CoreNode, Extension, Format, HostError, HostExtension as SafeHostExtension,
-    HostHooks, Incremental, InitHook, KindDecl, LookHook, OptionDecl, OptionValue,
-    Options as SafeOptions, OverrideHook, OwnedDocument, PanicReport, ParseError, PostHook,
-    ProblemReport, RenderNodeHook, StartConsume, StartDecision, StartHook, TriggerHook,
-    UnknownBuiltin, UnknownPolicy,
+    self, AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
+    ContinueDecision, ContinueHook, CoreNode, Extension, Format, HostError,
+    HostExtension as SafeHostExtension, HostHooks, Incremental, InitHook, KindDecl, LookHook,
+    NodeClaim, OptionDecl, OptionValue, Options as SafeOptions, OverrideHook, OwnedDocument,
+    PanicReport, ParseError, PostHook, ProblemReport, RenderKindHook, RenderNodeHook, StartConsume,
+    StartDecision, StartHook, SuffixHook, TriggerDecision, TriggerHook, UnknownBuiltin,
+    UnknownPolicy,
 };
 
 create_exception!(
@@ -525,6 +526,17 @@ fn continue_from_py(answer: &Bound<'_, PyAny>) -> Result<ContinueDecision, Strin
     Ok(ContinueDecision::Keep(continue_consume_from_py(&consume)?))
 }
 
+/// The byte length of the first `count` characters of `text`; a count
+/// past the end takes the whole text (`u32::MAX` stays the
+/// "everything" a claim may ask for).
+fn chars_to_bytes(text: &str, count: u32) -> u32 {
+    match text.char_indices().nth(count as usize) {
+        Some((at, _)) => u32::try_from(at).unwrap_or(u32::MAX),
+        None if count == u32::MAX => u32::MAX,
+        None => u32::try_from(text.len()).unwrap_or(u32::MAX),
+    }
+}
+
 /// Reads a bracket claim from the mapping Python returned.
 fn bracket_from_py(answer: &Bound<'_, PyAny>) -> Result<BracketClaim, String> {
     Ok(BracketClaim {
@@ -539,6 +551,27 @@ fn bracket_from_py(answer: &Bound<'_, PyAny>) -> Result<BracketClaim, String> {
             .extract::<u32>()
             .map_err(py_message)?,
     })
+}
+
+/// Reads an `inline_trigger` answer: a kind name tags the delimiter
+/// run at the cursor; a mapping `{"kind": ..., "take": n, "attrs":
+/// {...}}` claims `take` characters from the cursor as one node.
+fn trigger_from_py(answer: &Bound<'_, PyAny>) -> Result<TriggerDecision, String> {
+    if let Ok(kind) = answer.extract::<String>() {
+        return Ok(TriggerDecision::Delimiter(kind));
+    }
+    Ok(TriggerDecision::Node(NodeClaim {
+        kind: require_field(answer, "kind")?
+            .extract::<String>()
+            .map_err(py_message)?,
+        attrs: match optional_field(answer, "attrs")? {
+            Some(value) => attrs_from_py(&value)?,
+            None => Vec::new(),
+        },
+        take: require_field(answer, "take")?
+            .extract::<u32>()
+            .map_err(py_message)?,
+    }))
 }
 
 /// Converts one engine attribute value to Python.
@@ -602,6 +635,9 @@ struct PyHooks {
     post_process: Option<Py<PyAny>>,
     render: Option<Py<PyAny>>,
     render_override: Option<Py<PyAny>>,
+    render_kind: Option<Py<PyAny>>,
+    begin_render: Option<Py<PyAny>>,
+    document_suffix: Option<Py<PyAny>>,
 }
 
 /// Reads `(name, value)` entries that may arrive as a list of pairs or
@@ -791,10 +827,14 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 /// - `block_close()` — return the block's whole HTML, or `None` to
 ///   render the children as a plain container's children.
 /// - `inline_trigger(text, column)` — return the kind to tag the run
-///   at the cursor with, or `None` to leave the byte as text.
+///   at the cursor with, a claim `{"kind": ..., "take": n, "attrs":
+///   {...}}` that turns the `n` characters from the cursor into one
+///   node, or `None` to leave the character as text. `column` and `n`
+///   count characters (code points), as `str` indexes, so
+///   `text[column:]` is the rest of the line.
 /// - `inline_bracket(text)` — return a claim `{"kind": ..., "end":
 ///   n, "attrs": {...}}` — the content length to keep as the node's
-///   children — or `None` to leave the group as text.
+///   children, in characters — or `None` to leave the group as text.
 /// - `post_process(text)` — return the replacement for one text
 ///   node's contents, or `None` to leave it unchanged.
 /// - `render(kind, attrs, children)` — return the extension node's
@@ -802,6 +842,17 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 /// - `render_override(kind, attrs, children)` — return a claimed core
 ///   node's whole HTML, or `None` to fall back to the built-in; the
 ///   children arrive pre-rendered and the returned HTML is appended.
+/// - `render_kind(kind, attrs, children)` — renders any node of a kind
+///   listed in `render_kinds` (core kinds such as `"link"` or
+///   `"paragraph"`, or another extension's kinds): return its whole
+///   HTML, or `None` to let it render as usual. `attrs` hold the
+///   node's data (a link's `destination`, raw HTML's `literal`) and
+///   `children` is a list of `(kind, html)` pairs.
+/// - `begin_render()` — called at the start of every render.
+/// - `document_suffix()` — return HTML to follow the document's last
+///   block, or `None`.
+///
+/// `front_matter` claims a front matter delimiter such as `"---"`.
 ///
 /// Attributes are strings, ints or bools in, strings, ints or bools
 /// out. A callback that raises fails the extension: it declines for
@@ -821,6 +872,10 @@ struct HostExtension {
     options: Vec<OptionDecl>,
     /// The declared incremental class.
     incremental: Incremental,
+    /// The claimed front matter delimiter, if any.
+    front_matter: Option<String>,
+    /// The node kinds `render_kind` renders.
+    render_kinds: Vec<String>,
     /// The optional Python callbacks, by hook.
     hooks: PyHooks,
 }
@@ -909,12 +964,24 @@ impl HostExtension {
                 }),
                 inline_trigger: hooks.inline_trigger.clone().map(|hook| -> TriggerHook {
                     Box::new(move |text: &str, column: u32| {
+                        // The cursor and a claim's `take` cross in
+                        // characters, the units a Python `str` indexes by.
+                        let at = (column as usize).min(text.len());
+                        let chars = text[..at].chars().count();
                         Python::attach(|py| {
-                            hook.bind(py)
-                                .call1((text, column))
-                                .map_err(py_message)?
-                                .extract::<Option<String>>()
-                                .map_err(py_message)
+                            let answer = hook.bind(py).call1((text, chars)).map_err(py_message)?;
+                            if answer.is_none() {
+                                return Ok(None);
+                            }
+                            let decision = trigger_from_py(&answer)
+                                .map_err(|message| format!("inline-trigger: {message}"))?;
+                            Ok(Some(match decision {
+                                TriggerDecision::Node(mut claim) => {
+                                    claim.take = chars_to_bytes(&text[at..], claim.take);
+                                    TriggerDecision::Node(claim)
+                                }
+                                delimiter @ TriggerDecision::Delimiter(_) => delimiter,
+                            }))
                         })
                     })
                 }),
@@ -925,9 +992,11 @@ impl HostExtension {
                             if answer.is_none() {
                                 return Ok(None);
                             }
-                            bracket_from_py(&answer)
-                                .map(Some)
-                                .map_err(|message| format!("inline-bracket: {message}"))
+                            let mut claim = bracket_from_py(&answer)
+                                .map_err(|message| format!("inline-bracket: {message}"))?;
+                            // `end` counts characters, as `str` does.
+                            claim.end = chars_to_bytes(text, claim.end);
+                            Ok(Some(claim))
                         })
                     })
                 }),
@@ -984,6 +1053,41 @@ impl HostExtension {
                         },
                     )
                 }),
+                front_matter_delimiter: self.front_matter.clone(),
+                render_kinds: self.render_kinds.clone(),
+                render_kind: hooks.render_kind.clone().map(|hook| -> RenderKindHook {
+                    Box::new(move |node: &CoreNode<'_>, children: &[(String, String)]| {
+                        Python::attach(|py| {
+                            let mapping = PyDict::new(py);
+                            for (name, value) in node.attrs {
+                                mapping
+                                    .set_item(name, value_to_py(py, value))
+                                    .map_err(py_message)?;
+                            }
+                            hook.bind(py)
+                                .call1((node.kind, mapping, children.to_vec()))
+                                .map_err(py_message)?
+                                .extract::<Option<String>>()
+                                .map_err(py_message)
+                        })
+                    })
+                }),
+                begin_render: hooks.begin_render.clone().map(|hook| -> BeginRenderHook {
+                    Box::new(move || {
+                        Python::attach(|py| hook.bind(py).call0().map(|_| ()).map_err(py_message))
+                    })
+                }),
+                document_suffix: hooks.document_suffix.clone().map(|hook| -> SuffixHook {
+                    Box::new(move || {
+                        Python::attach(|py| {
+                            hook.bind(py)
+                                .call0()
+                                .map_err(py_message)?
+                                .extract::<Option<String>>()
+                                .map_err(py_message)
+                        })
+                    })
+                }),
             },
         )
         .map(|extension| Arc::new(extension) as Arc<dyn Extension>)
@@ -1013,6 +1117,11 @@ impl HostExtension {
         post_process = None,
         render = None,
         render_override = None,
+        front_matter = None,
+        render_kinds = None,
+        render_kind = None,
+        begin_render = None,
+        document_suffix = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1032,6 +1141,11 @@ impl HostExtension {
         post_process: Option<Py<PyAny>>,
         render: Option<Py<PyAny>>,
         render_override: Option<Py<PyAny>>,
+        front_matter: Option<String>,
+        render_kinds: Option<Vec<String>>,
+        render_kind: Option<Py<PyAny>>,
+        begin_render: Option<Py<PyAny>>,
+        document_suffix: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let hooks = PyHooks {
             init: callable(py, &name, "init", init)?,
@@ -1044,6 +1158,9 @@ impl HostExtension {
             post_process: callable(py, &name, "post_process", post_process)?,
             render: callable(py, &name, "render", render)?,
             render_override: callable(py, &name, "render_override", render_override)?,
+            render_kind: callable(py, &name, "render_kind", render_kind)?,
+            begin_render: callable(py, &name, "begin_render", begin_render)?,
+            document_suffix: callable(py, &name, "document_suffix", document_suffix)?,
         };
         Ok(Self {
             name,
@@ -1051,6 +1168,8 @@ impl HostExtension {
             triggers: triggers_from_py(triggers)?,
             options: option_decls_from_py(options)?,
             incremental: incremental_from_py(incremental)?,
+            front_matter,
+            render_kinds: render_kinds.unwrap_or_default(),
             hooks,
         })
     }

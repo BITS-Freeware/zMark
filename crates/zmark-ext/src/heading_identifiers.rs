@@ -68,6 +68,12 @@ impl HeadingIdentifiers {
     /// The heading level attribute the extension sets on claimed
     /// headings, for its rendering override to read.
     pub const LEVEL: &'static str = "level";
+
+    /// The option whose value goes in front of every generated `id`,
+    /// such as `user-content-` (micromark's `clobberPrefix`); empty by
+    /// default. Deduplication runs on the slugs before the prefix is
+    /// added, so the prefix never changes which suffix a heading gets.
+    pub const ID_PREFIX: &'static str = "id_prefix";
 }
 
 impl Extension for HeadingIdentifiers {
@@ -80,6 +86,13 @@ impl Extension for HeadingIdentifiers {
 
     fn name(&self) -> &str {
         "heading_identifiers"
+    }
+
+    fn option_decls(&self) -> Vec<zmark_core::extension::OptionDecl> {
+        vec![zmark_core::extension::OptionDecl {
+            name: Self::ID_PREFIX.to_owned(),
+            default: zmark_core::extension::OptionValue::String(String::new()),
+        }]
     }
 
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
@@ -96,6 +109,10 @@ impl Extension for HeadingIdentifiers {
         // One slugger per parse, exactly like the reference pipeline's
         // per-document instance.
         let mut slugger = crate::slugger::Slugger::new();
+        let prefix = match ctx.options.extension_option(self.name(), Self::ID_PREFIX) {
+            Some(zmark_core::extension::OptionValue::String(prefix)) => prefix,
+            _ => String::new(),
+        };
         // Depth-first pre-order over the tree visits headings in
         // document order; children are pushed reversed so they pop in
         // order.
@@ -110,7 +127,7 @@ impl Extension for HeadingIdentifiers {
                     collect_text(ctx.arena, &children, &mut text);
                     // The extracted text is trimmed before slugging; the
                     // slug itself never trims again.
-                    let id = slugger.slug(text.trim(), false);
+                    let id = format!("{prefix}{}", slugger.slug(text.trim(), false));
                     ctx.arena.set_extension(node, index);
                     ctx.arena.set_attr(node, Self::ID, AttrValue::Str(id));
                     ctx.arena
@@ -147,11 +164,12 @@ impl Extension for HeadingIdentifiers {
             return;
         };
         // A slug holds only letters, marks, numbers and connector
-        // punctuation, so no HTML attribute escaping can apply.
+        // punctuation, but the prefix is the host's, so the id is
+        // escaped as any attribute value is.
         out.push_str("<h");
         out.push(char::from(b'0' + level));
         out.push_str(" id=\"");
-        out.push_str(id);
+        out.push_str(&zmark_core::basic_html::escape_html(id));
         out.push_str("\">");
         while children.render_next(out) {}
         out.push_str("</h");

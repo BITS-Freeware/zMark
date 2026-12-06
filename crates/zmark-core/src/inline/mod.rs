@@ -761,6 +761,32 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.parser.push_spanned(Kind::Text(text), start, end);
     }
 
+    /// Consumes the next `take` bytes from the cursor (at least the
+    /// trigger byte) and emits an extension node of `kind` with
+    /// `attrs` in their place, spanning the consumed bytes: a whole
+    /// span such as a tag (`#name`) or a placeholder (`{{name}}`)
+    /// claimed as one node. The node has no children; whatever the
+    /// span holds travels in its attributes. `kind` must be one the
+    /// extension declared.
+    pub fn emit_node(
+        &mut self,
+        take: usize,
+        kind: &str,
+        attrs: Vec<(String, crate::extension::AttrValue)>,
+    ) {
+        let start = self.inner.parser.pos;
+        let end = (start + take.max(1)).min(self.inner.parser.bytes.len());
+        self.inner.parser.pos = end;
+        self.inner.parser.push_spanned(
+            Kind::Ext {
+                kind: kind.to_owned(),
+                attrs,
+            },
+            start,
+            end,
+        );
+    }
+
     /// Puts the pending run from
     /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run) on
     /// the delimiter stack, tagged with `kind`. When a later run of the

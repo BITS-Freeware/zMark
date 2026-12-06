@@ -414,11 +414,13 @@ typedef struct ZMarkRendered {
  * * [`ZMARK_INLINE_LITERAL`] — leave the bytes as text.
  * * [`ZMARK_INLINE_DELIMITER`] — tag the run at the cursor with
  *   `kind` (the `inline-trigger` hook only).
- * * [`ZMARK_INLINE_NODE`] — claim the bracket group's content as an
- *   inline node of `kind`, keeping up to `end` bytes of it as the
- *   node's children (the `inline-bracket` hook only; the trigger
- *   hook has no claim API and treats this tag as literal, the way
- *   tier 2 does).
+ * * [`ZMARK_INLINE_NODE`] — from the `inline-bracket` hook, claim the
+ *   bracket group's content as an inline node of `kind`, keeping up to
+ *   `end` bytes of it as the node's children; from the
+ *   `inline-trigger` hook, claim the `end` bytes from the cursor (at
+ *   least the trigger byte, at most the rest of the line) as one
+ *   inline node of `kind` with no children, the attributes carrying
+ *   what the span holds (decision 0061).
  */
 typedef struct ZMarkInlineDecision {
   /**
@@ -430,8 +432,9 @@ typedef struct ZMarkInlineDecision {
    */
   struct ZMarkSpan kind;
   /**
-   * The content length to keep for the node tag; the whole group
-   * when it reaches past the content.
+   * For the node tag: the content length to keep from a bracket
+   * group (the whole group when it reaches past the content), or the
+   * span length to claim from a trigger.
    */
   uint32_t end;
   /**
@@ -454,6 +457,22 @@ typedef struct ZMarkInlineDecision {
  * last child, which is how the host stops.
  */
 typedef int32_t (*ZMarkChildFetch)(void *ctx, uint32_t index, struct ZMarkSpan *out);
+
+/**
+ * One child a `render-kind` hook sees: the child's kind (a core kind
+ * name such as `paragraph` or `text`, or an extension's kind) and its
+ * HTML as the engine renders it. Both spans are borrowed for the call.
+ */
+typedef struct ZMarkChild {
+  /**
+   * The child's kind.
+   */
+  struct ZMarkSpan kind;
+  /**
+   * The child's rendered HTML.
+   */
+  struct ZMarkSpan html;
+} ZMarkChild;
 
 /**
  * The tier-3 vtable: the declared data plus one function pointer per
@@ -600,6 +619,43 @@ typedef struct ZMarkHostVTable {
                              ZMarkChildFetch fetch,
                              void *fetch_ctx,
                              struct ZMarkRendered *out);
+  /**
+   * The front matter delimiter the extension claims, such as `---`
+   * or `+++`; an empty span claims none. Validated as the built-in
+   * front matter extension's delimiter is: 1-16 printable ASCII
+   * bytes.
+   */
+  struct ZMarkSpan front_matter_delimiter;
+  /**
+   * The node kinds the `render_kind` hook renders: core kind names
+   * or other extensions' kinds.
+   */
+  const struct ZMarkSpan *render_kinds;
+  /**
+   * The number of render kinds.
+   */
+  size_t render_kinds_len;
+  /**
+   * The `render_kind` hook, or null. See [`ZMarkHookRenderKind`]
+   * for the contract.
+   */
+  int32_t (*render_kind)(void *ctx,
+                         const uint8_t *kind,
+                         size_t kind_len,
+                         const struct ZMarkAttr *attrs,
+                         size_t attrs_len,
+                         const struct ZMarkChild *children,
+                         size_t children_len,
+                         struct ZMarkRendered *out);
+  /**
+   * The `begin_render` hook, or null. See [`ZMarkHookBeginRender`].
+   */
+  int32_t (*begin_render)(void *ctx);
+  /**
+   * The `document_suffix` hook, or null. See
+   * [`ZMarkHookDocumentSuffix`].
+   */
+  int32_t (*document_suffix)(void *ctx, struct ZMarkRendered *out);
 } ZMarkHostVTable;
 
 /**

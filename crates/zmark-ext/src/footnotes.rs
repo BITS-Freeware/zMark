@@ -36,6 +36,7 @@ use zmark_core::node::Node;
 pub fn footnotes() -> Arc<dyn Extension> {
     Arc::new(Footnotes {
         state: Mutex::new(RenderState::default()),
+        id_prefix: Mutex::new(String::new()),
     })
 }
 
@@ -66,7 +67,13 @@ struct Footnotes {
     /// `Sync` while a render is single-threaded. `begin_render`
     /// resets them.
     state: Mutex<RenderState>,
+    /// The `id_prefix` option's value for the latest parse, put in
+    /// front of every footnote and backref `id` and their hrefs.
+    id_prefix: Mutex<String>,
 }
+
+/// The name of the option that prefixes footnote ids.
+pub const ID_PREFIX: &str = "id_prefix";
 
 /// Per-render state, shared because the extension object outlives
 /// any single render. `begin_render` resets it.
@@ -337,6 +344,26 @@ impl Extension for Footnotes {
         problem.message.starts_with(BROKEN)
     }
 
+    fn option_decls(&self) -> Vec<zmark_core::extension::OptionDecl> {
+        vec![zmark_core::extension::OptionDecl {
+            name: ID_PREFIX.to_owned(),
+            default: zmark_core::extension::OptionValue::String(String::new()),
+        }]
+    }
+
+    fn begin_parse_with(&self, values: &[(String, zmark_core::extension::OptionValue)]) {
+        let prefix = values
+            .iter()
+            .find_map(|(name, value)| match value {
+                zmark_core::extension::OptionValue::String(text) if name == ID_PREFIX => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_default();
+        *self.id_prefix.lock().unwrap() = prefix;
+    }
+
     fn begin_render(&self) {
         *self.render_state().lock().unwrap() = RenderState::default();
     }
@@ -408,11 +435,14 @@ impl Extension for Footnotes {
                     Some(AttrValue::Int(n)) => *n,
                     _ => 1,
                 };
-                let mut ref_id = format!("fnref-{name}");
+                let prefix = self.prefix();
+                let mut ref_id = format!("{prefix}fnref-{name}");
                 if ref_num > 1 {
                     ref_id = format!("{ref_id}-{ref_num}");
                 }
-                out.push_str("<sup class=\"footnote-ref\"><a href=\"#fn-");
+                out.push_str("<sup class=\"footnote-ref\"><a href=\"#");
+                out.push_str(&escape_href(&prefix));
+                out.push_str("fn-");
                 out.push_str(&escape_href(name));
                 out.push_str("\" id=\"");
                 out.push_str(&escape_href(&ref_id));
@@ -443,6 +473,11 @@ impl Footnotes {
         &self.state
     }
 
+    /// The `id_prefix` option's value for the latest parse.
+    fn prefix(&self) -> String {
+        self.id_prefix.lock().unwrap().clone()
+    }
+
     /// Writes one definition's list item. The definitions nested in it
     /// render first, in document order, exactly when a render that
     /// meets them in its children would have entered them.
@@ -458,7 +493,9 @@ impl Footnotes {
         }
         state.ix += 1;
         let fnix = state.ix;
-        out.push_str("<li id=\"fn-");
+        out.push_str("<li id=\"");
+        out.push_str(&escape_href(&self.prefix()));
+        out.push_str("fn-");
         out.push_str(&escape_href(name));
         out.push_str("\">");
         // A definition's first block starts on its own line, exactly as
@@ -547,7 +584,9 @@ impl Footnotes {
             } else {
                 String::new()
             };
-            out.push_str("<a href=\"#fnref-");
+            out.push_str("<a href=\"#");
+            out.push_str(&escape_href(&self.prefix()));
+            out.push_str("fnref-");
             out.push_str(&escape_href(name));
             out.push_str(&extra);
             out.push_str(

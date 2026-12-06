@@ -64,6 +64,104 @@ static const char *render_with(zmark_options *options, const char *data,
     return buffer;
 }
 
+/* A host extension built on the generic hooks (decision 0061): a
+ * trigger claims `{{name}}` spans as `variable` nodes, render_kind
+ * renders those and `.md` links, and the begin and suffix hooks count
+ * the variables of each render. */
+static int site_variables = 0;
+static char site_buffer[256];
+static char site_suffix[64];
+
+static const ZMarkAttr *find_attr(const ZMarkAttr *attrs, size_t len, const char *name) {
+    for (size_t i = 0; i < len; i++) {
+        if (attrs[i].name.len == strlen(name) &&
+            memcmp(attrs[i].name.data, name, attrs[i].name.len) == 0) {
+            return &attrs[i];
+        }
+    }
+    return NULL;
+}
+
+static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos,
+                        ZMarkInlineDecision *out) {
+    static ZMarkAttr attr;
+    (void)ctx;
+    if (pos + 2 > line_len || line[pos + 1] != '{') {
+        return 0;
+    }
+    for (size_t at = pos + 2; at + 1 < line_len; at++) {
+        if (line[at] == '}' && line[at + 1] == '}') {
+            attr.name.data = (const uint8_t *)"name";
+            attr.name.len = 4;
+            attr.tag = ZMARK_ATTR_STR;
+            attr.number = 0;
+            attr.text.data = line + pos + 2;
+            attr.text.len = at - pos - 2;
+            out->tag = ZMARK_INLINE_NODE;
+            out->kind.data = (const uint8_t *)"variable";
+            out->kind.len = 8;
+            out->end = (uint32_t)(at + 2 - pos);
+            out->attrs = &attr;
+            out->attrs_len = 1;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int site_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
+                            const ZMarkAttr *attrs, size_t attrs_len,
+                            const ZMarkChild *children, size_t children_len,
+                            ZMarkRendered *out) {
+    (void)ctx;
+    if (kind_len == 8 && memcmp(kind, "variable", 8) == 0) {
+        const ZMarkAttr *name = find_attr(attrs, attrs_len, "name");
+        if (name == NULL || name->tag != ZMARK_ATTR_STR) {
+            return -1;
+        }
+        site_variables++;
+        snprintf(site_buffer, sizeof(site_buffer), "<var>%.*s</var>", (int)name->text.len,
+                 (const char *)name->text.data);
+    } else if (kind_len == 4 && memcmp(kind, "link", 4) == 0) {
+        const ZMarkAttr *dest = find_attr(attrs, attrs_len, "destination");
+        if (dest == NULL || dest->tag != ZMARK_ATTR_STR || dest->text.len < 3 ||
+            memcmp(dest->text.data + dest->text.len - 3, ".md", 3) != 0) {
+            return 0;
+        }
+        int used = snprintf(site_buffer, sizeof(site_buffer), "<a href=\"/p/%.*s\">",
+                            (int)(dest->text.len - 3), (const char *)dest->text.data);
+        for (size_t i = 0; i < children_len; i++) {
+            used += snprintf(site_buffer + used, sizeof(site_buffer) - (size_t)used, "%.*s",
+                             (int)children[i].html.len, (const char *)children[i].html.data);
+        }
+        snprintf(site_buffer + used, sizeof(site_buffer) - (size_t)used, "</a>");
+    } else {
+        return 0;
+    }
+    out->tag = ZMARK_OUT_HTML;
+    out->html.data = (const uint8_t *)site_buffer;
+    out->html.len = strlen(site_buffer);
+    return 1;
+}
+
+static int site_begin(void *ctx) {
+    (void)ctx;
+    site_variables = 0;
+    return 0;
+}
+
+static int site_document_suffix(void *ctx, ZMarkRendered *out) {
+    (void)ctx;
+    if (site_variables == 0) {
+        return 0;
+    }
+    snprintf(site_suffix, sizeof(site_suffix), "<!-- %d -->\n", site_variables);
+    out->tag = ZMARK_OUT_HTML;
+    out->html.data = (const uint8_t *)site_suffix;
+    out->html.len = strlen(site_suffix);
+    return 1;
+}
+
 /* A host extension's state: the label its init hook last received. */
 static char host_label[64];
 
@@ -478,6 +576,62 @@ int main(void) {
         status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
         CHECK(status == ZMARK_ERR_INVALID && strstr(err, "incremental") != NULL,
               "an unknown incremental class is refused: %s", err);
+        zmark_options_free(options);
+    }
+
+    /* A host extension on the generic hooks (decision 0061). */
+    {
+        ZMarkSpan name_attr = {(const uint8_t *)"name", 4};
+        ZMarkKindDecl kind = {{(const uint8_t *)"variable", 8}, 0, 0, &name_attr, 1};
+        ZMarkSpan kinds_rendered[2] = {{(const uint8_t *)"variable", 8},
+                                       {(const uint8_t *)"link", 4}};
+        static const uint8_t triggers[1] = {'{'};
+        ZMarkHostVTable vtable;
+        memset(&vtable, 0, sizeof(vtable));
+        vtable.name.data = (const uint8_t *)"site";
+        vtable.name.len = 4;
+        vtable.kinds = &kind;
+        vtable.kinds_len = 1;
+        vtable.triggers = triggers;
+        vtable.triggers_len = 1;
+        vtable.inline_trigger = site_trigger;
+        vtable.front_matter_delimiter.data = (const uint8_t *)"+++";
+        vtable.front_matter_delimiter.len = 3;
+        vtable.render_kinds = kinds_rendered;
+        vtable.render_kinds_len = 2;
+        vtable.render_kind = site_render_kind;
+        vtable.begin_render = site_begin;
+        vtable.document_suffix = site_document_suffix;
+        zmark_options *options = zmark_options_create();
+        err[0] = '\0';
+        status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "a host extension uses the generic hooks: %s", err);
+        const char *source = "+++\na = 1\n+++\nHi {{user}} [a](x.md) [b](y.html) {{site}}\n";
+        const char *expected =
+            "<p>Hi <var>user</var> <a href=\"/p/x\">a</a> <a href=\"y.html\">b</a> "
+            "<var>site</var></p>\n<!-- 2 -->\n";
+        for (int round = 0; round < 2; round++) {
+            html = render_with(options, source, strlen(source), err, sizeof(err), &len);
+            CHECK(html != NULL && strcmp(html, expected) == 0,
+                  "trigger claims, render_kind, front matter and suffix (render %d): %s",
+                  round + 1, html ? html : err);
+        }
+        html = render_with(options, "plain\n", 6, err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<p>plain</p>\n") == 0,
+              "the suffix declines when nothing was collected: %s", html ? html : err);
+        zmark_options_free(options);
+
+        ZMarkSpan bad_kind = {(const uint8_t *)"document", 8};
+        memset(&vtable, 0, sizeof(vtable));
+        vtable.name.data = (const uint8_t *)"bad";
+        vtable.name.len = 3;
+        vtable.render_kinds = &bad_kind;
+        vtable.render_kinds_len = 1;
+        vtable.render_kind = site_render_kind;
+        options = zmark_options_create();
+        status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "document") != NULL,
+              "rendering the document kind is refused: %s", err);
         zmark_options_free(options);
     }
 

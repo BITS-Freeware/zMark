@@ -9,7 +9,8 @@ use std::sync::Arc;
 use zmark_core::extension::Extension;
 use zmark_ffi::safe::{
     AttrValue, BracketClaim, ContinueConsume, ContinueDecision, HostError, HostExtension,
-    HostHooks, KindDecl, Options, OwnedDocument, StartConsume, StartDecision,
+    HostHooks, KindDecl, NodeClaim, Options, OwnedDocument, StartConsume, StartDecision,
+    TriggerDecision,
 };
 
 fn extension(
@@ -186,7 +187,7 @@ fn claim_marks_the_container_and_the_override_renders() {
 fn trigger_tags_a_run_and_renders() {
     let hooks = HostHooks {
         inline_trigger: Some(Box::new(|_line: &str, _pos: u32| {
-            Ok(Some("mark".to_string()))
+            Ok(Some(TriggerDecision::Delimiter("mark".to_string())))
         })),
         render: Some(Box::new(
             |kind: &str, _attrs: &[(String, String)], children: &str| {
@@ -414,4 +415,248 @@ fn duplicate_names_are_rejected() {
         .unwrap();
     let again = options.enable_host(extension("dup", vec![], vec![], HostHooks::default()));
     assert!(matches!(again, Err(HostError::Duplicate { .. })));
+}
+
+// ---------------------------------------------------------------------------
+// The hooks for an application's own syntax and markup (decision 0061).
+// ---------------------------------------------------------------------------
+
+fn render(source: &str, options: &Options) -> String {
+    OwnedDocument::parse(source, Some(options))
+        .unwrap()
+        .render_html()
+        .unwrap()
+}
+
+/// A trigger claims `{{name}}` as one node; the render hook renders it
+/// from the attribute the claim set.
+#[test]
+fn trigger_claims_a_whole_span_as_one_node() {
+    let hooks = HostHooks {
+        inline_trigger: Some(Box::new(|line: &str, pos: u32| {
+            let rest = &line[pos as usize..];
+            let Some(inner) = rest.strip_prefix("{{") else {
+                return Ok(None);
+            };
+            let Some(end) = inner.find("}}") else {
+                return Ok(None);
+            };
+            Ok(Some(TriggerDecision::Node(NodeClaim {
+                kind: "variable".to_string(),
+                attrs: vec![("name".to_string(), AttrValue::Str(inner[..end].to_string()))],
+                take: u32::try_from(end + 4).unwrap(),
+            })))
+        })),
+        render: Some(Box::new(
+            |kind: &str, attrs: &[(String, String)], _children: &str| {
+                assert_eq!(kind, "variable");
+                Ok(Some(format!("<var>{}</var>", attrs[0].1)))
+            },
+        )),
+        ..HostHooks::default()
+    };
+    let kinds = vec![KindDecl {
+        kind: "variable".to_string(),
+        container: false,
+        inline_text: false,
+        attrs: vec!["name".to_string()],
+    }];
+    let mut options = Options::new();
+    options
+        .enable_host(extension("variables", kinds, vec![b'{'], hooks))
+        .unwrap();
+    assert_eq!(
+        render("Hi {{user}}, {x} {{open\n", &options),
+        "<p>Hi <var>user</var>, {x} {{open</p>\n"
+    );
+}
+
+/// A trigger claim for an undeclared kind latches like any other
+/// undeclared kind.
+#[test]
+fn trigger_claims_need_a_declared_kind() {
+    let hooks = HostHooks {
+        inline_trigger: Some(Box::new(|_line: &str, _pos: u32| {
+            Ok(Some(TriggerDecision::Node(NodeClaim {
+                kind: "stranger".to_string(),
+                attrs: vec![],
+                take: 1,
+            })))
+        })),
+        ..HostHooks::default()
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("claims", vec![], vec![b'~'], hooks))
+        .unwrap();
+    let document = OwnedDocument::parse("a ~ b\n", Some(&options)).unwrap();
+    assert_eq!(document.render_html().unwrap(), "<p>a ~ b</p>\n");
+    assert!(
+        document
+            .problems()
+            .iter()
+            .any(|problem| problem.message.contains("undeclared kind `stranger`")),
+        "{:?}",
+        document.problems()
+    );
+}
+
+/// `render_kind` sees a core node's data as attributes and its
+/// children as kind and HTML pairs, renders the links it wants and
+/// declines the rest.
+#[test]
+fn render_kind_renders_some_core_nodes_and_declines_others() {
+    let hooks = HostHooks {
+        render_kinds: vec!["link".to_string(), "paragraph".to_string()],
+        render_kind: Some(Box::new(
+            |node: &zmark_ffi::safe::CoreNode<'_>, children: &[(String, String)]| {
+                let attr = |name: &str| {
+                    node.attrs
+                        .iter()
+                        .find(|(key, _)| key == name)
+                        .map(|(_, value)| value.clone())
+                };
+                match node.kind {
+                    "link" => {
+                        let Some(AttrValue::Str(url)) = attr("destination") else {
+                            return Ok(None);
+                        };
+                        let Some(page) = url.strip_suffix(".md") else {
+                            return Ok(None);
+                        };
+                        let text: String = children.iter().map(|(_, html)| html.as_str()).collect();
+                        Ok(Some(format!("<a href=\"/p/{page}\">{text}</a>")))
+                    }
+                    "paragraph" => {
+                        if children.len() == 1
+                            && children[0].0 == "text"
+                            && children[0].1.starts_with('/')
+                        {
+                            Ok(Some(format!(
+                                "<div data-embed=\"{}\"></div>\n",
+                                children[0].1
+                            )))
+                        } else {
+                            Ok(None)
+                        }
+                    }
+                    _ => Ok(None),
+                }
+            },
+        )),
+        ..HostHooks::default()
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("site", vec![], vec![], hooks))
+        .unwrap();
+    assert_eq!(
+        render(
+            "[a](x.md) [b](https://example.com)\n\n/Folder/Doc\n",
+            &options
+        ),
+        "<p><a href=\"/p/x\">a</a> <a href=\"https://example.com\">b</a></p>\n\
+         <div data-embed=\"/Folder/Doc\"></div>\n"
+    );
+}
+
+/// `begin_render` runs before a render and `document_suffix` after
+/// it, so a host can collect what it renders and place it at the end.
+#[test]
+fn begin_render_and_document_suffix_bracket_every_render() {
+    let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let (reset, collect, finish) = (Arc::clone(&notes), Arc::clone(&notes), Arc::clone(&notes));
+    let hooks = HostHooks {
+        render_kinds: vec!["code_span".to_string()],
+        render_kind: Some(Box::new(
+            move |node: &zmark_ffi::safe::CoreNode<'_>, _children: &[(String, String)]| {
+                let Some((_, AttrValue::Str(literal))) =
+                    node.attrs.iter().find(|(key, _)| key == "literal")
+                else {
+                    return Ok(None);
+                };
+                let mut notes = collect.lock().unwrap();
+                notes.push(literal.clone());
+                Ok(Some(format!("<sup>{}</sup>", notes.len())))
+            },
+        )),
+        begin_render: Some(Box::new(move || {
+            reset.lock().unwrap().clear();
+            Ok(())
+        })),
+        document_suffix: Some(Box::new(move || {
+            let notes = finish.lock().unwrap();
+            if notes.is_empty() {
+                return Ok(None);
+            }
+            let mut out = String::from("<ol>\n");
+            for note in notes.iter() {
+                let _ = writeln!(out, "<li>{note}</li>");
+            }
+            out.push_str("</ol>\n");
+            Ok(Some(out))
+        })),
+        ..HostHooks::default()
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("endnotes", vec![], vec![], hooks))
+        .unwrap();
+    let expected = "<p>a<sup>1</sup> b<sup>2</sup></p>\n<ol>\n<li>x</li>\n<li>y</li>\n</ol>\n";
+    assert_eq!(render("a`x` b`y`\n", &options), expected);
+    // A second render starts afresh.
+    assert_eq!(render("a`x` b`y`\n", &options), expected);
+    assert_eq!(render("plain\n", &options), "<p>plain</p>\n");
+}
+
+/// A host extension can claim a front matter delimiter, which the core
+/// handles exactly as the built-in front matter.
+#[test]
+fn a_host_extension_claims_a_front_matter_delimiter() {
+    let hooks = HostHooks {
+        front_matter_delimiter: Some("+++".to_string()),
+        ..HostHooks::default()
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("toml-front", vec![], vec![], hooks))
+        .unwrap();
+    assert_eq!(render("+++\na = 1\n+++\n# T\n", &options), "<h1>T</h1>\n");
+}
+
+#[test]
+fn render_kinds_and_front_matter_are_validated() {
+    let build =
+        |hooks: HostHooks| HostExtension::from_hooks("ok".to_string(), vec![], vec![], hooks);
+    for bad in ["Link", "document", ""] {
+        let hooks = HostHooks {
+            render_kinds: vec![bad.to_string()],
+            ..HostHooks::default()
+        };
+        assert!(
+            matches!(build(hooks), Err(HostError::RenderKind { .. })),
+            "{bad:?}"
+        );
+    }
+    let twice = HostHooks {
+        render_kinds: vec!["link".to_string(), "link".to_string()],
+        ..HostHooks::default()
+    };
+    assert!(matches!(build(twice), Err(HostError::RenderKind { .. })));
+    for bad in ["", "- -", "a\n", "12345678901234567"] {
+        let hooks = HostHooks {
+            front_matter_delimiter: Some(bad.to_string()),
+            ..HostHooks::default()
+        };
+        assert!(
+            matches!(build(hooks), Err(HostError::FrontMatter { .. })),
+            "{bad:?}"
+        );
+    }
+    let fine = HostHooks {
+        render_kinds: vec!["footnote_reference".to_string(), "inline_html".to_string()],
+        front_matter_delimiter: Some("---".to_string()),
+        ..HostHooks::default()
+    };
+    assert!(build(fine).is_ok());
 }

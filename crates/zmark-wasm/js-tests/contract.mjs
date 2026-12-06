@@ -363,6 +363,93 @@ export function runContract(glue, files, log) {
       dupRejected = String(error.message).includes("already registered");
     }
     check("a duplicate host extension name is rejected", dupRejected);
+
+    // The generic hooks (decision 0061): a trigger claims a whole span,
+    // renderKind renders core and extension kinds or declines, the begin
+    // and suffix hooks bracket every render, and an extension claims a
+    // front matter delimiter. Offsets cross in UTF-16 code units.
+    const collected = [];
+    const site = new HostExtension({
+      name: "site",
+      kinds: { variable: ["name"] },
+      triggers: ["{"],
+      frontMatter: "+++",
+      renderKinds: ["variable", "link", "paragraph"],
+      hooks: {
+        inlineTrigger: (line, column) => {
+          const rest = line.slice(column);
+          const end = rest.indexOf("}}");
+          if (!rest.startsWith("{{") || end < 0) return null;
+          return { kind: "variable", take: end + 2, attrs: { name: rest.slice(2, end) } };
+        },
+        renderKind: (kind, attrs, children) => {
+          if (kind === "variable") {
+            collected.push(attrs.name);
+            return `<var>${attrs.name}</var>`;
+          }
+          if (kind === "link" && attrs.destination.endsWith(".md")) {
+            const text = children.map(([, html]) => html).join("");
+            return `<a href="/p/${attrs.destination.slice(0, -3)}">${text}</a>`;
+          }
+          if (kind === "paragraph" && children.length === 1) {
+            const [childKind, html] = children[0];
+            if (childKind === "text" && html.startsWith("/")) {
+              return `<div data-embed="${html}"></div>\n`;
+            }
+          }
+          return null;
+        },
+        beginRender: () => {
+          collected.length = 0;
+        },
+        documentSuffix: () => (collected.length ? `<!-- ${collected.length} -->\n` : null),
+      },
+    });
+    const siteOptions = new Options();
+    siteOptions.enableHost(site);
+    const siteSource =
+      "+++\na = 1\n+++\nHi 😀 {{usér}} [a](x.md) [b](y.html) {{site}}\n\n/Folder/Doc\n";
+    const siteExpected =
+      '<p>Hi 😀 <var>usér</var> <a href="/p/x">a</a> <a href="y.html">b</a> ' +
+      '<var>site</var></p>\n<div data-embed="/Folder/Doc"></div>\n<!-- 2 -->\n';
+    for (const round of [1, 2]) {
+      const html = renderHtmlWith(siteSource, siteOptions);
+      check(
+        `one host extension uses every generic hook (render ${round})`,
+        html === siteExpected,
+        JSON.stringify(html),
+      );
+    }
+    check(
+      "the suffix declines when nothing was collected",
+      renderHtmlWith("plain {x}\n", siteOptions) === "<p>plain {x}</p>\n",
+      JSON.stringify(renderHtmlWith("plain {x}\n", siteOptions)),
+    );
+    for (const bad of [{ renderKinds: ["Link"] }, { renderKinds: ["document"] }, { frontMatter: "- -" }]) {
+      let refused = false;
+      try {
+        new Options().enableHost(
+          new HostExtension({ name: "bad", ...bad, hooks: { renderKind: () => null } }),
+        );
+      } catch {
+        refused = true;
+      }
+      check(`invalid generic-hook data is refused: ${JSON.stringify(bad)}`, refused);
+    }
+
+    const prefixed = new Options();
+    prefixed.enableBuiltin("heading_identifiers");
+    prefixed.enableBuiltin("footnotes");
+    prefixed.setExtensionOption("heading_identifiers", "id_prefix", "user-content-");
+    prefixed.setExtensionOption("footnotes", "id_prefix", "user-content-");
+    const prefixedHtml = renderHtmlWith("# Hi\n\nA[^1]\n\n[^1]: n\n", prefixed);
+    check(
+      "heading and footnote ids take a prefix",
+      prefixedHtml.includes('<h1 id="user-content-hi">') &&
+        prefixedHtml.includes('href="#user-content-fn-1"') &&
+        prefixedHtml.includes('id="user-content-fn-1"'),
+      JSON.stringify(prefixedHtml),
+    );
   }
 
   // ---------------------------------------------------------------------------
@@ -474,6 +561,20 @@ export function runContract(glue, files, log) {
       `${JSON.stringify(Array.from(fromParse.changedSpans()))} vs ${JSON.stringify(
         Array.from(fromUpdated.changedSpans()),
       )}`,
+    );
+    // UTF-16 spans index the new source the way JS strings do: an edit
+    // after a character outside the BMP lands on the same text.
+    const wide = Document.parse("😀 one\n\ntwo\n").update("😀 one\n\nTWO\n");
+    const edited = "😀 one\n\nTWO\n";
+    const units = Array.from(wide.changedSpansUtf16());
+    const bytes = Array.from(wide.changedSpans());
+    check(
+      "UTF-16 change spans index the JS string",
+      units.length === 2 &&
+        edited.slice(units[0], units[1]).includes("TWO") &&
+        units[0] === bytes[0] - 2 &&
+        units[1] === bytes[1] - 2,
+      `${JSON.stringify(units)} vs bytes ${JSON.stringify(bytes)}`,
     );
   }
 
