@@ -329,7 +329,9 @@ fn keystroke_chain(source: &str, steps: usize) -> Vec<String> {
 /// with GFM, heading identifiers and footnotes registered (decision
 /// 0068). Each update of a 16-keystroke chain is one character typed
 /// into a paragraph in the middle; the budget an adopter set is one
-/// frame per update. The full-chain baseline parses every source.
+/// frame per update. The keystroke chain keeps each previous document
+/// and copies from it; the in-place chain hands it over
+/// (`update_owned`).
 fn large_note_keystrokes(criterion: &mut Criterion) {
     // The canonical order, the one the `all` set registers: a
     // whole-tree pass registered before a document pass would make
@@ -353,6 +355,17 @@ fn large_note_keystrokes(criterion: &mut Criterion) {
             let mut previous = parse_with(&sources[0], &options);
             for pair in sources.windows(2) {
                 let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
+                black_box(&changed);
+                previous = document;
+            }
+            black_box(&previous);
+        });
+    });
+    group.bench_function("in-place-chain", |bencher| {
+        bencher.iter(|| {
+            let mut previous = parse_with(&sources[0], &options);
+            for pair in sources.windows(2) {
+                let (document, changed) = editor.update_owned(previous, &pair[0], &pair[1]);
                 black_box(&changed);
                 previous = document;
             }

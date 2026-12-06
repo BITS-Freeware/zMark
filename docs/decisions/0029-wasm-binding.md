@@ -121,6 +121,13 @@ module). The gzipped budget is amended to 432 KiB (442,368 bytes); the
 raw budget stays at 1 MiB. Bringing the module back down is M21's
 work.
 
+M21 (decision 0068) packed the entity table and took `serde` out of
+the bindings' exporters, then added the in-place update to every
+binding: 1,012,059 raw / 423,435 gzipped, the same way, against
+M20's module at 1,033,336 / 425,719 rebuilt beside it. The budgets
+stay as they are, with 36,517 raw and 18,933 gzipped bytes of
+headroom.
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

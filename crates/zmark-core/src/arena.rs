@@ -150,7 +150,17 @@ impl<'a> Arena<'a> {
 
     /// Notes that a write is about to touch `id`, while changes are
     /// tracked: the first time, keeps what the node holds now.
+    #[inline]
     fn changed(&mut self, id: NodeId) {
+        if self.changed.is_some() {
+            self.note_change(id);
+        }
+    }
+
+    /// [`changed`](Self::changed)'s work while changes are tracked,
+    /// out of line so the check stays cheap when they are not.
+    #[inline(never)]
+    fn note_change(&mut self, id: NodeId) {
         let Some(touched) = &self.changed else {
             return;
         };
