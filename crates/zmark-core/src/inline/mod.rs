@@ -1615,7 +1615,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         match entities::scan_entity(&self.input[self.pos..]) {
             Some((text, len)) => {
                 self.pos += len;
-                self.push_spanned(Kind::Text(Cow::Owned(text)), amp, self.pos);
+                self.push_spanned(Kind::Text(text), amp, self.pos);
             }
             None => {
                 self.push_spanned(Kind::Text(Cow::Borrowed("&")), amp, self.pos);

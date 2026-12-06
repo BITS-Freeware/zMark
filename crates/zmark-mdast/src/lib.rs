@@ -23,11 +23,13 @@
 //! `tests/differences.json` lists every case that differs, with a
 //! label and a reason.
 
+mod json;
 #[doc(hidden)]
 pub mod json_writer;
 mod nodes;
 mod render;
 
+pub use json::Json;
 pub use nodes::Mdast;
 pub use render::{to_json, to_mdast};
 
@@ -38,7 +40,8 @@ pub use render::{to_json, to_mdast};
 /// The reference implementation sees the source as a JavaScript string, so
 /// offsets and columns count UTF-16 code units: one for a BMP character,
 /// two for a surrogate pair. Tabs are one column; they are not expanded.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Point {
     /// The 1-based line number.
     pub line: u32,
@@ -49,7 +52,8 @@ pub struct Point {
 }
 
 /// A `position` object: the `start` and `end` points of a node's source.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Position {
     /// Where the node starts, at its first source character.
     pub start: Point,

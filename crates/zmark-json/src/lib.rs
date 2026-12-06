@@ -28,13 +28,14 @@
 //! an array of `{name, value}` pairs rather than an object so that the
 //! declaration order survives JSON's unordered objects.
 
-use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
+
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{AttrValue, Name};
 use zmark_core::node::{LinkRef, LinkRefKind, Node};
 use zmark_core::parser::Document;
 use zmark_core::span::Span;
-use zmark_mdast::{LineIndex, Point};
+use zmark_mdast::{Json, LineIndex, Point};
 
 /// The format tag every serialization carries.
 pub const FORMAT: &str = "zmark/tree@1";
@@ -49,53 +50,76 @@ pub const FORMAT: &str = "zmark/tree@1";
 /// Building and dropping a `serde_json::Value` recurses once per level
 /// of nesting, so a document nested many thousands deep can exhaust the
 /// stack here. [`to_json`] writes the same JSON without recursing; use
-/// it for untrusted input.
+/// it for untrusted input. Needs the `serde` feature (on by default).
+#[cfg(feature = "serde")]
 #[must_use]
-pub fn to_value(document: &Document<'_>, source: &str) -> Value {
+pub fn to_value(document: &Document<'_>, source: &str) -> serde_json::Value {
     let lines = LineIndex::new(source);
     let arena = &document.arena;
     let root = node_value(arena, document.root, source, &lines);
     let link_defs = link_defs_value(document, source, &lines);
     let problems = problems_value(document, source, &lines);
-    json!({
-        "format": FORMAT,
-        "root": root,
-        "linkDefs": link_defs,
-        "problems": problems,
-    })
+    serde_value(Json::object([
+        ("format", Json::from(FORMAT)),
+        ("root", root),
+        ("linkDefs", link_defs),
+        ("problems", problems),
+    ]))
+}
+
+/// A [`Json`] as a `serde_json::Value`, recursing over it.
+#[cfg(feature = "serde")]
+fn serde_value(value: Json) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Json::Null => Value::Null,
+        Json::Bool(flag) => Value::Bool(flag),
+        Json::Number(number) => match i64::try_from(number) {
+            Ok(signed) => Value::from(signed),
+            Err(_) => u64::try_from(number).map_or(Value::Null, Value::from),
+        },
+        Json::String(text) => Value::String(text),
+        Json::Array(items) => Value::Array(items.into_iter().map(serde_value).collect()),
+        Json::Object(members) => Value::Object(
+            members
+                .into_iter()
+                .map(|(key, item)| (key, serde_value(item)))
+                .collect(),
+        ),
+    }
 }
 
 /// The `linkDefs` array.
-fn link_defs_value(document: &Document<'_>, source: &str, lines: &LineIndex) -> Value {
-    let link_defs: Vec<Value> = document
+fn link_defs_value(document: &Document<'_>, source: &str, lines: &LineIndex) -> Json {
+    let link_defs: Vec<Json> = document
         .defs
         .iter()
         .map(|def| {
-            json!({
-                "label": def.def.label,
-                "url": def.def.destination,
-                "title": def.def.title.as_deref(),
-                "titled": def.titled,
-                "position": position_value(source, lines, def.span),
-            })
+            Json::object([
+                ("label", Json::from(&*def.def.label)),
+                ("url", Json::from(&*def.def.destination)),
+                ("title", Json::from(def.def.title.as_deref())),
+                ("titled", Json::from(def.titled)),
+                ("position", position_value(source, lines, def.span)),
+            ])
         })
         .collect();
-    Value::Array(link_defs)
+    Json::Array(link_defs)
 }
 
 /// The `problems` array.
-fn problems_value(document: &Document<'_>, source: &str, lines: &LineIndex) -> Value {
-    let problems: Vec<Value> = document
+fn problems_value(document: &Document<'_>, source: &str, lines: &LineIndex) -> Json {
+    let problems: Vec<Json> = document
         .problems
         .iter()
         .map(|problem| {
-            json!({
-                "message": problem.message,
-                "position": position_value(source, lines, problem.span),
-            })
+            Json::object([
+                ("message", Json::from(&*problem.message)),
+                ("position", position_value(source, lines, problem.span)),
+            ])
         })
         .collect();
-    Value::Array(problems)
+    Json::Array(problems)
 }
 
 /// Serializes a parsed document to the JSON tree format as JSON text.
@@ -103,14 +127,14 @@ fn problems_value(document: &Document<'_>, source: &str, lines: &LineIndex) -> V
 /// The same JSON [`to_value`] builds, byte for byte, compact or pretty,
 /// with object keys in sorted order. This is what `zmark render
 /// --format json` prints. The tree is written from a work stack rather
-/// than through a `serde_json::Value`, so nesting of any depth
+/// than through a whole-tree value, so nesting of any depth
 /// serializes without growing the call stack.
 #[must_use]
 pub fn to_json(document: &Document<'_>, source: &str, pretty: bool) -> String {
     let lines = LineIndex::new(source);
     let mut out = zmark_mdast::json_writer::JsonWriter::new(pretty);
     out.begin_object();
-    out.field("format", &json!(FORMAT));
+    out.field("format", &Json::from(FORMAT));
     out.field("linkDefs", &link_defs_value(document, source, &lines));
     out.field("problems", &problems_value(document, source, &lines));
     out.key("root");
@@ -207,10 +231,8 @@ fn write_fields_after_children(
     source: &str,
     lines: &LineIndex,
 ) {
-    let mut fields = match node_value_shallow(arena, id) {
-        Value::Object(map) => map,
-        _ => unreachable!("a node is an object"),
-    };
+    let mut fields = node_fields(arena.kind(id));
+    fields.remove("children");
     fields.insert(
         "position".into(),
         position_value(source, lines, arena.span(id)),
@@ -223,37 +245,27 @@ fn write_fields_after_children(
     }
 }
 
-/// A node's own fields without `children` or `position`: the shallow
-/// part of [`node_value`].
-fn node_value_shallow(arena: &Arena<'_>, id: NodeId) -> Value {
-    let mut node = node_fields(arena.kind(id));
-    node.remove("children");
-    Value::Object(node)
-}
-
 /// The `position` object for the byte span `[start, end)`.
-fn position_value(source: &str, lines: &LineIndex, span: Span) -> Value {
-    let point = |at: usize| -> Value {
+fn position_value(source: &str, lines: &LineIndex, span: Span) -> Json {
+    let point = |at: usize| -> Json {
         let Point {
             line,
             column,
             offset,
         } = lines.point(source, at);
-        json!({
-            "line": line,
-            "column": column,
-            "offset": offset,
-        })
+        Json::object([
+            ("line", Json::from(line)),
+            ("column", Json::from(column)),
+            ("offset", Json::from(offset)),
+        ])
     };
-    json!({
-        "start": point(span.start),
-        "end": point(span.end),
-    })
+    Json::object([("start", point(span.start)), ("end", point(span.end))])
 }
 
 /// The node for one arena node: its type, position, own fields and
 /// children.
-fn node_value(arena: &Arena<'_>, id: NodeId, source: &str, lines: &LineIndex) -> Value {
+#[cfg(feature = "serde")]
+fn node_value(arena: &Arena<'_>, id: NodeId, source: &str, lines: &LineIndex) -> Json {
     let mut node = node_fields(arena.kind(id));
     if node.contains_key("children") {
         node.insert("children".into(), children_value(arena, id, source, lines));
@@ -262,114 +274,118 @@ fn node_value(arena: &Arena<'_>, id: NodeId, source: &str, lines: &LineIndex) ->
         "position".into(),
         position_value(source, lines, arena.span(id)),
     );
-    Value::Object(node)
+    Json::Object(node)
 }
 
 /// A node's type and own fields, with an empty `children` array for
 /// the kinds that carry one and no position: the part of a node that
 /// does not depend on its subtree.
-fn node_fields(kind: &Node<'_>) -> Map<String, Value> {
-    let mut node = Map::new();
+fn node_fields(kind: &Node<'_>) -> BTreeMap<String, Json> {
+    let mut node = BTreeMap::new();
     match kind {
         Node::Document => {
-            node.insert("type".into(), json!("document"));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("document"));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::BlockQuote => {
-            node.insert("type".into(), json!("block_quote"));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("block_quote"));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::List(data) => {
-            node.insert("type".into(), json!("list"));
-            node.insert("ordered".into(), json!(data.ordered));
-            node.insert("start".into(), json!(data.start));
-            node.insert("tight".into(), json!(data.tight));
-            node.insert("marker".into(), json!(char::from(data.marker)));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("list"));
+            node.insert("ordered".into(), Json::from(data.ordered));
+            node.insert("start".into(), Json::from(data.start));
+            node.insert("tight".into(), Json::from(data.tight));
+            node.insert(
+                "marker".into(),
+                Json::from(char::from(data.marker).to_string()),
+            );
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::Item(data) => {
-            node.insert("type".into(), json!("item"));
-            node.insert("padding".into(), json!(data.padding));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("item"));
+            node.insert("padding".into(), Json::from(data.padding));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::Heading(data) => {
-            node.insert("type".into(), json!("heading"));
-            node.insert("level".into(), json!(data.level));
-            node.insert("setext".into(), json!(data.setext));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("heading"));
+            node.insert("level".into(), Json::from(data.level));
+            node.insert("setext".into(), Json::from(data.setext));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::ThematicBreak => {
-            node.insert("type".into(), json!("thematic_break"));
+            node.insert("type".into(), Json::from("thematic_break"));
         }
         Node::Paragraph => {
-            node.insert("type".into(), json!("paragraph"));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("paragraph"));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::CodeBlock(data) => {
-            node.insert("type".into(), json!("code_block"));
-            node.insert("fenced".into(), json!(data.fenced));
+            node.insert("type".into(), Json::from("code_block"));
+            node.insert("fenced".into(), Json::from(data.fenced));
             node.insert(
                 "fence_char".into(),
-                json!(char::from(data.fence_char).to_string()),
+                Json::from(char::from(data.fence_char).to_string()),
             );
-            node.insert("info".into(), json!(data.info.as_deref()));
-            node.insert("literal".into(), json!(data.literal));
+            node.insert("info".into(), Json::from(data.info.as_deref()));
+            node.insert("literal".into(), Json::from(&*data.literal));
         }
         Node::HtmlBlock(data) => {
-            node.insert("type".into(), json!("html_block"));
-            node.insert("kind".into(), json!(data.kind));
-            node.insert("literal".into(), json!(data.literal));
+            node.insert("type".into(), Json::from("html_block"));
+            node.insert("kind".into(), Json::from(data.kind));
+            node.insert("literal".into(), Json::from(&*data.literal));
         }
         Node::Text(text) => {
-            node.insert("type".into(), json!("text"));
-            node.insert("value".into(), json!(text));
+            node.insert("type".into(), Json::from("text"));
+            node.insert("value".into(), Json::from(&**text));
         }
         Node::CodeSpan(text) => {
-            node.insert("type".into(), json!("code_span"));
+            node.insert("type".into(), Json::from("code_span"));
             // The raw source between the fence markers, backslashes and
             // all; renderers strip the edges. Same rule as the tree.
-            node.insert("value".into(), json!(text));
+            node.insert("value".into(), Json::from(&**text));
         }
         Node::InlineHtml(text) => {
-            node.insert("type".into(), json!("inline_html"));
-            node.insert("value".into(), json!(text));
+            node.insert("type".into(), Json::from("inline_html"));
+            node.insert("value".into(), Json::from(&**text));
         }
         Node::SoftBreak => {
-            node.insert("type".into(), json!("soft_break"));
+            node.insert("type".into(), Json::from("soft_break"));
         }
         Node::HardBreak => {
-            node.insert("type".into(), json!("hard_break"));
+            node.insert("type".into(), Json::from("hard_break"));
         }
         Node::Emphasis => {
-            node.insert("type".into(), json!("emphasis"));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("emphasis"));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::Strong => {
-            node.insert("type".into(), json!("strong"));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("type".into(), Json::from("strong"));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::Link(data) => {
-            node.insert("type".into(), json!("link"));
-            node.insert("url".into(), json!(data.url));
-            node.insert("title".into(), json!(data.title.as_deref()));
-            node.insert("image".into(), json!(data.image));
+            node.insert("type".into(), Json::from("link"));
+            node.insert("url".into(), Json::from(&*data.url));
+            node.insert("title".into(), Json::from(data.title.as_deref()));
+            node.insert("image".into(), Json::from(data.image));
             node.insert("reference".into(), reference_value(&data.reference));
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
         Node::Extension(ext) => {
-            node.insert("type".into(), json!(ext.kind.as_str()));
+            node.insert("type".into(), Json::from(ext.kind.as_str()));
             node.insert("attrs".into(), attrs_value(&ext.attrs));
             // Extension nodes always carry children, even when empty,
             // so consumers can treat extension kinds uniformly.
-            node.insert("children".into(), Value::Array(Vec::new()));
+            node.insert("children".into(), Json::Array(Vec::new()));
         }
     }
     node
 }
 
 /// The children of one node.
-fn children_value(arena: &Arena<'_>, id: NodeId, source: &str, lines: &LineIndex) -> Value {
-    Value::Array(
+#[cfg(feature = "serde")]
+fn children_value(arena: &Arena<'_>, id: NodeId, source: &str, lines: &LineIndex) -> Json {
+    Json::Array(
         arena
             .children(id)
             .iter()
@@ -380,32 +396,35 @@ fn children_value(arena: &Arena<'_>, id: NodeId, source: &str, lines: &LineIndex
 
 /// The `reference` field of a link: `null` for an inline link, or the
 /// reference label and how the reference was written.
-fn reference_value(reference: &Option<LinkRef<'_>>) -> Value {
+fn reference_value(reference: &Option<LinkRef<'_>>) -> Json {
     match reference {
-        None => Value::Null,
-        Some(link_ref) => json!({
-            "label": link_ref.label,
-            "kind": match link_ref.kind {
-                LinkRefKind::Full => "full",
-                LinkRefKind::Collapsed => "collapsed",
-                LinkRefKind::Shortcut => "shortcut",
-            },
-        }),
+        None => Json::Null,
+        Some(link_ref) => Json::object([
+            ("label", Json::from(&*link_ref.label)),
+            (
+                "kind",
+                Json::from(match link_ref.kind {
+                    LinkRefKind::Full => "full",
+                    LinkRefKind::Collapsed => "collapsed",
+                    LinkRefKind::Shortcut => "shortcut",
+                }),
+            ),
+        ]),
     }
 }
 
 /// Extension attributes as `{name, value}` pairs, in declaration order.
-fn attrs_value(attrs: &[(Name, AttrValue)]) -> Value {
-    Value::Array(
+fn attrs_value(attrs: &[(Name, AttrValue)]) -> Json {
+    Json::Array(
         attrs
             .iter()
             .map(|(name, value)| {
                 let value = match value {
-                    AttrValue::Str(text) => json!(text),
-                    AttrValue::Int(number) => json!(number),
-                    AttrValue::Bool(flag) => json!(flag),
+                    AttrValue::Str(text) => Json::from(text.as_str()),
+                    AttrValue::Int(number) => Json::from(*number),
+                    AttrValue::Bool(flag) => Json::Bool(*flag),
                 };
-                json!({ "name": name.as_str(), "value": value })
+                Json::object([("name", Json::from(name.as_str())), ("value", value)])
             })
             .collect(),
     )

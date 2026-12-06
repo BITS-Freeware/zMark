@@ -11,12 +11,12 @@
 //! what zMark does. Any other extension's node keeps its kind name as its
 //! `type`, with its attributes and children.
 
-use serde_json::{Map, Value, json};
 use zmark_core::arena::NodeId;
 use zmark_core::extension::{AttrValue, ExtNode};
 use zmark_core::node::Node;
 
 use super::Cx;
+use crate::Json;
 use crate::nodes::{
     Delete, Element, FootnoteDefinition, FootnoteReference, InlineMath, MathData, MathProperties,
     MathText, Mdast, Table, TableCell, TableRow, Text, Unknown, WikiLink, Yaml,
@@ -57,20 +57,20 @@ pub(super) fn is_unresolved_reference(node: &Node<'_>) -> bool {
 }
 
 /// An attribute value as JSON.
-fn attr_json(value: &AttrValue) -> Value {
+fn attr_json(value: &AttrValue) -> Json {
     match value {
-        AttrValue::Str(text) => Value::String(text.clone()),
-        AttrValue::Int(number) => Value::from(*number),
-        AttrValue::Bool(flag) => Value::Bool(*flag),
+        AttrValue::Str(text) => Json::String(text.clone()),
+        AttrValue::Int(number) => Json::from(*number),
+        AttrValue::Bool(flag) => Json::Bool(*flag),
     }
 }
 
 /// The `data` of a node with no remark counterpart: the HTML element and
 /// its attributes.
-fn element_data(name: &str, properties: Value) -> Value {
+fn element_data(name: &str, properties: Json) -> Json {
     match properties {
-        Value::Object(map) if map.is_empty() => json!({ "hName": name }),
-        properties => json!({ "hName": name, "hProperties": properties }),
+        Json::Object(map) if map.is_empty() => Json::object([("hName", Json::from(name))]),
+        properties => Json::object([("hName", Json::from(name)), ("hProperties", properties)]),
     }
 }
 
@@ -93,20 +93,20 @@ impl<'a> Cx<'a> {
             kind::DESCRIPTION_LIST => vec![Mdast::Element(Element {
                 type_: "descriptionList",
                 children: self.ext_block_children(id),
-                data: element_data("dl", json!({})),
+                data: element_data("dl", Json::Object(Default::default())),
                 position,
             })],
             kind::DESCRIPTION_ITEM => self.ext_block_children(id),
             kind::DESCRIPTION_TERM => vec![Mdast::Element(Element {
                 type_: "descriptionTerm",
                 children: self.deferred_inlines(id),
-                data: element_data("dt", json!({})),
+                data: element_data("dt", Json::Object(Default::default())),
                 position,
             })],
             kind::DESCRIPTION_DETAILS => vec![Mdast::Element(Element {
                 type_: "descriptionDetails",
                 children: self.deferred_blocks(id),
-                data: element_data("dd", json!({})),
+                data: element_data("dd", Json::Object(Default::default())),
                 position,
             })],
             _ => vec![self.unknown(id, node, false)],
@@ -353,7 +353,7 @@ impl<'a> Cx<'a> {
             kind::MARK => Mdast::Element(Element {
                 type_: "mark",
                 children: self.deferred_inlines(id),
-                data: element_data("mark", json!({})),
+                data: element_data("mark", Json::Object(Default::default())),
                 position,
             }),
             kind::WIKI_LINK => self.wiki_link(id, node),
@@ -399,7 +399,13 @@ impl<'a> Cx<'a> {
                 value: label.to_string(),
                 position: self.position(label_start, inner_end),
             })],
-            data: element_data("a", json!({ "href": href, "className": ["wikilink"] })),
+            data: element_data(
+                "a",
+                Json::object([
+                    ("href", Json::from(href)),
+                    ("className", Json::Array(vec![Json::from("wikilink")])),
+                ]),
+            ),
             position: self.position(span.start, span.end),
         })
     }
@@ -409,10 +415,11 @@ impl<'a> Cx<'a> {
     /// block content, whichever they are.
     fn unknown(&self, id: NodeId, node: &ExtNode, inline: bool) -> Mdast {
         let span = self.span(id);
-        let mut attributes = Map::new();
-        for (name, value) in &node.attrs {
-            attributes.insert(name.to_string(), attr_json(value));
-        }
+        let attributes = Json::object(
+            node.attrs
+                .iter()
+                .map(|(name, value)| (name.as_str(), attr_json(value))),
+        );
         let kids = self.doc.arena.children(id);
         let inline_kids = kids
             .first()
@@ -424,7 +431,7 @@ impl<'a> Cx<'a> {
         };
         Mdast::Unknown(Unknown {
             type_: node.kind.to_string(),
-            attributes: Value::Object(attributes),
+            attributes,
             children,
             position: self.position(span.start, span.end),
         })

@@ -8,11 +8,11 @@
 //!
 //! Only the shape the serializers need is here: objects whose keys the
 //! caller writes in sorted order (the order `serde_json`'s default map
-//! produces), arrays, and scalars. Small, shallow values (positions,
-//! attributes) go through [`JsonWriter::value`], which recurses over a
-//! `serde_json::Value`; its depth is the value's, never the document's.
+//! produces), arrays, and scalars. Small, shallow values (attributes,
+//! a node's `data`) go through [`JsonWriter::value`], which recurses
+//! over a [`Json`]; its depth is the value's, never the document's.
 
-use serde_json::Value;
+use crate::Json;
 
 /// Writes JSON text into a string.
 pub struct JsonWriter {
@@ -106,35 +106,55 @@ impl JsonWriter {
     }
 
     /// Writes a `key: value` member with a shallow value.
-    pub fn field(&mut self, key: &str, value: &Value) {
+    pub fn field(&mut self, key: &str, value: &Json) {
         self.key(key);
         self.value(value);
     }
 
-    /// Writes a value already serialized by `serde_json` in this
-    /// writer's style, indenting its lines to the current depth.
-    pub fn raw(&mut self, json: &str) {
-        if self.pretty && json.contains('\n') {
-            // JSON strings escape their newlines, so every raw newline
-            // is the formatter's own.
-            let mut indent = String::from("\n");
-            for _ in 0..self.open.len() {
-                indent.push_str("  ");
-            }
-            self.out.push_str(&json.replace('\n', &indent));
-        } else {
-            self.out.push_str(json);
-        }
+    /// Writes `null`.
+    pub fn null(&mut self) {
+        self.out.push_str("null");
     }
 
-    /// Writes a shallow `serde_json::Value`, recursing over it.
-    pub fn value(&mut self, value: &Value) {
+    /// Writes `true` or `false`.
+    pub fn bool(&mut self, flag: bool) {
+        self.out.push_str(if flag { "true" } else { "false" });
+    }
+
+    /// Writes a whole number.
+    pub fn number(&mut self, number: i64) {
+        use std::fmt::Write;
+        let _ = write!(self.out, "{number}");
+    }
+
+    /// Writes a whole number that may not fit an `i64`.
+    pub fn unsigned(&mut self, number: u64) {
+        use std::fmt::Write;
+        let _ = write!(self.out, "{number}");
+    }
+
+    /// Writes a string.
+    pub fn string(&mut self, text: &str) {
+        write_string(&mut self.out, text);
+    }
+
+    /// Writes a shallow [`Json`] value, recursing over it.
+    pub fn value(&mut self, value: &Json) {
         match value {
-            Value::Null => self.out.push_str("null"),
-            Value::Bool(flag) => self.out.push_str(if *flag { "true" } else { "false" }),
-            Value::Number(number) => self.out.push_str(&number.to_string()),
-            Value::String(text) => write_string(&mut self.out, text),
-            Value::Array(items) => {
+            Json::Null => self.null(),
+            Json::Bool(flag) => self.bool(*flag),
+            // A number is an `i64` or a `u64`; neither needs `i128`
+            // formatting, which would add its division routines to the
+            // WebAssembly module.
+            Json::Number(number) => match (i64::try_from(*number), u64::try_from(*number)) {
+                (Ok(signed), _) => self.number(signed),
+                (_, Ok(unsigned)) => self.unsigned(unsigned),
+                // Out of both ranges: written as the nearest end.
+                _ if *number < 0 => self.number(i64::MIN),
+                _ => self.unsigned(u64::MAX),
+            },
+            Json::String(text) => self.string(text),
+            Json::Array(items) => {
                 self.begin_array();
                 for item in items {
                     self.element();
@@ -142,7 +162,7 @@ impl JsonWriter {
                 }
                 self.end_array();
             }
-            Value::Object(map) => {
+            Json::Object(map) => {
                 self.begin_object();
                 for (key, item) in map {
                     self.key(key);
@@ -190,12 +210,32 @@ pub fn write_string(out: &mut String, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    /// The same value as a [`Json`].
+    fn convert(value: &Value) -> Json {
+        match value {
+            Value::Null => Json::Null,
+            Value::Bool(flag) => Json::Bool(*flag),
+            Value::Number(number) => Json::Number(
+                number
+                    .as_i64()
+                    .map(i128::from)
+                    .or_else(|| number.as_u64().map(i128::from))
+                    .expect("a whole number"),
+            ),
+            Value::String(text) => Json::String(text.clone()),
+            Value::Array(items) => Json::Array(items.iter().map(convert).collect()),
+            Value::Object(map) => {
+                Json::object(map.iter().map(|(key, item)| (key.clone(), convert(item))))
+            }
+        }
+    }
 
     fn both(value: &Value) {
         for pretty in [false, true] {
             let mut writer = JsonWriter::new(pretty);
-            writer.value(value);
+            writer.value(&convert(value));
             let expected = if pretty {
                 serde_json::to_string_pretty(value).unwrap()
             } else {

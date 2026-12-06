@@ -17,8 +17,15 @@ workspace = true
 
 [dependencies]
 zmark-core.workspace = true
-serde = { version = "1", default-features = false, features = ["derive", "std"] }
-serde_json = { version = "1", features = ["raw_value"] }
+serde = { version = "1", default-features = false, features = ["derive", "std"], optional = true }
+
+[features]
+default = ["serde"]
+# `serde::Serialize` for the mdast tree and `Json`. The export itself
+# never needs it: `to_json` writes the tree directly (decision 0068).
+serde = ["dep:serde"]
 
 [dev-dependencies]
+serde = { version = "1", default-features = false, features = ["derive", "std"] }
+serde_json = { version = "1", features = ["raw_value"] }
 zmark-ext = { path = "../zmark-ext" }
