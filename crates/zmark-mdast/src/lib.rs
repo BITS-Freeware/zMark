@@ -61,7 +61,7 @@ pub struct Position {
 ///
 /// Lines are separated by the spec's line endings: `\n`, `\r\n` or a lone
 /// `\r`. The index records where each line starts in bytes and in UTF-16
-/// code units, plus the UTF-16 offset at every [`CHECKPOINT`] bytes, so
+/// code units, plus the UTF-16 offset at every 64th byte (a checkpoint), so
 /// a point is a binary search plus a scan of at most one checkpoint's
 /// stretch. Scanning from the line's start instead made a long line
 /// with many nodes quadratic.
