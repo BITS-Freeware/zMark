@@ -480,7 +480,7 @@ impl Renderer<'_> {
     /// How a hooked node's children render, and the `tight` they get:
     /// the way the node's usual rendering renders them, so a kept
     /// rendering serves both the hook and a decline.
-    fn hooked_child_mode(&self, id: NodeId, tight: bool, inline: bool) -> (ChildMode, bool) {
+    fn hooked_child_mode(&self, id: NodeId, inline: bool) -> (ChildMode, bool) {
         let inline_mode = |inline: bool| {
             if inline {
                 ChildMode::Inline
@@ -490,7 +490,6 @@ impl Renderer<'_> {
         };
         match self.arena.kind(id) {
             Node::List(data) => (ChildMode::Item, data.tight),
-            Node::Item(_) => (ChildMode::Block, tight),
             Node::Heading(_) | Node::Paragraph | Node::Emphasis | Node::Strong | Node::Link(_) => {
                 (ChildMode::Inline, false)
             }
@@ -616,7 +615,7 @@ impl Renderer<'_> {
                 if self.replay(id) {
                     return;
                 }
-                let (mode, child_tight) = self.hooked_child_mode(id, false, true);
+                let (mode, child_tight) = self.hooked_child_mode(id, true);
                 let then = Step::Offer(id, false, ChildMode::Inline);
                 self.children_first(id, mode, child_tight, then, stack);
             }
@@ -707,8 +706,12 @@ impl Renderer<'_> {
     /// Expands one block node into work-stack steps. A node the kind
     /// hooks may render is offered once its children are kept.
     fn block(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
-        if self.kind_hooks_for(id).is_some() {
-            let (mode, child_tight) = self.hooked_child_mode(id, tight, false);
+        // An item in a block's place (an extension moved it out of its
+        // list) renders as a loose item through `item`, which offers it
+        // to the hooks as it offers any item; offering it here as well
+        // would keep its children with the enclosing block's `tight`.
+        if self.kind_hooks_for(id).is_some() && !matches!(self.arena.kind(id), Node::Item(_)) {
+            let (mode, child_tight) = self.hooked_child_mode(id, false);
             let then = Step::Offer(id, tight, ChildMode::Block);
             self.children_first(id, mode, child_tight, then, stack);
             return;
