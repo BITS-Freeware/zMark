@@ -235,6 +235,41 @@ impl Editor {
         old_source: &'old str,
         new_source: &'new str,
     ) -> (Document<'new>, Vec<Span>) {
+        self.update_from(Previous::Shared(previous), old_source, new_source)
+    }
+
+    /// [`update`](Self::update) for a caller that is done with the
+    /// previous document: the result is the same, but the unchanged
+    /// blocks move into the new document instead of being copied, so
+    /// an edit costs time in proportion to the reparsed window plus
+    /// one light pass over the nodes, not a copy of the whole tree
+    /// and a drop of the old one (decision 0068).
+    ///
+    /// The previous document's storage is reused, so ids of unchanged
+    /// nodes stay as they were, released ids of replaced blocks stay
+    /// empty, and the window's nodes take new ids at the end; once the
+    /// released ids outnumber the live ones the arena is compacted.
+    /// Node ids are therefore not in document order after an owned
+    /// update; nothing in zMark relies on that order.
+    #[must_use]
+    pub fn update_owned<'old, 'new>(
+        &self,
+        previous: Document<'old>,
+        old_source: &'old str,
+        new_source: &'new str,
+    ) -> (Document<'new>, Vec<Span>) {
+        self.update_from(Previous::Owned(previous), old_source, new_source)
+    }
+
+    /// Both updates: plan against the previous document, then copy
+    /// what it keeps into a new document, or move the document itself
+    /// when the caller hands it over.
+    fn update_from<'old, 'new>(
+        &self,
+        previous: Previous<'_, 'old>,
+        old_source: &'old str,
+        new_source: &'new str,
+    ) -> (Document<'new>, Vec<Span>) {
         let full = || {
             (
                 parse_with(new_source, &self.options),
@@ -244,30 +279,88 @@ impl Editor {
         let Some(plan) = Plan::of(&self.options) else {
             return full();
         };
-        let checkpoint = checkpoint_from(previous);
-        match diff_regions(old_source, new_source).as_slice() {
-            // The sources are identical: mount the whole document at
-            // shift zero. The result is value-identical to a full
-            // parse and costs no parse.
-            [] => (
-                assemble(
-                    previous,
-                    &checkpoint,
-                    old_source,
-                    new_source,
-                    checkpoint.blocks.len(),
-                    old_source.len(),
-                    &empty_document(&self.options),
-                    0,
-                    None,
-                ),
-                Vec::new(),
-            ),
-            [region] => self
-                .update_region(previous, &checkpoint, &plan, old_source, new_source, region)
-                .unwrap_or_else(full),
+        let checkpoint = checkpoint_from(previous.get());
+        let window = match diff_regions(old_source, new_source).as_slice() {
+            // Identical sources: every block is kept at shift zero. The
+            // result is value-identical to a full parse and costs no
+            // parse.
+            [] => Window {
+                first: checkpoint.blocks.len(),
+                prefix_end: old_source.len(),
+                fragment: empty_document(&self.options),
+                window_blocks: 0,
+                tail: None,
+            },
+            [region] => match self.plan_window(
+                previous.get(),
+                &checkpoint,
+                &plan,
+                old_source,
+                new_source,
+                region,
+            ) {
+                Some(window) => window,
+                None => return full(),
+            },
             // A multi-site edit is not split into regions yet.
-            _ => full(),
+            _ => return full(),
+        };
+        let identical = old_source == new_source;
+        let replaced = replaced_blocks(&checkpoint, &window);
+        match previous {
+            Previous::Shared(shared) => {
+                let document = assemble(shared, &checkpoint, old_source, new_source, &window);
+                if identical {
+                    return (document, Vec::new());
+                }
+                self.conclude(
+                    document,
+                    new_source,
+                    &plan,
+                    &window,
+                    &shared.arena,
+                    &replaced,
+                )
+            }
+            // The window passes compare the new window with the blocks
+            // it replaced, which the move releases: a copy of those
+            // alone stays behind for them.
+            Previous::Owned(owned) => {
+                let mut side = Arena::new();
+                let side_root = side.alloc(Node::Document, Span::default());
+                if !identical && !plan.whole_passes.is_empty() {
+                    side.copy_subtrees(&owned.arena, &replaced, side_root, |kind, span| {
+                        (kind.clone(), span)
+                    });
+                }
+                let document = assemble_owned(owned, old_source, new_source, &window);
+                if identical {
+                    return (document, Vec::new());
+                }
+                let replaced = side.children(side_root).to_vec();
+                self.conclude(document, new_source, &plan, &window, &side, &replaced)
+            }
+        }
+    }
+
+    /// Runs [`finish`](Self::finish) over an assembled document and
+    /// returns it with its changed spans, or a full parse when a pass
+    /// made the update take one.
+    fn conclude<'new>(
+        &self,
+        mut document: Document<'new>,
+        new_source: &'new str,
+        plan: &Plan,
+        window: &Window<'new>,
+        previous: &Arena<'_>,
+        replaced: &[NodeId],
+    ) -> (Document<'new>, Vec<Span>) {
+        match self.finish(&mut document, new_source, plan, window, previous, replaced) {
+            Some(changed) => (document, changed),
+            None => (
+                parse_with(new_source, &self.options),
+                vec![whole(new_source)],
+            ),
         }
     }
 
@@ -294,20 +387,21 @@ impl Editor {
         }
     }
 
-    /// The one-region incremental path: mount the byte-identical
-    /// prefix blocks, reparse the chosen window, mount the unchanged
-    /// tail with shifted spans, and re-derive the document-wide
-    /// collections. `None` means a guard failed and the caller takes
-    /// the full parse.
-    fn update_region<'old, 'new>(
+    /// The one-region incremental path's planning: choose the blocks
+    /// to reparse, reparse them, and check every guard. The caller
+    /// then assembles the new document from the previous one's
+    /// unchanged blocks and the reparsed window, by copy or by move,
+    /// and finishes it with [`finish`](Self::finish). `None` means a
+    /// guard failed and the caller takes the full parse.
+    fn plan_window<'new>(
         &self,
-        previous: &Document<'old>,
+        previous: &Document<'_>,
         checkpoint: &Checkpoint,
         plan: &Plan,
-        old_source: &'old str,
+        old_source: &str,
         new_source: &'new str,
         region: &EditRegion,
-    ) -> Option<(Document<'new>, Vec<Span>)> {
+    ) -> Option<Window<'new>> {
         let mut first = region_blocks(checkpoint, region.old_start, region.old_end)?;
         // A block that may continue across a blank line cannot end the
         // prefix: the edited text after it could continue it. Start
@@ -519,18 +613,31 @@ impl Editor {
         }
         let window_end_new = prefix_end + window_len;
         let tail_delta = window_end_new as isize - window_end_old as isize;
-        let mut document = assemble(
-            previous,
-            checkpoint,
-            old_source,
-            new_source,
+        Some(Window {
             first,
             prefix_end,
-            &fragment,
+            fragment,
             window_blocks,
-            tail.map(|index| (index, window_end_old, tail_delta)),
-        );
-        let mut changed_from = prefix_end;
+            tail: tail.map(|index| (index, window_end_old, tail_delta)),
+        })
+    }
+
+    /// Finishes an assembled document: runs the whole-tree passes, each
+    /// first over the window alone when it can settle it there, and
+    /// returns the changed spans. `replaced` are the blocks the window
+    /// replaced, in `previous`. `None` means a pass made the update
+    /// take the full parse.
+    fn finish<'new>(
+        &self,
+        document: &mut Document<'new>,
+        new_source: &'new str,
+        plan: &Plan,
+        window: &Window<'_>,
+        previous: &Arena<'_>,
+        replaced: &[NodeId],
+    ) -> Option<Vec<Span>> {
+        let first = window.first;
+        let mut changed_from = window.prefix_end;
         // Window passes may have recorded problems after the window's
         // parse sorted its own; the parts are disjoint, so one sort
         // restores document order.
@@ -542,13 +649,9 @@ impl Editor {
             // cannot, it and every pass after it run over the whole
             // document: a full run may rewrite the prefix or the tail,
             // which the later passes' window updates take as settled.
-            let replaced: Vec<NodeId> = checkpoint.blocks
-                [first..tail.unwrap_or(checkpoint.blocks.len())]
-                .iter()
-                .map(|block| block.root)
-                .collect();
-            let window: Vec<NodeId> =
-                document.arena.children(document.root)[first..first + window_blocks].to_vec();
+            let window_ids: Vec<NodeId> = document.arena.children(document.root)
+                [first..first + window.window_blocks]
+                .to_vec();
             let mut settled = 0;
             for &index in &plan.whole_passes {
                 let mut ctx = WindowCtx {
@@ -556,9 +659,9 @@ impl Editor {
                     root: document.root,
                     source: new_source,
                     options: &self.options,
-                    window: &window,
-                    previous: &previous.arena,
-                    replaced: &replaced,
+                    window: &window_ids,
+                    previous,
+                    replaced,
                 };
                 if !extensions[index].post_process_window(&mut ctx) {
                     break;
@@ -575,26 +678,66 @@ impl Editor {
                             && extensions[index].owns_problem(problem)
                     })
                 });
+                // A whole-tree pass may rewrite prefix blocks too: the
+                // arena records what the passes change, and the report
+                // starts at the first prefix block they changed.
+                document.arena.track_changes();
                 for &index in rest {
                     let problems = document.problems.len();
-                    self.run_passes(&mut document, new_source, &[index]);
+                    self.run_passes(document, new_source, &[index]);
                     if document.problems.len() != problems && !plan.document_passes.contains(&index)
                     {
                         return None;
                     }
                 }
                 zmark_core::parser::sort_problems(&mut document.problems);
-                // A whole-tree pass may rewrite prefix blocks too:
-                // report from the first one it changed.
-                if let Some(at) = first_changed_prefix_block(previous, checkpoint, &document, first)
-                {
-                    changed_from = at;
+                let changes = document.arena.take_changes();
+                if let Some(at) = first_changed_block(document, &changes, first) {
+                    changed_from = changed_from.min(at);
                 }
             }
         }
-        let changed = vec![Span::new(changed_from, new_source.len())];
-        Some((document, changed))
+        Some(vec![Span::new(changed_from, new_source.len())])
     }
+}
+
+/// The document an update starts from: one the caller keeps, whose
+/// unchanged blocks the update copies, or one it hands over, which the
+/// update consumes. It lives for one call, passed down by value once,
+/// so the owned document's size costs nothing a box would save.
+#[allow(clippy::large_enum_variant)]
+enum Previous<'p, 'old> {
+    Shared(&'p Document<'old>),
+    Owned(Document<'old>),
+}
+
+impl<'old> Previous<'_, 'old> {
+    fn get(&self) -> &Document<'old> {
+        match self {
+            Previous::Shared(document) => document,
+            Previous::Owned(document) => document,
+        }
+    }
+}
+
+/// The outcome of [`Editor::plan_window`]: what an update reparsed and
+/// where it goes.
+struct Window<'new> {
+    /// The index of the first replaced top-level block; the blocks
+    /// before it are the prefix.
+    first: usize,
+    /// Where the prefix ends, the same offset in both sources.
+    prefix_end: usize,
+    /// The reparsed window, parsed from the new source at `prefix_end`
+    /// (its spans count from there).
+    fragment: Document<'new>,
+    /// How many of the fragment's top-level blocks are the window's;
+    /// any after them belong to the line it was parsed with.
+    window_blocks: usize,
+    /// The copied tail: the index of its first block in the previous
+    /// document, where the window ended in the old source, and the
+    /// tail's shift; `None` when the window runs to the end.
+    tail: Option<(usize, usize, isize)>,
 }
 
 /// Whether a window parsed together with the first line of the block
@@ -621,37 +764,42 @@ fn closes_at(fragment: &Document<'_>, boundary: usize) -> bool {
             .is_none_or(|&id| !tail_continues_kind(fragment.arena.kind(id)))
 }
 
-/// The start of the first prefix block whose attributes, claims, kinds
-/// or children a whole-tree pass changed, comparing the mounted prefix against the
-/// previous document node for node.
-fn first_changed_prefix_block(
-    previous: &Document<'_>,
-    checkpoint: &Checkpoint,
-    document: &Document<'_>,
-    first: usize,
-) -> Option<usize> {
-    let mounted = document.arena.children(document.root);
-    for (meta, &now) in checkpoint.blocks[..first].iter().zip(mounted) {
-        let mut stack = vec![(meta.root, now)];
-        while let Some((old, new)) = stack.pop() {
-            if previous.arena.attrs(old) != document.arena.attrs(new)
-                || previous.arena.extension_of(old) != document.arena.extension_of(new)
-                || previous.arena.kind(old) != document.arena.kind(new)
-                || previous.arena.children(old).len() != document.arena.children(new).len()
-            {
-                return Some(meta.span.start);
+/// The start of the first top-level block before `first` that holds a
+/// node in `changes`, in the document's coordinates.
+fn first_changed_block(document: &Document<'_>, changes: &[NodeId], first: usize) -> Option<usize> {
+    let arena = &document.arena;
+    let blocks = &arena.children(document.root)[..first.min(arena.children(document.root).len())];
+    let mut earliest: Option<usize> = None;
+    for &node in changes {
+        // The top-level block holding the node: its ancestor whose
+        // parent is the root. The root itself, changed, changes its
+        // child list, which an update reports from the window anyway.
+        let mut block = node;
+        while let Some(parent) = arena.parent(block) {
+            if parent == document.root {
+                break;
             }
-            stack.extend(
-                previous
-                    .arena
-                    .children(old)
-                    .iter()
-                    .copied()
-                    .zip(document.arena.children(new).iter().copied()),
-            );
+            block = parent;
+        }
+        if arena.parent(block) != Some(document.root) {
+            continue;
+        }
+        // Prefix blocks sit in document order; find this one by its
+        // span, then confirm it by id, since an extension may have set
+        // any span.
+        let start = arena.span(block).start;
+        let at = blocks.partition_point(|&id| arena.span(id).start < start);
+        let index = blocks[at..]
+            .iter()
+            .take_while(|&&id| arena.span(id).start == start)
+            .position(|&id| id == block)
+            .map(|offset| at + offset)
+            .or_else(|| blocks.iter().position(|&id| id == block));
+        if let Some(index) = index {
+            earliest = Some(earliest.map_or(index, |seen: usize| seen.min(index)));
         }
     }
-    None
+    earliest.map(|index| arena.span(blocks[index]).start)
 }
 
 /// A span covering all of `source`.
@@ -756,18 +904,20 @@ fn region_blocks(checkpoint: &Checkpoint, start: usize, end: usize) -> Option<us
 /// With `first` equal to the block count, `prefix_end` equal to the
 /// old source's length and no tail this mounts the whole checkpoint —
 /// the identical-sources path.
-#[allow(clippy::too_many_arguments)]
 fn assemble<'old, 'new>(
     previous: &Document<'old>,
     checkpoint: &Checkpoint,
     old_source: &'old str,
     new_source: &'new str,
-    first: usize,
-    prefix_end: usize,
-    fragment: &Document<'new>,
-    window_blocks: usize,
-    tail: Option<(usize, usize, isize)>,
+    window: &Window<'new>,
 ) -> Document<'new> {
+    let Window {
+        first,
+        prefix_end,
+        ref fragment,
+        window_blocks,
+        tail,
+    } = *window;
     let delta = prefix_end as isize;
     let mut arena = Arena::new();
     arena.reserve(previous.arena.len() + fragment.arena.len() + 1);
@@ -888,6 +1038,147 @@ fn assemble<'old, 'new>(
     }
 }
 
+/// The roots of the blocks a window replaces, in the previous document.
+fn replaced_blocks(checkpoint: &Checkpoint, window: &Window<'_>) -> Vec<NodeId> {
+    let end = window
+        .tail
+        .map_or(checkpoint.blocks.len(), |(from, _, _)| from);
+    checkpoint.blocks[window.first..end]
+        .iter()
+        .map(|block| block.root)
+        .collect()
+}
+
+/// [`assemble`] by move: the previous document's nodes become the new
+/// document's, the replaced blocks are released, and the window's
+/// blocks are copied in between the prefix and the tail. Spans and
+/// borrowed text move as [`Moved`] says; owned text moves as it is.
+fn assemble_owned<'old, 'new>(
+    previous: Document<'old>,
+    old_source: &'old str,
+    new_source: &'new str,
+    window: &Window<'new>,
+) -> Document<'new> {
+    let Document {
+        mut arena,
+        root,
+        link_defs,
+        defs,
+        problems,
+    } = previous;
+    let blocks = arena.children(root).to_vec();
+    let tail_from = window.tail.map_or(blocks.len(), |(from, _, _)| from);
+    arena.release_subtrees(&blocks[window.first..tail_from]);
+    // Which nodes belong to the tail: found by structure, not by span,
+    // since an extension may set any span.
+    let mut in_tail = vec![false; arena.len()];
+    let mut stack: Vec<NodeId> = blocks[tail_from..].to_vec();
+    while let Some(id) = stack.pop() {
+        in_tail[id.index()] = true;
+        stack.extend_from_slice(arena.children(id));
+    }
+    let prefix_end = window.prefix_end;
+    let prefix = Moved {
+        old: old_source,
+        new: new_source,
+        same: 0..prefix_end,
+        delta: 0,
+        text_delta: 0,
+    };
+    let tail = window.tail.map(|(_, window_end_old, tail_delta)| Moved {
+        old: old_source,
+        new: new_source,
+        same: window_end_old..old_source.len(),
+        delta: tail_delta,
+        text_delta: tail_delta,
+    });
+    let mut arena = arena.into_rebased(|id, kind, span| match &tail {
+        Some(moved) if in_tail[id.index()] => {
+            (moved.node_owned(kind), shift_span(span, moved.delta))
+        }
+        _ => (prefix.node_owned(kind), span),
+    });
+    arena.set_span(root, Span::new(0, new_source.len()));
+    // The root's children: the prefix blocks, the window's, the tail.
+    arena.set_children_from(root, &blocks[..window.first]);
+    let window_moved = Moved {
+        old: new_source,
+        new: new_source,
+        same: 0..new_source.len(),
+        delta: prefix_end as isize,
+        text_delta: 0,
+    };
+    let fragment = &window.fragment;
+    mount(
+        &mut arena,
+        &fragment.arena,
+        &fragment.arena.children(fragment.root)[..window.window_blocks],
+        root,
+        &window_moved,
+    );
+    arena.reserve_children(root, blocks.len() - tail_from);
+    for &block in &blocks[tail_from..] {
+        arena.push_child(root, block);
+    }
+    let root = if arena.released() * 2 > arena.len() {
+        arena.compact(root)
+    } else {
+        root
+    };
+    // Definitions and problems follow the same partition as in
+    // `assemble`: the guards proved every definition sits in the
+    // prefix and every problem in exactly one part.
+    let defs: Vec<SpannedDef<'new>> = defs
+        .into_iter()
+        .filter(|def| def.span.end <= prefix_end)
+        .map(|def| SpannedDef {
+            def: prefix.def_owned(def.def),
+            span: def.span,
+            titled: def.titled,
+        })
+        .collect();
+    let link_defs = link_defs
+        .into_iter()
+        .map(|(key, def)| (key, prefix.def_owned(def)))
+        .collect();
+    let window_len = match window.tail {
+        Some((_, window_end_old, tail_delta)) => {
+            (window_end_old as isize + tail_delta) as usize - prefix_end
+        }
+        None => 0,
+    };
+    let mut kept: Vec<Problem> = Vec::with_capacity(problems.len() + fragment.problems.len());
+    let mut tail_problems = Vec::new();
+    for problem in problems {
+        if problem.span.end <= prefix_end {
+            kept.push(problem);
+        } else if let Some((_, window_end_old, tail_delta)) = window.tail {
+            if problem.span.start >= window_end_old {
+                tail_problems.push(Problem::new(
+                    problem.message,
+                    shift_span(problem.span, tail_delta),
+                ));
+            }
+        }
+    }
+    for problem in &fragment.problems {
+        if window.tail.is_none() || problem.span.start < window_len {
+            kept.push(Problem::new(
+                problem.message.clone(),
+                shift_span(problem.span, prefix_end as isize),
+            ));
+        }
+    }
+    kept.extend(tail_problems);
+    Document {
+        arena,
+        root,
+        link_defs,
+        defs,
+        problems: kept,
+    }
+}
+
 /// How a mounted node's spans and borrowed text move from the source
 /// its arena was parsed from (`old`) to the new source: every span by
 /// `delta`, and text borrowed from `old` to the same bytes of `new`,
@@ -938,6 +1229,68 @@ impl<'new> Moved<'_, 'new> {
             label: self.text(&def.label),
             destination: self.text(&def.destination),
             title: self.maybe(def.title.as_ref()),
+        }
+    }
+
+    /// `text` moved into the new document: owned text moves as it is.
+    fn text_owned(&self, text: Cow<'_, str>) -> Cow<'new, str> {
+        match text {
+            Cow::Owned(owned) => Cow::Owned(owned),
+            Cow::Borrowed(borrowed) => self.text(borrowed),
+        }
+    }
+
+    fn maybe_owned(&self, text: Option<Cow<'_, str>>) -> Option<Cow<'new, str>> {
+        text.map(|text| self.text_owned(text))
+    }
+
+    /// A link reference definition moved into the new document.
+    fn def_owned(&self, def: LinkDef<'_>) -> LinkDef<'new> {
+        LinkDef {
+            label: self.text_owned(def.label),
+            destination: self.text_owned(def.destination),
+            title: self.maybe_owned(def.title),
+        }
+    }
+
+    /// `node` moved into the new document: [`node`](Self::node) without
+    /// copying what it owns.
+    fn node_owned(&self, node: Node<'_>) -> Node<'new> {
+        match node {
+            Node::Document => Node::Document,
+            Node::BlockQuote => Node::BlockQuote,
+            Node::List(data) => Node::List(data),
+            Node::Item(data) => Node::Item(data),
+            Node::Heading(data) => Node::Heading(data),
+            Node::ThematicBreak => Node::ThematicBreak,
+            Node::Paragraph => Node::Paragraph,
+            Node::CodeBlock(data) => Node::CodeBlock(CodeBlockData {
+                fenced: data.fenced,
+                fence_char: data.fence_char,
+                info: self.maybe_owned(data.info),
+                literal: self.text_owned(data.literal),
+            }),
+            Node::HtmlBlock(data) => Node::HtmlBlock(HtmlBlockData {
+                kind: data.kind,
+                literal: self.text_owned(data.literal),
+            }),
+            Node::Text(text) => Node::Text(self.text_owned(text)),
+            Node::CodeSpan(text) => Node::CodeSpan(self.text_owned(text)),
+            Node::InlineHtml(text) => Node::InlineHtml(self.text_owned(text)),
+            Node::SoftBreak => Node::SoftBreak,
+            Node::HardBreak => Node::HardBreak,
+            Node::Emphasis => Node::Emphasis,
+            Node::Strong => Node::Strong,
+            Node::Link(data) => Node::Link(LinkData {
+                url: self.text_owned(data.url),
+                title: self.maybe_owned(data.title),
+                image: data.image,
+                reference: data.reference.map(|reference| LinkRef {
+                    label: self.text_owned(reference.label),
+                    kind: reference.kind,
+                }),
+            }),
+            Node::Extension(data) => Node::Extension(data),
         }
     }
 

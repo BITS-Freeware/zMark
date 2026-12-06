@@ -1026,10 +1026,10 @@ struct zmark_document *zmark_parse(const struct zmark_options *options,
  *
  * `previous` must be a live document this library handed out. The new
  * document keeps the previous document's options — the update call
- * takes no options handle — and it retains the previous document's
- * source for as long as it lives, because parts of the previous parse
- * mount into the new tree; the caller may free the previous handle as
- * soon as the call returns. The changed spans, read with
+ * takes no options handle — and holds its own copy of `data`, the only
+ * text it borrows; the caller may free the previous handle as soon as
+ * the call returns. `zmark_update_in_place` updates a handle without
+ * a second one. The changed spans, read with
  * `zmark_document_spans`, are byte ranges of the new source that were
  * reparsed or whose spans moved, for a renderer patching its output; a
  * full-parse fallback reports the whole source and identical sources
@@ -1050,6 +1050,35 @@ struct zmark_document *zmark_update(const struct zmark_document *previous,
                                     size_t len,
                                     char *err,
                                     size_t err_cap);
+
+/**
+ * Updates `document` to `data` in place: the same document
+ * `zmark_update` would return, without a second handle alongside this
+ * one. The unchanged blocks move to the new source instead of being
+ * copied, so an editor that keeps only the newest document saves the
+ * copy, and the free of the old handle, on every edit. The handle
+ * keeps its options; its changed spans, read with
+ * `zmark_document_spans`, become this update's.
+ *
+ * The update replaces what the handle held, so every list read from it
+ * before the call (problems, changed spans) is invalid afterwards; read
+ * them again. Strings it returned are the caller's and stay valid.
+ *
+ * On failure the error buffer explains why and the document is as it
+ * was: a source over the limit is refused before anything changes, and
+ * after an engine panic the document is parsed again from its source.
+ *
+ * # Safety
+ * `data` must be readable for `len` bytes for the duration of the
+ * call, or null when `len` is zero; `document` must be null or a live
+ * handle from `zmark_parse` or `zmark_update` that no other call uses
+ * during this one; `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_update_in_place(struct zmark_document *document,
+                                   const char *data,
+                                   size_t len,
+                                   char *err,
+                                   size_t err_cap);
 
 /**
  * Renders a parsed document's HTML into an owned string.

@@ -1397,7 +1397,6 @@ name = "zmark-mdast"
 version = "0.3.0-beta.1"
 dependencies = [
  "serde",
- "serde_json",
  "zmark-core",
 ]
 

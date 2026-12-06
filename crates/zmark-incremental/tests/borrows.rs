@@ -124,3 +124,33 @@ fn an_updated_document_borrows_only_the_new_source() {
         }
     }
 }
+
+#[test]
+fn an_in_place_update_borrows_only_the_new_source() {
+    for set in ["core", "gfm", "all"] {
+        let editor = Editor::new(options(set));
+        let mut sources = vec![SOURCE.to_owned()];
+        for step in 0..4 {
+            sources.push(SOURCE.replacen("code\n", &format!("code{step}\n"), 1));
+        }
+        // An edit near the start too, so the moved tail is most of the
+        // document.
+        sources.push(sources[4].replacen("Heading one", "Heading 1", 1));
+        let mut previous = parse_with(&sources[0], &options(set));
+        for pair in sources.windows(2) {
+            let (document, _) = editor.update_owned(previous, &pair[0], &pair[1]);
+            let found = borrows(&document, &pair[1]);
+            assert!(found.len() > 5, "{set}: the update keeps borrowing");
+            assert!(
+                found.iter().all(Option::is_some),
+                "{set}: a borrow points outside the new source"
+            );
+            let fresh = parse_with(&pair[1], &options(set));
+            assert_eq!(
+                zmark_core::debug::print(&document.arena, document.root),
+                zmark_core::debug::print(&fresh.arena, fresh.root),
+            );
+            previous = document;
+        }
+    }
+}

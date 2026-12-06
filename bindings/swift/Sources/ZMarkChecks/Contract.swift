@@ -551,6 +551,21 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
         try require(!spans.isEmpty && spans.allSatisfy { $0.upperBound <= 14 }, "spans \(spans)")
     }
 
+    run("an update in place matches a copying update") {
+        let document = try ZMarkDocument("one\n\ntwo\n")
+        let updated = try ZMarkDocument("one\n\ntwo\n").update("one\n\ntwo more\n")
+        try document.updateInPlace("one\n\ntwo more\n")
+        try requireEqual(try document.html(), try updated.html(), "html")
+        try requireEqual(try document.changedSpans(), try updated.changedSpans(), "spans")
+        let options = try ZMarkOptions()
+        try options.setMaxInputBytes(8)
+        let limited = try ZMarkDocument("hey\n", options: options)
+        var refused = false
+        do { try limited.updateInPlace("far too long\n") } catch { refused = true }
+        try require(refused, "a source over the limit is refused")
+        try requireEqual(try limited.html(), "<p>hey</p>\n", "the refused update changed nothing")
+    }
+
     run("a highlighter highlights fenced code") {
         let options = try ZMarkOptions()
         try options.setHighlighter { code, language in

@@ -510,6 +510,34 @@ int main(void) {
         zmark_document_free(same);
     }
 
+    /* An update in place: the handle becomes the new document. */
+    {
+        const char *expected = "<p>one</p>\n<p>TWO</p>\n<p>three</p>\n";
+        err[0] = '\0';
+        zmark_document *document =
+            zmark_parse(NULL, "one\n\ntwo\n\nthree\n", 17, err, sizeof(err));
+        CHECK(document != NULL, "document parsed: %s", err);
+        const char *edited = "one\n\nTWO\n\nthree\n";
+        status = zmark_update_in_place(document, edited, strlen(edited), err, sizeof(err));
+        CHECK(status == ZMARK_OK, "in-place update succeeded: %s", err);
+        zmark_change_list changes = {NULL, 0};
+        status = zmark_document_spans(document, &changes, err, sizeof(err));
+        CHECK(status == ZMARK_OK && changes.len == 1 && changes.items[0].start <= 6 &&
+                  changes.items[0].end >= 9,
+              "the in-place update reports its change");
+        zmark_string html = {NULL, 0};
+        status = zmark_document_html(document, &html, err, sizeof(err));
+        CHECK(status == ZMARK_OK && html.len == strlen(expected) &&
+                  memcmp(html.data, expected, html.len) == 0,
+              "the handle renders the new source");
+        zmark_string_free(html);
+        err[0] = '\0';
+        status = zmark_update_in_place(NULL, edited, strlen(edited), err, sizeof(err));
+        CHECK(status == ZMARK_ERR_NULL && strstr(err, "null") != NULL,
+              "a null handle is rejected: %s", err);
+        zmark_document_free(document);
+    }
+
     /* A declarative package from memory (decision 0059). */
     {
         const char *manifest =

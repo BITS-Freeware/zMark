@@ -211,6 +211,16 @@ fn reparse_windows_match_the_record() {
                 "{name} case {case}: the update differs from a full parse\n\
                  old: {old:?}\nnew: {new:?}"
             );
+            // The in-place update reparses the same window and reports
+            // the same spans.
+            let (owned, owned_spans) = editor.update_owned(parse_with(&old, &options), &old, &new);
+            assert_eq!(
+                dump_tree(&owned.arena, owned.root),
+                dump_tree(&full.arena, full.root),
+                "{name} case {case}: the in-place update differs from a full parse\n\
+                 old: {old:?}\nnew: {new:?}"
+            );
+            assert_eq!(owned_spans, spans, "{name} case {case}: in-place spans");
             let text = spans_text(&spans, &new);
             if text == "whole" {
                 wholes += 1;

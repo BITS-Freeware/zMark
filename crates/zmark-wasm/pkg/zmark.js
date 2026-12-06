@@ -26,6 +26,31 @@ export class Document {
         wasm.__wbg_document_free(ptr, 0);
     }
     /**
+     * The same ranges as [`changed_spans`](Self::changed_spans) in
+     * UTF-16 code units, as `UpdatedDocument.changedSpansUtf16` gives
+     * them.
+     * @returns {Uint32Array}
+     */
+    changedSpansUtf16() {
+        const ret = wasm.document_changedSpansUtf16(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * The changed byte ranges of the last `updateInPlace`, each as
+     * `[start, end]` bytes into the current source, as
+     * `UpdatedDocument.changedSpans` gives them; empty for a fresh
+     * parse.
+     * @returns {Uint32Array}
+     */
+    changedSpans() {
+        const ret = wasm.document_changedSpans(this.__wbg_ptr);
+        var v1 = getArrayU32FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * The document as normalized Markdown from the CommonMark writer,
      * byte for byte as `zmark format` prints it.
      *
@@ -183,6 +208,28 @@ export class Document {
         var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
+    }
+    /**
+     * Updates this document to `new_source` in place: the same
+     * document `update` returns, without a second one alongside it.
+     * The unchanged blocks move to the new source instead of being
+     * copied, so an editor that keeps only the newest document saves
+     * a copy and a free on every edit. `changedSpans` then reports
+     * this update's ranges.
+     *
+     * # Errors
+     * A new source over the options' input limit, which leaves the
+     * document as it was; otherwise only an engine bug would throw
+     * here.
+     * @param {string} new_source
+     */
+    updateInPlace(new_source) {
+        const ptr0 = passStringToWasm0(new_source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.document_updateInPlace(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Produces the document for `new_source` by updating `self`, the
@@ -727,6 +774,25 @@ export class UpdatedDocument {
         var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
         wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
         return v1;
+    }
+    /**
+     * Updates this document to `new_source` in place, as
+     * `Document.updateInPlace` does; `changedSpans` then reports this
+     * update's ranges.
+     *
+     * # Errors
+     * A new source over the options' input limit, which leaves the
+     * document as it was; otherwise only an engine bug would throw
+     * here.
+     * @param {string} new_source
+     */
+    updateInPlace(new_source) {
+        const ptr0 = passStringToWasm0(new_source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.updateddocument_updateInPlace(this.__wbg_ptr, ptr0, len0);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Updates again from this document, chaining an edit sequence.

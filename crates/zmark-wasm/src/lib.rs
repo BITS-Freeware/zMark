@@ -254,6 +254,9 @@ impl Problem {
 #[wasm_bindgen]
 pub struct Document {
     inner: OwnedDocument,
+    /// The changed byte ranges of the last `updateInPlace`; empty for
+    /// a fresh parse.
+    spans: Vec<(usize, usize)>,
 }
 
 /// The document an `update` returns: the same surface a parsed
@@ -276,16 +279,7 @@ impl UpdatedDocument {
     /// identical reports an empty list.
     #[wasm_bindgen(js_name = changedSpans)]
     pub fn changed_spans(&self) -> Vec<u32> {
-        let mut flat = Vec::with_capacity(self.spans.len() * 2);
-        for (start, end) in &self.spans {
-            // The spans index the new source, which is a JS string;
-            // anything larger than u32 would not fit the buffer API.
-            #[allow(clippy::cast_possible_truncation)]
-            flat.push(*start as u32);
-            #[allow(clippy::cast_possible_truncation)]
-            flat.push(*end as u32);
-        }
-        flat
+        flat_spans(&self.spans)
     }
 
     /// The same changed ranges as [`changed_spans`](Self::changed_spans),
@@ -295,16 +289,20 @@ impl UpdatedDocument {
     /// units.
     #[wasm_bindgen(js_name = changedSpansUtf16)]
     pub fn changed_spans_utf16(&self) -> Vec<u32> {
-        let bytes: Vec<usize> = self
-            .spans
-            .iter()
-            .flat_map(|(start, end)| [*start, *end])
-            .collect();
-        zmark_ffi::safe::utf16_offsets(self.inner.source(), &bytes)
-            .into_iter()
-            // A JS string's length fits in u32.
-            .map(|offset| u32::try_from(offset).unwrap_or(u32::MAX))
-            .collect()
+        utf16_spans(&self.inner, &self.spans)
+    }
+
+    /// Updates this document to `new_source` in place, as
+    /// `Document.updateInPlace` does; `changedSpans` then reports this
+    /// update's ranges.
+    ///
+    /// # Errors
+    /// A new source over the options' input limit, which leaves the
+    /// document as it was; otherwise only an engine bug would throw
+    /// here.
+    #[wasm_bindgen(js_name = updateInPlace)]
+    pub fn update_in_place(&mut self, new_source: &str) -> Result<(), JsError> {
+        update_in_place(&mut self.inner, &mut self.spans, new_source)
     }
 
     /// The document's HTML, byte for byte as the Rust core renders it.
@@ -403,7 +401,10 @@ impl Document {
         inner: Result<OwnedDocument, zmark_ffi::safe::ParseError>,
     ) -> Result<Document, JsError> {
         inner
-            .map(|inner| Document { inner })
+            .map(|inner| Document {
+                inner,
+                spans: Vec::new(),
+            })
             .map_err(|error| JsError::new(&error.to_string()))
     }
 
@@ -432,6 +433,39 @@ impl Document {
                 }
             })
             .map_err(|error| JsError::new(&error.to_string()))
+    }
+
+    /// Updates this document to `new_source` in place: the same
+    /// document `update` returns, without a second one alongside it.
+    /// The unchanged blocks move to the new source instead of being
+    /// copied, so an editor that keeps only the newest document saves
+    /// a copy and a free on every edit. `changedSpans` then reports
+    /// this update's ranges.
+    ///
+    /// # Errors
+    /// A new source over the options' input limit, which leaves the
+    /// document as it was; otherwise only an engine bug would throw
+    /// here.
+    #[wasm_bindgen(js_name = updateInPlace)]
+    pub fn update_in_place(&mut self, new_source: &str) -> Result<(), JsError> {
+        update_in_place(&mut self.inner, &mut self.spans, new_source)
+    }
+
+    /// The changed byte ranges of the last `updateInPlace`, each as
+    /// `[start, end]` bytes into the current source, as
+    /// `UpdatedDocument.changedSpans` gives them; empty for a fresh
+    /// parse.
+    #[wasm_bindgen(js_name = changedSpans)]
+    pub fn changed_spans(&self) -> Vec<u32> {
+        flat_spans(&self.spans)
+    }
+
+    /// The same ranges as [`changed_spans`](Self::changed_spans) in
+    /// UTF-16 code units, as `UpdatedDocument.changedSpansUtf16` gives
+    /// them.
+    #[wasm_bindgen(js_name = changedSpansUtf16)]
+    pub fn changed_spans_utf16(&self) -> Vec<u32> {
+        utf16_spans(&self.inner, &self.spans)
     }
 
     /// The document's HTML, byte for byte as the Rust core renders it.
@@ -514,6 +548,47 @@ pub fn render_html_with(source: &str, options: &Options) -> Result<String, JsErr
 }
 
 /// Renders an owned document in `format` for the two document types.
+/// Changed spans as a flat `[start, end, ...]` list of byte offsets.
+fn flat_spans(spans: &[(usize, usize)]) -> Vec<u32> {
+    let mut flat = Vec::with_capacity(spans.len() * 2);
+    for (start, end) in spans {
+        // The spans index the new source, which is a JS string;
+        // anything larger than u32 would not fit the buffer API.
+        #[allow(clippy::cast_possible_truncation)]
+        flat.push(*start as u32);
+        #[allow(clippy::cast_possible_truncation)]
+        flat.push(*end as u32);
+    }
+    flat
+}
+
+/// Changed spans as a flat list of UTF-16 offsets into `document`'s
+/// source.
+fn utf16_spans(document: &OwnedDocument, spans: &[(usize, usize)]) -> Vec<u32> {
+    let bytes: Vec<usize> = spans
+        .iter()
+        .flat_map(|(start, end)| [*start, *end])
+        .collect();
+    zmark_ffi::safe::utf16_offsets(document.source(), &bytes)
+        .into_iter()
+        // A JS string's length fits in u32.
+        .map(|offset| u32::try_from(offset).unwrap_or(u32::MAX))
+        .collect()
+}
+
+/// Updates `document` in place and records the update's spans.
+fn update_in_place(
+    document: &mut OwnedDocument,
+    spans: &mut Vec<(usize, usize)>,
+    new_source: &str,
+) -> Result<(), JsError> {
+    let changed = document
+        .update_in_place(new_source)
+        .map_err(|error| JsError::new(&error.to_string()))?;
+    *spans = changed.iter().map(|span| (span.start, span.end)).collect();
+    Ok(())
+}
+
 fn render_owned(
     document: &OwnedDocument,
     format: Format,

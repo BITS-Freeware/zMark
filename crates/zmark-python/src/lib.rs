@@ -290,9 +290,27 @@ impl Document {
         })
     }
 
+    /// Updates this document to `new_source` in place: the document
+    /// `update` would return, without a second one alongside it. The
+    /// unchanged blocks move to the new source instead of being
+    /// copied, so an editor that keeps only the newest document saves
+    /// a copy on every edit. `changed_spans` then reports this
+    /// update's ranges.
+    ///
+    /// Raises `ZMarkError` for a source over the input limit, which
+    /// leaves the document as it was, or on an engine panic.
+    fn update_in_place(&mut self, new_source: &str) -> PyResult<()> {
+        let spans = self
+            .inner
+            .update_in_place(new_source)
+            .map_err(parse_error)?;
+        self.changed = spans.iter().map(|span| (span.start, span.end)).collect();
+        Ok(())
+    }
+
     /// The byte ranges, in this document's source, that the update
-    /// that made it reparsed or moved, as `(start, end)` pairs; an
-    /// empty list for a fresh parse. The ranges extend to block
+    /// that made it, or its last `update_in_place`, reparsed or moved,
+    /// as `(start, end)` pairs; an empty list for a fresh parse. The ranges extend to block
     /// boundaries, and cover the whole source when the update fell
     /// back to a full parse.
     fn changed_spans(&self) -> Vec<(usize, usize)> {

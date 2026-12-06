@@ -302,8 +302,25 @@ public final class ZMarkDocument {
         })
     }
 
+    /// Updates this document to `newSource` in place: the document
+    /// `update(_:)` would return, without a second one alongside it.
+    /// The unchanged blocks move to the new source instead of being
+    /// copied, so an editor that keeps only the newest document saves
+    /// a copy on every edit. `changedSpans()` then reports this
+    /// update's ranges. A source over the input limit throws and
+    /// leaves the document as it was.
+    public func updateInPlace(_ newSource: String) throws {
+        let document = handle
+        try call { err in
+            withUTF8Pointer(newSource) { chars, count in
+                zmark_update_in_place(document, chars, count, err, errCapacity)
+            }
+        }
+    }
+
     /// The byte ranges of this document's source that the update that
-    /// made it reparsed or moved; empty for a fresh parse. The ranges
+    /// made it, or its last `updateInPlace(_:)`, reparsed or moved;
+    /// empty for a fresh parse. The ranges
     /// extend to block boundaries and cover the whole source when the
     /// update fell back to a full parse.
     public func changedSpans() throws -> [Range<Int>] {

@@ -296,7 +296,6 @@ impl Extension for Footnotes {
             for name in ["name", "ix", "ref_num"] {
                 payload_remove(arena, id, name);
             }
-            arena.clear_children(id);
         }
 
         // The last definition of a label wins; an overwritten one stays
@@ -330,14 +329,13 @@ impl Extension for Footnotes {
                 payload_set(arena, id, "name", AttrValue::Str(name));
                 payload_set(arena, id, "ix", AttrValue::Int(i64::from(ix)));
                 payload_set(arena, id, "ref_num", AttrValue::Int(i64::from(ref_num)));
+                set_literal(arena, id, None);
             } else {
                 // A reference whose label matches nothing renders as
                 // the literal text it was written as, which the node
                 // now holds. It is also a broken reference, recorded
                 // with the span of the node holding it.
-                let span = arena.span(id);
-                let text = arena.alloc(Node::Text(format!("[^{label}]").into()), span);
-                arena.push_child(id, text);
+                set_literal(arena, id, Some(&label));
                 problems.push(zmark_core::problems::Problem::new(
                     format!("{BROKEN}'[^{label}]'"),
                     arena.span(parent),
@@ -802,6 +800,17 @@ fn payload_label(arena: &Arena<'_>, id: NodeId) -> String {
 
 /// Sets a payload attribute on an extension node, replacing a same-named one.
 fn payload_set(arena: &mut Arena<'_>, id: NodeId, name: &'static str, value: AttrValue) {
+    // A rerun over an unchanged document sets the values already there;
+    // leaving them untouched keeps an update's change record exact.
+    if let Node::Extension(ext) = arena.kind(id) {
+        if ext
+            .attrs
+            .iter()
+            .any(|(key, now)| key == name && *now == value)
+        {
+            return;
+        }
+    }
     if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
         if let Some(slot) = ext.attrs.iter_mut().find(|(key, _)| key == name) {
             slot.1 = value;
@@ -827,8 +836,45 @@ fn attr_bool(node: &ExtNode, name: &str) -> bool {
 
 /// Removes a payload attribute from an extension node, if it is there.
 fn payload_remove(arena: &mut Arena<'_>, id: NodeId, name: &str) {
+    if !matches!(arena.kind(id), Node::Extension(ext) if ext.attrs.iter().any(|(key, _)| key == name))
+    {
+        return;
+    }
     if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
         ext.attrs.retain(|(key, _)| key != name);
+    }
+}
+
+/// Gives reference `id` the children it renders with: none for a
+/// reference that resolves, the literal text it was written as for one
+/// whose `label` matches nothing. A reference that already holds them
+/// keeps its nodes, so a pass that runs again over the same blocks
+/// writes nothing to them (decision 0068).
+fn set_literal(arena: &mut Arena<'_>, id: NodeId, label: Option<&str>) {
+    let span = arena.span(id);
+    let kids = arena.children(id);
+    let settled = match label {
+        None => kids.is_empty(),
+        Some(label) => match kids {
+            &[kid] => {
+                arena.span(kid) == span
+                    && arena.children(kid).is_empty()
+                    && matches!(arena.kind(kid), Node::Text(text)
+                        if text.len() == label.len() + 3
+                            && text.starts_with("[^")
+                            && text.ends_with(']')
+                            && &text[2..text.len() - 1] == label)
+            }
+            _ => false,
+        },
+    };
+    if settled {
+        return;
+    }
+    arena.clear_children(id);
+    if let Some(label) = label {
+        let text = arena.alloc(Node::Text(format!("[^{label}]").into()), span);
+        arena.push_child(id, text);
     }
 }
 

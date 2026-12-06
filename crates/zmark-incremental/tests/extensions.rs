@@ -209,6 +209,11 @@ fn every_single_edit_matches_a_full_parse_under_every_option_set() {
                 let (document, changed) = editor.update(&previous, seed, &new);
                 let context = format!("options {name}, old {seed:?}, new {new:?}");
                 assert_same(&document, &parse_with(&new, &options), &context);
+                // The owned update gives the same document and report.
+                let (owned, owned_changed) =
+                    editor.update_owned(parse_with(seed, &options), seed, &new);
+                assert_same(&owned, &document, &format!("owned, {context}"));
+                assert_eq!(owned_changed, changed, "owned report: {context}");
                 total += 1;
                 if changed != vec![Span::new(0, new.len())] {
                     fast += 1;
@@ -238,11 +243,19 @@ fn an_edit_chain_matches_at_every_step_under_every_option_set() {
                 let pick = (step * 7919) % next.len();
                 sources.push(next[pick].clone());
             }
+            // The owned chain runs beside the copying one: its arena
+            // keeps released ids and window nodes out of document
+            // order, and compacts along the way.
             let mut previous = parse_with(&sources[0], &options);
+            let mut owned = parse_with(&sources[0], &options);
             for pair in sources.windows(2) {
-                let (document, _) = editor.update(&previous, &pair[0], &pair[1]);
+                let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
                 let context = format!("options {name}, old {:?}, new {:?}", pair[0], pair[1]);
                 assert_same(&document, &parse_with(&pair[1], &options), &context);
+                let (next, owned_changed) = editor.update_owned(owned, &pair[0], &pair[1]);
+                assert_same(&next, &document, &format!("owned chain, {context}"));
+                assert_eq!(owned_changed, changed, "owned chain report: {context}");
+                owned = next;
                 previous = document;
             }
         }

@@ -112,8 +112,11 @@ proptest! {
         }
         let editor = Editor::new(Options::new());
         let previous = parse_document(&old);
-        let (document, _) = editor.update(&previous, &old, &new);
+        let (document, changed) = editor.update(&previous, &old, &new);
         assert_same(&document, &parse_document(&new));
+        let (owned, owned_changed) = editor.update_owned(parse_document(&old), &old, &new);
+        assert_same(&owned, &document);
+        prop_assert_eq!(owned_changed, changed);
     }
 
     /// A chain of edits: every link must be value-identical to the
@@ -138,12 +141,16 @@ proptest! {
         }
         let editor = Editor::new(Options::new());
         let mut previous = parse_document(&sources[0]);
+        let mut owned = parse_document(&sources[0]);
         for pair in sources.windows(2) {
             if pair[1] == pair[0] {
                 continue;
             }
             let (document, _) = editor.update(&previous, &pair[0], &pair[1]);
             assert_same(&document, &parse_document(&pair[1]));
+            let (next, _) = editor.update_owned(owned, &pair[0], &pair[1]);
+            assert_same(&next, &document);
+            owned = next;
             previous = document;
         }
     }
@@ -213,9 +220,15 @@ proptest! {
         for options in [editor_options(), Options::new()] {
             let editor = Editor::new(options.clone());
             let mut previous = parse_with(&sources[0], &options);
+            let mut owned = parse_with(&sources[0], &options);
             for pair in sources.windows(2) {
-                let (document, _) = editor.update(&previous, &pair[0], &pair[1]);
+                let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
                 assert_same(&document, &parse_with(&pair[1], &options));
+                // The owned chain moves its nodes along instead.
+                let (next, owned_changed) = editor.update_owned(owned, &pair[0], &pair[1]);
+                assert_same(&next, &document);
+                prop_assert_eq!(owned_changed, changed);
+                owned = next;
                 // The next step builds on this update's own output.
                 previous = document;
             }

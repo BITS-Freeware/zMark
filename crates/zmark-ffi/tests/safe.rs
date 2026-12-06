@@ -422,3 +422,31 @@ fn utf16_offsets_count_code_units() {
     assert_eq!(zmark_ffi::safe::utf16_offsets(source, &[11, 0]), vec![6, 0]);
     assert_eq!(zmark_ffi::safe::utf16_offsets("", &[]), Vec::<usize>::new());
 }
+
+#[test]
+fn an_in_place_update_matches_a_copying_one() {
+    let mut options = Options::new();
+    options.set_max_input_bytes(64);
+    let mut document =
+        OwnedDocument::parse("# One\n\ntext[^n]\n\n[^n]: note\n", Some(&options)).unwrap();
+    let copying = OwnedDocument::parse(document.source(), Some(&options)).unwrap();
+    let new_source = "# One\n\nmore text[^n]\n\n[^n]: note\n";
+    let updated = copying.update(new_source).unwrap();
+    let spans = document.update_in_place(new_source).unwrap();
+    assert_eq!(spans, updated.spans);
+    assert_eq!(document.source(), new_source);
+    assert_eq!(
+        document.render_html().unwrap(),
+        updated.owned.render_html().unwrap()
+    );
+    assert_eq!(document.problems(), updated.owned.problems());
+    // Refused input changes nothing.
+    let Err(ParseError::TooLarge(_)) = document.update_in_place(&"x".repeat(65)) else {
+        panic!("the update must refuse the new source");
+    };
+    assert_eq!(document.source(), new_source);
+    assert_eq!(
+        document.render_html().unwrap(),
+        updated.owned.render_html().unwrap()
+    );
+}
