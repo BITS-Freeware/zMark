@@ -451,17 +451,17 @@ fn attr_from_py(value: &Bound<'_, PyAny>) -> Result<AttrValue, String> {
 /// Converts a Python mapping of attributes into the engine's list, in
 /// the mapping's order. Accepts a mapping from attribute names to
 /// values, or a sequence of `(name, value)` pairs.
-fn attrs_from_py(value: &Bound<'_, PyAny>) -> Result<Vec<(String, AttrValue)>, String> {
+fn attrs_from_py(value: &Bound<'_, PyAny>) -> Result<Vec<(safe::Name, AttrValue)>, String> {
     if let Ok(pairs) = value.extract::<Vec<(String, Bound<'_, PyAny>)>>() {
         return pairs
             .into_iter()
-            .map(|(name, value)| attr_from_py(&value).map(|value| (name, value)))
+            .map(|(name, value)| attr_from_py(&value).map(|value| (name.into(), value)))
             .collect();
     }
     let pairs = entry_pairs(Some(value), "attrs").map_err(py_message)?;
     pairs
         .into_iter()
-        .map(|(name, value)| attr_from_py(&value).map(|value| (name, value)))
+        .map(|(name, value)| attr_from_py(&value).map(|value| (name.into(), value)))
         .collect()
 }
 
@@ -1035,7 +1035,7 @@ impl HostExtension {
                                 let mapping = PyDict::new(py);
                                 for (name, value) in node.attrs {
                                     mapping
-                                        .set_item(name, value_to_py(py, value))
+                                        .set_item(name.as_str(), value_to_py(py, value))
                                         .map_err(py_message)?;
                                 }
                                 let answer = hook
@@ -1061,7 +1061,7 @@ impl HostExtension {
                             let mapping = PyDict::new(py);
                             for (name, value) in node.attrs {
                                 mapping
-                                    .set_item(name, value_to_py(py, value))
+                                    .set_item(name.as_str(), value_to_py(py, value))
                                     .map_err(py_message)?;
                             }
                             hook.bind(py)

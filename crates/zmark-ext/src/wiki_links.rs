@@ -15,7 +15,7 @@
 
 use zmark_core::basic_html::{escape_href, escape_html, is_dangerous_url};
 use zmark_core::extension::{
-    AttrValue, ExtNode, Extension, InlineBracketCtx, KindDecl, RenderedChild,
+    AttrValue, ExtNode, Extension, InlineBracketCtx, KindDecl, Name, RenderedChild,
 };
 
 /// The built-in wiki links extension.
@@ -80,10 +80,10 @@ impl Extension for WikiLinks {
         // group holds, including any delimiters pushed inside it, so
         // emphasis inside the brackets stays literal.
         ctx.claim(
-            Self::KIND.to_owned(),
+            Name::from_static(Self::KIND),
             vec![
-                ("target".to_owned(), AttrValue::Str(target)),
-                ("children".to_owned(), AttrValue::Str(label)),
+                (Name::from_static("target"), AttrValue::Str(target)),
+                (Name::from_static("children"), AttrValue::Str(label)),
             ],
         );
     }

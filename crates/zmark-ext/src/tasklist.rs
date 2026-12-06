@@ -24,7 +24,7 @@
 //! whose content ends in one; see decision 0016.
 
 use zmark_core::extension::{
-    AttrValue, BlockStartCtx, CoreNode, Extension, OverrideChildren, StartContainer,
+    AttrValue, BlockStartCtx, CoreNode, Extension, Name, OverrideChildren, StartContainer,
 };
 use zmark_core::node::Node;
 
@@ -81,7 +81,11 @@ impl Extension for Tasklist {
         let index = ctx.extension();
         let arena = ctx.arena();
         arena.set_extension(item, index);
-        arena.set_attr(item, Self::CHECKED, AttrValue::Bool(checked));
+        arena.set_attr(
+            item,
+            Name::from_static(Self::CHECKED),
+            AttrValue::Bool(checked),
+        );
         // The box itself leaves the content; the walk stops, so what
         // follows it cannot start a new block.
         ctx.consume(3);

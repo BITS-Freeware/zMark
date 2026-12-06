@@ -1,6 +1,6 @@
 //! The document tree: nodes in one arena, referred to by index.
 
-use crate::extension::AttrValue;
+use crate::extension::{AttrValue, Name};
 use crate::node::Node;
 use crate::span::Span;
 
@@ -62,7 +62,7 @@ pub struct Arena<'a> {
     kids: Vec<NodeId>,
     /// Per-node extension attributes, indexed by node id. Entries stay
     /// empty (and unallocated) until a hook sets an attribute.
-    attrs: Vec<Vec<(String, crate::extension::AttrValue)>>,
+    attrs: Vec<Vec<(crate::extension::Name, crate::extension::AttrValue)>>,
     /// Per-node owning extension, indexed by node id: the extension's
     /// position in the parse options' extension list, set when the parse
     /// phase claims a built-in node for an extension.
@@ -295,7 +295,7 @@ impl<'a> Arena<'a> {
     /// keeping the first set order otherwise. Attributes carry extension
     /// state on a node the parse phase claimed; the renderer hands them
     /// to the claiming extension's render override.
-    pub fn set_attr(&mut self, id: NodeId, name: impl Into<String>, value: AttrValue) {
+    pub fn set_attr(&mut self, id: NodeId, name: impl Into<Name>, value: AttrValue) {
         let slot = self.attr_slot(id);
         let name = name.into();
         if let Some(existing) = slot.iter_mut().find(|(n, _)| *n == name) {
@@ -316,7 +316,7 @@ impl<'a> Arena<'a> {
 
     /// The attributes set on a node, in set order; empty when none were.
     #[must_use]
-    pub fn attrs(&self, id: NodeId) -> &[(String, AttrValue)] {
+    pub fn attrs(&self, id: NodeId) -> &[(Name, AttrValue)] {
         self.attrs.get(id.0).map_or(&[], Vec::as_slice)
     }
 
@@ -337,7 +337,7 @@ impl<'a> Arena<'a> {
     }
 
     /// The attribute slot for `id`, grown to fit.
-    fn attr_slot(&mut self, id: NodeId) -> &mut Vec<(String, AttrValue)> {
+    fn attr_slot(&mut self, id: NodeId) -> &mut Vec<(Name, AttrValue)> {
         if self.attrs.len() <= id.0 {
             self.attrs.resize_with(id.0 + 1, Vec::new);
         }

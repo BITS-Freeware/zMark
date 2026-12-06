@@ -27,7 +27,7 @@ use zmark_core::arena::{Arena, NodeId};
 use zmark_core::basic_html::escape_href;
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    InlineBracketCtx, KindDecl, RenderedChild, TreeCtx, WindowCtx,
+    InlineBracketCtx, KindDecl, Name, RenderedChild, TreeCtx, WindowCtx,
 };
 use zmark_core::node::Node;
 
@@ -214,7 +214,7 @@ impl Extension for Footnotes {
         };
         let label = String::from_utf8_lossy(&ctx.line()[2..2 + label_len]).into_owned();
         let state: Box<dyn Any + Send> = Box::new(DefState { label });
-        ctx.open_extension_keep_rest("footnote_definition".to_string(), state);
+        ctx.open_extension_keep_rest(Name::from_static("footnote_definition"), state);
         ctx.seek_content(marker_len);
     }
 
@@ -263,8 +263,8 @@ impl Extension for Footnotes {
         }
         let label = content[1..].to_string();
         ctx.claim(
-            "footnote_reference".to_string(),
-            vec![("label".to_string(), AttrValue::Str(label))],
+            Name::from_static("footnote_reference"),
+            vec![(Name::from_static("label"), AttrValue::Str(label))],
         );
     }
 
@@ -801,12 +801,12 @@ fn payload_label(arena: &Arena<'_>, id: NodeId) -> String {
 }
 
 /// Sets a payload attribute on an extension node, replacing a same-named one.
-fn payload_set(arena: &mut Arena<'_>, id: NodeId, name: &str, value: AttrValue) {
+fn payload_set(arena: &mut Arena<'_>, id: NodeId, name: &'static str, value: AttrValue) {
     if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
         if let Some(slot) = ext.attrs.iter_mut().find(|(key, _)| key == name) {
             slot.1 = value;
         } else {
-            ext.attrs.push((name.to_owned(), value));
+            ext.attrs.push((Name::from_static(name), value));
         }
     }
 }

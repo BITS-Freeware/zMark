@@ -8,7 +8,9 @@
 //! like loaded extensions, so the API stays honest. See the repository
 //! roadmap.
 
-use zmark_core::extension::{ExtNode, Extension, InlineTriggerCtx, KindDecl, RenderedChild, Run};
+use zmark_core::extension::{
+    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, RenderedChild, Run,
+};
 
 /// GFM strikethrough: text wrapped in a matching pair of one or two tildes
 /// becomes a `strikethrough` node, rendered as `<del>`.
@@ -55,7 +57,7 @@ impl Extension for Strikethrough {
         // The reference implementation pushes runs of one or two tildes
         // that have at least one flanking side; longer runs are literal.
         if (run.can_open || run.can_close) && run.length <= 2 {
-            ctx.push_delim(&run, Self::KIND);
+            ctx.push_delim(&run, Name::from_static(Self::KIND));
         }
     }
 

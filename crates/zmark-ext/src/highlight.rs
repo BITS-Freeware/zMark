@@ -13,7 +13,9 @@
 //! may cross a soft break inside one paragraph (the `multiline`
 //! default), matching the tier.
 
-use zmark_core::extension::{ExtNode, Extension, InlineTriggerCtx, KindDecl, RenderedChild, Run};
+use zmark_core::extension::{
+    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, RenderedChild, Run,
+};
 
 /// The built-in highlight extension.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -63,7 +65,7 @@ impl Extension for Highlight {
         if run.length >= 2 && (run.can_open || run.can_close) {
             // No border guards apply; the stack cell carries the
             // flanking verdicts as scanned.
-            ctx.push_delim(&run, Self::KIND);
+            ctx.push_delim(&run, Name::from_static(Self::KIND));
         }
     }
 

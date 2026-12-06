@@ -6,12 +6,12 @@
 //! them.
 
 use zmark_core::basic_html::render_with;
-use zmark_core::extension::{AttrValue, Options};
+use zmark_core::extension::{AttrValue, Name, Options};
 use zmark_core::node::Node;
 use zmark_core::parser::parse_with;
 
 /// Finds the `front_matter` node in a parsed document, if any.
-fn front_matter_node<'a>(doc: &'a zmark_core::Document<'_>) -> Option<&'a (String, AttrValue)> {
+fn front_matter_node<'a>(doc: &'a zmark_core::Document<'_>) -> Option<&'a (Name, AttrValue)> {
     for id in doc.arena.iter() {
         if let Node::Extension(ext) = doc.arena.kind(id) {
             if ext.kind == "front_matter" {
@@ -156,14 +156,14 @@ fn front_matter_with_type_surface() {
 
     let mut out = String::new();
     let node = ExtNode {
-        kind: "not_front_matter".to_owned(),
+        kind: "not_front_matter".into(),
         attrs: Vec::new(),
     };
     custom.render(&node, &[] as &[RenderedChild<'_>], &mut out);
     assert_eq!(out, "", "a foreign kind renders nothing");
 
     let prologue = ExtNode {
-        kind: "front_matter".to_owned(),
+        kind: "front_matter".into(),
         attrs: Vec::new(),
     };
     custom.render(&prologue, &[] as &[RenderedChild<'_>], &mut out);

@@ -1376,7 +1376,7 @@ pub mod safe {
     };
     pub use zmark_core::extension::CodeHighlighter;
     pub use zmark_core::extension::{
-        AttrValue, CoreNode, Extension, Incremental, KindDecl, OptionDecl, OptionError,
+        AttrValue, CoreNode, Extension, Incremental, KindDecl, Name, OptionDecl, OptionError,
         OptionValue, RawHtml,
     };
     pub use zmark_core::parser::InputTooLarge;

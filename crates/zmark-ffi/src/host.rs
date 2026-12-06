@@ -68,8 +68,8 @@ use std::sync::{Arc, Mutex};
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, CoreNode, ExtNode,
-    Extension, Incremental, InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl,
-    OptionValue, OverrideChildren, RenderedChild, StartContainer, TreeCtx,
+    Extension, Incremental, InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, Name,
+    OptionDecl, OptionValue, OverrideChildren, RenderedChild, StartContainer, TreeCtx,
 };
 use zmark_core::node::Node;
 
@@ -715,7 +715,7 @@ pub struct StartDecision {
     /// The extension kind to open; ignored for claims.
     pub kind: String,
     /// The attributes to set on the opened or claimed node.
-    pub attrs: Vec<(String, AttrValue)>,
+    pub attrs: Vec<(Name, AttrValue)>,
 }
 
 /// What a `block-start` decision does with the line.
@@ -762,7 +762,7 @@ pub struct BracketClaim {
     /// The extension kind to claim with.
     pub kind: String,
     /// The attributes to set on the claimed node.
-    pub attrs: Vec<(String, AttrValue)>,
+    pub attrs: Vec<(Name, AttrValue)>,
     /// The content length to keep; the whole group when it reaches
     /// past the content.
     pub end: u32,
@@ -787,7 +787,7 @@ pub struct NodeClaim {
     /// The extension kind to claim with.
     pub kind: String,
     /// The attributes to set on the node.
-    pub attrs: Vec<(String, AttrValue)>,
+    pub attrs: Vec<(Name, AttrValue)>,
     /// How many bytes from the cursor the node spans.
     pub take: u32,
 }
@@ -2310,7 +2310,7 @@ impl Extension for HostExtension {
             StartContainer::Extension(_) => {
                 let open = ctx.open_node();
                 open.and_then(|node| match ctx.arena().kind(node) {
-                    Node::Extension(ext) => Some(ext.kind.clone()),
+                    Node::Extension(ext) => Some(ext.kind.to_string()),
                     _ => None,
                 })
             }
@@ -2561,7 +2561,7 @@ impl Extension for HostExtension {
         let attrs: Vec<(String, String)> = node
             .attrs
             .iter()
-            .map(|(name, value)| (name.clone(), attr_string(value)))
+            .map(|(name, value)| (name.to_string(), attr_string(value)))
             .collect();
         let children_html: String = children.iter().map(|child| child.html.as_str()).collect();
         if let Some(html) = self.call_result(|| hook(&node.kind, &attrs, &children_html)) {
@@ -2789,7 +2789,7 @@ unsafe fn rendered_from_c(
 /// # Safety
 /// `attrs` must be a valid read of `len` entries — the caller's
 /// contract — and each entry's spans must be valid reads.
-unsafe fn read_attrs(attrs: *const ZMarkAttr, len: usize) -> Option<Vec<(String, AttrValue)>> {
+unsafe fn read_attrs(attrs: *const ZMarkAttr, len: usize) -> Option<Vec<(Name, AttrValue)>> {
     if attrs.is_null() || len == 0 {
         return Some(Vec::new());
     }
@@ -2810,7 +2810,7 @@ unsafe fn read_attrs(attrs: *const ZMarkAttr, len: usize) -> Option<Vec<(String,
             ZMARK_ATTR_BOOL => AttrValue::Bool(entry.number != 0),
             _ => return None,
         };
-        out.push((name, value));
+        out.push((name.into(), value));
     }
     Some(out)
 }
@@ -2831,7 +2831,7 @@ fn attrs_to_c(attrs: &[(String, String)]) -> Vec<ZMarkAttr> {
 }
 
 /// Builds the C surface's attribute array from typed pairs.
-fn typed_attrs_to_c(attrs: &[(String, AttrValue)]) -> Vec<ZMarkAttr> {
+fn typed_attrs_to_c(attrs: &[(Name, AttrValue)]) -> Vec<ZMarkAttr> {
     attrs
         .iter()
         .map(|(name, value)| match value {
@@ -2914,7 +2914,7 @@ fn lossy(line: &[u8]) -> Cow<'_, str> {
 /// Sets a start decision's typed attributes on a freshly opened
 /// extension node. The node was created with empty attributes, so the
 /// decision's list becomes the node's list, in the decision's order.
-fn set_typed_attrs(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(String, AttrValue)>) {
+fn set_typed_attrs(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(Name, AttrValue)>) {
     if attrs.is_empty() {
         return;
     }
@@ -2928,7 +2928,7 @@ fn set_typed_attrs(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(String, Attr
 
 /// Sets typed attributes on any node, in order — the claim path, where
 /// the node already carries its own data.
-fn set_attrs_on(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(String, AttrValue)>) {
+fn set_attrs_on(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(Name, AttrValue)>) {
     for (name, value) in attrs {
         arena.set_attr(node, name, value);
     }

@@ -27,7 +27,7 @@ fn extension_nodes(doc: &zmark_core::Document<'_>) -> Vec<(NodeId, String)> {
     doc.arena
         .iter()
         .filter_map(|id| match doc.arena.kind(id) {
-            Node::Extension(ext) => Some((id, ext.kind.clone())),
+            Node::Extension(ext) => Some((id, ext.kind.to_string())),
             _ => None,
         })
         .collect()

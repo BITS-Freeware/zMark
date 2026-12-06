@@ -411,7 +411,7 @@ impl<'a> Cx<'a> {
         let span = self.span(id);
         let mut attributes = Map::new();
         for (name, value) in &node.attrs {
-            attributes.insert(name.clone(), attr_json(value));
+            attributes.insert(name.to_string(), attr_json(value));
         }
         let kids = self.doc.arena.children(id);
         let inline_kids = kids
@@ -423,7 +423,7 @@ impl<'a> Cx<'a> {
             self.deferred_blocks(id)
         };
         Mdast::Unknown(Unknown {
-            type_: node.kind.clone(),
+            type_: node.kind.to_string(),
             attributes: Value::Object(attributes),
             children,
             position: self.position(span.start, span.end),

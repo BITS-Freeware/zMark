@@ -71,10 +71,10 @@ pub(crate) enum Kind<'a> {
     /// name selects the extension's renderer.
     Ext {
         /// The kind name, as the extension declared it.
-        kind: String,
+        kind: crate::extension::Name,
         /// Attributes the creating hook set; empty for the built-in
         /// wraps.
-        attrs: Vec<(String, crate::extension::AttrValue)>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
     },
     /// A link or image; children are its content.
     Link {
@@ -101,7 +101,7 @@ pub(crate) struct DelimCell {
     /// For a run an extension pushed: the extension node kind its
     /// pairs wrap their content in. `None` for the built-in emphasis
     /// delimiters, whose pairing the engine owns.
-    ext_kind: Option<String>,
+    ext_kind: Option<crate::extension::Name>,
     /// For a quote an extension pushed: the texts its text node takes
     /// when it opens and when it closes a matched pair.
     quote: Option<(&'static str, &'static str)>,
@@ -665,8 +665,8 @@ pub(crate) struct BracketInner<'p, 'defs, 'a, 'ext> {
 /// bytes a decision keeps as the node's inline children — `None`
 /// discards the content, the footnote marker's shape.
 type BracketClaim = (
-    String,
-    Vec<(String, crate::extension::AttrValue)>,
+    crate::extension::Name,
+    Vec<(crate::extension::Name, crate::extension::AttrValue)>,
     Option<usize>,
 );
 
@@ -737,9 +737,13 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineBracketCtx<'p, 'defs, 'a, 'ext
     /// `kind` with `attrs`, discarding the content: the marker-node
     /// shape the footnote reference uses, where the label lives in the
     /// extension's own state, not in the tree.
-    pub fn claim(&mut self, kind: String, attrs: Vec<(String, crate::extension::AttrValue)>) {
+    pub fn claim(
+        &mut self,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+    ) {
         if self.inner.claimed.is_none() {
-            self.inner.claimed = Some((kind, attrs, None));
+            self.inner.claimed = Some((kind.into(), attrs, None));
         }
     }
 
@@ -751,12 +755,12 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineBracketCtx<'p, 'defs, 'a, 'ext
     /// carries this `end`.
     pub fn claim_with_content(
         &mut self,
-        kind: String,
-        attrs: Vec<(String, crate::extension::AttrValue)>,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
         end: usize,
     ) {
         if self.inner.claimed.is_none() {
-            self.inner.claimed = Some((kind, attrs, Some(end)));
+            self.inner.claimed = Some((kind.into(), attrs, Some(end)));
         }
     }
 }
@@ -895,8 +899,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     pub fn emit_node(
         &mut self,
         take: usize,
-        kind: &str,
-        attrs: Vec<(String, crate::extension::AttrValue)>,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
     ) {
         let start = self.inner.parser.pos;
         let end = self
@@ -906,7 +910,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.parser.pos = end;
         self.inner.parser.push_spanned(
             Kind::Ext {
-                kind: kind.to_owned(),
+                kind: kind.into(),
                 attrs,
             },
             start,
@@ -924,7 +928,11 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     ///
     /// Panics when no run was scanned, or when `scan_run` was followed
     /// by another `scan_run` without an intervening `push_delim`.
-    pub fn push_delim(&mut self, run: &crate::extension::Run, kind: &str) {
+    pub fn push_delim(
+        &mut self,
+        run: &crate::extension::Run,
+        kind: impl Into<crate::extension::Name>,
+    ) {
         let Some((node, position)) = self.inner.pending.take() else {
             panic!("push_delim without a pending scan_run");
         };
@@ -936,7 +944,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             length: run.length,
             position,
             node,
-            ext_kind: Some(kind.to_owned()),
+            ext_kind: Some(kind.into()),
             quote: None,
             prev: None,
             next: None,
@@ -2242,7 +2250,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             } else if let Some(kind) = closer_ext_kind {
                 if opener_found {
                     let opener_id = opener_id.expect("checked above");
-                    closer = self.insert_extension(opener_id, closer_id, &kind);
+                    closer = self.insert_extension(opener_id, closer_id, kind);
                 } else {
                     closer = next_of(self, closer_id);
                 }
@@ -2284,7 +2292,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// mismatched pair — different run lengths — wraps nothing but
     /// still clears the whole range, so a failed match cannot rescan.
     /// Returns the delimiter to continue from.
-    fn insert_extension(&mut self, opener: u32, closer: u32, kind: &str) -> Option<u32> {
+    fn insert_extension(
+        &mut self,
+        opener: u32,
+        closer: u32,
+        kind: crate::extension::Name,
+    ) -> Option<u32> {
         let opener_cell = &self.delims.cells[opener as usize];
         let opener_node = opener_cell.node;
         let closer_node = self.delims.cells[closer as usize].node;
@@ -2307,7 +2320,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             }
             // The opener's text node becomes the extension container.
             self.pool[opener_node as usize].kind = Kind::Ext {
-                kind: kind.to_owned(),
+                kind,
                 attrs: Vec::new(),
             };
             {

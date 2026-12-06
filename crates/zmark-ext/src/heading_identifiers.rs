@@ -51,7 +51,9 @@
 
 use zmark_core::arena::Arena;
 use zmark_core::arena::NodeId;
-use zmark_core::extension::{AttrValue, CoreNode, Extension, OverrideChildren, TreeCtx, WindowCtx};
+use zmark_core::extension::{
+    AttrValue, CoreNode, Extension, Name, OverrideChildren, TreeCtx, WindowCtx,
+};
 use zmark_core::node::Node;
 
 /// The GFM heading identifiers extension.
@@ -129,9 +131,13 @@ impl Extension for HeadingIdentifiers {
             // itself never trims again.
             let id = format!("{prefix}{}", slugger.slug(text.trim(), false));
             ctx.arena.set_extension(node, index);
-            ctx.arena.set_attr(node, Self::ID, AttrValue::Str(id));
             ctx.arena
-                .set_attr(node, Self::LEVEL, AttrValue::Int(i64::from(level)));
+                .set_attr(node, Name::from_static(Self::ID), AttrValue::Str(id));
+            ctx.arena.set_attr(
+                node,
+                Name::from_static(Self::LEVEL),
+                AttrValue::Int(i64::from(level)),
+            );
         }
     }
 
@@ -167,9 +173,12 @@ impl Extension for HeadingIdentifiers {
             };
             let level = data.level;
             ctx.arena.set_extension(after, index);
-            ctx.arena.set_attr(after, Self::ID, id);
-            ctx.arena
-                .set_attr(after, Self::LEVEL, AttrValue::Int(i64::from(level)));
+            ctx.arena.set_attr(after, Name::from_static(Self::ID), id);
+            ctx.arena.set_attr(
+                after,
+                Name::from_static(Self::LEVEL),
+                AttrValue::Int(i64::from(level)),
+            );
         }
         true
     }
@@ -211,7 +220,7 @@ impl Extension for HeadingIdentifiers {
 
 /// The heading level the extension set on a claimed heading, if it is a
 /// plausible level of 1 to 6.
-fn level_of(attrs: &[(String, AttrValue)]) -> Option<u8> {
+fn level_of(attrs: &[(Name, AttrValue)]) -> Option<u8> {
     let value = attrs
         .iter()
         .find(|(name, _)| name == HeadingIdentifiers::LEVEL)

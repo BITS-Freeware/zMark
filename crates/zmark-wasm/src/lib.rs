@@ -699,7 +699,7 @@ fn attr_from_js(value: &JsValue) -> Result<AttrValue, String> {
 
 /// Reads a mapping of attribute names to values, in the mapping's
 /// order.
-fn attrs_from_js(value: &JsValue) -> Result<Vec<(String, AttrValue)>, String> {
+fn attrs_from_js(value: &JsValue) -> Result<Vec<(zmark_ffi::safe::Name, AttrValue)>, String> {
     let mapping = Object::try_from(value)
         .ok_or_else(|| "the attributes must be a mapping from names to values".to_string())?;
     let mut attrs = Vec::new();
@@ -713,7 +713,7 @@ fn attrs_from_js(value: &JsValue) -> Result<Vec<(String, AttrValue)>, String> {
             .ok_or_else(|| "every attribute name must be a string".to_string())?;
         let value = attr_from_js(&pair.get(1))
             .map_err(|message| format!("attribute {name:?}: {message}"))?;
-        attrs.push((name, value));
+        attrs.push((name.into(), value));
     }
     Ok(attrs)
 }

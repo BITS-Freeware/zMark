@@ -19,7 +19,9 @@
 //! breaks inside one paragraph (the `multiline` default), which is
 //! what lets display math hold a multi-line body.
 
-use zmark_core::extension::{ExtNode, Extension, InlineTriggerCtx, KindDecl, RenderedChild, Run};
+use zmark_core::extension::{
+    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, RenderedChild, Run,
+};
 
 /// The built-in math extension.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +95,7 @@ impl Extension for Math {
             run.can_open = false;
         }
         if run.can_open || run.can_close {
-            ctx.push_delim(&run, kind);
+            ctx.push_delim(&run, Name::from_static(kind));
         }
     }
 

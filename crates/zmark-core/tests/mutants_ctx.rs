@@ -26,7 +26,7 @@ fn extension_nodes(doc: &zmark_core::Document<'_>) -> Vec<(NodeId, String)> {
     doc.arena
         .iter()
         .filter_map(|id| match doc.arena.kind(id) {
-            Node::Extension(ext) => Some((id, ext.kind.clone())),
+            Node::Extension(ext) => Some((id, ext.kind.to_string())),
             _ => None,
         })
         .collect()
@@ -359,8 +359,8 @@ impl Extension for Marker {
             let kids = ctx.arena.children(id).to_vec();
             let ext_id = ctx.arena.alloc(
                 Node::Extension(ExtNode {
-                    kind: "marked".to_owned(),
-                    attrs: vec![("label".to_owned(), AttrValue::Str("seen".to_owned()))],
+                    kind: "marked".into(),
+                    attrs: vec![("label".into(), AttrValue::Str("seen".to_owned()))],
                 }),
                 Span::empty(0),
             );

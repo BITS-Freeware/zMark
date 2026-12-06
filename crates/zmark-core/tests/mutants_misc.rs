@@ -69,8 +69,8 @@ fn attrs_lists_the_set_values_in_insert_order() {
     assert_eq!(
         arena.attrs(id),
         [
-            ("level".to_string(), AttrValue::Int(3)),
-            ("title".to_string(), AttrValue::Str("t".into())),
+            ("level".into(), AttrValue::Int(3)),
+            ("title".into(), AttrValue::Str("t".into())),
         ]
     );
 }

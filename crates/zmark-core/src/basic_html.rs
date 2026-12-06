@@ -402,9 +402,9 @@ impl Renderer<'_> {
     /// The attributes a `render_kind` hook sees for a node: the node's
     /// own data first, then the attributes a claim or its extension
     /// set (`docs/extensions/api.md`, "Rendering any node kind").
-    fn kind_hook_attrs(&self, id: NodeId, tight: bool) -> Vec<(String, AttrValue)> {
-        let mut attrs: Vec<(String, AttrValue)> = Vec::new();
-        let mut push = |name: &str, value: AttrValue| attrs.push((name.to_owned(), value));
+    fn kind_hook_attrs(&self, id: NodeId, tight: bool) -> Vec<(crate::extension::Name, AttrValue)> {
+        let mut attrs: Vec<(crate::extension::Name, AttrValue)> = Vec::new();
+        let mut push = |name: &str, value: AttrValue| attrs.push((name.into(), value));
         match self.arena.kind(id) {
             Node::List(data) => {
                 push("ordered", AttrValue::Bool(data.ordered));
@@ -461,9 +461,11 @@ impl Renderer<'_> {
     fn offer_kind(&mut self, id: NodeId, hooks: &[usize], tight: bool, buf: &mut String) -> bool {
         let attrs = self.kind_hook_attrs(id, tight);
         let node = self.arena.kind(id);
-        let kind: String = match node {
+        // Owned, since the renderer is lent out below; an extension's
+        // kind name is shared, not copied.
+        let kind: crate::extension::Name = match node {
             Node::Extension(ext) => ext.kind.clone(),
-            core => core.kind_name().to_owned(),
+            core => core.kind_name().into(),
         };
         let children_ids = self.arena.children(id).to_vec();
         let extensions = self.extensions;

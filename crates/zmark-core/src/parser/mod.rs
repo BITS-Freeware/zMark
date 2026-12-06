@@ -687,7 +687,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// and the prefix trimmed.
     pub(crate) fn convert_paragraph(
         &mut self,
-        kind: String,
+        kind: crate::extension::Name,
         pre_len: usize,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
@@ -788,7 +788,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// the container the hook was called with.
     pub(crate) fn open_extension(
         &mut self,
-        kind: String,
+        kind: crate::extension::Name,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
         self.parser.interrupt_paragraph();
@@ -829,7 +829,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// its marker first.
     pub(crate) fn open_extension_keep_rest(
         &mut self,
-        kind: String,
+        kind: crate::extension::Name,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
         self.parser.interrupt_paragraph();
@@ -930,9 +930,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
                 let node = self.arena.alloc(
                     crate::node::Node::Extension(crate::extension::ExtNode {
-                        kind: "front_matter".to_owned(),
+                        kind: crate::extension::Name::from_static("front_matter"),
                         attrs: vec![(
-                            "source".to_owned(),
+                            crate::extension::Name::from_static("source"),
                             crate::extension::AttrValue::Str(raw.to_owned()),
                         )],
                     }),

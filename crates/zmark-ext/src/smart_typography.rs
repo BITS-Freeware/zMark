@@ -160,7 +160,7 @@ impl Extension for SmartTypography {
         let mut stack = vec![(ctx.root, false)];
         while let Some((id, literal)) = stack.pop() {
             let literal = literal
-                || matches!(ctx.arena.kind(id), Node::Extension(node) if !prose.contains(&node.kind));
+                || matches!(ctx.arena.kind(id), Node::Extension(node) if !prose.iter().any(|kind| node.kind == *kind));
             if literal {
                 if let Node::Text(text) = ctx.arena.kind(id) {
                     let span = ctx.arena.span(id);

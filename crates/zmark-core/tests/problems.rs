@@ -127,7 +127,7 @@ impl Extension for Claiming {
     fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
         ctx.claim(
             "claim".to_string(),
-            vec![("k".to_string(), AttrValue::Str("v".to_string()))],
+            vec![("k".into(), AttrValue::Str("v".to_string()))],
         );
     }
 }

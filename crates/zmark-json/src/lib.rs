@@ -30,7 +30,7 @@
 
 use serde_json::{Map, Value, json};
 use zmark_core::arena::{Arena, NodeId};
-use zmark_core::extension::AttrValue;
+use zmark_core::extension::{AttrValue, Name};
 use zmark_core::node::{LinkRef, LinkRefKind, Node};
 use zmark_core::parser::Document;
 use zmark_core::span::Span;
@@ -357,7 +357,7 @@ fn node_fields(kind: &Node<'_>) -> Map<String, Value> {
             node.insert("children".into(), Value::Array(Vec::new()));
         }
         Node::Extension(ext) => {
-            node.insert("type".into(), json!(ext.kind));
+            node.insert("type".into(), json!(ext.kind.as_str()));
             node.insert("attrs".into(), attrs_value(&ext.attrs));
             // Extension nodes always carry children, even when empty,
             // so consumers can treat extension kinds uniformly.
@@ -395,7 +395,7 @@ fn reference_value(reference: &Option<LinkRef<'_>>) -> Value {
 }
 
 /// Extension attributes as `{name, value}` pairs, in declaration order.
-fn attrs_value(attrs: &[(String, AttrValue)]) -> Value {
+fn attrs_value(attrs: &[(Name, AttrValue)]) -> Value {
     Value::Array(
         attrs
             .iter()
@@ -405,7 +405,7 @@ fn attrs_value(attrs: &[(String, AttrValue)]) -> Value {
                     AttrValue::Int(number) => json!(number),
                     AttrValue::Bool(flag) => json!(flag),
                 };
-                json!({ "name": name, "value": value })
+                json!({ "name": name.as_str(), "value": value })
             })
             .collect(),
     )

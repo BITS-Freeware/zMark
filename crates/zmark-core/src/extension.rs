@@ -19,6 +19,168 @@ use std::sync::Arc;
 
 use crate::arena::{Arena, NodeId};
 
+/// A node kind's or an attribute's name.
+///
+/// Names come from a small vocabulary that every node of a kind
+/// repeats, so a name is shared rather than owned: copying a node, as
+/// an incremental update does for every unchanged block, copies a
+/// reference to its names instead of the text (decision 0068). A name
+/// an extension knows at compile time is made with
+/// [`Name::from_static`] and costs no allocation at all; any other
+/// string converts with `into()`. A name reads as a `&str` and
+/// compares, orders and hashes as its text, whichever way it was made.
+#[derive(Clone)]
+pub struct Name(Repr);
+
+#[derive(Clone)]
+enum Repr {
+    Static(&'static str),
+    Shared(Arc<str>),
+}
+
+impl Name {
+    /// A name for a string that lives for the whole program, such as
+    /// a kind constant: nothing is allocated, now or when the name is
+    /// copied.
+    #[must_use]
+    pub const fn from_static(name: &'static str) -> Self {
+        Name(Repr::Static(name))
+    }
+
+    /// The name as a string slice.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match &self.0 {
+            Repr::Static(name) => name,
+            Repr::Shared(name) => name,
+        }
+    }
+}
+
+impl std::ops::Deref for Name {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for Name {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::borrow::Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl std::fmt::Debug for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(self.as_str(), f)
+    }
+}
+
+impl std::fmt::Display for Name {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl PartialEq for Name {
+    fn eq(&self, other: &Name) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Name {}
+
+impl std::hash::Hash for Name {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialOrd for Name {
+    fn partial_cmp(&self, other: &Name) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Name {
+    fn cmp(&self, other: &Name) -> std::cmp::Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
+
+impl From<&str> for Name {
+    fn from(name: &str) -> Self {
+        Name(Repr::Shared(Arc::from(name)))
+    }
+}
+
+impl From<String> for Name {
+    fn from(name: String) -> Self {
+        Name(Repr::Shared(Arc::from(name)))
+    }
+}
+
+impl From<&String> for Name {
+    fn from(name: &String) -> Self {
+        Name::from(name.as_str())
+    }
+}
+
+impl From<&Name> for Name {
+    fn from(name: &Name) -> Self {
+        name.clone()
+    }
+}
+
+impl From<Name> for String {
+    fn from(name: Name) -> Self {
+        name.as_str().to_owned()
+    }
+}
+
+impl PartialEq<str> for Name {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for Name {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<String> for Name {
+    fn eq(&self, other: &String) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl PartialEq<Name> for str {
+    fn eq(&self, other: &Name) -> bool {
+        self == other.as_str()
+    }
+}
+
+impl PartialEq<Name> for &str {
+    fn eq(&self, other: &Name) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl PartialEq<Name> for String {
+    fn eq(&self, other: &Name) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
 /// A value of an extension node's attribute.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AttrValue {
@@ -39,9 +201,9 @@ pub enum AttrValue {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ExtNode {
     /// The kind name, as the extension declared it.
-    pub kind: String,
+    pub kind: Name,
     /// The attributes in declaration order.
-    pub attrs: Vec<(String, AttrValue)>,
+    pub attrs: Vec<(Name, AttrValue)>,
 }
 
 /// The declaration of one node kind an extension adds.
@@ -105,7 +267,7 @@ pub struct CoreNode<'a> {
     /// so on, matching the crate's node names.
     pub kind: &'a str,
     /// The attributes the parse phase set on the node, in set order.
-    pub attrs: &'a [(String, AttrValue)],
+    pub attrs: &'a [(Name, AttrValue)],
 }
 
 /// The children of a claimed core node, handed to
@@ -998,11 +1160,11 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// block's node.
     pub fn convert_paragraph(
         &mut self,
-        kind: String,
+        kind: impl Into<Name>,
         pre_len: usize,
         state: Box<dyn std::any::Any + Send>,
     ) -> crate::arena::NodeId {
-        self.inner.convert_paragraph(kind, pre_len, state)
+        self.inner.convert_paragraph(kind.into(), pre_len, state)
     }
 
     /// Opens an extension block of the running extension inside the
@@ -1010,10 +1172,10 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// paragraph if one is open. Consumes the rest of the line.
     pub fn open_extension(
         &mut self,
-        kind: String,
+        kind: impl Into<Name>,
         state: Box<dyn std::any::Any + Send>,
     ) -> crate::arena::NodeId {
-        self.inner.open_extension(kind, state)
+        self.inner.open_extension(kind.into(), state)
     }
 
     /// Opens a block like
@@ -1023,10 +1185,10 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// [`seek_content`](Self::seek_content) to place the cursor first.
     pub fn open_extension_keep_rest(
         &mut self,
-        kind: String,
+        kind: impl Into<Name>,
         state: Box<dyn std::any::Any + Send>,
     ) -> crate::arena::NodeId {
-        self.inner.open_extension_keep_rest(kind, state)
+        self.inner.open_extension_keep_rest(kind.into(), state)
     }
 
     /// Moves the cursor to the line's first non-space byte and then
