@@ -972,9 +972,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // Lines end at `\n`, at `\r\n`, or at a bare `\r`, as in the
             // reference implementation; the carriage return itself is
             // never part of the line's content.
-            let mut line_end = line_start;
-            while line_end < bytes.len() && bytes[line_end] != b'\n' && bytes[line_end] != b'\r' {
-                line_end += 1;
+            // One search finds the line's end and any NUL before it.
+            let mut has_nul = false;
+            let mut line_end = crate::scan::find_any(bytes, line_start, [b'\n', b'\r', 0]);
+            while bytes.get(line_end) == Some(&0) {
+                has_nul = true;
+                line_end = crate::scan::find_any(bytes, line_end + 1, *b"\n\r");
             }
             let has_newline = line_end < bytes.len();
             let mut next_start = line_end;
@@ -991,7 +994,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // processing, as the reference implementation does when it
             // reads a line. The replaced line is no longer a slice of the
             // source, so the parser must not borrow source bytes for it.
-            let has_nul = line.contains(&0u8);
             let replaced;
             let line: &[u8] = if has_nul {
                 let mut out = Vec::with_capacity(line.len() + 16);

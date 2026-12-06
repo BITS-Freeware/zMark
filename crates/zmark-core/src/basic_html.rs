@@ -49,20 +49,22 @@ pub fn render_with(
         prerendered: std::collections::HashMap::new(),
         prerendering: Vec::new(),
         empty_cr: false,
-        out: String::new(),
+        // HTML runs about as long as its source, a little longer with
+        // tags around short blocks; sizing the output once up front
+        // saves the copies of growing it.
+        out: {
+            let source_len = document.arena.span(document.root).len();
+            String::with_capacity(source_len + source_len / 8 + 64)
+        },
         saved: Vec::new(),
         captured: Vec::new(),
     };
     for extension in options.extensions() {
         extension.begin_render();
     }
-    let mut stack: Vec<Step> = document
-        .arena
-        .children(document.root)
-        .iter()
-        .rev()
-        .map(|child| Step::Block(*child, false))
-        .collect();
+    let roots = document.arena.children(document.root);
+    let mut stack: Vec<Step> = Vec::with_capacity(roots.len() + 64);
+    stack.extend(roots.iter().rev().map(|child| Step::Block(*child, false)));
     while let Some(step) = stack.pop() {
         renderer.run(step, &mut stack);
     }
@@ -1217,30 +1219,16 @@ pub fn escape_html_into(out: &mut String, text: &str) {
     let bytes = text.as_bytes();
     out.reserve(text.len());
     let mut run = 0usize;
-    for (i, &byte) in bytes.iter().enumerate() {
-        match byte {
-            b'&' => {
-                out.push_str(&text[run..i]);
-                out.push_str("&amp;");
-                run = i + 1;
-            }
-            b'<' => {
-                out.push_str(&text[run..i]);
-                out.push_str("&lt;");
-                run = i + 1;
-            }
-            b'>' => {
-                out.push_str(&text[run..i]);
-                out.push_str("&gt;");
-                run = i + 1;
-            }
-            b'"' => {
-                out.push_str(&text[run..i]);
-                out.push_str("&quot;");
-                run = i + 1;
-            }
-            _ => {}
-        }
+    loop {
+        let at = crate::scan::find_any(bytes, run, *b"&<>\"");
+        out.push_str(&text[run..at]);
+        out.push_str(match bytes.get(at) {
+            Some(b'&') => "&amp;",
+            Some(b'<') => "&lt;",
+            Some(b'>') => "&gt;",
+            Some(b'"') => "&quot;",
+            _ => return,
+        });
+        run = at + 1;
     }
-    out.push_str(&text[run..]);
 }
