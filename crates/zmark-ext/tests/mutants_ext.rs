@@ -428,3 +428,62 @@ fn smart_typography_skips_no_bytes_in_the_flanking_walk() {
         "<p><em>a \u{1}</em></p>\n"
     );
 }
+
+/// Every node of a table, as kind and span, in document order.
+fn table_spans(source: &str) -> Vec<String> {
+    let mut options = Options::new();
+    options.extension(zmark_ext::tables());
+    let document = parse_with(source, &options);
+    let mut out = Vec::new();
+    let mut stack = vec![document.root];
+    while let Some(id) = stack.pop() {
+        let label = match document.arena.kind(id) {
+            zmark_core::node::Node::Extension(ext) => ext.kind.clone(),
+            zmark_core::node::Node::Text(text) => format!("text {text:?}"),
+            zmark_core::node::Node::Paragraph => "paragraph".to_owned(),
+            zmark_core::node::Node::Document => "document".to_owned(),
+            other => format!("{other:?}"),
+        };
+        let span = document.arena.span(id);
+        out.push(format!("{label} {}-{}", span.start, span.end));
+        stack.extend(document.arena.children(id).iter().rev());
+    }
+    out
+}
+
+#[test]
+fn a_header_after_a_line_join_maps_its_first_byte_to_the_source() {
+    // kills: crates/zmark-ext/src/tables.rs:230:65: replace + with * in Tables::try_header
+    // The header line's leading spaces are not paragraph text; its
+    // first cell's text starts at the `a`, not at the line's start.
+    assert_eq!(
+        table_spans("pre\n  a | b\n--- | ---\n"),
+        [
+            "document 0-22",
+            "paragraph 0-3",
+            "text \"pre\" 0-3",
+            "table 6-21",
+            "table_row 6-11",
+            "table_cell 6-7",
+            "text \"a\" 6-7",
+            "table_cell 10-11",
+            "text \"b\" 10-11",
+        ]
+    );
+}
+
+#[test]
+fn an_escaped_pipe_maps_to_the_pipe() {
+    // kills: crates/zmark-ext/src/tables.rs:374:32: replace + with * in unescape_pipes
+    // The `|` that `\|` unescapes to came from the pipe byte.
+    assert_eq!(
+        table_spans("| \\| |\n| - |\n"),
+        [
+            "document 0-13",
+            "table 0-12",
+            "table_row 0-6",
+            "table_cell 2-4",
+            "text \"|\" 3-4",
+        ]
+    );
+}

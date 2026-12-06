@@ -169,6 +169,74 @@ the same tree — timing catches do not count as kills (decision 0040).
 `DelimList::push` `115:13`/`114:13`-style field-deletion mutants are
 absorbed by struct-update syntax that re-supplies the field.
 
+#### M20: the renderer, `zmark-ext` and `zmark-incremental`
+
+M20 extended the runs to `basic_html.rs` (again, after the adopter
+hooks rewrote much of it), every source file of `zmark-ext` and
+`zmark-incremental`'s `lib.rs`, one file per run, under the same
+policy. A file in `zmark-core` runs against the tests of `zmark-core`
+and `zmark-ext`; a file in `zmark-ext` against `zmark-ext`'s; the
+incremental crate against its own. Each run skips the wall-clock
+scaling tests (`--skip scale_linearly --skip scales_linearly --skip
+costs_the_same`), whose catches do not count:
+
+```sh
+cargo mutants --jobs 2 --timeout 60 --minimum-test-timeout 20 \
+    --file crates/zmark-ext/src/tables.rs --test-package zmark-ext \
+    --output mutants-out/tables \
+    -- -- --skip scale_linearly --skip scales_linearly --skip costs_the_same
+```
+
+Results (2026-12-06; `autolink.rs` was run again after decision 0067
+rewrote its email pass):
+
+| File | Mutants | Caught | Missed | Unviable | Timeouts |
+| --- | --- | --- | --- | --- | --- |
+| `zmark-core` `basic_html.rs` | 165 | 149 | 6 | 8 | 2 |
+| `autolink.rs` | 394 | 334 | 25 | 5 | 30 |
+| `deflists.rs` | 61 | 56 | 2 | 3 | 0 |
+| `footnotes.rs` | 156 | 137 | 9 | 8 | 2 |
+| `front_matter.rs` | 18 | 14 | 0 | 4 | 0 |
+| `heading_identifiers.rs` | 30 | 27 | 1 | 2 | 0 |
+| `highlight.rs` | 15 | 13 | 0 | 2 | 0 |
+| `lib.rs` | 46 | 30 | 0 | 16 | 0 |
+| `math.rs` | 24 | 22 | 0 | 2 | 0 |
+| `slug_table.rs` | 10 | 9 | 1 | 0 | 0 |
+| `slugger.rs` | 11 | 11 | 0 | 0 | 0 |
+| `smart_typography.rs` | 53 | 48 | 4 | 1 | 0 |
+| `tables.rs` | 195 | 160 | 12 | 6 | 17 |
+| `tagfilter.rs` | 31 | 29 | 1 | 1 | 0 |
+| `tasklist.rs` | 75 | 68 | 2 | 1 | 4 |
+| `wiki_links.rs` | 15 | 13 | 0 | 2 | 0 |
+| `zmark-incremental` `lib.rs` | 284 | 231 | 25 | 11 | 17 |
+| **Total** | **1583** | **1351** | **88** | **72** | **72** |
+
+That is 93.9% of the mutants that compiled and finished (1351 of
+1439). Every one of the 160 survivors has its own verdict and
+rationale in `docs/testing/mutation-survivors-M20.json`:
+
+- **19 killed** by tests written after the run, each confirmed by a
+  targeted run against its mutants. They live in the `mutants_*.rs`
+  files, `footnote_nesting.rs`, `email_runs.rs` and the incremental
+  crate's `extensions.rs` and `windows.rs`, with `// kills:` comments.
+- **1 fixed.** The survivor at `basic_html.rs` 493:13 showed that a
+  hook declining a list item an extension had moved out of its list
+  changed how the item rendered. A second survivor, in smart
+  typography's check for its own replacements, led to a bug in
+  autolink's email pass, which merged the text nodes smart typography
+  looks for inside math (decision 0067). Both have regression tests.
+- **67 equivalent**, mostly bounds that the values reaching them never
+  test (a block's start is always inside the source; a table row never
+  ends in a line feed), capacity hints, window-end choices in the
+  incremental planner that change only how much is reparsed, and
+  merges of a single node.
+- **1 killable**: `zmark-incremental` 452:22 stops counting window
+  attempts, so a long edit reparses quadratically with the same
+  output. `tests/pathological.rs` catches it in 30 seconds against
+  0.3, but timing catches do not count.
+- **72 hangs**, decision 0040's class: each stops a scan position from
+  advancing.
+
 ### Coverage
 
 `cargo-llvm-cov` measures line coverage over the whole workspace test
@@ -755,6 +823,18 @@ seeds. The hour-long runs recorded so far:
   `edit_sequence`, `safe_preset` and `load_package` ran on the code
   before the count fix, which only stops a walk at the end of its
   line; the two reruns ran on the final parser.
+
+  The adopter hooks (decision 0061) then added fields to the C vtable,
+  which `host_boundary` did not mirror, so CI's three-minute run found
+  the engine reading past the target's shorter struct. The target now
+  mirrors every field, fuzzes `render_kind`, `begin_render`,
+  `document_suffix` and the front matter delimiter, and checks each
+  copied struct's size against `zmark_ffi`'s at compile time. Its
+  first hour on the new hooks crashed within seconds: a node decision
+  reached `emit_node` with a count ending inside a character, and the
+  next text scan panicked slicing there (fixed for every trigger count,
+  regression test in `extension_boundaries.rs`). The rerun hour ran
+  718,293 executions with no finding.
 - 2026-11-13: `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
   hangs, 0 OOMs. One real panic found in an earlier run (title
   post-processing slicing past a one-byte quoted title) fixed and made a
@@ -794,3 +874,14 @@ for method and policy):
   `docs/testing/mutation-survivors-0.1.0.json`), the remaining 110 by
   mutation class with the run-data patterns given above. 32 concrete
   kill-test candidates are recorded there for follow-up after 0.1.0.
+
+Mutation testing, 2026-12-06 (M20; see "M20: the renderer, `zmark-ext`
+and `zmark-incremental`" above):
+
+- 1583 mutants across `basic_html.rs`, every `zmark-ext` source file
+  and `zmark-incremental`'s `lib.rs`: **1351 caught / 88 missed / 72
+  unviable / 72 timeouts**.
+- All 160 survivors have individual verdicts in
+  `docs/testing/mutation-survivors-M20.json`: 19 killed by new tests,
+  1 fixed, 67 equivalent, 1 killable only by timing, 72 hangs. Two
+  survivors led to bugs, both fixed with regression tests.

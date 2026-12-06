@@ -4,6 +4,16 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+echo '== no merge conflict markers =='
+# A merge once left its markers in CHANGELOG.md, and nothing noticed:
+# Markdown renders them as text. The opening and closing markers fail
+# the run in any tracked file; the `=======` between them is also a
+# setext heading underline, which test inputs use.
+if git grep -n -I -E '^(<<<<<<<|>>>>>>>)( |$)'; then
+    echo 'merge conflict markers found' >&2
+    exit 1
+fi
+
 echo '== cargo fmt =='
 cargo fmt --all --check
 

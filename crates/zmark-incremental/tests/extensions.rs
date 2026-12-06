@@ -473,3 +473,39 @@ fn an_undeclared_extension_takes_the_full_parse() {
     assert_same(&document, &parse_document(new), "undeclared");
     assert_eq!(changed, vec![Span::new(0, new.len())]);
 }
+
+/// A whole-tree pass that rewrites only an attribute of a block in the
+/// unchanged prefix still moves the changed span back to that block.
+#[test]
+fn a_whole_tree_pass_that_changes_a_prefix_attribute_reports_it() {
+    // kills: lib.rs first_changed_prefix_block `attrs != || extension_of !=` with `&&`
+    struct Census;
+    impl Extension for Census {
+        fn name(&self) -> &str {
+            "census"
+        }
+        fn incremental(&self) -> zmark_core::extension::Incremental {
+            zmark_core::extension::Incremental::WholeTreePass
+        }
+        fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            let blocks = ctx.arena.children(ctx.root).to_vec();
+            if let Some(&first) = blocks.first() {
+                let count = i64::try_from(blocks.len()).expect("a small count");
+                ctx.arena.set_attr(
+                    first,
+                    "blocks",
+                    zmark_core::extension::AttrValue::Int(count),
+                );
+            }
+        }
+    }
+    let mut options = Options::new();
+    options.extension(Arc::new(Census));
+    let old = "one\n\ntwo\n";
+    let new = "one\n\ntwo\n\nthree\n";
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "census");
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}

@@ -62,7 +62,6 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   or a stated reason, and the generated table in `docs/bindings.md`.
 - The cross-binding suite compares HTML, the JSON tree, mdast and
   CommonMark for all 1,411 cases.
-<<<<<<< HEAD
 - `Arena::set_children`, which replaces a node's child list at once,
   so a pass that rebuilds a long list stays linear.
 - `BlockStartCtx::line_source_offsets`, the source offset of every
@@ -84,7 +83,6 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 - `InlineTriggerCtx::line_break_follows`, whether a line break follows
   the subject's current line, for a trigger hook that scans to the end
   of the paragraph as the reference's autolink scan does.
-=======
 - Extension hooks for an application's own syntax and markup
   (decision 0061): `render_kinds`/`render_kind` render any core or
   extension node kind or decline, `InlineTriggerCtx::emit_node` claims
@@ -95,10 +93,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   for ids such as `user-content-intro` and `user-content-fn-1`.
 - JavaScript: `UpdatedDocument.changedSpansUtf16()`, the change spans
   as UTF-16 offsets a JS string indexes with.
->>>>>>> origin/claude/project-thread-gvszyj
 
 ### Changed
 
+- The JSON and mdast exports keep the inline parser's text nodes with
+  autolink on, except around an email address, and a link split from
+  text that a character reference changed gets its own span
+  (decision 0067).
 - Breaking for host extensions: the C vtable gains
   `front_matter_delimiter`, `render_kinds`, `render_kinds_len`,
   `render_kind`, `begin_render` and `document_suffix` at its end (C
@@ -156,6 +157,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- With autolink registered before smart typography, as the `all` set
+  registers them, smart typography's dashes, quotes and
+  ellipses stayed inside math instead of going back to the source's
+  characters. The email pass merged every run of text nodes, hiding the
+  replacements; it now merges only the nodes an address touches
+  (decision 0067).
+- A render hook that declined a list item an extension had moved out
+  of its list, inside a tight item, rendered it tight; with no hook it
+  renders loose. Such an item now reaches the hooks as any item does.
 - A host extension's `post-process` callback that declined one text
   node ended the pass, so the text nodes after it were never offered.
 - A C document's problem list was laid out once, at parse time, so
