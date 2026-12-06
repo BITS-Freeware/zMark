@@ -7,9 +7,9 @@
 //! of any type, invalid UTF-8, raw HTML, failures and declines.
 //!
 //! The input splits at its first NUL byte. Before it: two bytes that
-//! choose the hooks present, one that chooses the incremental class
-//! and a built-in set to register beside the host, then the stream the
-//! hooks read their answers from. After it: the document, parsed,
+//! choose the hooks present, one that chooses the incremental class,
+//! a built-in set to register beside the host and a front matter
+//! delimiter, then the stream the hooks read their answers from. After it: the document, parsed,
 //! rendered in every format, then updated once and rendered again.
 //! Nothing may panic, crash or leak past `free_ctx`.
 
@@ -85,6 +85,12 @@ struct ContinueDecision {
 #[repr(C)]
 struct Rendered {
     tag: i32,
+    html: Span,
+}
+
+#[repr(C)]
+struct Child {
+    kind: Span,
     html: Span,
 }
 
@@ -168,7 +174,41 @@ struct HostVTable {
             *mut Rendered,
         ) -> i32,
     >,
+    front_matter_delimiter: Span,
+    render_kinds: *const Span,
+    render_kinds_len: usize,
+    render_kind: Option<
+        unsafe extern "C" fn(
+            *mut c_void,
+            *const u8,
+            usize,
+            *const Attr,
+            usize,
+            *const Child,
+            usize,
+            *mut Rendered,
+        ) -> i32,
+    >,
+    begin_render: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
+    document_suffix: Option<unsafe extern "C" fn(*mut c_void, *mut Rendered) -> i32>,
 }
+
+// The copies above must keep the layout of `zmark.h`: the engine reads
+// a vtable as its own struct, so one that is shorter is read past its
+// end (a field added to the header without one here did exactly that).
+const _: () = {
+    use std::mem::size_of;
+    assert!(size_of::<Span>() == size_of::<zmark_ffi::ZMarkSpan>());
+    assert!(size_of::<KindDecl>() == size_of::<zmark_ffi::ZMarkKindDecl>());
+    assert!(size_of::<OptionValue>() == size_of::<zmark_ffi::ZMarkOptionValue>());
+    assert!(size_of::<Attr>() == size_of::<zmark_ffi::ZMarkAttr>());
+    assert!(size_of::<StartDecision>() == size_of::<zmark_ffi::ZMarkStartDecision>());
+    assert!(size_of::<ContinueDecision>() == size_of::<zmark_ffi::ZMarkContinueDecision>());
+    assert!(size_of::<Rendered>() == size_of::<zmark_ffi::ZMarkRendered>());
+    assert!(size_of::<Child>() == size_of::<zmark_ffi::ZMarkChild>());
+    assert!(size_of::<InlineDecision>() == size_of::<zmark_ffi::ZMarkInlineDecision>());
+    assert!(size_of::<HostVTable>() == size_of::<zmark_ffi::ZMarkHostVTable>());
+};
 
 /// The kinds the host declares: a container, an inline kind and a leaf.
 const KINDS: [&[u8]; 3] = [b"box", b"tag", b"leaf"];
@@ -452,6 +492,50 @@ unsafe extern "C" fn render_override(
     status
 }
 
+unsafe extern "C" fn render_kind(
+    ctx: *mut c_void,
+    _kind: *const u8,
+    _kind_len: usize,
+    _attrs: *const Attr,
+    _attrs_len: usize,
+    children: *const Child,
+    children_len: usize,
+    out: *mut Rendered,
+) -> i32 {
+    let host = unsafe { host(ctx) };
+    let status = host.status();
+    // Read every child the engine handed over; each span is readable
+    // until the hook returns.
+    if !children.is_null() {
+        for child in unsafe { std::slice::from_raw_parts(children, children_len) } {
+            for span in [&child.kind, &child.html] {
+                if !span.data.is_null() {
+                    let bytes = unsafe { std::slice::from_raw_parts(span.data, span.len) };
+                    std::hint::black_box(bytes.iter().map(|&b| usize::from(b)).sum::<usize>());
+                }
+            }
+        }
+    }
+    if status == 1 {
+        unsafe { rendered(host, out) };
+    }
+    status
+}
+
+unsafe extern "C" fn begin_render(ctx: *mut c_void) -> i32 {
+    let host = unsafe { host(ctx) };
+    host.status().min(0)
+}
+
+unsafe extern "C" fn document_suffix(ctx: *mut c_void, out: *mut Rendered) -> i32 {
+    let host = unsafe { host(ctx) };
+    let status = host.status();
+    if status == 1 {
+        unsafe { rendered(host, out) };
+    }
+    status
+}
+
 /// Renders `document` in every format and frees the strings.
 unsafe fn render_all(document: *mut c_void) {
     let document = document.cast();
@@ -502,6 +586,22 @@ fuzz_target!(|data: &[u8]| {
         })
         .collect();
     let triggers = b"@^";
+    // Core kinds and the host's own, for the render-kind hook.
+    let render_kinds = [
+        Span::of(b"paragraph"),
+        Span::of(b"heading"),
+        Span::of(b"text"),
+        Span::of(b"link"),
+        Span::of(b"blockquote"),
+        Span::of(b"box"),
+    ];
+    // A delimiter, sometimes one the engine refuses.
+    let delimiter: &[u8] = match setup / 12 % 4 {
+        0 => b"",
+        1 => b"---",
+        2 => b"%%%",
+        _ => b"\n",
+    };
     let option = OptionValue {
         name: Span::of(b"mode"),
         tag: 0,
@@ -530,6 +630,12 @@ fuzz_target!(|data: &[u8]| {
         post_process: has(7).then_some(post as _),
         render: has(8).then_some(render as _),
         render_override: has(9).then_some(render_override as _),
+        front_matter_delimiter: Span::of(delimiter),
+        render_kinds: render_kinds.as_ptr(),
+        render_kinds_len: if has(10) { render_kinds.len() } else { 0 },
+        render_kind: has(10).then_some(render_kind as _),
+        begin_render: has(11).then_some(begin_render as _),
+        document_suffix: has(12).then_some(document_suffix as _),
     };
 
     let options = zmark_ffi::zmark_options_create();

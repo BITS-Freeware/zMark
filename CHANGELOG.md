@@ -119,6 +119,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   raw and 320 KiB gzipped for the parser (decisions 0029 and 0059).
 - The wasm module carries the three exporters, and its size budget is
   raised to 1 MiB raw and 400 KiB gzipped (decision 0060).
+- `zmark_ffi` names the C structs and constants of the host extension
+  boundary (`ZMarkHostVTable` and the rest) for Rust code written as a
+  C host.
 - The wasm module's gzipped size budget is raised to 432 KiB for the
   iterative rewrites that fixed deep nesting (decision 0029).
 - `CodeHighlighter` gains a defaulted `take_error`, so a highlighter
@@ -138,7 +141,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   the end of a character a byte count ends inside, and `consume_cols`
   counts a character as one column. An inline claim
   (`claim_with_content`) cannot cut a character reference or an
-  escape, which stays whole after the claimed node.
+  escape, which stays whole after the claimed node. The inline trigger
+  counts do the same: `emit_node` (which a host's node decision
+  reaches), `emit_text` and `emit_link` run on to the end of a
+  character, and `unput` unwrites a character whole.
 - The mdast and JSON exports take a span an extension set past the
   end of the source, or inside a character, back to the nearest
   boundary before it instead of panicking.

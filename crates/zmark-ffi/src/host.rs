@@ -187,9 +187,9 @@ pub struct ZMarkInlineDecision {
     /// group (the whole group when it reaches past the content), or the
     /// span length to claim from a trigger.
     pub end: u32,
-    /// The typed attributes for the node tag, read with
-    /// [`read_attrs`]; null with zero length for none. Ignored for the
-    /// other tags.
+    /// The typed attributes for the node tag, read as
+    /// [`ZMarkAttr`] describes; null with zero length for none. Ignored
+    /// for the other tags.
     pub attrs: *const ZMarkAttr,
     /// The attribute count; zero when `attrs` is null.
     pub attrs_len: usize,

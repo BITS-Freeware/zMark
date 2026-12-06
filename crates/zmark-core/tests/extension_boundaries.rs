@@ -351,3 +351,78 @@ fn a_count_past_the_line_costs_no_more_than_the_line() {
         assert_eq!(html, "<p><tag>b</tag> c</p>\n<box></box>", "count {count}");
     }
 }
+
+/// What a [`Counter`] does at its trigger byte, with counts that end
+/// inside the character after (or before) it.
+#[derive(Clone, Copy)]
+enum Count {
+    /// `emit_node(2, ..)`: the trigger and one byte of the character.
+    Node,
+    /// `emit_text(2, ..)`.
+    Text,
+    /// `emit_link(0, 2, ..)`.
+    Link,
+    /// `emit_link(1, 1, ..)`: one byte back, into the character before.
+    LinkBack,
+}
+
+/// Consumes a byte count from `@` that splits a two-byte character.
+struct Counter(Count);
+
+impl Extension for Counter {
+    fn name(&self) -> &str {
+        "counter"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "tag".to_owned(),
+            container: false,
+            inline_text: false,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        b"@"
+    }
+
+    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
+        match self.0 {
+            Count::Node => ctx.emit_node(2, "tag", Vec::new()),
+            Count::Text => ctx.emit_text(2, "X".to_owned()),
+            Count::Link => ctx.emit_link(0, 2, "/u".to_owned()),
+            Count::LinkBack => ctx.emit_link(1, 1, "/u".to_owned()),
+        }
+    }
+}
+
+#[test]
+fn a_byte_count_from_a_trigger_never_ends_inside_a_character() {
+    // The host boundary's `inline-trigger` node decision reached
+    // `emit_node` with an end inside a character, and the next text
+    // scan panicked slicing there. A count runs on to the end of the
+    // character it ends inside, as `consume` does.
+    for (count, expected) in [
+        // The node has no render hook, so it renders nothing.
+        (Count::Node, "<p>a  b</p>\n"),
+        (Count::Text, "<p>a X b</p>\n"),
+        (Count::Link, "<p>a <a href=\"/u\">@\u{e9}</a> b</p>\n"),
+    ] {
+        let options = options_with(Counter(count));
+        let source = "a @\u{e9} b\n";
+        let document = parse_with(source, &options);
+        assert_spans_on_boundaries(source, &document);
+        assert_eq!(render_with(&document, &options), expected);
+    }
+    // A rewind into the character before the trigger takes all of it;
+    // the count of one after it takes the trigger byte.
+    let options = options_with(Counter(Count::LinkBack));
+    let source = "a \u{e9}@x b\n";
+    let document = parse_with(source, &options);
+    assert_spans_on_boundaries(source, &document);
+    assert_eq!(
+        render_with(&document, &options),
+        "<p>a <a href=\"/u\">\u{e9}@</a>x b</p>\n"
+    );
+}

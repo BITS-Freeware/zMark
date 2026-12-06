@@ -767,10 +767,12 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
 
     /// Consumes the next `take` bytes from the cursor and emits a text
     /// node holding `text` in their place, spanning the consumed bytes:
-    /// a replacement such as a dash for a run of hyphens.
+    /// a replacement such as a dash for a run of hyphens. A count that
+    /// ends inside a character runs on to that character's end, and one
+    /// past the subject stops at its end.
     pub fn emit_text(&mut self, take: usize, text: String) {
         let start = self.inner.parser.pos;
-        let end = (start + take).min(self.inner.parser.bytes.len());
+        let end = self.inner.parser.char_end(start.saturating_add(take));
         self.inner.parser.pos = end;
         self.inner.parser.push_spanned(Kind::Text(text), start, end);
     }
@@ -781,7 +783,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// span such as a tag (`#name`) or a placeholder (`{{name}}`)
     /// claimed as one node. The node has no children; whatever the
     /// span holds travels in its attributes. `kind` must be one the
-    /// extension declared.
+    /// extension declared. The count is kept to character boundaries
+    /// and the subject as [`emit_text`](Self::emit_text)'s is.
     pub fn emit_node(
         &mut self,
         take: usize,
@@ -789,7 +792,10 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         attrs: Vec<(String, crate::extension::AttrValue)>,
     ) {
         let start = self.inner.parser.pos;
-        let end = (start + take.max(1)).min(self.inner.parser.bytes.len());
+        let end = self
+            .inner
+            .parser
+            .char_end(start.saturating_add(take.max(1)));
         self.inner.parser.pos = end;
         self.inner.parser.push_spanned(
             Kind::Ext {
@@ -874,8 +880,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// Unwrites `n` bytes of trailing text: walks back over the text
     /// cells before the cursor shortening them, as the reference's
     /// node_unput does for an extended URL autolink's scheme. Stops at
-    /// a non-text cell or the list's start; a multi-byte character is
-    /// never split because the count crosses ASCII bytes only.
+    /// a non-text cell or the list's start. A count that ends inside a
+    /// character unwrites the whole character.
     pub fn unput(&mut self, n: usize) {
         self.inner.unput(n);
     }
@@ -886,7 +892,9 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// as by [`unput`](Self::unput); the link's destination is `url`.
     /// A link's children are its text, so emphasis runs inside the span
     /// never pair, exactly as the reference's inline autolinks swallow
-    /// the characters they match.
+    /// the characters they match. The link starts where the unwriting
+    /// stopped, and `take` is kept to character boundaries and the
+    /// subject as [`emit_text`](Self::emit_text)'s count is.
     pub fn emit_link(&mut self, rewind: usize, take: usize, url: String) {
         self.inner.emit_link(rewind, take, url);
     }
@@ -938,8 +946,11 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     }
 
     /// Unwrites `n` bytes of trailing text, walking back over text
-    /// cells exactly as the reference's node_unput does.
-    fn unput(&mut self, mut n: usize) {
+    /// cells exactly as the reference's node_unput does, and returns
+    /// how many it unwrote: fewer at a non-text cell or the list's
+    /// start, more when `n` ends inside a character, which goes whole.
+    fn unput(&mut self, mut n: usize) -> usize {
+        let mut unwritten = 0;
         let mut cursor = self.parser.tail;
         while n > 0 {
             let Some(id) = cursor else { break };
@@ -952,23 +963,37 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             };
             if text.len() < n {
                 n -= text.len();
+                unwritten += text.len();
                 text.clear();
                 cell.end = cell.start;
                 cursor = cell.prev;
             } else {
-                text.truncate(text.len() - n);
-                cell.end -= n as u32;
+                let mut keep = text.len() - n;
+                while !text.is_char_boundary(keep) {
+                    keep -= 1;
+                }
+                let gone = text.len() - keep;
+                text.truncate(keep);
+                cell.end -= gone as u32;
+                unwritten += gone;
                 n = 0;
             }
         }
+        unwritten
     }
 
     /// Emits a link around the span `[pos - rewind, pos + take)`,
     /// unwriting the rewind first and consuming the whole span.
     fn emit_link(&mut self, rewind: usize, take: usize, url: String) {
-        if rewind > 0 {
-            self.unput(rewind);
+        let mut rewind = if rewind > 0 { self.unput(rewind) } else { 0 };
+        // Unwritten text is normally the source's bytes before the
+        // cursor; after an escape or a character reference it is
+        // shorter, so the start is kept to a boundary of the source.
+        rewind = rewind.min(self.parser.pos);
+        while !self.parser.input.is_char_boundary(self.parser.pos - rewind) {
+            rewind += 1;
         }
+        let take = self.parser.char_end(self.parser.pos.saturating_add(take)) - self.parser.pos;
         let text = self.parser.input[self.parser.pos - rewind..self.parser.pos + take].to_string();
         let link = self.parser.alloc(Kind::Link {
             url,
@@ -1006,6 +1031,17 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
 }
 
 impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
+    /// `at` kept within the subject and moved forward to the end of
+    /// the character it falls inside: where a byte count an extension
+    /// gives from the cursor may end.
+    fn char_end(&self, at: usize) -> usize {
+        let mut at = at.min(self.input.len());
+        while !self.input.is_char_boundary(at) {
+            at += 1;
+        }
+        at
+    }
+
     /// The subject's line-end positions, in order (see the field).
     fn line_breaks(&self) -> &[usize] {
         self.line_breaks.get_or_init(|| {
