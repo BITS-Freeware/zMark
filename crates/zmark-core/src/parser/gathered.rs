@@ -106,6 +106,15 @@ pub(crate) fn within<'s>(text: &str, source: &'s str) -> Option<&'s str> {
     (slice.as_ptr() == text.as_ptr()).then_some(slice)
 }
 
+/// `text` with the lifetime of `source`: borrowed when it is a slice of
+/// `source`, copied otherwise.
+pub(crate) fn rebase<'s>(text: Cow<'_, str>, source: &'s str) -> Cow<'s, str> {
+    match within(&text, source) {
+        Some(slice) => Cow::Borrowed(slice),
+        None => Cow::Owned(text.into_owned()),
+    }
+}
+
 /// Where `slice`, a slice of `source`, starts in it.
 fn offset(slice: &str, source: &str) -> usize {
     slice.as_ptr() as usize - source.as_ptr() as usize

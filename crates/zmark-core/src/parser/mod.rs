@@ -2767,15 +2767,19 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             let buf_start = consumed + skip;
             let buf_end = buf_start + scanned.consumed;
             let consumed_len = scanned.consumed;
+            // The fields borrow the source where the paragraph's text
+            // does and cleaning changed nothing.
+            let source = self.src;
             let def = LinkDef {
-                label: Cow::Owned(scanned.label),
-                destination: Cow::Owned(
-                    crate::inline::clean_url(&scanned.destination).into_owned(),
+                label: gathered::rebase(Cow::Borrowed(scanned.label), source),
+                destination: gathered::rebase(
+                    crate::inline::clean_url(scanned.destination),
+                    source,
                 ),
                 title: scanned
                     .title
-                    .and_then(|t| crate::inline::clean_title(&t).map(Cow::into_owned))
-                    .map(Cow::Owned),
+                    .and_then(crate::inline::clean_title)
+                    .map(|title| gathered::rebase(title, source)),
             };
             // The definition's span: the scanned buffer bytes mapped back
             // to the source, then trimmed of the line ending the scan
