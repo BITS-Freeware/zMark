@@ -14,13 +14,15 @@
 
 mod syntax;
 
+use std::cell::RefCell;
+
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{AttrValue, ExtNode, Options};
 use zmark_core::node::{CodeBlockData, ListData, Node, SpannedDef};
 use zmark_core::parser::Document;
 use zmark_core::unicode::{is_punct_or_symbol, is_space};
 
-use syntax::{Builtin, Escapes, Syntax};
+use syntax::{Builtin, Enclosing, Escapes, Syntax};
 
 /// Serializes `document` back to normalized CommonMark source.
 ///
@@ -165,21 +167,28 @@ fn write(
 ) -> String {
     let syntax = options.map(Syntax::new).unwrap_or_default();
     let escapes = syntax.escapes();
+    let mut defs_by_start: Vec<usize> = (0..document.defs.len()).collect();
+    defs_by_start.sort_by_key(|&at| document.defs[at].span.start);
     let mut writer = Writer {
         arena: &document.arena,
         out: String::new(),
-        last_list_marker: None,
         source,
+        line_starts: source.map(line_starts).unwrap_or_default(),
         syntax,
         escapes,
         defs: &document.defs,
+        defs_by_start,
         def_written: vec![false; document.defs.len()],
         floor: 0,
-        enclosing: Vec::new(),
-        modes: modes.to_vec(),
+        enclosing: Enclosing::default(),
+        segments: vec![Segment {
+            parent: 0,
+            text: String::new(),
+        }],
+        chain: Vec::new(),
+        memo: RefCell::new(Memo::new(document.arena.len())),
     };
-    let roots: Vec<NodeId> = document.arena.children(document.root).to_vec();
-    writer.blocks(&roots, "", "", Sep::Blank);
+    writer.run(document.root, modes);
     let rest: Vec<usize> = (0..document.defs.len())
         .filter(|&index| !writer.def_written[index])
         .collect();
@@ -188,10 +197,23 @@ fn write(
             writer.out.push('\n');
         }
         for index in rest {
-            writer.write_def(&document.defs[index], "");
+            writer.write_def(&document.defs[index], ROOT);
         }
     }
     writer.out
+}
+
+/// The byte offset where each line of `source` starts.
+fn line_starts(source: &str) -> Vec<usize> {
+    let mut starts = vec![0];
+    starts.extend(
+        source
+            .bytes()
+            .enumerate()
+            .filter(|&(_, b)| b == b'\n')
+            .map(|(at, _)| at + 1),
+    );
+    starts
 }
 
 /// Whether sibling blocks inside a container are separated by blank lines.
@@ -239,32 +261,50 @@ impl Class {
     }
 }
 
-/// A run of same-character emphasis delimiters at one boundary: the widths
-/// (1 for emphasis, 2 for strong) of the nested emphasis nodes, outermost
-/// first, and — for a closing run — the character that follows the
-/// outermost closer, which decides whether a member may switch to the
-/// other marker character.
-struct Touch {
-    ch: char,
-    widths: Vec<u8>,
-    after: Option<char>,
+/// The widths (1 for emphasis, 2 for strong) of the nested emphasis
+/// nodes in a run of same-character delimiters, outermost first, kept
+/// as far as the writer asks about them: whether the run splits the
+/// canonical way.
+///
+/// A fully matched run of n characters splits from the inside out into
+/// pairs that close as strong, with a leftover single character
+/// wrapping them as emphasis: outermost first, an optional 1 and then
+/// 2s. So a run is canonical exactly when every width after the first
+/// is 2, which one flag records however long the run grows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chain {
+    /// Every width after the first is 2.
+    rest_two: bool,
 }
 
-/// The canonical nesting a fully matched delimiter run of `total` characters
-/// splits into, outermost first: pairs of two close as strong from the
-/// inside out, and a leftover single character wraps as emphasis.
-fn canonical_run(total: u8) -> Vec<u8> {
-    let mut seq: Vec<u8> = Vec::new();
-    let mut rest = total;
-    while rest >= 2 {
-        seq.push(2);
-        rest -= 2;
+impl Chain {
+    /// A run of one node of `width`.
+    fn of(_width: u8) -> Chain {
+        Chain { rest_two: true }
     }
-    if rest == 1 {
-        seq.push(1);
+
+    /// The run with a node of `width` nested inside its innermost one.
+    fn then(self, width: u8) -> Chain {
+        Chain {
+            rest_two: self.rest_two && width == 2,
+        }
     }
-    seq.reverse();
-    seq
+
+    /// Whether the run splits into its nodes the canonical way.
+    fn canonical(self) -> bool {
+        self.rest_two
+    }
+}
+
+/// A run of same-character emphasis delimiters at one boundary: the
+/// character, the nested emphasis nodes (see [`Chain`]), and, for a
+/// closing run, the character that follows the outermost closer, which
+/// decides whether a member may switch to the other marker character.
+#[derive(Clone, Copy)]
+struct Touch {
+    ch: char,
+    chain: Chain,
+    after: Option<char>,
 }
 
 fn could_flank(c: char, prev: Class, next: Class) -> bool {
@@ -282,22 +322,229 @@ fn could_flank(c: char, prev: Class, next: Class) -> bool {
     }
 }
 
+/// A line prefix: the container markers and indentation every line of
+/// a block starts with. Prefixes form a tree of segments, each level
+/// adding one segment to its parent's, so a deeply nested block does
+/// not copy every enclosing prefix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Prefix(usize);
+
+/// The empty prefix of a top-level block.
+const ROOT: Prefix = Prefix(0);
+
+/// One level's part of a [`Prefix`].
+struct Segment {
+    /// The enclosing level's segment; the root is its own parent.
+    parent: usize,
+    text: String,
+}
+
+/// What the writer learns about inline nodes as it asks, kept so that
+/// no question walks the same subtree twice. Each vector is indexed by
+/// node.
+struct Memo {
+    /// The first character a node renders with, from [`Writer::boundary`].
+    first: Vec<Option<Option<char>>>,
+    /// The last character a node renders with.
+    last: Vec<Option<Option<char>>>,
+    /// Whether a node's rendered form ends with a line break.
+    ends_line: Vec<Option<bool>>,
+    /// The answer of [`Writer::descendant_opener_after_content`].
+    opener: Vec<Option<bool>>,
+}
+
+impl Memo {
+    fn new(nodes: usize) -> Memo {
+        Memo {
+            first: vec![None; nodes],
+            last: vec![None; nodes],
+            ends_line: vec![None; nodes],
+            opener: vec![None; nodes],
+        }
+    }
+}
+
+/// A container the block writer is partway through. The writer keeps
+/// these on an explicit stack rather than recursing, so nesting depth
+/// costs heap, not call stack.
+enum Frame {
+    /// A run of sibling blocks: the children of `parent`.
+    Blocks(Siblings),
+    /// The items of a list.
+    List(Items),
+    /// The items of a description list.
+    Descriptions(Descriptions),
+}
+
+impl Frame {
+    /// The children of `parent`, inside a container below the top level.
+    fn blocks(parent: NodeId, lp: Prefix, flp: Prefix, sep: Sep) -> Frame {
+        Frame::Blocks(Siblings {
+            parent,
+            lp,
+            flp,
+            sep,
+            top: false,
+            index: 0,
+            prev_para: false,
+            prev_marker: None,
+        })
+    }
+}
+
+/// Sibling blocks being written. `lp` prefixes every line, `flp` the
+/// first block's first line (a list item's marker line).
+struct Siblings {
+    parent: NodeId,
+    lp: Prefix,
+    flp: Prefix,
+    sep: Sep,
+    /// The document's own blocks, which the modes apply to.
+    top: bool,
+    /// The next block to write.
+    index: usize,
+    /// The previous block is a paragraph.
+    prev_para: bool,
+    /// The marker of the previous block, when it is a list.
+    prev_marker: Option<(bool, char)>,
+}
+
+/// A list being written, with the marker character it uses.
+struct Items {
+    list: NodeId,
+    ordered: bool,
+    start: u64,
+    tight: bool,
+    marker: char,
+    lp: Prefix,
+    flp: Prefix,
+    /// The next item to write.
+    index: usize,
+}
+
+/// A description list being written: the item and the part of it that
+/// come next, and the prefix of the next line written for the item.
+struct Descriptions {
+    list: NodeId,
+    lp: Prefix,
+    flp: Prefix,
+    item: usize,
+    part: usize,
+    started: bool,
+    first: Prefix,
+}
+
+/// What one step of a frame leaves to do.
+enum Step {
+    /// The frame is finished.
+    Done,
+    /// The frame has more to write.
+    Next,
+    /// The frame has more to write after the container it opened.
+    Enter(Frame),
+}
+
+/// Where a run of inline content sits, which decides how it is
+/// written: `prev0` classifies the character before the first node
+/// and `prev_delim` reports that it is an emphasis delimiter
+/// character; `touch` is the same-character delimiter run opening at
+/// the first node's position, `close_touch` the run closing at the
+/// last node's position; `close` is the enclosing delimiter that
+/// follows the last node; `at_start` reports that the position opens a
+/// line; and `single_line` forbids real line breaks (ATX heading
+/// content).
+#[derive(Clone, Copy)]
+struct Context {
+    prev0: Class,
+    prev_delim: bool,
+    touch: Option<Touch>,
+    close_touch: Option<Touch>,
+    close: Option<char>,
+    at_start: bool,
+    single_line: bool,
+}
+
+impl Context {
+    /// The whole inline content of a leaf block.
+    fn leaf(single_line: bool) -> Context {
+        Context {
+            prev0: Class::Edge,
+            prev_delim: false,
+            touch: None,
+            close_touch: None,
+            close: None,
+            at_start: true,
+            single_line,
+        }
+    }
+}
+
+/// What the writer writes after an inline node's children.
+#[derive(Clone, Copy)]
+enum Closing {
+    /// An emphasis node's closer, in the character its opener used.
+    Emphasis(char),
+    /// A link's `](destination "title")`.
+    Link,
+    /// An extension span's closing delimiter.
+    Delimiter(&'static str),
+    /// Nothing: an extension node written as its children.
+    Transparent,
+}
+
+/// A run of sibling inline nodes being written, kept on an explicit
+/// stack like the block [`Frame`]s.
+struct Inlines {
+    ids: Vec<NodeId>,
+    /// The autolink form of each node that has one.
+    forms: Vec<Option<(String, bool)>>,
+    /// The first and last character each node renders with.
+    bounds: Vec<(Option<char>, Option<char>)>,
+    /// The last character rendered before each node, when one is.
+    before: Vec<Option<char>>,
+    /// The first character rendered after each node, when one is.
+    after: Vec<Option<char>>,
+    cx: Context,
+    line_start: bool,
+    line_empty: bool,
+    pending: bool,
+    prev_close: Option<char>,
+    prev_was_delim: bool,
+    /// The node being written.
+    index: usize,
+    /// What remains of that node once the run of its children, above
+    /// this one on the stack, is written.
+    open: Option<Closing>,
+}
+
+impl Inlines {
+    /// The character before node `index`, classified.
+    fn prev(&self, index: usize) -> Class {
+        self.before[index].map_or(self.cx.prev0, class_of)
+    }
+
+    /// The character after node `index`.
+    fn next(&self, index: usize) -> Option<char> {
+        self.after[index].or(self.cx.close)
+    }
+}
+
 struct Writer<'a, 's> {
     arena: &'a Arena<'a>,
     out: String,
-    /// The marker the writer chose for the list it emitted last, so a
-    /// following sibling list can pick a marker that keeps the two from
-    /// re-parsing as one.
-    last_list_marker: Option<(bool, char)>,
     /// The text the document was parsed from, when the caller gave it:
     /// the source of verbatim copies.
     source: Option<&'s str>,
+    /// Where each line of the source starts.
+    line_starts: Vec<usize>,
     /// The registered extensions, by name and by kind.
     syntax: Syntax,
     /// The characters text must escape for the registered built-ins.
     escapes: Escapes,
     /// The document's link reference definitions.
     defs: &'a [SpannedDef<'a>],
+    /// The definitions' indexes, in the order of their spans' starts.
+    defs_by_start: Vec<usize>,
     /// Which definitions were already written in place; the rest go
     /// at the end.
     def_written: Vec<bool>,
@@ -307,95 +554,214 @@ struct Writer<'a, 's> {
     floor: usize,
     /// The delimiter characters of the extension spans being written
     /// around the current inline content, which must stay escaped.
-    enclosing: Vec<char>,
-    /// How each top-level block is written; empty when every block is
-    /// written in normalized form. Taken by the first, top-level call
-    /// of [`Writer::blocks`].
-    modes: Vec<Mode>,
+    enclosing: Enclosing,
+    /// The segments of every line prefix in use (see [`Prefix`]).
+    segments: Vec<Segment>,
+    /// Scratch space for walking a prefix's segments.
+    chain: Vec<usize>,
+    memo: RefCell<Memo>,
 }
 
 impl<'a, 's> Writer<'a, 's> {
-    /// Writes a run of sibling blocks into the current container.
-    fn blocks(&mut self, ids: &[NodeId], lp: &str, flp: &str, sep: Sep) {
-        let modes = std::mem::take(&mut self.modes);
-        let mut prev_para = false;
-        let mut prev_kind_list = false;
-        let mut prev_list_marker: Option<(bool, char)> = None;
-        for (index, &id) in ids.iter().enumerate() {
-            if index > 0 && sep == Sep::Blank {
-                self.separator(lp);
-            }
-            let first = if index == 0 { flp } else { lp };
-            let adjacency = if index > 0 && prev_kind_list {
-                prev_list_marker
-            } else {
-                None
+    /// Writes the document's blocks, `modes` saying how each top-level
+    /// block is written (empty: every one in normalized form).
+    fn run(&mut self, root: NodeId, modes: &[Mode]) {
+        let mut stack = vec![Frame::Blocks(Siblings {
+            parent: root,
+            lp: ROOT,
+            flp: ROOT,
+            sep: Sep::Blank,
+            top: true,
+            index: 0,
+            prev_para: false,
+            prev_marker: None,
+        })];
+        while let Some(mut frame) = stack.pop() {
+            let step = match &mut frame {
+                Frame::Blocks(siblings) => self.step_blocks(siblings, modes),
+                Frame::List(items) => self.step_list(items),
+                Frame::Descriptions(list) => self.step_descriptions(list),
             };
-            if index > 0 {
-                self.floor = self.arena.span(ids[index - 1]).end;
-            }
-            match modes.get(index) {
-                Some(Mode::Copy) => self.copy_block(id),
-                Some(&Mode::Write(trigger)) => {
-                    self.escapes.trigger = trigger;
-                    self.block(id, lp, first, prev_para && sep == Sep::Tight, adjacency);
-                    self.escapes.trigger = Trigger::Edges;
+            match step {
+                Step::Done => {}
+                Step::Next => stack.push(frame),
+                Step::Enter(inner) => {
+                    stack.push(frame);
+                    stack.push(inner);
                 }
-                None => self.block(id, lp, first, prev_para && sep == Sep::Tight, adjacency),
             }
-            prev_kind_list = matches!(self.arena.kind(id), Node::List(_));
-            prev_list_marker = if prev_kind_list {
-                self.last_list_marker
-            } else {
-                None
-            };
-            prev_para = matches!(self.arena.kind(id), Node::Paragraph);
+        }
+    }
+
+    /// The prefix `prefix` followed by `text`.
+    fn extend(&mut self, prefix: Prefix, text: &str) -> Prefix {
+        if text.is_empty() {
+            return prefix;
+        }
+        self.segments.push(Segment {
+            parent: prefix.0,
+            text: text.to_owned(),
+        });
+        Prefix(self.segments.len() - 1)
+    }
+
+    /// Fills `self.chain` with the segments of `prefix`, innermost first.
+    fn walk(&mut self, prefix: Prefix) {
+        self.chain.clear();
+        let mut at = prefix.0;
+        while at != ROOT.0 {
+            self.chain.push(at);
+            at = self.segments[at].parent;
+        }
+    }
+
+    /// Writes `prefix`.
+    fn push_prefix(&mut self, prefix: Prefix) {
+        self.walk(prefix);
+        for &at in self.chain.iter().rev() {
+            self.out.push_str(&self.segments[at].text);
+        }
+    }
+
+    /// The first `-` or `*` in `prefix`: the marker character a rule on
+    /// a list item's marker line must not repeat.
+    fn prefix_marker(&mut self, prefix: Prefix) -> Option<char> {
+        self.walk(prefix);
+        self.chain.iter().rev().find_map(|&at| {
+            self.segments[at]
+                .text
+                .chars()
+                .find(|c| *c == '-' || *c == '*')
+        })
+    }
+
+    /// Writes the next block of a run of siblings.
+    fn step_blocks(&mut self, frame: &mut Siblings, modes: &[Mode]) -> Step {
+        let arena = self.arena;
+        let ids = arena.children(frame.parent);
+        let Some(&id) = ids.get(frame.index) else {
+            if frame.top {
+                self.escapes.trigger = Trigger::Edges;
+            }
+            return Step::Done;
+        };
+        let index = frame.index;
+        if index > 0 && frame.sep == Sep::Blank {
+            self.separator(frame.lp);
+        }
+        let first = if index == 0 { frame.flp } else { frame.lp };
+        let adjacency = if index > 0 { frame.prev_marker } else { None };
+        if index > 0 {
+            self.floor = arena.span(ids[index - 1]).end;
+        }
+        let after_para = frame.prev_para && frame.sep == Sep::Tight;
+        let mode = if frame.top {
+            modes.get(index).copied()
+        } else {
+            None
+        };
+        frame.index += 1;
+        frame.prev_para = matches!(arena.kind(id), Node::Paragraph);
+        frame.prev_marker = self.list_marker(id, adjacency, mode == Some(Mode::Copy));
+        match mode {
+            Some(Mode::Copy) => {
+                self.escapes.trigger = Trigger::Edges;
+                self.copy_block(id);
+                Step::Next
+            }
+            Some(Mode::Write(trigger)) => {
+                self.escapes.trigger = trigger;
+                self.block(id, frame.lp, first, after_para, frame.prev_marker)
+            }
+            None => self.block(id, frame.lp, first, after_para, frame.prev_marker),
+        }
+    }
+
+    /// The marker a list block is written with: chosen to differ from
+    /// `adjacency`, the previous sibling list's, so the two do not
+    /// re-parse as one list; or, for a list copied from the source,
+    /// the source's own. `None` for any other block.
+    fn list_marker(
+        &self,
+        id: NodeId,
+        adjacency: Option<(bool, char)>,
+        copied: bool,
+    ) -> Option<(bool, char)> {
+        let Node::List(data) = self.arena.kind(id) else {
+            return None;
+        };
+        if copied || self.claimed_by_other(id) {
+            return self.source_marker(id);
+        }
+        let marker = if data.ordered {
+            match adjacency {
+                Some((true, '.')) => ')',
+                _ => '.',
+            }
+        } else {
+            match adjacency {
+                Some((false, '-')) => '+',
+                Some((false, '+')) => '*',
+                _ => '-',
+            }
+        };
+        Some((data.ordered, marker))
+    }
+
+    /// The marker a list starts with in the source.
+    fn source_marker(&self, id: NodeId) -> Option<(bool, char)> {
+        let text = self.source_slice(id)?;
+        let rest = text.trim_start_matches(|c: char| c.is_ascii_digit());
+        let ordered = rest.len() < text.len();
+        match (ordered, rest.chars().next()?) {
+            (true, c @ ('.' | ')')) | (false, c @ ('-' | '+' | '*')) => Some((ordered, c)),
+            _ => None,
         }
     }
 
     /// Writes one blank separator line at the container's own level.
-    fn separator(&mut self, lp: &str) {
-        self.out.push_str(lp);
+    fn separator(&mut self, lp: Prefix) {
+        self.push_prefix(lp);
         self.out.push('\n');
     }
 
-    /// Writes one block. `lp` prefixes every line, `flp` the block's first
-    /// line (a list item's marker line); `after_para` reports that a
-    /// paragraph immediately precedes with no blank line between, which
-    /// makes a `---` rule read as a setext underline; `adjacency` carries
-    /// the previous sibling list's marker so this list can pick a different
-    /// one.
+    /// Writes one block, or opens it when it is a container. `lp`
+    /// prefixes every line, `flp` the block's first line (a list item's
+    /// marker line); `after_para` reports that a paragraph immediately
+    /// precedes with no blank line between, which makes a `---` rule
+    /// read as a setext underline; `marker` is the marker a list is
+    /// written with.
     fn block(
         &mut self,
         id: NodeId,
-        lp: &str,
-        flp: &str,
+        lp: Prefix,
+        flp: Prefix,
         after_para: bool,
-        adjacency: Option<(bool, char)>,
-    ) {
+        marker: Option<(bool, char)>,
+    ) -> Step {
         if self.claimed_by_other(id) {
             // An extension claimed this core node and renders it its own
             // way: the node's source is the only faithful form.
             let lines = self.verbatim_lines(id);
             self.emit_lines(&lines, lp, flp);
-            return;
+            return Step::Next;
         }
-        match self.arena.kind(id).clone() {
+        let arena = self.arena;
+        match arena.kind(id) {
             Node::Document => {}
             Node::BlockQuote => {
-                let kids: Vec<NodeId> = self.arena.children(id).to_vec();
-                if kids.is_empty() {
+                if arena.children(id).is_empty() {
                     // An empty quote still has to exist after re-parsing.
-                    self.out.push_str(flp);
+                    self.push_prefix(flp);
                     self.out.push('>');
                     self.out.push('\n');
                 } else {
-                    let inner_lp = format!("{lp}> ");
-                    let inner_flp = format!("{flp}> ");
-                    self.blocks(&kids, &inner_lp, &inner_flp, Sep::Blank);
+                    let inner_lp = self.extend(lp, "> ");
+                    let inner_flp = self.extend(flp, "> ");
+                    return Step::Enter(Frame::blocks(id, inner_lp, inner_flp, Sep::Blank));
                 }
             }
-            Node::List(data) => self.list(id, &data, lp, flp, adjacency),
+            Node::List(data) => return Step::Enter(Self::list(id, data, lp, flp, marker)),
             Node::Heading(data) => {
                 if self.heading_has_hard_break(id) {
                     // A hard break renders as <br />, which cannot be
@@ -404,7 +770,7 @@ impl<'a, 's> Writer<'a, 's> {
                     // shape.
                     let body = self.inline_body(id, false);
                     self.emit_multiline(&body, lp, flp);
-                    self.out.push_str(lp);
+                    self.push_prefix(lp);
                     self.out
                         .push_str(if data.level <= 1 { "===" } else { "---" });
                     self.out.push('\n');
@@ -412,7 +778,7 @@ impl<'a, 's> Writer<'a, 's> {
                     let body = self.inline_body(id, true);
                     let body = guard_heading_hashes(body);
                     let hashes = "#".repeat(usize::from(data.level));
-                    self.out.push_str(flp);
+                    self.push_prefix(flp);
                     self.out.push_str(&hashes);
                     self.out.push(' ');
                     self.out.push_str(&body);
@@ -420,19 +786,20 @@ impl<'a, 's> Writer<'a, 's> {
                 }
             }
             Node::ThematicBreak => {
-                self.out.push_str(flp);
+                self.push_prefix(flp);
                 // With front matter registered, a `---` that starts the
                 // document would open a prologue.
                 let at_document_start = self.out.is_empty() && self.syntax.has("front_matter");
+                let marker = self.prefix_marker(flp);
                 self.out
-                    .push_str(thematic_rule(flp, after_para || at_document_start));
+                    .push_str(thematic_rule(marker, after_para || at_document_start));
                 self.out.push('\n');
             }
             Node::Paragraph => {
                 let body = self.inline_body(id, false);
                 self.emit_multiline(&body, lp, flp);
             }
-            Node::CodeBlock(data) => self.code_block(&data, lp, flp),
+            Node::CodeBlock(data) => self.code_block(data, lp, flp),
             Node::HtmlBlock(data) => {
                 let lines: Vec<&str> = data.literal.split('\n').collect();
                 let body = if lines.last().is_some_and(|last| last.is_empty()) {
@@ -441,61 +808,58 @@ impl<'a, 's> Writer<'a, 's> {
                     &lines[..]
                 };
                 for (index, line) in body.iter().enumerate() {
-                    if index == 0 {
-                        self.out.push_str(flp);
-                    } else {
-                        self.out.push_str(lp);
-                    }
+                    self.push_prefix(if index == 0 { flp } else { lp });
                     self.out.push_str(line);
                     self.out.push('\n');
                 }
             }
             Node::Extension(ext) => match self.syntax.builtin(&ext.kind) {
-                Some(Builtin::FrontMatter) => self.front_matter(&ext),
-                Some(Builtin::Table) => self.table(id, &ext, lp, flp),
-                Some(Builtin::FootnoteDefinition) => self.footnote_definition(id, &ext, lp, flp),
-                Some(Builtin::DescriptionList) => self.description_list(id, lp, flp),
-                _ if self.verbatim_ok(id, &ext) => {
+                Some(Builtin::FrontMatter) => self.front_matter(ext),
+                Some(Builtin::Table) => self.table(id, ext, lp, flp),
+                Some(Builtin::FootnoteDefinition) => {
+                    return self.footnote_definition(id, ext, lp, flp);
+                }
+                Some(Builtin::DescriptionList) => {
+                    return Step::Enter(Frame::Descriptions(Descriptions {
+                        list: id,
+                        lp,
+                        flp,
+                        item: 0,
+                        part: 0,
+                        started: false,
+                        first: flp,
+                    }));
+                }
+                _ if self.verbatim_ok(id, ext) => {
                     let lines = self.verbatim_lines(id);
                     self.emit_lines(&lines, lp, flp);
                 }
                 _ => {
-                    let kids: Vec<NodeId> = self.arena.children(id).to_vec();
-                    if !kids.is_empty() {
-                        self.blocks(&kids, lp, flp, Sep::Blank);
+                    if !arena.children(id).is_empty() {
+                        return Step::Enter(Frame::blocks(id, lp, flp, Sep::Blank));
                     }
                 }
             },
             // Leaf inline kinds never appear at block level; render them as
             // a one-line paragraph so nothing is silently dropped.
             _ => {
-                let holder = [id];
                 let mut body = String::new();
-                self.inlines(
-                    &holder,
-                    Class::Edge,
-                    false,
-                    None,
-                    None,
-                    None,
-                    true,
-                    false,
-                    &mut body,
-                );
+                self.inlines(vec![id], Context::leaf(false), &mut body);
                 self.emit_multiline(&body, lp, flp);
             }
         }
+        Step::Next
     }
 
     /// Writes one fenced code block (indented code blocks are normalized to
     /// fenced form, which renders identically).
-    fn code_block(&mut self, data: &CodeBlockData<'_>, lp: &str, flp: &str) {
+    fn code_block(&mut self, data: &CodeBlockData<'_>, lp: Prefix, flp: Prefix) {
         let info = data.info.as_deref().unwrap_or("");
         let ch: char = if info.contains('`') { '~' } else { '`' };
         let longest = longest_run(&data.literal, ch);
         let fence_len = 3.max(longest + 1);
         let fence: String = ch.to_string().repeat(fence_len);
-        self.out.push_str(flp);
+        self.push_prefix(flp);
         self.out.push_str(&fence);
         // The stored info has no leading or trailing whitespace (the
         // parser strips it), so fence and info sit flush — unless the
@@ -518,105 +882,85 @@ impl<'a, 's> Writer<'a, 's> {
             &lines[..]
         };
         for line in body {
-            self.out.push_str(lp);
+            self.push_prefix(lp);
             self.out.push_str(line);
             self.out.push('\n');
         }
-        self.out.push_str(lp);
+        self.push_prefix(lp);
         self.out.push_str(&fence);
         self.out.push('\n');
     }
 
-    /// Writes one list with its items, preserving tightness and `start`.
-    /// When the previous sibling is a list, the marker rotates so the two
-    /// do not re-parse as one list.
+    /// Opens one list, preserving tightness and `start`, with the
+    /// marker [`Writer::list_marker`] chose.
     fn list(
-        &mut self,
         id: NodeId,
         data: &ListData,
-        lp: &str,
-        flp: &str,
-        adjacency: Option<(bool, char)>,
-    ) {
-        let marker_char = if data.ordered {
-            match adjacency {
-                Some((true, '.')) => ')',
-                Some((true, ')')) | Some((true, _)) | Some((false, _)) | None => '.',
-            }
-        } else {
-            match adjacency {
-                Some((false, '-')) => '+',
-                Some((false, '+')) => '*',
-                Some((false, '*')) | Some((false, _)) | Some((true, _)) | None => '-',
-            }
+        lp: Prefix,
+        flp: Prefix,
+        marker: Option<(bool, char)>,
+    ) -> Frame {
+        let marker = match marker {
+            Some((ordered, ch)) if ordered == data.ordered => ch,
+            _ if data.ordered => '.',
+            _ => '-',
         };
-        self.last_list_marker = Some((data.ordered, marker_char));
-        let items: Vec<NodeId> = self.arena.children(id).to_vec();
-        for (index, &item) in items.iter().enumerate() {
-            if index > 0 && !data.tight {
-                self.separator(lp);
-            }
-            let marker = if data.ordered {
-                format!("{}{marker_char} ", data.start + index as u64)
-            } else {
-                format!("{marker_char} ")
-            };
-            let pad = " ".repeat(marker.len());
-            let item_lp = format!("{lp}{pad}");
-            let mut item_flp = format!("{flp}{marker}");
-            if let Some(checked) = self.task_box(item) {
-                // The task list claims the item and its `[ ]` or `[x]`:
-                // the box follows the marker on the item's first line.
-                item_flp.push_str(if checked { "[x] " } else { "[ ] " });
-            } else if self.claimed_by_other(item) {
-                let lines = self.verbatim_item_lines(item);
-                self.emit_lines(&lines, &item_lp, &item_flp);
-                continue;
-            }
-            let kids: Vec<NodeId> = self.arena.children(item).to_vec();
-            if kids.is_empty() {
-                // An empty item is still an item: emit the bare marker.
-                self.out.push_str(&item_flp);
-                self.out.push('\n');
-            } else {
-                self.item_blocks(&kids, &item_lp, &item_flp, data.tight);
-            }
-        }
+        Frame::List(Items {
+            list: id,
+            ordered: data.ordered,
+            start: data.start,
+            tight: data.tight,
+            marker,
+            lp,
+            flp,
+            index: 0,
+        })
     }
 
-    /// Writes the blocks of one list item; `tight` suppresses the blank
-    /// lines that would loosen the list.
-    fn item_blocks(&mut self, ids: &[NodeId], lp: &str, flp: &str, tight: bool) {
-        let mut prev_para = false;
-        let mut prev_kind_list = false;
-        let mut prev_list_marker: Option<(bool, char)> = None;
-        for (index, &id) in ids.iter().enumerate() {
-            if index > 0 && !tight {
-                self.separator(lp);
-            }
-            let first = if index == 0 { flp } else { lp };
-            let adjacency = if index > 0 && prev_kind_list {
-                prev_list_marker
-            } else {
-                None
-            };
-            if index > 0 {
-                self.floor = self.arena.span(ids[index - 1]).end;
-            }
-            self.block(id, lp, first, prev_para && tight, adjacency);
-            prev_kind_list = matches!(self.arena.kind(id), Node::List(_));
-            prev_list_marker = if prev_kind_list {
-                self.last_list_marker
-            } else {
-                None
-            };
-            prev_para = matches!(self.arena.kind(id), Node::Paragraph);
+    /// Writes the next item of a list, or opens it.
+    fn step_list(&mut self, frame: &mut Items) -> Step {
+        let arena = self.arena;
+        let Some(&item) = arena.children(frame.list).get(frame.index) else {
+            return Step::Done;
+        };
+        let index = frame.index;
+        frame.index += 1;
+        if index > 0 && !frame.tight {
+            self.separator(frame.lp);
         }
+        let mut marker = if frame.ordered {
+            format!("{}{} ", frame.start + index as u64, frame.marker)
+        } else {
+            format!("{} ", frame.marker)
+        };
+        let pad = " ".repeat(marker.len());
+        let item_lp = self.extend(frame.lp, &pad);
+        if let Some(checked) = self.task_box(item) {
+            // The task list claims the item and its `[ ]` or `[x]`:
+            // the box follows the marker on the item's first line.
+            marker.push_str(if checked { "[x] " } else { "[ ] " });
+        } else if self.claimed_by_other(item) {
+            let item_flp = self.extend(frame.flp, &marker);
+            let lines = self.verbatim_item_lines(item);
+            self.emit_lines(&lines, item_lp, item_flp);
+            return Step::Next;
+        }
+        let item_flp = self.extend(frame.flp, &marker);
+        if arena.children(item).is_empty() {
+            // An empty item is still an item: emit the bare marker.
+            self.push_prefix(item_flp);
+            self.out.push('\n');
+            return Step::Next;
+        }
+        // A tight item's blocks have no blank lines between them, which
+        // would loosen the list.
+        let sep = if frame.tight { Sep::Tight } else { Sep::Blank };
+        Step::Enter(Frame::blocks(item, item_lp, item_flp, sep))
     }
 
-    /// Writes one link reference definition at the end of the document.
-    fn write_def(&mut self, def: &SpannedDef<'_>, prefix: &str) {
-        self.out.push_str(prefix);
+    /// Writes one link reference definition, after `prefix`.
+    fn write_def(&mut self, def: &SpannedDef<'_>, prefix: Prefix) {
+        self.push_prefix(prefix);
         let mut line = String::new();
         push_def(&mut line, def, self.syntax.has("footnotes"));
         self.out.push_str(&line);
@@ -628,31 +972,15 @@ impl<'a, 's> Writer<'a, 's> {
     fn inline_body(&mut self, id: NodeId, single_line: bool) -> String {
         let kids: Vec<NodeId> = self.arena.children(id).to_vec();
         let mut out = String::new();
-        self.inlines(
-            &kids,
-            Class::Edge,
-            false,
-            None,
-            None,
-            None,
-            true,
-            single_line,
-            &mut out,
-        );
+        self.inlines(kids, Context::leaf(single_line), &mut out);
         out
     }
 
     /// Emits a rendered inline body line by line under the container's
     /// prefixes.
-    fn emit_multiline(&mut self, body: &str, lp: &str, flp: &str) {
-        let mut lines = body.split('\n');
-        if let Some(first) = lines.next() {
-            self.out.push_str(flp);
-            self.out.push_str(first);
-            self.out.push('\n');
-        }
-        for line in lines {
-            self.out.push_str(lp);
+    fn emit_multiline(&mut self, body: &str, lp: Prefix, flp: Prefix) {
+        for (index, line) in body.split('\n').enumerate() {
+            self.push_prefix(if index == 0 { flp } else { lp });
             self.out.push_str(line);
             self.out.push('\n');
         }
@@ -660,15 +988,16 @@ impl<'a, 's> Writer<'a, 's> {
 
     /// Whether a hard break node sits anywhere inside a heading's content.
     fn heading_has_hard_break(&self, id: NodeId) -> bool {
-        for &kid in self.arena.children(id) {
-            match self.arena.kind(kid) {
-                Node::HardBreak => return true,
-                Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_)
-                    if self.heading_has_hard_break(kid) =>
-                {
-                    return true;
+        let mut stack = vec![id];
+        while let Some(node) = stack.pop() {
+            for &kid in self.arena.children(node) {
+                match self.arena.kind(kid) {
+                    Node::HardBreak => return true,
+                    Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_) => {
+                        stack.push(kid);
+                    }
+                    _ => {}
                 }
-                _ => {}
             }
         }
         false
@@ -678,39 +1007,69 @@ impl<'a, 's> Writer<'a, 's> {
     /// non-whitespace character. Such an opener could close an enclosing
     /// emphasis of the same character early, so the enclosure must not
     /// share that character.
+    ///
+    /// The answer for `id` is the answer for any of its inline
+    /// container children, or that child itself opening an emphasis
+    /// after content; each node's answer is worked out once, children
+    /// first, so a deep tree costs one pass.
     fn descendant_opener_after_content(&self, id: NodeId) -> bool {
-        for &kid in self.arena.children(id) {
-            if !matches!(
-                self.arena.kind(kid),
+        if let Some(known) = self.memo.borrow().opener[id.index()] {
+            return known;
+        }
+        let arena = self.arena;
+        let container = |node: NodeId| {
+            matches!(
+                arena.kind(node),
                 Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_)
-            ) {
-                continue;
-            }
-            if self.descendant_opener_after_content(kid) {
-                return true;
-            }
-            if !matches!(self.arena.kind(kid), Node::Emphasis | Node::Strong) {
-                continue;
-            }
-            // Only an opener that follows content inside `kid` can close
-            // `kid`'s opener early. An opener that touches `kid`'s own
-            // opener is handled by the canonical run logic instead.
-            let grandkids = self.arena.children(kid);
-            for position in 1..grandkids.len() {
-                let &d = &grandkids[position];
-                if matches!(self.arena.kind(d), Node::Emphasis | Node::Strong) {
-                    // The character right before the opener: the last one
-                    // of the nearest earlier sibling that renders any.
-                    let last = grandkids[..position]
-                        .iter()
-                        .rev()
-                        .find_map(|&before| self.boundary(before).1);
-                    if let Some(last) = last {
-                        if class_of(last) != Class::Ws && class_of(last) != Class::Edge {
-                            return true;
-                        }
+            )
+        };
+        let mut order = Vec::new();
+        let mut stack = vec![id];
+        while let Some(node) = stack.pop() {
+            order.push(node);
+            let memo = self.memo.borrow();
+            stack.extend(
+                arena
+                    .children(node)
+                    .iter()
+                    .copied()
+                    .filter(|&kid| container(kid) && memo.opener[kid.index()].is_none()),
+            );
+        }
+        // Children come after their parent in `order`: answer in reverse.
+        for &node in order.iter().rev() {
+            let found = arena.children(node).iter().any(|&kid| {
+                if !container(kid) {
+                    return false;
+                }
+                let inside = self.memo.borrow().opener[kid.index()] == Some(true);
+                inside
+                    || (matches!(arena.kind(kid), Node::Emphasis | Node::Strong)
+                        && self.opens_after_content(kid))
+            });
+            self.memo.borrow_mut().opener[node.index()] = Some(found);
+        }
+        self.memo.borrow().opener[id.index()] == Some(true)
+    }
+
+    /// Whether an emphasis child of `id` opens right after a character
+    /// of `id`'s own content that is not whitespace. Only such an opener
+    /// can close `id`'s opener early; one that touches `id`'s own opener
+    /// is handled by the canonical run logic instead.
+    fn opens_after_content(&self, id: NodeId) -> bool {
+        // The character right before each child: the last one of the
+        // nearest earlier sibling that renders any.
+        let mut last: Option<char> = None;
+        for (position, &kid) in self.arena.children(id).iter().enumerate() {
+            if position > 0 && matches!(self.arena.kind(kid), Node::Emphasis | Node::Strong) {
+                if let Some(last) = last {
+                    if class_of(last) != Class::Ws && class_of(last) != Class::Edge {
+                        return true;
                     }
                 }
+            }
+            if let Some(c) = self.boundary(kid).1 {
+                last = Some(c);
             }
         }
         false
@@ -733,17 +1092,32 @@ impl<'a, 's> Writer<'a, 's> {
         }
     }
 
-    /// Whether a node's rendered form ends with a line break.
+    /// Whether a node's rendered form ends with a line break: whether
+    /// the innermost last descendant through inline containers is one.
     fn ends_line(&self, id: NodeId) -> bool {
-        match self.arena.kind(id) {
-            Node::SoftBreak | Node::HardBreak => true,
-            Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_) => self
-                .arena
-                .children(id)
-                .last()
-                .is_some_and(|&last| self.ends_line(last)),
-            _ => false,
+        let mut path = Vec::new();
+        let mut at = id;
+        let answer = loop {
+            if let Some(known) = self.memo.borrow().ends_line[at.index()] {
+                break known;
+            }
+            path.push(at);
+            match self.arena.kind(at) {
+                Node::SoftBreak | Node::HardBreak => break true,
+                Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_) => {
+                    match self.arena.children(at).last() {
+                        Some(&last) => at = last,
+                        None => break false,
+                    }
+                }
+                _ => break false,
+            }
+        };
+        let mut memo = self.memo.borrow_mut();
+        for node in path {
+            memo.ends_line[node.index()] = Some(answer);
         }
+        answer
     }
 
     /// The `(first, last)` characters a node renders with, computed
@@ -751,101 +1125,120 @@ impl<'a, 's> Writer<'a, 's> {
     /// these logical characters stand in for the rendered ones everywhere
     /// the flanking and entity rules look at a neighbor.
     fn boundary(&self, id: NodeId) -> (Option<char>, Option<char>) {
-        match self.arena.kind(id) {
-            Node::Text(value) => (value.chars().next(), value.chars().last()),
-            Node::CodeSpan(_) => (Some('`'), Some('`')),
-            Node::InlineHtml(value) => (value.chars().next(), value.chars().last()),
-            Node::SoftBreak => (Some('\n'), Some('\n')),
-            Node::HardBreak => (Some(' '), Some('\n')),
-            Node::Emphasis | Node::Strong => (Some('*'), Some('*')),
-            Node::Link(_) if self.source_angle(id).is_some() => (Some('<'), Some('>')),
-            Node::Link(_) => (Some('['), Some(']')),
-            Node::Extension(ext) if self.syntax.builtin(&ext.kind).is_some() => {
-                match self.syntax.builtin(&ext.kind) {
-                    Some(Builtin::Strikethrough) => (Some('~'), Some('~')),
-                    Some(Builtin::Mark) => (Some('='), Some('=')),
-                    Some(Builtin::MathInline | Builtin::MathDisplay) => (Some('$'), Some('$')),
-                    Some(Builtin::WikiLink) => (Some('['), Some(']')),
-                    Some(Builtin::FootnoteReference) if self.inline_syntax(ext).is_some() => {
-                        (Some('['), Some(']'))
-                    }
-                    _ => {
-                        let kids = self.arena.children(id);
-                        match (kids.first(), kids.last()) {
-                            (Some(&first), Some(&last)) => {
-                                (self.boundary(first).0, self.boundary(last).1)
-                            }
-                            _ => (None, None),
-                        }
-                    }
-                }
-            }
-            Node::Extension(ext) if self.verbatim_ok(id, ext) => {
-                let text = self.verbatim_lines(id).join("\n");
-                (text.chars().next(), text.chars().last())
-            }
-            Node::Extension(_) => {
-                let kids = self.arena.children(id);
-                if kids.is_empty() {
-                    (None, None)
+        (self.edge(id, true), self.edge(id, false))
+    }
+
+    /// The first (`first`) or last character a node renders with. A
+    /// node written as its children takes the edge of its first or last
+    /// child, so the walk follows that chain down, and every node on it
+    /// learns the answer.
+    fn edge(&self, id: NodeId, first: bool) -> Option<char> {
+        let mut path = Vec::new();
+        let mut at = id;
+        let answer = loop {
+            let known = {
+                let memo = self.memo.borrow();
+                if first {
+                    memo.first[at.index()]
                 } else {
-                    let first = self.boundary(kids[0]).0;
-                    let last = self.boundary(kids[kids.len() - 1]).1;
-                    (first, last)
+                    memo.last[at.index()]
                 }
+            };
+            if let Some(known) = known {
+                break known;
             }
-            _ => (None, None),
+            path.push(at);
+            match self.own_edge(at, first) {
+                Ok(edge) => break edge,
+                Err(kid) => at = kid,
+            }
+        };
+        let mut memo = self.memo.borrow_mut();
+        let slots = if first {
+            &mut memo.first
+        } else {
+            &mut memo.last
+        };
+        for node in path {
+            slots[node.index()] = Some(answer);
+        }
+        answer
+    }
+
+    /// The first or last character `id` itself renders with, or the
+    /// child whose edge it shares when it is written as its children.
+    fn own_edge(&self, id: NodeId, first: bool) -> Result<Option<char>, NodeId> {
+        let pick = |text: &str| {
+            if first {
+                text.chars().next()
+            } else {
+                text.chars().last()
+            }
+        };
+        let pair = |open: char, close: char| Ok(Some(if first { open } else { close }));
+        let through = || {
+            let kids = self.arena.children(id);
+            match if first { kids.first() } else { kids.last() } {
+                Some(&kid) => Err(kid),
+                None => Ok(None),
+            }
+        };
+        match self.arena.kind(id) {
+            Node::Text(value) => Ok(pick(value)),
+            Node::CodeSpan(_) => pair('`', '`'),
+            Node::InlineHtml(value) => Ok(pick(value)),
+            Node::SoftBreak => pair('\n', '\n'),
+            Node::HardBreak => pair(' ', '\n'),
+            Node::Emphasis | Node::Strong => pair('*', '*'),
+            Node::Link(_) if self.source_angle(id).is_some() => pair('<', '>'),
+            Node::Link(_) => pair('[', ']'),
+            Node::Extension(ext) => match self.syntax.builtin(&ext.kind) {
+                Some(Builtin::Strikethrough) => pair('~', '~'),
+                Some(Builtin::Mark) => pair('=', '='),
+                Some(Builtin::MathInline | Builtin::MathDisplay) => pair('$', '$'),
+                Some(Builtin::WikiLink) => pair('[', ']'),
+                Some(Builtin::FootnoteReference) if self.inline_syntax(ext).is_some() => {
+                    pair('[', ']')
+                }
+                Some(_) => through(),
+                None if self.verbatim_ok(id, ext) => Ok(pick(&self.verbatim_lines(id).join("\n"))),
+                None => through(),
+            },
+            _ => Ok(None),
         }
     }
 
-    /// Walks back from `index` to the previous rendered boundary class.
-    fn prev_class(bounds: &[(Option<char>, Option<char>)], index: usize, start: Class) -> Class {
-        for prior in bounds[..index].iter().rev() {
-            if let Some(c) = prior.1 {
-                return class_of(c);
-            }
-        }
-        start
-    }
-
-    /// Walks forward from `index` to the next rendered boundary character.
-    fn next_char(
-        bounds: &[(Option<char>, Option<char>)],
-        index: usize,
-        close: Option<char>,
-    ) -> Option<char> {
-        for later in &bounds[index + 1..] {
-            if let Some(c) = later.0 {
-                return Some(c);
-            }
-        }
-        close
-    }
-
-    /// Renders inline nodes into `out`.
+    /// Renders inline nodes into `out`, in the context `cx`.
     ///
-    /// `prev0` classifies the character before the first node and
-    /// `prev_delim` reports that it is an emphasis delimiter character;
-    /// `touch` carries the same-character delimiter run opening at the
-    /// first node's position, `close_touch` the run closing at the last
-    /// node's position; `close` is the enclosing delimiter that follows
-    /// the last node; `at_start` reports that the position opens a line;
-    /// and `single_line` forbids real line breaks (ATX heading content).
-    #[allow(clippy::too_many_arguments)]
-    fn inlines(
-        &mut self,
-        ids: &[NodeId],
-        prev0: Class,
-        prev_delim: bool,
-        touch: Option<&Touch>,
-        close_touch: Option<&Touch>,
-        close: Option<char>,
-        at_start: bool,
-        single_line: bool,
-        out: &mut String,
-    ) {
+    /// Each run of siblings is an [`Inlines`] frame on an explicit
+    /// stack; a container node opens a frame for its children and is
+    /// closed when that frame is done, so nesting depth costs heap, not
+    /// call stack.
+    fn inlines(&mut self, ids: Vec<NodeId>, cx: Context, out: &mut String) {
+        let mut stack = vec![self.open_inlines(ids, cx)];
+        while let Some(top) = stack.last_mut() {
+            if let Some(closing) = top.open.take() {
+                let id = top.ids[top.index];
+                self.close_inline(top, id, closing, out);
+                self.finish_inline(top, id);
+                top.index += 1;
+                continue;
+            }
+            if top.index >= top.ids.len() {
+                stack.pop();
+                continue;
+            }
+            if let Some(inner) = self.write_inline(top, out) {
+                stack.push(inner);
+            }
+        }
+    }
+
+    /// A frame for the run of siblings `ids`, with what the writer needs
+    /// to know about each sibling's neighbors worked out once.
+    fn open_inlines(&self, ids: Vec<NodeId>, cx: Context) -> Inlines {
         let forms: Vec<Option<(String, bool)>> = (0..ids.len())
-            .map(|index| self.autolink_form(ids, index, single_line, close))
+            .map(|index| self.autolink_form(&ids, index, cx.single_line, cx.close))
             .collect();
         let bounds: Vec<(Option<char>, Option<char>)> = ids
             .iter()
@@ -855,313 +1248,76 @@ impl<'a, 's> Writer<'a, 's> {
                 None => self.boundary(id),
             })
             .collect();
-        let mut line_start = at_start;
-        let mut line_empty = at_start;
-        let mut pending = false;
-        let mut prev_close: Option<char> = None;
-        let mut prev_was_delim = prev_delim;
-        let is_text = |id: NodeId| matches!(self.arena.kind(id), Node::Text(_));
-        for (index, &id) in ids.iter().enumerate() {
-            if index > 0 && is_text(id) && is_text(ids[index - 1]) {
-                // Written with the run of text it belongs to.
-                continue;
+        let mut before = Vec::with_capacity(ids.len());
+        let mut last = None;
+        for bound in &bounds {
+            before.push(last);
+            last = bound.1.or(last);
+        }
+        let mut after = vec![None; ids.len()];
+        let mut next = None;
+        for (slot, bound) in after.iter_mut().zip(&bounds).rev() {
+            *slot = next;
+            next = bound.0.or(next);
+        }
+        Inlines {
+            ids,
+            forms,
+            bounds,
+            before,
+            after,
+            line_start: cx.at_start,
+            line_empty: cx.at_start,
+            pending: false,
+            prev_close: None,
+            prev_was_delim: cx.prev_delim,
+            index: 0,
+            open: None,
+            cx,
+        }
+    }
+
+    /// The state every node leaves behind it, once written.
+    fn finish_inline(&self, frame: &mut Inlines, id: NodeId) {
+        let kind = self.arena.kind(id);
+        if !matches!(kind, Node::Emphasis | Node::Strong) {
+            frame.prev_close = None;
+            frame.prev_was_delim = false;
+        }
+        if !matches!(kind, Node::Text(_) | Node::SoftBreak | Node::HardBreak) {
+            frame.line_empty = false;
+            // A break sets the flag itself: an encoded one does not
+            // start a line.
+            frame.line_start = self.ends_line(id);
+        }
+    }
+
+    /// Writes what follows a container node's children.
+    fn close_inline(
+        &mut self,
+        frame: &mut Inlines,
+        id: NodeId,
+        closing: Closing,
+        out: &mut String,
+    ) {
+        match closing {
+            Closing::Emphasis(ch) => {
+                let width = if matches!(self.arena.kind(id), Node::Strong) {
+                    2
+                } else {
+                    1
+                };
+                for _ in 0..width {
+                    out.push(ch);
+                }
+                // A space after this node's closer is fine as-is; only
+                // the position right after an opener (passed to the
+                // children) needs the encoded form.
+                frame.prev_close = Some(ch);
+                frame.prev_was_delim = false;
             }
-            let prev = Self::prev_class(&bounds, index, prev0);
-            let next = Self::next_char(&bounds, index, close);
-            let node_touch = if index == 0 { touch } else { None };
-            let node_close_touch = if index + 1 == ids.len() {
-                close_touch
-            } else {
-                None
-            };
-            match self.arena.kind(id).clone() {
-                Node::Text(value) => {
-                    // Adjacent text nodes are written as one, so how the
-                    // source split its text (at escapes, at entities)
-                    // does not change the output.
-                    let mut value = value.into_owned();
-                    let mut end = index;
-                    while let Some(Node::Text(more)) = ids.get(end + 1).map(|&n| self.arena.kind(n))
-                    {
-                        value.push_str(more);
-                        end += 1;
-                    }
-                    let next = Self::next_char(&bounds, end, close);
-                    // A space directly before the next node would merge
-                    // into a line break; a space directly before the
-                    // enclosing emphasis closer would break its
-                    // right-flanking rule. Both must be written as a
-                    // numeric reference. A space before a sibling
-                    // emphasis opener is fine: the opener only needs a
-                    // non-whitespace character after it.
-                    let next_eats_space = if end + 1 < ids.len() {
-                        self.trailing_eats_space(ids, end + 1, close)
-                    } else {
-                        matches!(close, None | Some('*' | '_' | '~' | '=' | '$'))
-                    };
-                    let prev_char = index.checked_sub(1).and_then(|at| bounds[at].1);
-                    let mut escapes = self.escapes.clone();
-                    // Inside emphasis, a trigger character right after
-                    // the opener or right before the closer is written
-                    // raw: the reference reads a raw one there as a
-                    // letter, an escaped one as punctuation, and the
-                    // letter reading is the one every delimiter run
-                    // accepts on its inner side.
-                    let in_emphasis = matches!(close, Some('*' | '_'));
-                    escapes.inner_start = in_emphasis && index == 0;
-                    escapes.inner_end = in_emphasis && end + 1 == ids.len();
-                    escapes.enclosing = self.enclosing.clone();
-                    escape_text(
-                        &value,
-                        escapes,
-                        prev_char,
-                        prev,
-                        next,
-                        next_eats_space,
-                        prev_was_delim,
-                        &mut line_start,
-                        &mut line_empty,
-                        &mut pending,
-                        out,
-                    );
-                }
-                Node::CodeSpan(content) => out.push_str(&encode_code_span(&content)),
-                Node::InlineHtml(value) => out.push_str(&value),
-                Node::SoftBreak => {
-                    let next_is_html = index + 1 < ids.len()
-                        && matches!(self.arena.kind(ids[index + 1]), Node::InlineHtml(_));
-                    if single_line || line_empty || next_is_html {
-                        // A leading break would leave an empty first line
-                        // that the parser drops, and a break before inline
-                        // HTML would let the tag start an HTML block; an
-                        // encoded newline keeps the rendered character.
-                        out.push_str("&#10;");
-                        line_start = false;
-                        line_empty = false;
-                    } else {
-                        out.push('\n');
-                        line_start = true;
-                        line_empty = true;
-                    }
-                }
-                Node::HardBreak => {
-                    if single_line {
-                        // Unreachable for well-formed headings; keep the
-                        // content on one line regardless.
-                        out.push_str("&#10;");
-                        line_start = false;
-                        line_empty = false;
-                    } else if line_empty {
-                        // `  ` alone would be a blank line; the backslash
-                        // form still makes a hard break there.
-                        out.push_str("\\\n");
-                        line_start = true;
-                        line_empty = true;
-                    } else {
-                        out.push_str("  \n");
-                        line_start = true;
-                        line_empty = true;
-                    }
-                }
-                Node::Emphasis | Node::Strong => {
-                    let width: u8 = if matches!(self.arena.kind(id), Node::Strong) {
-                        2
-                    } else {
-                        1
-                    };
-                    let kids: Vec<NodeId> = self.arena.children(id).to_vec();
-                    // A switch to the other marker character only survives
-                    // when the underscore's intraword rules hold: it cannot
-                    // open right after a letter (its opener's left neighbor)
-                    // nor close right before one (its closer's right
-                    // neighbor).
-                    let opener_ok = prev != Class::Other;
-                    let closer_ok = next.is_none_or(|c| class_of(c) != Class::Other);
-                    // Opener side: a same-character run opening here must
-                    // split into the canonical nesting for its width.
-                    let (mut ch, mut chain) = match node_touch {
-                        Some(t) if t.ch == '*' => {
-                            let mut widths = t.widths.clone();
-                            widths.push(width);
-                            if canonical_run(widths.iter().copied().sum()) == widths {
-                                ('*', widths)
-                            } else if opener_ok && closer_ok {
-                                ('_', vec![width])
-                            } else {
-                                ('*', widths)
-                            }
-                        }
-                        _ => ('*', vec![width]),
-                    };
-                    // If this node merged with its parent's opener run, its
-                    // first emphasis child extends the run further. When
-                    // that child could not switch markers itself (its
-                    // closer would sit before a letter), switch this node
-                    // instead so the runs separate here.
-                    if ch == '*' && !chain.is_empty() {
-                        if let Some(&first) = kids.first() {
-                            let child_width = match self.arena.kind(first) {
-                                Node::Emphasis => Some(1u8),
-                                Node::Strong => Some(2u8),
-                                _ => None,
-                            };
-                            if let Some(child_width) = child_width {
-                                let mut extended = chain.clone();
-                                extended.push(child_width);
-                                if canonical_run(extended.iter().copied().sum()) != extended {
-                                    // The child's closer is followed by the
-                                    // next sibling's first character, or by
-                                    // this node's own closer when it is the
-                                    // last child.
-                                    let child_next =
-                                        kids.get(1).and_then(|&sibling| self.boundary(sibling).0);
-                                    let child_viable = match child_next {
-                                        Some(c) => class_of(c) != Class::Other,
-                                        None => closer_ok,
-                                    };
-                                    let self_viable =
-                                        opener_ok && closer_ok && prev != Class::Other;
-                                    if !child_viable && self_viable {
-                                        ch = '_';
-                                        chain = vec![width];
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // Closer side: the same check for the run closing here.
-                    // Switching this node to the other marker splits the
-                    // run, which leaves the enclosing closer preceded by
-                    // punctuation; that is only safe when what follows the
-                    // closer keeps it right-flanking, so an unusable
-                    // switch keeps the merged run instead.
-                    if let Some(t) = node_close_touch {
-                        if t.ch == ch {
-                            let mut widths = t.widths.clone();
-                            widths.push(width);
-                            if canonical_run(widths.iter().copied().sum()) == widths {
-                                chain = widths;
-                            } else if t.after.is_none_or(|c| class_of(c) != Class::Other)
-                                && opener_ok
-                            {
-                                ch = if ch == '*' { '_' } else { '*' };
-                                chain = vec![width];
-                            } else {
-                                chain = widths;
-                            }
-                        }
-                    }
-                    // A descendant emphasis whose opener directly follows
-                    // non-whitespace could act as a closer for this node's
-                    // opener when they share a character, closing this node
-                    // early. In the source tree the two used different
-                    // characters; keep them different by moving this node
-                    // to the underscore.
-                    if ch == '*'
-                        && self.descendant_opener_after_content(id)
-                        && opener_ok
-                        && closer_ok
-                    {
-                        ch = '_';
-                        chain = vec![width];
-                    }
-                    // Adjacent siblings must not run their delimiters
-                    // together: `*a**b*` re-parses as one mangled
-                    // emphasis, so one of the pair must switch. Prefer
-                    // switching here when the next node's own switch would
-                    // not survive (its closer would sit right before a
-                    // letter).
-                    if ch == '*' && opener_ok {
-                        if let Some(&next_sibling) = ids.get(index + 1) {
-                            if matches!(
-                                self.arena.kind(next_sibling),
-                                Node::Emphasis | Node::Strong
-                            ) {
-                                let after_next = ids
-                                    .get(index + 2)
-                                    .and_then(|&far| self.boundary(far).0)
-                                    .or(close);
-                                let next_viable =
-                                    after_next.is_none_or(|c| class_of(c) != Class::Other);
-                                if !next_viable {
-                                    ch = '_';
-                                    chain = vec![width];
-                                }
-                            }
-                        }
-                    }
-                    if prev_close == Some(ch) && closer_ok {
-                        ch = if ch == '*' { '_' } else { '*' };
-                        chain = vec![width];
-                    }
-                    let markers = ch.to_string().repeat(usize::from(width));
-                    out.push_str(&markers);
-                    let after = next;
-                    let child_touch = Touch {
-                        ch,
-                        widths: chain.clone(),
-                        after: None,
-                    };
-                    let child_close = Touch {
-                        ch,
-                        widths: chain,
-                        after,
-                    };
-                    self.inlines(
-                        &kids,
-                        Class::Punct,
-                        true,
-                        Some(&child_touch),
-                        Some(&child_close),
-                        Some(ch),
-                        false,
-                        single_line,
-                        out,
-                    );
-                    out.push_str(&markers);
-                    // A space after this node's closer is fine as-is; only
-                    // the position right after an opener (passed to the
-                    // children above) needs the encoded form.
-                    prev_close = Some(ch);
-                    prev_was_delim = false;
-                }
-                Node::Link(_)
-                    if forms[index].as_ref().is_some_and(|(_, needs_space)| {
-                        // A bare URL needs real whitespace (or an edge)
-                        // before it, since an escaped space would hide
-                        // it; the `<…>` form, when the link has one, is
-                        // the fallback.
-                        !needs_space
-                            || bare_fits(self.at_edge(ids, index), out)
-                            || self.angle_form(id).is_some()
-                    }) =>
-                {
-                    let (form, needs_space) = forms[index].clone().unwrap_or_default();
-                    if !needs_space || bare_fits(self.at_edge(ids, index), out) {
-                        out.push_str(&form);
-                    } else {
-                        out.push_str(&self.angle_form(id).unwrap_or_default());
-                    }
-                    prev_close = None;
-                    prev_was_delim = false;
-                }
-                Node::Link(data) => {
-                    if data.image {
-                        out.push('!');
-                    }
-                    out.push('[');
-                    let kids: Vec<NodeId> = self.arena.children(id).to_vec();
-                    self.inlines(
-                        &kids,
-                        Class::Punct,
-                        false,
-                        None,
-                        None,
-                        Some(']'),
-                        false,
-                        single_line,
-                        out,
-                    );
+            Closing::Link => {
+                if let Node::Link(data) = self.arena.kind(id) {
                     out.push_str("](");
                     out.push_str(&encode_destination(&data.url));
                     if let Some(title) = &data.title {
@@ -1170,88 +1326,374 @@ impl<'a, 's> Writer<'a, 's> {
                         out.push('"');
                     }
                     out.push(')');
-                    prev_close = None;
-                    prev_was_delim = false;
                 }
-                Node::Extension(ext) => {
-                    let delimiter = match self.syntax.builtin(&ext.kind) {
-                        Some(Builtin::Strikethrough) => Some("~~"),
-                        Some(Builtin::Mark) => Some("=="),
-                        Some(Builtin::MathInline) => Some("$"),
-                        Some(Builtin::MathDisplay) => Some("$$"),
-                        _ => None,
-                    };
-                    let kids: Vec<NodeId> = self.arena.children(id).to_vec();
-                    if let Some(delimiter) = delimiter {
-                        out.push_str(delimiter);
-                        self.enclosing.extend(delimiter.chars().next());
-                        self.inlines(
-                            &kids,
-                            Class::Punct,
-                            true,
-                            None,
-                            None,
-                            delimiter.chars().next(),
-                            false,
-                            single_line,
-                            out,
-                        );
-                        self.enclosing.pop();
-                        out.push_str(delimiter);
-                    } else if let Some(text) = self.inline_syntax(&ext) {
-                        out.push_str(&text);
-                    } else if self.verbatim_ok(id, &ext) {
-                        out.push_str(&self.verbatim_lines(id).join("\n"));
-                    } else if !kids.is_empty() {
-                        self.inlines(
-                            &kids,
-                            prev,
-                            prev_was_delim,
-                            None,
-                            None,
-                            next,
-                            line_start,
-                            single_line,
-                            out,
-                        );
-                    }
-                    prev_close = None;
-                    prev_was_delim = false;
+                frame.prev_close = None;
+                frame.prev_was_delim = false;
+            }
+            Closing::Delimiter(delimiter) => {
+                if let Some(c) = delimiter.chars().next() {
+                    self.enclosing.pop(c);
                 }
-                // Block kinds never appear among inlines; skip them rather
-                // than emit broken lines.
-                _ => {
-                    prev_close = None;
-                    prev_was_delim = false;
-                }
+                out.push_str(delimiter);
+                frame.prev_close = None;
+                frame.prev_was_delim = false;
             }
-            let was_emphasis = matches!(self.arena.kind(id), Node::Emphasis | Node::Strong);
-            if !was_emphasis {
-                prev_close = None;
-                prev_was_delim = false;
+            Closing::Transparent => {
+                frame.prev_close = None;
+                frame.prev_was_delim = false;
             }
-            if !matches!(
-                self.arena.kind(id),
-                Node::Text(_) | Node::SoftBreak | Node::HardBreak
-            ) {
-                line_empty = false;
-            }
-            line_start = if matches!(
-                self.arena.kind(id),
-                Node::Text(_) | Node::SoftBreak | Node::HardBreak
-            ) {
-                // A break set the flag itself: an encoded one does not
-                // start a line.
-                line_start
-            } else {
-                self.ends_line(id)
-            };
         }
     }
-}
 
-/// The built-ins that claim core nodes the writer writes as usual: the
-/// heading identifier only adds an attribute, and the task list's box
+    /// Writes the frame's current node, or opens it: a container node
+    /// writes its opening, records its closing, and returns the frame
+    /// for its children.
+    #[allow(clippy::too_many_lines)]
+    fn write_inline(&mut self, frame: &mut Inlines, out: &mut String) -> Option<Inlines> {
+        let arena = self.arena;
+        let index = frame.index;
+        let id = frame.ids[index];
+        let is_text = |id: NodeId| matches!(arena.kind(id), Node::Text(_));
+        if index > 0 && is_text(id) && is_text(frame.ids[index - 1]) {
+            // Written with the run of text it belongs to.
+            frame.index += 1;
+            return None;
+        }
+        let prev = frame.prev(index);
+        let next = frame.next(index);
+        let close = frame.cx.close;
+        let single_line = frame.cx.single_line;
+        let node_touch = if index == 0 { frame.cx.touch } else { None };
+        let node_close_touch = if index + 1 == frame.ids.len() {
+            frame.cx.close_touch
+        } else {
+            None
+        };
+        match arena.kind(id) {
+            Node::Text(value) => {
+                // Adjacent text nodes are written as one, so how the
+                // source split its text (at escapes, at entities)
+                // does not change the output.
+                let mut value = value.to_string();
+                let mut end = index;
+                while let Some(Node::Text(more)) = frame.ids.get(end + 1).map(|&n| arena.kind(n)) {
+                    value.push_str(more);
+                    end += 1;
+                }
+                let next = frame.next(end);
+                // A space directly before the next node would merge
+                // into a line break; a space directly before the
+                // enclosing emphasis closer would break its
+                // right-flanking rule. Both must be written as a
+                // numeric reference. A space before a sibling
+                // emphasis opener is fine: the opener only needs a
+                // non-whitespace character after it.
+                let next_eats_space = if end + 1 < frame.ids.len() {
+                    self.trailing_eats_space(&frame.ids, end + 1, close)
+                } else {
+                    matches!(close, None | Some('*' | '_' | '~' | '=' | '$'))
+                };
+                let prev_char = index.checked_sub(1).and_then(|at| frame.bounds[at].1);
+                let mut escapes = self.escapes.clone();
+                // Inside emphasis, a trigger character right after
+                // the opener or right before the closer is written
+                // raw: the reference reads a raw one there as a
+                // letter, an escaped one as punctuation, and the
+                // letter reading is the one every delimiter run
+                // accepts on its inner side.
+                let in_emphasis = matches!(close, Some('*' | '_'));
+                escapes.inner_start = in_emphasis && index == 0;
+                escapes.inner_end = in_emphasis && end + 1 == frame.ids.len();
+                escapes.enclosing = self.enclosing;
+                escape_text(
+                    &value,
+                    escapes,
+                    prev_char,
+                    prev,
+                    next,
+                    next_eats_space,
+                    frame.prev_was_delim,
+                    &mut frame.line_start,
+                    &mut frame.line_empty,
+                    &mut frame.pending,
+                    out,
+                );
+            }
+            Node::CodeSpan(content) => out.push_str(&encode_code_span(content)),
+            Node::InlineHtml(value) => out.push_str(value),
+            Node::SoftBreak => {
+                let next_is_html = frame
+                    .ids
+                    .get(index + 1)
+                    .is_some_and(|&n| matches!(arena.kind(n), Node::InlineHtml(_)));
+                if single_line || frame.line_empty || next_is_html {
+                    // A leading break would leave an empty first line
+                    // that the parser drops, and a break before inline
+                    // HTML would let the tag start an HTML block; an
+                    // encoded newline keeps the rendered character.
+                    out.push_str("&#10;");
+                    frame.line_start = false;
+                    frame.line_empty = false;
+                } else {
+                    out.push('\n');
+                    frame.line_start = true;
+                    frame.line_empty = true;
+                }
+            }
+            Node::HardBreak => {
+                if single_line {
+                    // Unreachable for well-formed headings; keep the
+                    // content on one line regardless.
+                    out.push_str("&#10;");
+                    frame.line_start = false;
+                    frame.line_empty = false;
+                } else if frame.line_empty {
+                    // `  ` alone would be a blank line; the backslash
+                    // form still makes a hard break there.
+                    out.push_str("\\\n");
+                    frame.line_start = true;
+                    frame.line_empty = true;
+                } else {
+                    out.push_str("  \n");
+                    frame.line_start = true;
+                    frame.line_empty = true;
+                }
+            }
+            Node::Emphasis | Node::Strong => {
+                let width: u8 = if matches!(arena.kind(id), Node::Strong) {
+                    2
+                } else {
+                    1
+                };
+                let kids = arena.children(id);
+                // A switch to the other marker character only survives
+                // when the underscore's intraword rules hold: it cannot
+                // open right after a letter (its opener's left neighbor)
+                // nor close right before one (its closer's right
+                // neighbor).
+                let opener_ok = prev != Class::Other;
+                let closer_ok = next.is_none_or(|c| class_of(c) != Class::Other);
+                // Opener side: a same-character run opening here must
+                // split into the canonical nesting for its width.
+                let (mut ch, mut chain) = match node_touch {
+                    Some(t) if t.ch == '*' => {
+                        let widths = t.chain.then(width);
+                        if widths.canonical() {
+                            ('*', widths)
+                        } else if opener_ok && closer_ok {
+                            ('_', Chain::of(width))
+                        } else {
+                            ('*', widths)
+                        }
+                    }
+                    _ => ('*', Chain::of(width)),
+                };
+                // If this node merged with its parent's opener run, its
+                // first emphasis child extends the run further. When
+                // that child could not switch markers itself (its
+                // closer would sit before a letter), switch this node
+                // instead so the runs separate here.
+                if ch == '*' {
+                    let child_width = match kids.first().map(|&first| arena.kind(first)) {
+                        Some(Node::Emphasis) => Some(1u8),
+                        Some(Node::Strong) => Some(2u8),
+                        _ => None,
+                    };
+                    if let Some(child_width) = child_width {
+                        if !chain.then(child_width).canonical() {
+                            // The child's closer is followed by the next
+                            // sibling's first character, or by this
+                            // node's own closer when it is the last
+                            // child.
+                            let child_next =
+                                kids.get(1).and_then(|&sibling| self.edge(sibling, true));
+                            let child_viable = match child_next {
+                                Some(c) => class_of(c) != Class::Other,
+                                None => closer_ok,
+                            };
+                            let self_viable = opener_ok && closer_ok && prev != Class::Other;
+                            if !child_viable && self_viable {
+                                ch = '_';
+                                chain = Chain::of(width);
+                            }
+                        }
+                    }
+                }
+                // Closer side: the same check for the run closing here.
+                // Switching this node to the other marker splits the
+                // run, which leaves the enclosing closer preceded by
+                // punctuation; that is only safe when what follows the
+                // closer keeps it right-flanking, so an unusable
+                // switch keeps the merged run instead.
+                if let Some(t) = node_close_touch {
+                    if t.ch == ch {
+                        let widths = t.chain.then(width);
+                        if widths.canonical() {
+                            chain = widths;
+                        } else if t.after.is_none_or(|c| class_of(c) != Class::Other) && opener_ok {
+                            ch = if ch == '*' { '_' } else { '*' };
+                            chain = Chain::of(width);
+                        } else {
+                            chain = widths;
+                        }
+                    }
+                }
+                // A descendant emphasis whose opener directly follows
+                // non-whitespace could act as a closer for this node's
+                // opener when they share a character, closing this node
+                // early. In the source tree the two used different
+                // characters; keep them different by moving this node
+                // to the underscore.
+                if ch == '*' && opener_ok && closer_ok && self.descendant_opener_after_content(id) {
+                    ch = '_';
+                    chain = Chain::of(width);
+                }
+                // Adjacent siblings must not run their delimiters
+                // together: `*a**b*` re-parses as one mangled
+                // emphasis, so one of the pair must switch. Prefer
+                // switching here when the next node's own switch would
+                // not survive (its closer would sit right before a
+                // letter).
+                if ch == '*' && opener_ok {
+                    if let Some(&next_sibling) = frame.ids.get(index + 1) {
+                        if matches!(arena.kind(next_sibling), Node::Emphasis | Node::Strong) {
+                            let after_next = frame
+                                .ids
+                                .get(index + 2)
+                                .and_then(|&far| self.edge(far, true))
+                                .or(close);
+                            let next_viable =
+                                after_next.is_none_or(|c| class_of(c) != Class::Other);
+                            if !next_viable {
+                                ch = '_';
+                                chain = Chain::of(width);
+                            }
+                        }
+                    }
+                }
+                if frame.prev_close == Some(ch) && closer_ok {
+                    ch = if ch == '*' { '_' } else { '*' };
+                    chain = Chain::of(width);
+                }
+                for _ in 0..width {
+                    out.push(ch);
+                }
+                frame.open = Some(Closing::Emphasis(ch));
+                return Some(self.open_inlines(
+                    kids.to_vec(),
+                    Context {
+                        prev0: Class::Punct,
+                        prev_delim: true,
+                        touch: Some(Touch {
+                            ch,
+                            chain,
+                            after: None,
+                        }),
+                        close_touch: Some(Touch {
+                            ch,
+                            chain,
+                            after: next,
+                        }),
+                        close: Some(ch),
+                        at_start: false,
+                        single_line,
+                    },
+                ));
+            }
+            Node::Link(_)
+                if frame.forms[index].as_ref().is_some_and(|(_, needs_space)| {
+                    // A bare URL needs real whitespace (or an edge)
+                    // before it, since an escaped space would hide
+                    // it; the `<…>` form, when the link has one, is
+                    // the fallback.
+                    !needs_space
+                        || bare_fits(self.at_edge(&frame.ids, index), out)
+                        || self.angle_form(id).is_some()
+                }) =>
+            {
+                let (form, needs_space) = frame.forms[index].clone().unwrap_or_default();
+                if !needs_space || bare_fits(self.at_edge(&frame.ids, index), out) {
+                    out.push_str(&form);
+                } else {
+                    out.push_str(&self.angle_form(id).unwrap_or_default());
+                }
+            }
+            Node::Link(data) => {
+                if data.image {
+                    out.push('!');
+                }
+                out.push('[');
+                frame.open = Some(Closing::Link);
+                return Some(self.open_inlines(
+                    arena.children(id).to_vec(),
+                    Context {
+                        prev0: Class::Punct,
+                        prev_delim: false,
+                        touch: None,
+                        close_touch: None,
+                        close: Some(']'),
+                        at_start: false,
+                        single_line,
+                    },
+                ));
+            }
+            Node::Extension(ext) => {
+                let delimiter = match self.syntax.builtin(&ext.kind) {
+                    Some(Builtin::Strikethrough) => Some("~~"),
+                    Some(Builtin::Mark) => Some("=="),
+                    Some(Builtin::MathInline) => Some("$"),
+                    Some(Builtin::MathDisplay) => Some("$$"),
+                    _ => None,
+                };
+                let kids = arena.children(id);
+                if let Some(delimiter) = delimiter {
+                    out.push_str(delimiter);
+                    let first = delimiter.chars().next();
+                    if let Some(c) = first {
+                        self.enclosing.push(c);
+                    }
+                    frame.open = Some(Closing::Delimiter(delimiter));
+                    return Some(self.open_inlines(
+                        kids.to_vec(),
+                        Context {
+                            prev0: Class::Punct,
+                            prev_delim: true,
+                            touch: None,
+                            close_touch: None,
+                            close: first,
+                            at_start: false,
+                            single_line,
+                        },
+                    ));
+                } else if let Some(text) = self.inline_syntax(ext) {
+                    out.push_str(&text);
+                } else if self.verbatim_ok(id, ext) {
+                    out.push_str(&self.verbatim_lines(id).join("\n"));
+                } else if !kids.is_empty() {
+                    frame.open = Some(Closing::Transparent);
+                    return Some(self.open_inlines(
+                        kids.to_vec(),
+                        Context {
+                            prev0: prev,
+                            prev_delim: frame.prev_was_delim,
+                            touch: None,
+                            close_touch: None,
+                            close: next,
+                            at_start: frame.line_start,
+                            single_line,
+                        },
+                    ));
+                }
+            }
+            // Block kinds never appear among inlines; skip them rather
+            // than emit broken lines.
+            _ => {}
+        }
+        self.finish_inline(frame, id);
+        frame.index += 1;
+        None
+    }
+}
 /// is written with the item.
 const CLAIMS_WRITTEN_AS_CORE: &[&str] = &["tasklist", "heading_identifiers"];
 
@@ -1267,7 +1709,7 @@ impl<'s> Writer<'_, 's> {
 
     /// Writes a table: the header row, the delimiter row from the
     /// columns' alignments, then the body rows, one line each.
-    fn table(&mut self, id: NodeId, ext: &ExtNode, lp: &str, flp: &str) {
+    fn table(&mut self, id: NodeId, ext: &ExtNode, lp: Prefix, flp: Prefix) {
         let rows: Vec<NodeId> = self.arena.children(id).to_vec();
         let aligns: Vec<String> = match str_attr(ext, "aligns") {
             Some(joined) => joined.split(',').map(str::to_owned).collect(),
@@ -1280,11 +1722,11 @@ impl<'s> Writer<'_, 's> {
         };
         for (index, &row) in rows.iter().enumerate() {
             let line = self.table_row(row);
-            self.out.push_str(if index == 0 { flp } else { lp });
+            self.push_prefix(if index == 0 { flp } else { lp });
             self.out.push_str(&line);
             self.out.push('\n');
             if index == 0 {
-                self.out.push_str(lp);
+                self.push_prefix(lp);
                 self.out.push('|');
                 for align in &aligns {
                     self.out.push_str(match align.as_str() {
@@ -1322,90 +1764,137 @@ impl<'s> Writer<'_, 's> {
 
     /// Writes a footnote definition: `[^label]:` and its blocks, the
     /// first on the label's line and the rest indented four columns.
-    fn footnote_definition(&mut self, id: NodeId, ext: &ExtNode, lp: &str, flp: &str) {
+    fn footnote_definition(&mut self, id: NodeId, ext: &ExtNode, lp: Prefix, flp: Prefix) -> Step {
         let label = str_attr(ext, "label").unwrap_or_default();
-        let kids: Vec<NodeId> = self.arena.children(id).to_vec();
-        if kids.is_empty() {
-            self.out.push_str(flp);
+        if self.arena.children(id).is_empty() {
+            self.push_prefix(flp);
             self.out.push_str("[^");
             self.out.push_str(label);
             self.out.push_str("]:\n");
-            return;
+            return Step::Next;
         }
-        let inner_lp = format!("{lp}    ");
-        let inner_flp = format!("{flp}[^{label}]: ");
-        self.blocks(&kids, &inner_lp, &inner_flp, Sep::Blank);
+        let inner_lp = self.extend(lp, "    ");
+        let inner_flp = self.extend(flp, &format!("[^{label}]: "));
+        Step::Enter(Frame::blocks(id, inner_lp, inner_flp, Sep::Blank))
     }
 
-    /// Writes a description list: each item's term lines, then each of
-    /// its details after a `: ` marker, a loose one after a blank line.
-    fn description_list(&mut self, id: NodeId, lp: &str, flp: &str) {
-        let items: Vec<NodeId> = self.arena.children(id).to_vec();
-        for (index, &item) in items.iter().enumerate() {
-            let parts: Vec<NodeId> = self.arena.children(item).to_vec();
-            // An item with no term follows a paragraph that held only
-            // link reference definitions: they are written right before
-            // its marker line, which makes the same empty term again.
-            let termless = parts.first().is_some_and(|&part| {
-                !matches!(self.arena.kind(part), Node::Extension(ext) if ext.kind == "description_term")
-            });
-            let floor = if index > 0 {
-                self.arena.span(items[index - 1]).end
-            } else {
-                self.floor
+    /// Writes the next part of a description list: each item's term
+    /// lines, then each of its details after a `: ` marker, a loose one
+    /// after a blank line. A details part with blocks opens them.
+    fn step_descriptions(&mut self, frame: &mut Descriptions) -> Step {
+        let arena = self.arena;
+        let items = arena.children(frame.list);
+        loop {
+            let Some(&item) = items.get(frame.item) else {
+                return Step::Done;
             };
-            let gap: Vec<usize> = if termless {
-                let start = self.arena.span(item).start;
-                (0..self.defs.len())
-                    .filter(|&at| {
-                        !self.def_written[at]
-                            && self.defs[at].span.start >= floor
-                            && self.defs[at].span.end <= start
-                    })
-                    .collect()
-            } else {
-                Vec::new()
+            let parts = arena.children(item);
+            if !frame.started {
+                frame.started = true;
+                self.open_description(frame, items, item, parts);
+            }
+            let Some(&part) = parts.get(frame.part) else {
+                frame.item += 1;
+                frame.part = 0;
+                frame.started = false;
+                continue;
             };
-            if index > 0 && gap.is_empty() {
-                self.separator(lp);
-            }
-            let mut first = if index == 0 { flp } else { lp }.to_owned();
-            for at in gap {
-                self.def_written[at] = true;
-                let def = &self.defs[at];
-                self.write_def(def, &first);
-                lp.clone_into(&mut first);
-            }
-            for part in parts {
-                let Node::Extension(ext) = self.arena.kind(part).clone() else {
-                    continue;
-                };
-                match ext.kind.as_str() {
-                    "description_term" => {
-                        let body = self.inline_body(part, false);
-                        self.emit_multiline(&body, lp, &first);
-                    }
-                    "description_details" | "description_details_loose" => {
-                        if ext.kind.ends_with("_loose") {
-                            self.separator(lp);
-                        }
-                        let kids: Vec<NodeId> = self.arena.children(part).to_vec();
-                        if kids.is_empty() {
-                            // A bare colon is text; the marker needs the
-                            // space after it even with nothing following.
-                            self.out.push_str(&first);
-                            self.out.push_str(": \n");
-                        } else {
-                            let inner_lp = format!("{lp}  ");
-                            let inner_flp = format!("{first}: ");
-                            self.blocks(&kids, &inner_lp, &inner_flp, Sep::Blank);
-                        }
-                    }
-                    _ => {}
+            frame.part += 1;
+            let Node::Extension(ext) = arena.kind(part) else {
+                continue;
+            };
+            let first = frame.first;
+            let lp = frame.lp;
+            match ext.kind.as_str() {
+                "description_term" => {
+                    frame.first = lp;
+                    let body = self.inline_body(part, false);
+                    self.emit_multiline(&body, lp, first);
                 }
-                lp.clone_into(&mut first);
+                "description_details" | "description_details_loose" => {
+                    frame.first = lp;
+                    if ext.kind.ends_with("_loose") {
+                        self.separator(lp);
+                    }
+                    if arena.children(part).is_empty() {
+                        // A bare colon is text; the marker needs the
+                        // space after it even with nothing following.
+                        self.push_prefix(first);
+                        self.out.push_str(": \n");
+                    } else {
+                        let inner_lp = self.extend(lp, "  ");
+                        let inner_flp = self.extend(first, ": ");
+                        return Step::Enter(Frame::blocks(part, inner_lp, inner_flp, Sep::Blank));
+                    }
+                }
+                _ => frame.first = lp,
             }
         }
+    }
+
+    /// Starts a description list item: the separator before it and the
+    /// link reference definitions in the gap before a termless one.
+    fn open_description(
+        &mut self,
+        frame: &mut Descriptions,
+        items: &[NodeId],
+        item: NodeId,
+        parts: &[NodeId],
+    ) {
+        let index = frame.item;
+        // An item with no term follows a paragraph that held only
+        // link reference definitions: they are written right before
+        // its marker line, which makes the same empty term again.
+        let termless = parts.first().is_some_and(|&part| {
+            !matches!(self.arena.kind(part), Node::Extension(ext) if ext.kind == "description_term")
+        });
+        let floor = if index > 0 {
+            self.arena.span(items[index - 1]).end
+        } else {
+            self.floor
+        };
+        let gap: Vec<usize> = if termless {
+            let start = self.arena.span(item).start;
+            self.defs_within(floor, start)
+                .into_iter()
+                .filter(|&at| !self.def_written[at])
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if index > 0 && gap.is_empty() {
+            self.separator(frame.lp);
+        }
+        frame.first = if index == 0 { frame.flp } else { frame.lp };
+        for at in gap {
+            self.def_written[at] = true;
+            let def = &self.defs[at];
+            self.write_def(def, frame.first);
+            frame.first = frame.lp;
+        }
+    }
+
+    /// The indexes of the definitions that lie within `start..end` of
+    /// the source, in document order.
+    fn defs_within(&self, start: usize, end: usize) -> Vec<usize> {
+        let defs = self.defs;
+        let from = self
+            .defs_by_start
+            .partition_point(|&at| defs[at].span.start < start);
+        let mut within: Vec<usize> = self.defs_by_start[from..]
+            .iter()
+            .copied()
+            .take_while(|&at| defs[at].span.start <= end)
+            .filter(|&at| defs[at].span.end <= end)
+            .collect();
+        within.sort_unstable();
+        within
+    }
+
+    /// The start of the source line holding byte `at`.
+    fn line_start_of(&self, at: usize) -> usize {
+        let line = self.line_starts.partition_point(|&start| start <= at);
+        self.line_starts[line.saturating_sub(1)]
     }
 
     /// The text of a built-in inline node written whole, without
@@ -1670,13 +2159,15 @@ impl<'s> Writer<'_, 's> {
             at
         };
         let (from, to) = (clamp(span.start), clamp(span.end));
-        let start = source[..from].rfind('\n').map_or(0, |at| at + 1);
-        let end = source[to..].find('\n').map_or(source.len(), |at| to + at);
+        let start = self.line_start_of(from);
+        let next_line = self.line_starts.partition_point(|&start| start <= to);
+        let end = self
+            .line_starts
+            .get(next_line)
+            .map_or(source.len(), |&next| next - 1);
         let end = end.max(start);
-        for (index, def) in self.defs.iter().enumerate() {
-            if def.span.start >= start && def.span.end <= end {
-                self.def_written[index] = true;
-            }
+        for index in self.defs_within(start, end) {
+            self.def_written[index] = true;
         }
         let text = source[start..end].trim_end_matches(['\n', '\r']);
         self.out.push_str(text);
@@ -1739,8 +2230,7 @@ impl<'s> Writer<'_, 's> {
         let Some(text) = source.get(start..end) else {
             return Vec::new();
         };
-        let line_start = source[..start].rfind('\n').map_or(0, |at| at + 1);
-        let column = start - line_start;
+        let column = start - self.line_start_of(start);
         let mut lines: Vec<String> = Vec::new();
         for (index, line) in text.split('\n').enumerate() {
             if index == 0 {
@@ -1761,14 +2251,14 @@ impl<'s> Writer<'_, 's> {
     }
 
     /// Emits lines under the container's prefixes, `flp` on the first.
-    fn emit_lines(&mut self, lines: &[String], lp: &str, flp: &str) {
+    fn emit_lines(&mut self, lines: &[String], lp: Prefix, flp: Prefix) {
         if lines.is_empty() {
-            self.out.push_str(flp);
+            self.push_prefix(flp);
             self.out.push('\n');
             return;
         }
         for (index, line) in lines.iter().enumerate() {
-            self.out.push_str(if index == 0 { flp } else { lp });
+            self.push_prefix(if index == 0 { flp } else { lp });
             self.out.push_str(line);
             self.out.push('\n');
         }
@@ -1813,8 +2303,7 @@ fn guard_heading_hashes(body: String) -> String {
 /// one same-character run that re-parses as a document-level rule (a line
 /// like `- ---` is itself a thematic break), so the rule character must
 /// differ from the marker character that starts the line.
-fn thematic_rule(flp: &str, after_para: bool) -> &'static str {
-    let marker = flp.chars().find(|c| *c == '-' || *c == '*');
+fn thematic_rule(marker: Option<char>, after_para: bool) -> &'static str {
     for candidate in ["---", "***", "___"] {
         let ch = candidate.chars().next().unwrap_or_default();
         if after_para && ch == '-' {
@@ -1970,6 +2459,9 @@ fn escape_text(
     let chars: Vec<char> = value.chars().collect();
     let mut prev = prev0;
     let mut prev_is_delim = prev_after_delim;
+    // Past the last character that is not a space or a tab, the rest of
+    // the text is whitespace.
+    let last_solid = chars.iter().rposition(|w| *w != ' ' && *w != '\t');
     let mut index = 0usize;
     while index < chars.len() {
         let c = chars[index];
@@ -1982,7 +2474,7 @@ fn escape_text(
         let next: Option<char> = chars.get(index + 1).copied().or(next_bound);
         let next2: Option<char> = chars.get(index + 2).copied();
         let next_class = next.map_or(Class::Edge, class_of);
-        let rest_ws = chars[index + 1..].iter().all(|w| *w == ' ' || *w == '\t');
+        let rest_ws = last_solid.is_none_or(|at| at <= index);
         let mut skip = 1usize;
         if *pending {
             // A previous text node ended with a line-start digit; this
@@ -2211,7 +2703,7 @@ fn raw_trigger(escapes: &Escapes, chars: &[char], index: usize) -> bool {
         '=' => escapes.equals,
         _ => false,
     };
-    if !on || escapes.enclosing.contains(&c) {
+    if !on || escapes.enclosing.contains(c) {
         return false;
     }
     match escapes.trigger {
@@ -2296,70 +2788,114 @@ enum Token {
 
 /// A node and its subtree, flattened for comparison: kinds and the
 /// payloads that reach the HTML, in order, with adjacent text merged and
-/// line endings in code spans read as spaces.
+/// line endings in code spans read as spaces. The walk keeps its own
+/// stack, so a deep tree costs heap, not call stack.
 fn push_tokens(arena: &Arena<'_>, id: NodeId, tokens: &mut Vec<Token>) {
-    let open = |tokens: &mut Vec<Token>, payload: String| tokens.push(Token::Open(payload));
-    match arena.kind(id) {
-        Node::Text(text) => {
-            if let Some(Token::Text(last)) = tokens.last_mut() {
-                last.push_str(text);
-            } else if !text.is_empty() {
-                tokens.push(Token::Text(text.to_string()));
+    /// What is left to flatten: a node, or the close of one.
+    enum Walk {
+        Node(NodeId),
+        Close,
+    }
+    let mut stack = vec![Walk::Node(id)];
+    while let Some(walk) = stack.pop() {
+        let Walk::Node(id) = walk else {
+            tokens.push(Token::Close);
+            continue;
+        };
+        let payload = match arena.kind(id) {
+            Node::Text(text) => {
+                if let Some(Token::Text(last)) = tokens.last_mut() {
+                    last.push_str(text);
+                } else if !text.is_empty() {
+                    tokens.push(Token::Text(text.to_string()));
+                }
+                continue;
             }
-            return;
-        }
-        Node::CodeSpan(content) => {
-            let content = content.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            open(tokens, format!("code {content}"));
-        }
-        Node::InlineHtml(value) => open(tokens, format!("html {value}")),
-        Node::SoftBreak => open(tokens, "soft".to_owned()),
-        Node::HardBreak => open(tokens, "hard".to_owned()),
-        Node::Emphasis => open(tokens, "em".to_owned()),
-        Node::Strong => open(tokens, "strong".to_owned()),
-        Node::Link(data) => open(
-            tokens,
-            format!("link {} {} {:?}", data.image, data.url, data.title),
-        ),
-        Node::Extension(ext) => {
-            // Front matter is compared by its content alone: the writer
-            // drops trailing blank lines from the copy.
-            let attrs: Vec<_> = ext
-                .attrs
-                .iter()
-                .map(|(name, value)| match value {
-                    AttrValue::Str(text) if name == "source" => {
-                        (name.clone(), AttrValue::Str(text.trim_end().to_owned()))
-                    }
-                    _ => (name.clone(), value.clone()),
-                })
-                .collect();
-            open(tokens, format!("{} {attrs:?}", ext.kind));
-        }
-        Node::List(data) => open(
-            tokens,
-            format!(
+            Node::CodeSpan(content) => {
+                let content = content.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                format!("code {content}")
+            }
+            Node::InlineHtml(value) => format!("html {value}"),
+            Node::SoftBreak => "soft".to_owned(),
+            Node::HardBreak => "hard".to_owned(),
+            Node::Emphasis => "em".to_owned(),
+            Node::Strong => "strong".to_owned(),
+            Node::Link(data) => format!("link {} {} {:?}", data.image, data.url, data.title),
+            Node::Extension(ext) => {
+                // Front matter is compared by its content alone: the writer
+                // drops trailing blank lines from the copy.
+                let attrs: Vec<_> = ext
+                    .attrs
+                    .iter()
+                    .map(|(name, value)| match value {
+                        AttrValue::Str(text) if name == "source" => {
+                            (name.clone(), AttrValue::Str(text.trim_end().to_owned()))
+                        }
+                        _ => (name.clone(), value.clone()),
+                    })
+                    .collect();
+                format!("{} {attrs:?}", ext.kind)
+            }
+            Node::List(data) => format!(
                 "list {} {} {}",
                 data.ordered,
                 if data.ordered { data.start } else { 0 },
                 data.tight
             ),
-        ),
-        Node::Heading(data) => open(tokens, format!("heading {}", data.level)),
-        Node::CodeBlock(data) => {
-            let info = data.info.as_deref().filter(|info| !info.is_empty());
-            open(tokens, format!("code_block {info:?} {}", data.literal));
+            Node::Heading(data) => format!("heading {}", data.level),
+            Node::CodeBlock(data) => {
+                let info = data.info.as_deref().filter(|info| !info.is_empty());
+                format!("code_block {info:?} {}", data.literal)
+            }
+            Node::HtmlBlock(data) => format!("html_block {}", data.literal),
+            other => other.kind_name().to_owned(),
+        };
+        tokens.push(Token::Open(payload));
+        let attrs = arena.attrs(id);
+        if !attrs.is_empty() {
+            tokens.push(Token::Open(format!("attrs {attrs:?}")));
+            tokens.push(Token::Close);
         }
-        Node::HtmlBlock(data) => open(tokens, format!("html_block {}", data.literal)),
-        other => open(tokens, other.kind_name().to_owned()),
+        stack.push(Walk::Close);
+        stack.extend(arena.children(id).iter().rev().map(|&kid| Walk::Node(kid)));
     }
-    let attrs = arena.attrs(id);
-    if !attrs.is_empty() {
-        tokens.push(Token::Open(format!("attrs {attrs:?}")));
-        tokens.push(Token::Close);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Chain;
+
+    /// The canonical nesting a fully matched delimiter run of `total`
+    /// characters splits into, outermost first: pairs of two close as
+    /// strong from the inside out, and a leftover single character
+    /// wraps them as emphasis.
+    fn canonical_run(total: usize) -> Vec<u8> {
+        let mut widths = vec![2; total / 2];
+        if total % 2 == 1 {
+            widths.insert(0, 1);
+        }
+        widths
     }
-    for &kid in arena.children(id) {
-        push_tokens(arena, kid, tokens);
+
+    /// The one flag a [`Chain`] keeps answers the canonical check the
+    /// way comparing whole runs does, for every run up to eight deep.
+    #[test]
+    fn a_chain_is_canonical_exactly_when_its_run_is() {
+        for len in 1..=8u32 {
+            for bits in 0..(1u32 << len) {
+                let widths: Vec<u8> = (0..len)
+                    .map(|at| if bits >> at & 1 == 1 { 2 } else { 1 })
+                    .collect();
+                let chain = widths[1..]
+                    .iter()
+                    .fold(Chain::of(widths[0]), |chain, &width| chain.then(width));
+                let total = widths.iter().map(|&width| usize::from(width)).sum();
+                assert_eq!(
+                    chain.canonical(),
+                    canonical_run(total) == widths,
+                    "for {widths:?}"
+                );
+            }
+        }
     }
-    tokens.push(Token::Close);
 }

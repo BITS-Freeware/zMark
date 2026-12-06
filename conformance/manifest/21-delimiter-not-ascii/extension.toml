@@ -1,0 +1,17 @@
+[extension]
+name = "sample"
+version = "1.0.0"
+format = "1.0"
+description = "A sample span"
+license = "MIT"
+hooks = ["inline_span"]
+
+[[kinds]]
+kind = "sample"
+inline_text = true
+
+[[inline_span]]
+kind = "sample"
+open = "é="
+close = "=="
+html = "<sample>{children}</sample>"

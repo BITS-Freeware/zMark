@@ -44,15 +44,22 @@ what the host must still do.
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
   pointer dereference can cross the ABI. No other crate in the tree
   contains `unsafe`.
-- **Bounded work.** The parser and renderer contain no recursion, no
-  regular expressions, no global state and no quadratic-or-worse
-  algorithms on adversarial input. The pathological suite
-  (`crates/zmark-core/tests/pathological.rs`) ports the reference
+- **Bounded work.** The parser, the renderer (including the hooks
+  that render any node kind, which get their children rendered
+  first), every built-in extension, incremental updates, the exporters
+  and the CommonMark writer contain no
+  recursion, no regular expressions, no global state and no
+  quadratic-or-worse algorithms on adversarial input (decision 0063
+  extends the parser's rule to every surface). The pathological suites
+  (`pathological.rs` in `zmark-core`, `zmark-ext` and `zmark-writer`,
+  and `streaming.rs` in the exporters) port the reference
   implementation's pathological inputs — deep nesting, delimiter runs,
-  unclosed brackets, huge reference tables — and requires linear
-  scaling, measured as time at n versus 10n. Deep-nesting inputs that
-  overflow the call stack in naive implementations (the same suite runs
-  nesting 10,000 deep) complete normally.
+  unclosed brackets, huge reference tables — add a family for every
+  built-in, and require linear scaling, measured as time at n versus
+  10n. Deep-nesting inputs that overflow the call stack in naive
+  implementations (20,000 to 50,000 levels) complete normally. This
+  matters beyond speed: a stack overflow is not a panic, so no
+  `catch_unwind` could keep it from ending the host process.
 - **No panics on arbitrary input.** Property tests
   (`crates/zmark-core/tests/properties.rs`) feed generated inputs to
   the parser and renderer and assert no panic and deterministic output;
@@ -126,6 +133,17 @@ The policy covers raw HTML from the source only; the markup the
 renderer and the extensions generate is not raw HTML. It takes
 precedence over the GFM tag filter. The *default stays* `allow`, so
 conformant output is what you get with no configuration.
+
+The GFM tag filter is not a sanitizer. It escapes the `<` of nine
+tags (`title`, `textarea`, `style`, `xmp`, `iframe`, `noembed`,
+`noframes`, `script`, `plaintext`) and passes every other tag and
+every attribute through. zMark checks every `<` in raw HTML, inline as
+well as in blocks; cmark-gfm checks only the start of an inline node.
+A browser ends a comment at `--!>` and a processing instruction or a
+CDATA section at the first `>`, so a tag that CommonMark keeps inside
+one inline node can be real markup, and cmark-gfm lets
+`<!-- x --!> <script>alert(1)</script> -->` run its script. zMark
+escapes it (decision 0064).
 
 `Options::safe()` (`zmark_options_create_safe` in C, `Options.safe()`
 in the bindings, `--safe` in the CLI) is the preset for untrusted
@@ -277,6 +295,135 @@ stdout, and loads extension packages only when `--ext` names them —
 through the full sandbox above. No network access, no shell-outs, no
 writes outside stdout.
 
+## The surfaces added since 0.1.0, reviewed for M20
+
+The 0.1.0 review above covers the engine as it shipped. M20 reviewed
+every surface added since, with the same threat model, and fed each one
+the fuzzing and pathological inputs the core had. What each surface
+takes in, what could go wrong, and what holds it:
+
+### Incremental updates (`zmark-incremental`, `zmark_update`)
+
+An update takes the previous document, its source and a new source, and
+reparses only the changed region. The risk is a tree that differs from
+a full parse of the new source, which would let an edit smuggle
+structure past whatever the host checked on a full parse. Every fast
+path runs behind soundness guards that fall back to a full parse when
+they cannot prove the untouched blocks unchanged, and each extension
+declares how an update may treat it (decisions 0045, 0050 and 0056).
+The property battery and the `edit_sequence` fuzz target hold every
+update to a full parse: the tree, every span, the definitions, the
+problems and the HTML. Fuzzing found one panic, a prefix compared as
+text where it could end inside a character of the new source; it is
+fixed and regression-tested. An update costs at most a full parse.
+
+### Raw HTML policies and limits
+
+Covered under "Defaults and why" above (decision 0054). The
+`safe_preset` fuzz target checks, under the safe preset and under
+`escape`, with every built-in, the GFM set or none, that no element
+outside the renderer's own vocabulary survives, that `omit` leaves only
+its own comment, and that no `href` or `src` holds a dangerous URL.
+
+### Built-ins added since 0.1.0
+
+`math`, `wiki_links`, `highlight` and `smart_typography` add only
+fixed markup of their own. Math and highlight wrap their content in a
+fixed element, and the content renders as ordinary inline content, so
+the escaping rules and the raw HTML policy apply to it as anywhere
+else. Wiki link targets go through the URL policy. Smart typography
+changes characters in text, never markup. Each has a linear-time family
+and a deep-nesting case.
+
+### Syntax highlighting and highlighter callbacks
+
+A registered highlighter, the built-in `zmark-highlight` or a host
+callback in any binding, returns the inner HTML of a `<code>` element,
+and the renderer inserts it as returned: it is host code, so the raw
+HTML policy does not apply to it, and it must escape the code it
+highlights (the renderer's `escape_html` is public for this). A
+callback that fails renders plain code and reports a problem. The
+`max_highlight_bytes` budget keeps blocks above a size from reaching
+the highlighter at all.
+
+### Declarative packages loaded from memory
+
+`load_from_memory` (every binding, decision 0059) takes the text of a
+manifest and a spec, never a path, and runs the same validation as a
+package on disk. Only the declarative tier loads this way: a manifest
+that names a component or host callbacks is refused. The `load_package`
+fuzz target loads arbitrary manifests, renders their spec with the
+result, and requires a one-line error otherwise. It found that an
+`[[inline_span]]` open could start with a non-ASCII byte, which the
+parser took as an inline trigger inside a character. The manifest now
+requires a printable ASCII first byte, as `[wasm] inline_triggers`
+already did (conformance case 21), and the parser ignores non-ASCII
+trigger bytes from any extension.
+
+### Extension option values
+
+Option values are typed: a manifest or host declares each option's
+type and default, the loader checks defaults against types, and a
+value set through any binding must match the declared type or is
+refused. Values reach a component's or host's `init` as data. They are
+never interpreted by the engine.
+
+### The host extension boundary
+
+A tier-3 host answers block, inline, post-process and render hooks with
+decisions: kinds, attributes, byte and column counts and claim ends.
+The engine checks every decision against the host's declared kinds and
+attributes and latches a protocol violation as a problem instead of
+acting on it. The `host_boundary` fuzz target is a C host that answers
+every hook from the fuzz input, through the real C ABI, then parses,
+renders all four formats and updates. It found that a count could end
+inside a UTF-8 character, which shifted every later span and let an
+exporter slice inside a character. Counts now run on to the end of the
+character they end in, a character counts as one column, a claim never
+cuts a character reference, and the exporters take any span an
+extension sets back to a character boundary instead of panicking. It
+also found that a block-start count walked its whole length even past
+the end of the line, so a host answering `u32::MAX` held the parser
+for seconds on a short line; every count now stops at the end of its
+line, so a host's answers cost no more than the input they count
+over.
+
+A render hook (`render_kind`, or the override that renders a claimed
+item or heading) pulls a node's children as HTML. They used to render
+when pulled, through a nested render, so each hooked level of nesting
+took a level of the call stack: 50,000 nested quotes under a block
+quote hook, or GFM task list items nested 3,000 deep, ended the process.
+Children now render through the work stack before their node is
+offered (decision 0061's M20 amendment), so a hook's depth costs heap
+like every other walk. The tests run these depths on a 256 KiB
+stack.
+
+### Output formats in every binding
+
+The JSON tree, mdast and CommonMark outputs (decision 0060) are the
+exporters reviewed at 0.1.0, now reachable from every binding. M20 made
+all three iterative and linear (decision 0063) and robust to spans an
+extension sets anywhere. The `exports` fuzz target checks the streaming
+writers against `serde_json`, compact and pretty, and that the output
+parses back to the same value.
+
+### Browsers, workers, edge runtimes and WebKit
+
+The WebAssembly module needs no imports beyond its glue: no file
+system, network, clock or threads. The Deno suite runs it with no
+permissions granted, and the browser suites run it on a page and in a
+module worker (decision 0062). Input crosses as a string copied into
+the module's memory, so the host cannot change it during a parse.
+
+### The release pipeline
+
+Releases publish from the Release workflow through trusted publishing
+after the maintainer approves the `release` environment, with no
+long-lived registry tokens. npm packages carry provenance and PyPI
+files carry attestations naming the workflow run (decision 0057's
+amendment). GitHub Actions are pinned to commit SHAs with read-only
+default permissions, and `cargo deny` gates every dependency.
+
 ## What a caller must still do
 
 - When the source is untrusted, use the `escape` or `omit` policy (or
@@ -317,7 +464,20 @@ writes outside stdout.
   double-free paths on every entry point; the fuzz crate covers the
   manifest parsers and FFI input decoders.
 - `crates/zmark-json/tests/schema.rs` — every span in every exported
-  tree stays inside the source, across the whole 1158-case corpus.
+  tree stays inside the source, across the whole 1,411-case corpus.
+- `crates/zmark-core/tests/extension_boundaries.rs`,
+  `crates/zmark-ext/tests/spans.rs` and the exporters'
+  `untrusted_spans.rs` — counts and spans from extensions never land
+  inside a character, and exports survive any span.
+- `crates/zmark-ext/tests/tagfilter_matcher.rs` — the tag filter
+  escapes a disallowed tag after a comment's `--!>` and inside a
+  processing instruction or CDATA section, where a browser parses it
+  as markup; `crates/zmark-ext/tests/cmark_gfm.rs` holds the output to
+  cmark-gfm's on 3,511 documents, every difference explained.
+- The fuzz crate's eleven targets, including `edit_sequence`,
+  `exports`, `safe_preset`, `load_package` and `host_boundary` (M20),
+  each run for three minutes on every pull request and for an hour per
+  milestone (results in `TESTING.md`).
 
 Any change that weakens a guarantee above must come with a failing test
 first — the suite is the enforcement mechanism for this document.

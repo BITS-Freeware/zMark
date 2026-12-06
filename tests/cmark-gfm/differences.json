@@ -1,0 +1,358 @@
+{
+  "groups": {
+    "symbol-punct": {
+      "label": "spec-version",
+      "reason": "CommonMark 0.31 counts Unicode symbols as punctuation in the flanking rules; 0.29 counted punctuation only. U+FFFD, which replaces a NUL, is a symbol, so emphasis and strikethrough next to it (or next to another symbol) open and close in zMark and cmark 0.31.2 where cmark-gfm leaves them literal, and the other way round."
+    },
+    "html-type4": {
+      "label": "spec-version",
+      "reason": "CommonMark 0.31 starts an HTML block of type 4 at `<!` followed by any ASCII letter, and an inline declaration needs no whitespace after its name; 0.29 required an uppercase letter and the whitespace. zMark and cmark 0.31.2 follow 0.31."
+    },
+    "vt-ff": {
+      "label": "reference-quirk",
+      "reason": "A vertical tab or form feed at the start or end of a paragraph: cmark 0.31.2 trims it as whitespace and zMark follows cmark (decision 0016); cmark-gfm's older character table keeps it. The 0.31.2 specification's text trims only spaces and tabs, so here cmark-gfm matches the text and cmark, the reference implementation, does not."
+    },
+    "strong-in-strong": {
+      "label": "cmark-gfm-bug",
+      "reason": "cmark-gfm's HTML renderer writes no tags for a strong emphasis directly inside another, so `****foo****` renders as one `<strong>`. The GFM specification's own example 473 (and CommonMark's) nests two, as cmark 0.31.2 and zMark do."
+    },
+    "emphasis-search": {
+      "label": "cmark-gfm-bug",
+      "reason": "cmark-gfm records where a failed search for an emphasis opener stopped by the closer's character and length only, not by whether the closer can also open. When a closer that can also open fails under the rule of three, a later closer of the same length that can only close skips the opener it should match (`__[_]_]_`, `**G*G*_*`). cmark fixed this for `*` in 0.30 and for `_` in 0.31; cmark 0.31.2, commonmark.js 0.31.2 and zMark match those openers, as the specification's procedure does. In these cases zMark's output equals cmark 0.31.2's byte for byte, and no extension changes either side."
+    },
+    "paren-destination": {
+      "label": "cmark-gfm-bug",
+      "reason": "A link destination with an unbalanced `(`, in a definition (`[a]:(`) or an inline link (`[](x(`). CommonMark 0.29 already requires a destination's parentheses to be balanced or escaped; cmark-gfm accepts one, as cmark 0.29 did. cmark 0.30.2, cmark 0.31.2 and zMark do not."
+    },
+    "numeric-ref": {
+      "label": "cmark-gfm-bug",
+      "reason": "A decimal character reference with more than seven digits counting its leading zeros (`&#00000846;`). CommonMark 0.29 already allows at most seven; cmark-gfm counts only the digits after the zeros. cmark 0.31.2 and zMark leave it literal."
+    },
+    "empty-title": {
+      "label": "interpretation",
+      "reason": "An empty link title (`[](x \"\")`): cmark-gfm leaves the `title` attribute out, cmark 0.31.2 and zMark write `title=\"\"`. No example in either specification covers it, and a browser treats both the same."
+    },
+    "email-restart": {
+      "label": "cmark-gfm-bug",
+      "reason": "When cmark-gfm's email scan meets a second `@`, it restarts there but keeps the abandoned candidate's period count and `mailto:`/`xmpp:` flags, so `x@y.d@p` links `y.d@p`, whose domain has no period, and `mailto:x@y.z@e.fg` links `y.z@e.fg` with no scheme in its `href`. Both break the GFM specification's email rules; zMark starts each candidate fresh (`scan_emails` in autolink.rs)."
+    },
+    "footnote-syntax-off": {
+      "label": "cmark-gfm-bug",
+      "reason": "With footnotes off, cmark-gfm still reads `[^1]` after `!` as footnote syntax and renders `!` and a link where CommonMark makes an image. cmark 0.31.2 and zMark render the image."
+    },
+    "footnote-empty": {
+      "label": "extension",
+      "reason": "An empty footnote definition: zMark, like comrak, writes the backref right after `<li>` (decision 0018); cmark-gfm puts a line ending before it."
+    },
+    "tagfilter-inline": {
+      "label": "cmark-gfm-bug",
+      "reason": "cmark-gfm's tag filter checks only the start of inline raw HTML, so a disallowed tag later in the same node passes. A browser ends a comment at `--!>` and a processing instruction or CDATA section at the first `>`, so such a tag can be real markup: `<!-- x --!> <script>` runs the script. zMark checks every `<`, as it does in an HTML block; inside a comment or an attribute value the escape changes nothing a browser shows. See `zmark_ext::tagfilter`."
+    },
+    "definition-title": {
+      "label": "cmark-gfm-bug",
+      "reason": "A link reference definition whose title has more text after it on its line (`[a]: /url` then `\"t\" ok`): that title is not part of the definition, so links to it have no title, as the specification, commonmark.js and cmark after 0.31.2 agree. cmark-gfm, like cmark 0.31.2 as released, still gives the links that title; zMark does not."
+    },
+    "lazy-whitespace": {
+      "label": "reference-bug",
+      "reason": "A lazy continuation line that starts with spaces or tabs: it is paragraph continuation text, so the specification removes them, as it does from every paragraph line, and commonmark.js does too. cmark-gfm and cmark 0.31.2 keep them, at the start of a paragraph left after a consumed reference definition, after a hard break, in a code span and in raw HTML (decision 0066)."
+    }
+  },
+  "cases": {
+    "generated 120": "email-restart",
+    "generated 196": "email-restart",
+    "generated 258": "tagfilter-inline",
+    "generated 329": "email-restart",
+    "generated 600": "tagfilter-inline",
+    "generated 675": "tagfilter-inline",
+    "generated 752": "email-restart",
+    "generated 796": "tagfilter-inline",
+    "generated 869": "email-restart",
+    "generated 1015": "tagfilter-inline",
+    "generated 1218": "email-restart",
+    "generated 1365": "tagfilter-inline",
+    "generated 1503": "tagfilter-inline",
+    "generated 1504": "footnote-empty",
+    "generated 1951": "tagfilter-inline",
+    "generated 1970": "tagfilter-inline",
+    "generated 1989": "tagfilter-inline",
+    "fuzz to_html 0148cb7fbfe5": [
+      "symbol-punct",
+      "vt-ff",
+      "email-restart"
+    ],
+    "fuzz to_html 067b1f58a8e2": [
+      "symbol-punct",
+      "email-restart"
+    ],
+    "fuzz to_html 0c71d037ee7b": "symbol-punct",
+    "fuzz to_html 0d57473a9666": "definition-title",
+    "fuzz to_html 11592b8f0c0f": "vt-ff",
+    "fuzz to_html 148ce56dfda2": [
+      "symbol-punct",
+      "email-restart"
+    ],
+    "fuzz to_html 198b8e006608": "symbol-punct",
+    "fuzz to_html 19e3f339cb14": "vt-ff",
+    "fuzz to_html 1b85bb951af6": [
+      "symbol-punct",
+      "vt-ff",
+      "email-restart"
+    ],
+    "fuzz to_html 1db0fe1cd029": "symbol-punct",
+    "fuzz to_html 2082c06c5abf": "vt-ff",
+    "fuzz to_html 2229bcef346e": "symbol-punct",
+    "fuzz to_html 254d532750b1": "vt-ff",
+    "fuzz to_html 287766c17506": "symbol-punct",
+    "fuzz to_html 2b94dccad4e2": [
+      "symbol-punct",
+      "email-restart"
+    ],
+    "fuzz to_html 2ce6f6edd647": [
+      "symbol-punct",
+      "strong-in-strong"
+    ],
+    "fuzz to_html 311d9c02c816": "symbol-punct",
+    "fuzz to_html 329002cdd140": "vt-ff",
+    "fuzz to_html 344e5f5eadd4": [
+      "symbol-punct",
+      "vt-ff",
+      "email-restart"
+    ],
+    "fuzz to_html 378e4b278293": "vt-ff",
+    "fuzz to_html 3b7b4985b244": "symbol-punct",
+    "fuzz to_html 42d452bdbc16": "vt-ff",
+    "fuzz to_html 4a08f8206068": "symbol-punct",
+    "fuzz to_html 514ddff728cb": "symbol-punct",
+    "fuzz to_html 558c5ce040ad": "symbol-punct",
+    "fuzz to_html 57b420a10d11": "symbol-punct",
+    "fuzz to_html 58bec47baa0d": "html-type4",
+    "fuzz to_html 5b0c9ef3270b": "symbol-punct",
+    "fuzz to_html 5c05f17c8dab": "vt-ff",
+    "fuzz to_html 5da298b3e0bc": "vt-ff",
+    "fuzz to_html 6257409487c4": [
+      "symbol-punct",
+      "strong-in-strong"
+    ],
+    "fuzz to_html 6ca23af50527": "vt-ff",
+    "fuzz to_html 6e7fe1f93b6b": "definition-title",
+    "fuzz to_html 713b0969af40": "symbol-punct",
+    "fuzz to_html 73906d6205b9": "definition-title",
+    "fuzz to_html 7989c0c37afc": "symbol-punct",
+    "fuzz to_html 7a582f95dc4d": "symbol-punct",
+    "fuzz to_html 7becd4cd1745": "html-type4",
+    "fuzz to_html 802e6e614bbe": [
+      "symbol-punct",
+      "email-restart"
+    ],
+    "fuzz to_html 80a4ef9ad5df": "symbol-punct",
+    "fuzz to_html 824055a5480d": [
+      "symbol-punct",
+      "html-type4",
+      "emphasis-search"
+    ],
+    "fuzz to_html 84c31fdb796d": "symbol-punct",
+    "fuzz to_html 898e4118a77d": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz to_html 8c3be707c075": "paren-destination",
+    "fuzz to_html 8cd7632890d0": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz to_html 8d616ce448ba": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz to_html 8e64acda98df": [
+      "html-type4",
+      "vt-ff"
+    ],
+    "fuzz to_html 9011447430d7": [
+      "symbol-punct",
+      "email-restart"
+    ],
+    "fuzz to_html 922967f45438": "symbol-punct",
+    "fuzz to_html 936533df6b6d": "paren-destination",
+    "fuzz to_html 93e7b0964e25": "symbol-punct",
+    "fuzz to_html 9934c9778937": "vt-ff",
+    "fuzz to_html 9b76d70d5c9f": "symbol-punct",
+    "fuzz to_html 9c1cb5c57e13": [
+      "symbol-punct",
+      "strong-in-strong"
+    ],
+    "fuzz to_html 9f6eff496374": "vt-ff",
+    "fuzz to_html a0b577baf742": [
+      "symbol-punct",
+      "vt-ff",
+      "email-restart"
+    ],
+    "fuzz to_html a406a67c183d": "symbol-punct",
+    "fuzz to_html a9ec36c3eee9": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz to_html aa57d92cf92e": "vt-ff",
+    "fuzz to_html afc6b6081aa5": "empty-title",
+    "fuzz to_html b04a0c6bff63": "symbol-punct",
+    "fuzz to_html b0c47581fb58": "vt-ff",
+    "fuzz to_html b14da535f017": "symbol-punct",
+    "fuzz to_html b2d8b19069b5": "symbol-punct",
+    "fuzz to_html b5e6915a4009": "lazy-whitespace",
+    "fuzz to_html b7a8ad0a3b2f": "symbol-punct",
+    "fuzz to_html b89f0a50de3d": "vt-ff",
+    "fuzz to_html bc8140e3acd0": "vt-ff",
+    "fuzz to_html bcf945682603": "symbol-punct",
+    "fuzz to_html be3217d8d1ca": [
+      "symbol-punct",
+      "strong-in-strong"
+    ],
+    "fuzz to_html c1828e9e932d": "symbol-punct",
+    "fuzz to_html c4e63867b9d0": "symbol-punct",
+    "fuzz to_html c6f5b0c7ee3f": "symbol-punct",
+    "fuzz to_html c8e046bf9e53": "symbol-punct",
+    "fuzz to_html ca31655fce67": "vt-ff",
+    "fuzz to_html cce6af61af77": "vt-ff",
+    "fuzz to_html d2736530f6f8": "symbol-punct",
+    "fuzz to_html d3408bd1f1fc": "vt-ff",
+    "fuzz to_html d3b463ec2296": "vt-ff",
+    "fuzz to_html d61118de8680": "symbol-punct",
+    "fuzz to_html dd6882869c05": "vt-ff",
+    "fuzz to_html de508582bc26": "symbol-punct",
+    "fuzz to_html e30e44c025c6": "symbol-punct",
+    "fuzz to_html e4b8189b2a40": "symbol-punct",
+    "fuzz to_html eb2e3604f429": "symbol-punct",
+    "fuzz to_html ebbb714d63fb": "symbol-punct",
+    "fuzz to_html ef7f26b8776e": "symbol-punct",
+    "fuzz to_html f28903218e14": "symbol-punct",
+    "fuzz to_html f2f832dbf12f": "symbol-punct",
+    "fuzz to_html f52aae0ba6d8": "vt-ff",
+    "fuzz to_html fd2291d6862e": "symbol-punct",
+    "fuzz to_html fdc24983df52": "symbol-punct",
+    "fuzz to_html ffe571511754": "vt-ff",
+    "fuzz parse_document 0ffd4ae182ab": "symbol-punct",
+    "fuzz parse_document 1419d7f2299b": "symbol-punct",
+    "fuzz parse_document 16626fdc7b21": "symbol-punct",
+    "fuzz parse_document 1f34cc454be7": "symbol-punct",
+    "fuzz parse_document 205874e0cbd2": [
+      "symbol-punct",
+      "email-restart"
+    ],
+    "fuzz parse_document 23ec9d1ec1b5": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz parse_document 243895d6d41e": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz parse_document 25bb1f7a229d": "vt-ff",
+    "fuzz parse_document 2651cf4edc17": [
+      "symbol-punct",
+      "emphasis-search"
+    ],
+    "fuzz parse_document 2a76491eb5d3": "vt-ff",
+    "fuzz parse_document 2b79c1c6a523": "vt-ff",
+    "fuzz parse_document 2bf5026ecf69": "vt-ff",
+    "fuzz parse_document 2d94ed8c08fb": "symbol-punct",
+    "fuzz parse_document 316e18f0de85": "symbol-punct",
+    "fuzz parse_document 3280941b815c": "vt-ff",
+    "fuzz parse_document 3b81cdd4ff2a": "vt-ff",
+    "fuzz parse_document 3f889d9904d1": "vt-ff",
+    "fuzz parse_document 42cd471c1769": [
+      "symbol-punct",
+      "vt-ff",
+      "paren-destination",
+      "empty-title"
+    ],
+    "fuzz parse_document 460f51bc0d44": "symbol-punct",
+    "fuzz parse_document 47fef41cc7cf": "vt-ff",
+    "fuzz parse_document 49805a7406e5": "symbol-punct",
+    "fuzz parse_document 4a5c9f9d2e73": "vt-ff",
+    "fuzz parse_document 528f35403f03": "vt-ff",
+    "fuzz parse_document 5436ea46647d": "vt-ff",
+    "fuzz parse_document 5b03b5ce815e": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz parse_document 5c0b98827a76": "paren-destination",
+    "fuzz parse_document 5ef8c39ff023": "vt-ff",
+    "fuzz parse_document 5ff3a8b52686": "vt-ff",
+    "fuzz parse_document 66ce16b8c5fe": "vt-ff",
+    "fuzz parse_document 6894d34118c4": "symbol-punct",
+    "fuzz parse_document 6a6bfd4342c6": "symbol-punct",
+    "fuzz parse_document 6ffec55886ee": "vt-ff",
+    "fuzz parse_document 7216757179d8": "vt-ff",
+    "fuzz parse_document 734347cf2feb": [
+      "symbol-punct",
+      "strong-in-strong"
+    ],
+    "fuzz parse_document 762076094b9e": "html-type4",
+    "fuzz parse_document 7ae5e68d5cf0": "symbol-punct",
+    "fuzz parse_document 7efa443de28f": "symbol-punct",
+    "fuzz parse_document 8245b59019ab": "symbol-punct",
+    "fuzz parse_document 885d78ece8eb": "symbol-punct",
+    "fuzz parse_document 8a1664b70299": "symbol-punct",
+    "fuzz parse_document 8aafa85feaf6": [
+      "symbol-punct",
+      "vt-ff",
+      "strong-in-strong"
+    ],
+    "fuzz parse_document 8d13988d6c0b": "symbol-punct",
+    "fuzz parse_document 902c72a322d2": "symbol-punct",
+    "fuzz parse_document 990f0cef8ef1": "symbol-punct",
+    "fuzz parse_document 9cb99fff8176": [
+      "symbol-punct",
+      "strong-in-strong"
+    ],
+    "fuzz parse_document 9ef6cb3ee259": "vt-ff",
+    "fuzz parse_document 9fea4cffac79": "paren-destination",
+    "fuzz parse_document a05b519e97ea": "vt-ff",
+    "fuzz parse_document a3e937889b3e": [
+      "symbol-punct",
+      "definition-title"
+    ],
+    "fuzz parse_document a4eea441b688": "vt-ff",
+    "fuzz parse_document a6861fd68aff": [
+      "symbol-punct",
+      "emphasis-search"
+    ],
+    "fuzz parse_document a7ed630bae55": [
+      "symbol-punct",
+      "vt-ff",
+      "paren-destination",
+      "email-restart"
+    ],
+    "fuzz parse_document adad18107b3c": "symbol-punct",
+    "fuzz parse_document af540e29da01": "vt-ff",
+    "fuzz parse_document b833de442502": "symbol-punct",
+    "fuzz parse_document b8b05b2c1e35": "symbol-punct",
+    "fuzz parse_document ba8a7d2986d5": "symbol-punct",
+    "fuzz parse_document bb272d964d69": "vt-ff",
+    "fuzz parse_document bf8b1949bfde": "vt-ff",
+    "fuzz parse_document c033829cb77a": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz parse_document c0f8f2653bc6": "numeric-ref",
+    "fuzz parse_document c54aea1f6b76": "symbol-punct",
+    "fuzz parse_document c8cc5dfbd3ba": "symbol-punct",
+    "fuzz parse_document cd23aa9a84f3": "vt-ff",
+    "fuzz parse_document cdb873ae080f": "vt-ff",
+    "fuzz parse_document ce519b867bb3": "symbol-punct",
+    "fuzz parse_document d28564dd37be": "vt-ff",
+    "fuzz parse_document d81b413f911f": "symbol-punct",
+    "fuzz parse_document d88635053900": "vt-ff",
+    "fuzz parse_document db3cf03599d3": "vt-ff",
+    "fuzz parse_document e7886eeb747c": "symbol-punct",
+    "fuzz parse_document e93445a3a28d": "symbol-punct",
+    "fuzz parse_document ede9f6de5dfe": "symbol-punct",
+    "fuzz parse_document fdc4ec13510c": [
+      "symbol-punct",
+      "vt-ff"
+    ],
+    "fuzz parse_document ffbc6f2bd7fb": "symbol-punct",
+    "fuzz round_trip 00b10dc89f1e": "footnote-syntax-off",
+    "fuzz round_trip e1ef94de34e3": "footnote-syntax-off"
+  }
+}

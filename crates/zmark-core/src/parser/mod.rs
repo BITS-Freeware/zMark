@@ -367,22 +367,31 @@ fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
 
 /// Prepares a converted paragraph's prefix as paragraph text: `\|`
 /// unescapes to `|` and the whole prefix is trimmed, as the reference
-/// implementations prepare a table's pre-header text.
-fn unescape_pipes_trim(raw: &str) -> String {
+/// implementations prepare a table's pre-header text. Returns the text
+/// with each of its bytes' offsets in `raw`: an unescaped `|` stands
+/// for the pipe after its backslash.
+fn unescape_pipes_trim(raw: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(raw.len());
+    let mut offsets = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'|') {
             out.push('|');
+            offsets.push(i + 1);
             i += 2;
         } else {
             let ch = raw[i..].chars().next().unwrap();
             out.push(ch);
+            offsets.extend(i..i + ch.len_utf8());
             i += ch.len_utf8();
         }
     }
-    out.trim().to_owned()
+    let start = out.len() - out.trim_start().len();
+    let end = out.trim_end().len().max(start);
+    offsets.truncate(end);
+    offsets.drain(..start);
+    (out[start..end].to_owned(), offsets)
 }
 
 /// Parses the block structure of `src`.
@@ -416,6 +425,9 @@ struct Parser<'a, 'ext> {
     /// The deepest container nesting the parse opens, `None` when
     /// unlimited ([`crate::extension::Options::max_nesting`]).
     max_nesting: Option<usize>,
+    /// The current line's range known to hold no thematic break (see
+    /// `leaf::thematic_break`); reset for every line.
+    thematic_dead: std::cell::Cell<(usize, usize)>,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -524,6 +536,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// behavior for hooks that peel a prefix off a kept line.
     pub(crate) fn consume(&mut self, bytes: usize) {
         self.cursor.bump_n(bytes);
+        self.cursor.finish_char();
     }
 
     /// The full current line, from its first byte, without its line
@@ -559,7 +572,48 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
 
     /// The source offset of the line content's first byte.
     pub(crate) fn line_start_offset(&self) -> usize {
-        self.line_offset + (self.cursor.line().len() - self.line.len())
+        let prefix = self.cursor.line().len() - self.line.len();
+        if self.parser.line_is_src {
+            return self.line_offset + prefix;
+        }
+        // The parser replaced each NUL with the three bytes of U+FFFD,
+        // and an extension's container prefix can hold one, so the
+        // prefix is walked back to the source through the expansions.
+        let src = self.parser.src.as_bytes();
+        let mut replaced = 0;
+        let mut at = self.line_offset;
+        while replaced < prefix && at < src.len() {
+            replaced += if src[at] == 0 { 3 } else { 1 };
+            at += 1;
+        }
+        at
+    }
+
+    /// The source offset of every byte of the hook's line, and of its
+    /// end. After a NUL, which the parser replaced with the three bytes
+    /// of U+FFFD, positions in the line run ahead of the source, and
+    /// each replacement byte maps to the NUL's own offset.
+    pub(crate) fn line_source_offsets(&self) -> Vec<usize> {
+        let start = self.line_start_offset();
+        let len = self.line.len();
+        if self.parser.line_is_src {
+            return (start..=start + len).collect();
+        }
+        let src = self.parser.src.as_bytes();
+        let mut offsets = Vec::with_capacity(len + 1);
+        let mut at = start;
+        while offsets.len() < len && at < src.len() {
+            if src[at] == 0 {
+                offsets.extend([at; 3]);
+            } else {
+                offsets.push(at);
+            }
+            at += 1;
+        }
+        offsets.truncate(len);
+        offsets.resize(len, at);
+        offsets.push(at);
+        offsets
     }
 
     /// The source span of the open paragraph text's buffer range
@@ -667,7 +721,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             .arena
             .set_span(frame.id, Span::empty(block_start));
         if pre_len > 0 && pre_len <= text.len() {
-            let pre = unescape_pipes_trim(&text[..pre_len]);
+            let (pre, offsets) = unescape_pipes_trim(&text[..pre_len]);
             if !pre.is_empty() {
                 let parent = self.parser.open.last().unwrap().id;
                 let pre_end = text[..pre_len].trim_end().len();
@@ -675,15 +729,29 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                     .parser
                     .arena
                     .alloc(Node::Paragraph, map_range(0, pre_end));
+                // The kept text is not the paragraph's text: the trim
+                // and the unescaping moved its bytes. Each byte keeps
+                // the source offset of the paragraph byte it came from,
+                // so the inline phase maps its spans to the source.
+                let sources: Vec<usize> = offsets
+                    .iter()
+                    .map(|&at| match map {
+                        Some(map) => map.map_byte(at),
+                        None => frame.start_offset + at,
+                    })
+                    .collect();
+                let pre_map = TextMap::from_offsets(&pre, &sources);
+                let text_span = pre_map.map_span(0, pre.len(), frame.start_offset);
                 let text_id = self
                     .parser
                     .arena
-                    .alloc(Node::Text(Cow::Owned(pre)), Span::empty(frame.start_offset));
+                    .alloc(Node::Text(Cow::Owned(pre)), text_span);
                 self.parser.arena.push_child(pre_id, text_id);
                 let pre_index = pre_id.index();
                 if self.parser.last_line_blank.len() <= pre_index {
                     self.parser.last_line_blank.resize(pre_index + 1, false);
                 }
+                *self.parser.text_map_slot(pre_id) = Some(pre_map);
                 // The former paragraph node was the parent's last
                 // child; put the new paragraph in front of it.
                 let last = self.parser.arena.pop_child(parent);
@@ -819,6 +887,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             text_maps: Vec::new(),
             extensions: None,
             max_nesting: None,
+            thematic_dead: std::cell::Cell::new((0, 0)),
             visited_paragraphs: Vec::new(),
             problems: Vec::new(),
             line_consumed: false,
@@ -890,6 +959,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // any line is parsed; the rest parses as if the prologue were
         // not part of the source, while spans keep their real offsets.
         let mut line_start = self.claim_front_matter();
+        // A document's leading byte order mark is not content: the
+        // reference skips one before the first line, so a heading or a
+        // list on that line still starts there. A fragment never starts
+        // a document, and a prologue claimed it already.
+        if line_start == 0 && self.claim_prologue && self.src.starts_with('\u{feff}') {
+            line_start = '\u{feff}'.len_utf8();
+        }
         while line_start < bytes.len() {
             // Lines end at `\n`, at `\r\n`, or at a bare `\r`, as in the
             // reference implementation; the carriage return itself is
@@ -961,6 +1037,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     ) {
         let mut cursor = Cursor::new(line);
         self.extension_opens = 0;
+        self.thematic_dead.set((0, 0));
 
         // Phase A: match the open containers. Nothing closes yet.
         match self.walk(&mut cursor, line_stop) {
@@ -986,9 +1063,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         depth,
                     )
                 {
-                    // The line's leading whitespace stays in the buffer;
-                    // the inline phase strips it after each newline, and a
-                    // consumed reference definition must not hide it.
+                    // A lazy line is paragraph continuation text, so its
+                    // leading whitespace goes as any continuation line's
+                    // does (decision 0066; cmark 0.31.2 keeps it).
+                    cursor.skip_to_content();
                     let id = self.open.last().unwrap().id;
                     self.append_paragraph_rest(
                         id,
@@ -1249,7 +1327,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             || leaf::atx_heading(&at).is_some()
             || leaf::fence_start(&at).is_some()
             || leaf::html_block_start(&at, false).is_some()
-            || leaf::thematic_break(&at)
+            || leaf::thematic_break(&at, &self.thematic_dead)
             || (container_fits && self.item_start(&at, false).is_some())
     }
 
@@ -1383,7 +1461,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // Thematic break. It cannot appear where a paragraph failed to
             // match a container prefix, which cannot happen here: a scanned
             // paragraph always matched.
-            if indent < 4 && leaf::thematic_break(&at) {
+            if indent < 4 && leaf::thematic_break(&at, &self.thematic_dead) {
                 self.interrupt_paragraph();
                 self.close_until_can_contain();
                 let id = self.open_thematic_break(line_offset + pos, line_stop);
@@ -1986,7 +2064,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             OpenKind::Paragraph { .. } => {
                 // A normal continuation line: its leading whitespace is
                 // consumed here, as the reference parser does. Lazy lines
-                // (handled in the walk) keep theirs.
+                // (handled in the walk) lose theirs there.
                 cursor.skip_to_content();
                 self.append_paragraph_rest(id, cursor, line_offset, line_stop, next_line_start);
                 Some(id)
@@ -2612,15 +2690,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Whether the block ends with a blank line, following the last-child
     /// chain through lists and items.
     fn ends_with_blank_line(&self, id: NodeId) -> bool {
-        if self.is_last_line_blank(id) {
-            return true;
-        }
-        match self.arena.kind(id) {
-            Node::List(_) | Node::Item(_) => match self.arena.last_child(id) {
-                Some(child) => self.ends_with_blank_line(child),
-                None => false,
-            },
-            _ => false,
+        let mut id = id;
+        loop {
+            if self.is_last_line_blank(id) {
+                return true;
+            }
+            match self.arena.kind(id) {
+                Node::List(_) | Node::Item(_) => match self.arena.last_child(id) {
+                    Some(child) => id = child,
+                    None => return false,
+                },
+                _ => return false,
+            }
         }
     }
 

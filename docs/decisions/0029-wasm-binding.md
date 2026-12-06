@@ -111,6 +111,16 @@ tree, mdast and the CommonMark writer in the module: 960,063 raw /
 211,181 raw / 82,750 gzipped. The budget is amended to 1 MiB raw
 (1,048,576 bytes) and 400 KiB gzipped (409,600 bytes).
 
+M20's fixes for deep nesting (the writer, the JSON, mdast and
+CommonMark exporters, the renderer's hook path, heading identifiers
+and incremental mounting all became iterative, and hooked nodes render
+their children first) took the module to 1,032,275 raw / 424,891
+gzipped, the same way. The growth is spread over the rewritten
+functions rather than any one dependency (`twiggy diff` against M18a's
+module). The gzipped budget is amended to 432 KiB (442,368 bytes); the
+raw budget stays at 1 MiB. Bringing the module back down is M21's
+work.
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

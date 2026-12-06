@@ -761,6 +761,26 @@ fn rejects_span_delimiters_out_of_range() {
     );
 }
 
+/// The open's first byte is the span's inline trigger, so it must be
+/// one printable ASCII byte. A multi-byte first character once handed
+/// the parser a trigger inside a character, and the run it scanned
+/// ended inside it (found by fuzzing).
+#[test]
+fn rejects_span_opens_that_do_not_start_with_printable_ascii() {
+    // TOML escapes: the manifest reader decodes them.
+    for open in ["\\u00e9=", "\\u00e9", "\\uFFFD==", " =", "\\t=", "\\u007F"] {
+        assert_rejected(
+            &(header() + &kind_decl("k") + &inline_span("k", open, "==", MARK)),
+            "inline_span[0].open: must start with a printable ASCII byte",
+        );
+    }
+    // The rest of the delimiter, and the close, may be any UTF-8.
+    assert!(
+        parse(&(header() + &kind_decl("k") + &inline_span("k", "=\\u00e9", "\\u00e9=", MARK)))
+            .is_ok()
+    );
+}
+
 #[test]
 fn rejects_unknown_template_substitutions() {
     assert_rejected(

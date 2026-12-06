@@ -1,0 +1,185 @@
+//! The autolink email pass merges only the text nodes an address
+//! touches (decision 0067). It used to merge every run of adjacent
+//! text nodes first, as the reference does, and passes after it lost
+//! the nodes they work on.
+
+use zmark_core::basic_html::render_with;
+use zmark_core::extension::{Extension, Options};
+use zmark_core::node::Node;
+use zmark_core::parser::parse_with;
+use zmark_core::span::Span;
+
+fn options(extensions: Vec<std::sync::Arc<dyn Extension>>) -> Options {
+    let mut options = Options::new();
+    for extension in extensions {
+        options.extension(extension);
+    }
+    options
+}
+
+fn html(source: &str, options: &Options) -> String {
+    render_with(&parse_with(source, options), options)
+}
+
+/// Every built-in, in the canonical order, keeps math as written:
+/// smart typography's dashes and quotes go back to the source's
+/// characters inside it, an address and all.
+#[test]
+fn the_full_set_keeps_math_as_written() {
+    let all = options(zmark_ext::by_name("all").expect("the full set"));
+    assert_eq!(
+        html("$a--b$ and a--b\n", &all),
+        "<p><span data-math-style=\"inline\">a--b</span> and a\u{2013}b</p>\n"
+    );
+    assert_eq!(
+        html("$\"x\"... a@b.cd$\n", &all),
+        "<p><span data-math-style=\"inline\">&quot;x&quot;... \
+         <a href=\"mailto:a@b.cd\">a@b.cd</a></span></p>\n"
+    );
+}
+
+/// The order the extensions are registered in makes no difference.
+#[test]
+fn autolink_before_smart_typography_keeps_math_as_written() {
+    let source = "$x \"-- y$ and \"z\"\n";
+    let expected = "<p><span data-math-style=\"inline\">x &quot;-- y</span> and \
+                    \u{201c}z\u{201d}</p>\n";
+    let first = options(vec![
+        zmark_ext::autolink(),
+        zmark_ext::smart_typography(),
+        zmark_ext::math(),
+    ]);
+    let last = options(vec![
+        zmark_ext::smart_typography(),
+        zmark_ext::math(),
+        zmark_ext::autolink(),
+    ]);
+    assert_eq!(html(source, &first), expected);
+    assert_eq!(html(source, &last), expected);
+}
+
+/// The text nodes away from an address keep their own spans and
+/// content, and the address's link gets its exact span even when a
+/// character reference earlier in the run changed that node's text.
+#[test]
+fn nodes_an_address_does_not_touch_stay_as_they_were() {
+    let gfm = options(zmark_ext::by_name("gfm").expect("the GFM set"));
+    let source = "&amp; a_b@c.d!\n";
+    let document = parse_with(source, &gfm);
+    let paragraph = document.arena.children(document.root)[0];
+    let children = document.arena.children(paragraph);
+    let shapes: Vec<(String, Span)> = children
+        .iter()
+        .map(|&id| {
+            let label = match document.arena.kind(id) {
+                Node::Text(text) => format!("text {text:?}"),
+                Node::Link(link) => format!("link {}", link.url),
+                other => format!("{other:?}"),
+            };
+            (label, document.arena.span(id))
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        vec![
+            ("text \"&\"".to_owned(), Span::new(0, 5)),
+            ("text \" \"".to_owned(), Span::new(5, 6)),
+            ("link mailto:a_b@c.d".to_owned(), Span::new(6, 13)),
+            ("text \"!\"".to_owned(), Span::new(13, 14)),
+        ]
+    );
+    assert_eq!(
+        render_with(&document, &gfm),
+        "<p>&amp; <a href=\"mailto:a_b@c.d\">a_b@c.d</a>!</p>\n"
+    );
+}
+
+/// Autolink registered first, then smart typography and math: the
+/// order in which every node the email pass leaves alone matters.
+fn autolink_first() -> Options {
+    options(vec![
+        zmark_ext::autolink(),
+        zmark_ext::smart_typography(),
+        zmark_ext::math(),
+    ])
+}
+
+#[test]
+fn the_nodes_after_an_address_stay_apart() {
+    // kills: crates/zmark-ext/src/autolink.rs:560:40: replace && with || in Autolink::split_run
+    // kills: crates/zmark-ext/src/autolink.rs:560:56: replace < with <= in Autolink::split_run
+    // The dashes after the address, and the quote right at its end,
+    // are nodes of their own, so smart typography still finds them.
+    let all = autolink_first();
+    assert_eq!(
+        html("$a@b.cd x--y$\n", &all),
+        "<p><span data-math-style=\"inline\"><a href=\"mailto:a@b.cd\">a@b.cd</a> x--y</span></p>\n"
+    );
+    assert_eq!(
+        html("$a@b.cd\"x\"$\n", &all),
+        "<p><span data-math-style=\"inline\"><a href=\"mailto:a@b.cd\">a@b.cd</a>&quot;x&quot;</span></p>\n"
+    );
+}
+
+#[test]
+fn addresses_that_share_no_node_are_split_apart() {
+    // kills: crates/zmark-ext/src/autolink.rs:563:71: replace + with * in Autolink::split_run
+    // The quotes between two addresses belong to neither.
+    assert_eq!(
+        html("$a@b.cd \"x\" e@f.gh$\n", &autolink_first()),
+        "<p><span data-math-style=\"inline\"><a href=\"mailto:a@b.cd\">a@b.cd</a> \
+         &quot;x&quot; <a href=\"mailto:e@f.gh\">e@f.gh</a></span></p>\n"
+    );
+}
+
+/// The kinds, texts and spans of a paragraph's children.
+fn paragraph_shape(source: &str, options: &Options) -> Vec<String> {
+    let document = parse_with(source, options);
+    let paragraph = document.arena.children(document.root)[0];
+    document
+        .arena
+        .children(paragraph)
+        .iter()
+        .map(|&id| {
+            let span = document.arena.span(id);
+            let label = match document.arena.kind(id) {
+                Node::Text(text) => format!("text {text:?}"),
+                Node::Link(link) => format!("link {}", link.url),
+                other => format!("{other:?}"),
+            };
+            format!("{label} {}-{}", span.start, span.end)
+        })
+        .collect()
+}
+
+#[test]
+fn an_address_after_another_node_has_no_empty_text_before_it() {
+    // kills: crates/zmark-ext/src/autolink.rs:630:24: replace > with >= in Autolink::split_text
+    let smart = options(vec![zmark_ext::autolink(), zmark_ext::smart_typography()]);
+    assert_eq!(
+        paragraph_shape("\"a@b.cd\"\n", &smart),
+        [
+            "text \"\u{201c}\" 0-1",
+            "link mailto:a@b.cd 1-7",
+            "text \"\u{201d}\" 7-8",
+        ]
+    );
+}
+
+#[test]
+fn an_address_right_after_a_group_keeps_its_own_span() {
+    // kills: crates/zmark-ext/src/autolink.rs:563:82: replace < with <= in Autolink::split_run
+    // The first address's node holds a NUL, so its pieces share its
+    // span; the second address starts the next node (an unmatched `_`
+    // the address takes), is a group of its own, and keeps its span.
+    let gfm = options(zmark_ext::by_name("gfm").expect("the GFM set"));
+    assert_eq!(
+        paragraph_shape("a@b.cd\0 _x@y.zz\n", &gfm),
+        [
+            "text \"\" 0-8",
+            "link mailto:a@b.cd 0-8",
+            "text \"\u{fffd} \" 0-8",
+            "link mailto:_x@y.zz 8-15",
+        ]
+    );
+}

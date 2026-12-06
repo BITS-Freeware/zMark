@@ -1,0 +1,231 @@
+//! A small JSON text writer whose output is byte for byte what
+//! `serde_json` writes, compact or pretty, but which keeps its nesting
+//! on the heap: the tree serializers (this crate's mdast export and the
+//! `zmark-json` tree format) drive it from their own work stacks, so a
+//! document nested as deep as its input allows serializes without
+//! growing the call stack. It is public for `zmark-json` only and is not
+//! part of the supported API.
+//!
+//! Only the shape the serializers need is here: objects whose keys the
+//! caller writes in sorted order (the order `serde_json`'s default map
+//! produces), arrays, and scalars. Small, shallow values (positions,
+//! attributes) go through [`JsonWriter::value`], which recurses over a
+//! `serde_json::Value`; its depth is the value's, never the document's.
+
+use serde_json::Value;
+
+/// Writes JSON text into a string.
+pub struct JsonWriter {
+    out: String,
+    pretty: bool,
+    /// One entry per open container: whether it has a member yet.
+    open: Vec<bool>,
+}
+
+impl JsonWriter {
+    /// A writer producing compact or pretty (two-space) JSON.
+    #[must_use]
+    pub fn new(pretty: bool) -> Self {
+        JsonWriter {
+            out: String::new(),
+            pretty,
+            open: Vec::new(),
+        }
+    }
+
+    /// The text written so far.
+    #[must_use]
+    pub fn finish(self) -> String {
+        self.out
+    }
+
+    fn indent(&mut self) {
+        for _ in 0..self.open.len() {
+            self.out.push_str("  ");
+        }
+    }
+
+    /// Starts a member of the innermost container: the separator from
+    /// the previous member and, when pretty, the line break and indent.
+    fn member(&mut self) {
+        let Some(has) = self.open.last_mut() else {
+            return;
+        };
+        let first = !*has;
+        *has = true;
+        if !first {
+            self.out.push(',');
+        }
+        if self.pretty {
+            self.out.push('\n');
+            self.indent();
+        }
+    }
+
+    /// Opens an object as the next value.
+    pub fn begin_object(&mut self) {
+        self.out.push('{');
+        self.open.push(false);
+    }
+
+    /// Closes the innermost object.
+    pub fn end_object(&mut self) {
+        self.close('}');
+    }
+
+    /// Opens an array as the next value.
+    pub fn begin_array(&mut self) {
+        self.out.push('[');
+        self.open.push(false);
+    }
+
+    /// Closes the innermost array.
+    pub fn end_array(&mut self) {
+        self.close(']');
+    }
+
+    fn close(&mut self, bracket: char) {
+        let had = self.open.pop().expect("a container is open");
+        if had && self.pretty {
+            self.out.push('\n');
+            self.indent();
+        }
+        self.out.push(bracket);
+    }
+
+    /// Writes an object key; its value comes next.
+    pub fn key(&mut self, key: &str) {
+        self.member();
+        write_string(&mut self.out, key);
+        self.out.push_str(if self.pretty { ": " } else { ":" });
+    }
+
+    /// Starts the next array element; its value comes next.
+    pub fn element(&mut self) {
+        self.member();
+    }
+
+    /// Writes a `key: value` member with a shallow value.
+    pub fn field(&mut self, key: &str, value: &Value) {
+        self.key(key);
+        self.value(value);
+    }
+
+    /// Writes a value already serialized by `serde_json` in this
+    /// writer's style, indenting its lines to the current depth.
+    pub fn raw(&mut self, json: &str) {
+        if self.pretty && json.contains('\n') {
+            // JSON strings escape their newlines, so every raw newline
+            // is the formatter's own.
+            let mut indent = String::from("\n");
+            for _ in 0..self.open.len() {
+                indent.push_str("  ");
+            }
+            self.out.push_str(&json.replace('\n', &indent));
+        } else {
+            self.out.push_str(json);
+        }
+    }
+
+    /// Writes a shallow `serde_json::Value`, recursing over it.
+    pub fn value(&mut self, value: &Value) {
+        match value {
+            Value::Null => self.out.push_str("null"),
+            Value::Bool(flag) => self.out.push_str(if *flag { "true" } else { "false" }),
+            Value::Number(number) => self.out.push_str(&number.to_string()),
+            Value::String(text) => write_string(&mut self.out, text),
+            Value::Array(items) => {
+                self.begin_array();
+                for item in items {
+                    self.element();
+                    self.value(item);
+                }
+                self.end_array();
+            }
+            Value::Object(map) => {
+                self.begin_object();
+                for (key, item) in map {
+                    self.key(key);
+                    self.value(item);
+                }
+                self.end_object();
+            }
+        }
+    }
+}
+
+/// Writes `text` as a JSON string literal with `serde_json`'s escapes:
+/// `\"`, `\\`, the short forms `\b \f \n \r \t`, and `\u00XX` with
+/// lowercase hex for the other control characters.
+pub fn write_string(out: &mut String, text: &str) {
+    out.push('"');
+    let mut start = 0;
+    for (at, byte) in text.bytes().enumerate() {
+        let escape: &str = match byte {
+            b'"' => "\\\"",
+            b'\\' => "\\\\",
+            0x08 => "\\b",
+            0x0c => "\\f",
+            b'\n' => "\\n",
+            b'\r' => "\\r",
+            b'\t' => "\\t",
+            0x00..=0x1f => "",
+            _ => continue,
+        };
+        out.push_str(&text[start..at]);
+        if escape.is_empty() {
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            out.push_str("\\u00");
+            out.push(char::from(HEX[usize::from(byte >> 4)]));
+            out.push(char::from(HEX[usize::from(byte & 0xf)]));
+        } else {
+            out.push_str(escape);
+        }
+        start = at + 1;
+    }
+    out.push_str(&text[start..]);
+    out.push('"');
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn both(value: &Value) {
+        for pretty in [false, true] {
+            let mut writer = JsonWriter::new(pretty);
+            writer.value(value);
+            let expected = if pretty {
+                serde_json::to_string_pretty(value).unwrap()
+            } else {
+                serde_json::to_string(value).unwrap()
+            };
+            assert_eq!(writer.finish(), expected, "pretty: {pretty}");
+        }
+    }
+
+    #[test]
+    fn matches_serde_json_byte_for_byte() {
+        both(&json!(null));
+        both(&json!([]));
+        both(&json!({}));
+        both(&json!({"a": [], "b": {}, "c": [1, [2, []], {"d": null}]}));
+        both(&json!({"z": true, "a": false, "n": -12, "s": "x"}));
+        both(&json!([[[]], [{}], [{"k": [{}]}]]));
+    }
+
+    #[test]
+    fn escapes_strings_as_serde_json_does() {
+        let all_controls: String = (0u8..0x20).map(char::from).collect();
+        for text in [
+            "plain",
+            "quote \" and backslash \\",
+            "slash / stays",
+            "\u{7f} delete and é and 😀 stay",
+            all_controls.as_str(),
+        ] {
+            both(&json!(text));
+        }
+    }
+}

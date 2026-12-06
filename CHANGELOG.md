@@ -62,6 +62,27 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   or a stated reason, and the generated table in `docs/bindings.md`.
 - The cross-binding suite compares HTML, the JSON tree, mdast and
   CommonMark for all 1,411 cases.
+- `Arena::set_children`, which replaces a node's child list at once,
+  so a pass that rebuilds a long list stays linear.
+- `BlockStartCtx::line_source_offsets`, the source offset of every
+  byte of a block hook's line. Past a NUL, which the parser replaces
+  with the three bytes of U+FFFD, a line position is ahead of the
+  source, so `line_offset` plus a position is only right on a line
+  without NUL bytes.
+- Five fuzz targets (M20): `edit_sequence` (incremental updates
+  checked against full parses), `exports` (the JSON tree and mdast
+  against serde_json), `safe_preset` (no raw tag survives `escape` or
+  `omit`, and no dangerous URL survives), `load_package` (packages
+  loaded from memory) and `host_boundary` (a C host answering every
+  hook from the input). All eleven targets run in the Fuzz workflow.
+- A differential test against cmark-gfm 0.29.0.gfm.13 (M20): 3,511
+  generated and fuzzed documents rendered with the GFM extensions on,
+  every difference listed with its cause, its label and its reason in
+  `tests/cmark-gfm/differences.json`. The pinned generator is
+  `tools/cmark-gfm/gen_cases.py`.
+- `InlineTriggerCtx::line_break_follows`, whether a line break follows
+  the subject's current line, for a trigger hook that scans to the end
+  of the paragraph as the reference's autolink scan does.
 - Extension hooks for an application's own syntax and markup
   (decision 0061): `render_kinds`/`render_kind` render any core or
   extension node kind or decline, `InlineTriggerCtx::emit_node` claims
@@ -75,6 +96,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- The JSON and mdast exports keep the inline parser's text nodes with
+  autolink on, except around an email address, and a link split from
+  text that a character reference changed gets its own span
+  (decision 0067).
 - Breaking for host extensions: the C vtable gains
   `front_matter_delimiter`, `render_kinds`, `render_kinds_len`,
   `render_kind`, `begin_render` and `document_suffix` at its end (C
@@ -95,8 +120,35 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   raw and 320 KiB gzipped for the parser (decisions 0029 and 0059).
 - The wasm module carries the three exporters, and its size budget is
   raised to 1 MiB raw and 400 KiB gzipped (decision 0060).
+- `zmark_ffi` names the C structs and constants of the host extension
+  boundary (`ZMarkHostVTable` and the rest) for Rust code written as a
+  C host.
+- The wasm module's gzipped size budget is raised to 432 KiB for the
+  iterative rewrites that fixed deep nesting (decision 0029).
 - `CodeHighlighter` gains a defaulted `take_error`, so a highlighter
   can report a failure into the document's problems.
+- Breaking for code that matches `Mdast` exhaustively: the enum
+  gains a hidden `Deferred` variant, which the export uses while it
+  builds and never leaves in a finished tree.
+- `zmark_json::to_value` says that it recurses once per level of
+  nesting; `to_json`, which the bindings and the CLI use, does not.
+- Only ASCII bytes are inline triggers. The parser ignores a
+  non-ASCII byte in `inline_triggers` or `inline_skip_bytes`, and a
+  manifest's `[[inline_span]]` open must start with a printable ASCII
+  byte, as `[wasm] inline_triggers` already had to (conformance case
+  21).
+- A count an extension gives in bytes or columns never leaves the
+  parser inside a character: `consume` and `seek_content` run on to
+  the end of a character a byte count ends inside, and `consume_cols`
+  counts a character as one column. An inline claim
+  (`claim_with_content`) cannot cut a character reference or an
+  escape, which stays whole after the claimed node. The inline trigger
+  counts do the same: `emit_node` (which a host's node decision
+  reaches), `emit_text` and `emit_link` run on to the end of a
+  character, and `unput` unwrites a character whole.
+- The mdast and JSON exports take a span an extension set past the
+  end of the source, or inside a character, back to the nearest
+  boundary before it instead of panicking.
 - Releases publish from the Release workflow through trusted
   publishing, after the maintainer approves them, instead of by hand
   with registry tokens (decision 0057's amendment). npm packages carry
@@ -105,12 +157,86 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- With autolink registered before smart typography, as the `all` set
+  registers them, smart typography's dashes, quotes and
+  ellipses stayed inside math instead of going back to the source's
+  characters. The email pass merged every run of text nodes, hiding the
+  replacements; it now merges only the nodes an address touches
+  (decision 0067).
+- A render hook that declined a list item an extension had moved out
+  of its list, inside a tight item, rendered it tight; with no hook it
+  renders loose. Such an item now reaches the hooks as any item does.
 - A host extension's `post-process` callback that declined one text
   node ended the pass, so the text nodes after it were never offered.
 - A C document's problem list was laid out once, at parse time, so
   errors a host extension latched while rendering never reached C or
   Swift. `zmark_document_problems` now returns a list that includes
   them; earlier lists stay valid until the document is freed.
+- Deep nesting no longer overflows the call stack anywhere: the JSON
+  and mdast exports, the CommonMark writer and its verification,
+  extension rendering, nested footnote definitions, the autolink
+  passes, heading identifiers, the subtree copy of incremental updates,
+  and render hooks with claimed items (GFM task list items overflowed
+  at 3,000 levels) all work from explicit stacks. A render hook gets
+  its node's children rendered before the node is offered, so it sees
+  a node's descendants before the node itself. Each is tested at tens of
+  thousands of levels.
+- Inputs that were quadratic or worse are linear: a line of nested
+  list markers (the thematic break scan), long lines full of
+  extension triggers (line bounds), many text runs with email
+  addresses (autolink merges), long lines and many nodes in the mdast
+  positions, many link definitions in the mdast export, deep
+  CommonMark writing, and deeply indented lists and footnotes, whose
+  indentation every container rescanned (cubic: 2.8 s at depth 2,000,
+  now 0.05 s).
+- A list nested in a list decided the marker of its parent's next
+  sibling list, so `- a\n  1. b\n\n+ c` was written with the wrong
+  marker and read back as one list.
+- Found by the new fuzz targets, each with a regression test: a table
+  row after a NUL ran past the end of the source; an incremental
+  update panicked when the old document's prefix ended inside a
+  character of the new one; a non-ASCII trigger byte panicked the
+  inline parser; a block hook's prefix that ended inside a character
+  shifted every later span; an email autolink split a run that was
+  not its source byte for byte as if it were; and an inline claim
+  gave part of a decoded character reference the span of its first
+  bytes. Later, the text a table keeps in front of its header had no
+  map to the source, so its inline spans were counted in the text as
+  rewritten (NULs replaced, `\|` unescaped, the ends trimmed); a wiki
+  link there panicked the mdast export. A block-start `consume` walked
+  once per unit of its count even past the end of the line, so a host
+  that answered `u32::MAX` held the parser for seconds on a short line.
+- A link reference definition kept a title that had more text after
+  it on its line (`[a]: /url` then `"t" ok`), and links to it carried
+  that title. The title is not part of the definition, as the
+  specification, commonmark.js and cmark since 0.31.2 agree; the line
+  stays paragraph text and the definition has no title. cmark 0.31.2
+  as released keeps it, so the core differential explains that one
+  difference case by case (decision 0065). Found by running the
+  differential against a newer cmark build.
+- Found by the cmark-gfm differential, each with a regression test:
+  the autolink triggers `w` and `:` changed the emphasis flanking of
+  the text around them; a `www.` domain at the end of a line that a
+  line break follows was not linked, because the domain scan stopped at
+  the line's end where the reference's runs on into the next byte;
+  `http://a`, a one-character host, was not linked; and a document
+  starting with a byte order mark kept it, so a heading on the first
+  line was a paragraph (cmark skips it).
+- Found by a random differential against cmark and commonmark.js,
+  each with a regression test: an HTML block's opening tag was scanned
+  by a copy of the tag rule that differed from the inline one, so an
+  attribute without a value before another (`<b a c="d">`) made the
+  line paragraph text, and `=` with no value (`<b a=>`) opened an
+  HTML block. The block parser now uses the inline scanner.
+- A lazy continuation line's leading spaces and tabs are no longer
+  content: after a hard break they were dropped, but in a code span, in
+  raw HTML and after a consumed definition they were kept, as cmark
+  0.31.2 keeps them. The specification and commonmark.js remove them,
+  and so does zMark now (decision 0066).
+- Footnotes, checked against comrak: a definition nested in another
+  now renders inside it with one backref, in reference order, and a
+  description list in a definition after a blank line is a description
+  list instead of paragraph text.
 - `zmark_options_enable_host` freed the host's context when it refused
   a duplicate name but not when it refused invalid data, and the Swift
   binding leaked its box on a refusal. Every refusal now leaves the

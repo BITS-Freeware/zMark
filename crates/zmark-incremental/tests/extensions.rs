@@ -369,6 +369,59 @@ fn a_definition_typed_later_resolves_a_copied_reference() {
     assert_eq!(changed, vec![Span::new(0, new.len())]);
 }
 
+/// A broken reference that stays broken: the footnote pass records
+/// its problem again over the assembled document, as a document pass
+/// may, and the update keeps its window.
+#[test]
+fn a_broken_reference_keeps_its_problem_and_the_window() {
+    // kills: lib.rs `!plan.document_passes.contains(&index)` with the `!` deleted
+    let old = "see[^n]\n\nmiddle\n\nend\n";
+    let new = "see[^n]\n\nmiddle\n\nEND\n";
+    let options = options(&["footnotes"]);
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "still broken");
+    assert_eq!(document.problems.len(), 1);
+    assert_eq!(
+        changed,
+        vec![Span::new(new.find("END").unwrap(), new.len())]
+    );
+}
+
+/// A whole-tree pass promises to record no problems. One that does
+/// anyway cannot have its copied problems told from its new ones, so
+/// the update takes the full parse rather than doubling them.
+#[test]
+fn a_whole_tree_pass_that_records_problems_takes_the_full_parse() {
+    // kills: lib.rs `!plan.document_passes.contains(&index)` with the `!` deleted
+    struct Noisy;
+    impl Extension for Noisy {
+        fn name(&self) -> &str {
+            "noisy"
+        }
+        fn incremental(&self) -> zmark_core::extension::Incremental {
+            zmark_core::extension::Incremental::WholeTreePass
+        }
+        fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            ctx.problems.push(zmark_core::problems::Problem::new(
+                "noisy".to_owned(),
+                Span::new(0, 0),
+            ));
+        }
+    }
+    let mut options = Options::new();
+    options.extension(Arc::new(Noisy));
+    let old = "one\n\ntwo\n";
+    let new = "one\n\nTWO\n";
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "noisy");
+    assert_eq!(document.problems.len(), 1);
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
 #[test]
 fn a_whole_tree_pass_before_footnotes_takes_the_full_parse() {
     // Heading identifiers would read the literal text the previous run
@@ -418,5 +471,41 @@ fn an_undeclared_extension_takes_the_full_parse() {
     let previous = parse_with(old, &options);
     let (document, changed) = editor.update(&previous, old, new);
     assert_same(&document, &parse_document(new), "undeclared");
+    assert_eq!(changed, vec![Span::new(0, new.len())]);
+}
+
+/// A whole-tree pass that rewrites only an attribute of a block in the
+/// unchanged prefix still moves the changed span back to that block.
+#[test]
+fn a_whole_tree_pass_that_changes_a_prefix_attribute_reports_it() {
+    // kills: lib.rs first_changed_prefix_block `attrs != || extension_of !=` with `&&`
+    struct Census;
+    impl Extension for Census {
+        fn name(&self) -> &str {
+            "census"
+        }
+        fn incremental(&self) -> zmark_core::extension::Incremental {
+            zmark_core::extension::Incremental::WholeTreePass
+        }
+        fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            let blocks = ctx.arena.children(ctx.root).to_vec();
+            if let Some(&first) = blocks.first() {
+                let count = i64::try_from(blocks.len()).expect("a small count");
+                ctx.arena.set_attr(
+                    first,
+                    "blocks",
+                    zmark_core::extension::AttrValue::Int(count),
+                );
+            }
+        }
+    }
+    let mut options = Options::new();
+    options.extension(Arc::new(Census));
+    let old = "one\n\ntwo\n";
+    let new = "one\n\ntwo\n\nthree\n";
+    let editor = Editor::new(options.clone());
+    let previous = parse_with(old, &options);
+    let (document, changed) = editor.update(&previous, old, new);
+    assert_same(&document, &parse_with(new, &options), "census");
     assert_eq!(changed, vec![Span::new(0, new.len())]);
 }

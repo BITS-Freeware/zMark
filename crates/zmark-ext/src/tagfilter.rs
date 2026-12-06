@@ -5,6 +5,16 @@
 //! HTML alike. Filtering happens at render time over the literals the
 //! core already produced; parsing is untouched.
 //!
+//! Every `<` in an inline raw HTML literal is checked, where cmark-gfm
+//! checks only the literal's start. CommonMark keeps text inside one
+//! inline node that a browser does not: the browser ends a comment at
+//! `--!>`, and a processing instruction or a CDATA section (a bogus
+//! comment in HTML) at the first `>`, so a `<script>` after either is a
+//! real tag. Checking every `<` filters it. Elsewhere in a node it
+//! changes nothing a browser shows: a comment is not shown, and `&lt;`
+//! in an attribute value decodes to the same `<`. The cmark-gfm
+//! differential lists the cases where the outputs differ.
+//!
 //! The matcher follows the reference's `is_tag` byte for byte: the
 //! literal must start at `<`, an optional `/` allows closing tags, the
 //! tag name matches case-insensitively in full, and the byte after it
