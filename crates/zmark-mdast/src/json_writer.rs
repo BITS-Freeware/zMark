@@ -143,16 +143,10 @@ impl JsonWriter {
         match value {
             Json::Null => self.null(),
             Json::Bool(flag) => self.bool(*flag),
-            // A number is an `i64` or a `u64`; neither needs `i128`
-            // formatting, which would add its division routines to the
-            // WebAssembly module.
-            Json::Number(number) => match (i64::try_from(*number), u64::try_from(*number)) {
-                (Ok(signed), _) => self.number(signed),
-                (_, Ok(unsigned)) => self.unsigned(unsigned),
-                // Out of both ranges: written as the nearest end.
-                _ if *number < 0 => self.number(i64::MIN),
-                _ => self.unsigned(u64::MAX),
-            },
+            Json::Number(number) => {
+                use std::fmt::Write;
+                let _ = write!(self.out, "{number}");
+            }
             Json::String(text) => self.string(text),
             Json::Array(items) => {
                 self.begin_array();
@@ -217,11 +211,11 @@ mod tests {
         match value {
             Value::Null => Json::Null,
             Value::Bool(flag) => Json::Bool(*flag),
-            Value::Number(number) => Json::Number(
+            Value::Number(number) => Json::from(
                 number
                     .as_i64()
-                    .map(i128::from)
-                    .or_else(|| number.as_u64().map(i128::from))
+                    .map(crate::json::Number::from)
+                    .or_else(|| number.as_u64().map(crate::json::Number::from))
                     .expect("a whole number"),
             ),
             Value::String(text) => Json::String(text.clone()),
@@ -253,6 +247,15 @@ mod tests {
         both(&json!({"a": [], "b": {}, "c": [1, [2, []], {"d": null}]}));
         both(&json!({"z": true, "a": false, "n": -12, "s": "x"}));
         both(&json!([[[]], [{}], [{"k": [{}]}]]));
+    }
+
+    /// Every number a `Json` can hold is written as it is, the ends of
+    /// both ranges included.
+    #[test]
+    fn writes_numbers_exactly() {
+        both(&json!([i64::MIN, -1, 0, i64::MAX, u64::MAX]));
+        let i64_max = u64::try_from(i64::MAX).unwrap();
+        both(&json!(i64_max + 1));
     }
 
     #[test]

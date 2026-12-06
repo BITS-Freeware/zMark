@@ -582,11 +582,21 @@ fn update_in_place(
     spans: &mut Vec<(usize, usize)>,
     new_source: &str,
 ) -> Result<(), JsError> {
-    let changed = document
-        .update_in_place(new_source)
-        .map_err(|error| JsError::new(&error.to_string()))?;
-    *spans = changed.iter().map(|span| (span.start, span.end)).collect();
-    Ok(())
+    match document.update_in_place(new_source) {
+        Ok(changed) => {
+            *spans = changed.iter().map(|span| (span.start, span.end)).collect();
+            Ok(())
+        }
+        Err(error) => {
+            // After a panic the document was parsed again in full, so,
+            // as after a full-parse fallback, all of it changed. (The
+            // WebAssembly build aborts instead; host builds get here.)
+            if matches!(error, zmark_ffi::safe::ParseError::Panic(_)) {
+                *spans = vec![(0, document.source().len())];
+            }
+            Err(JsError::new(&error.to_string()))
+        }
+    }
 }
 
 fn render_owned(

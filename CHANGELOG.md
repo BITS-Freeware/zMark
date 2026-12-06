@@ -122,7 +122,7 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `docs/benchmarks.md`.
 - An update's changed spans start at the first block a whole-tree pass
   actually changed, not the first it touched.
-- The WebAssembly module is about 21 KB smaller: the entity table is
+- The WebAssembly module is about 24 KB smaller: the entity table is
   packed, and the bindings build the JSON and mdast exports without
   `serde`.
 - API: `NodeEntry` no longer has a `children` field; read children
@@ -130,7 +130,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   only the new source. Extension kinds and attribute names are
   `Name`s (`ExtNode.kind`, attribute keys), and hooks take
   `impl Into<Name>`. Mdast fields that held a `serde_json::Value` hold
-  a `zmark_mdast::Json`. `serde` is an optional default feature of
+  a `zmark_mdast::Json`, whose numbers are a `zmark_mdast::Number`
+  that holds only `i64` and `u64` values. `serde` is an optional default feature of
   `zmark-mdast` (`Serialize` for the tree) and `zmark-json`
   (`to_value`).
 - The JSON and mdast exports keep the inline parser's text nodes with
@@ -194,6 +195,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- After an engine panic in a binding's parse or update, an error a
+  host extension had latched during the failed run stayed latched and
+  was reported with the next document. The bindings now drop it, and
+  a document recovered after a failed in-place update reports the
+  errors of the parse that recovered it.
 - With autolink registered before smart typography, as the `all` set
   registers them, smart typography's dashes, quotes and
   ellipses stayed inside math instead of going back to the source's

@@ -74,9 +74,9 @@ fn serde_value(value: Json) -> serde_json::Value {
     match value {
         Json::Null => Value::Null,
         Json::Bool(flag) => Value::Bool(flag),
-        Json::Number(number) => match i64::try_from(number) {
-            Ok(signed) => Value::from(signed),
-            Err(_) => u64::try_from(number).map_or(Value::Null, Value::from),
+        Json::Number(number) => match number.as_i64() {
+            Some(signed) => Value::from(signed),
+            None => Value::from(number.as_u64().expect("a number above i64::MAX is a u64")),
         },
         Json::String(text) => Value::String(text),
         Json::Array(items) => Value::Array(items.into_iter().map(serde_value).collect()),

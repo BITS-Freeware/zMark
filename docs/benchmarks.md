@@ -283,10 +283,12 @@ the same way:
 | state             | raw       | gzip -9 |
 | ----------------- | --------- | ------- |
 | M20 (`d52c57bc`)  | 1,033,336 | 425,719 |
-| M21               | 1,012,059 | 423,435 |
+| M21               | 1,009,145 | 422,801 |
 | budget            | 1,048,576 | 442,368 |
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440
 gzip, about 41 KB raw under M20. The in-place update in every
-binding, with the change tracking behind it, took back about 19 KB.
+binding, with the change tracking behind it, took back about 19 KB,
+and exact JSON numbers (a `Number` holding an `i64` or a `u64`
+instead of an `i128`) gave about 3 KB of that back again.

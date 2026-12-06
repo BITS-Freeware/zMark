@@ -29,7 +29,7 @@ pub mod json_writer;
 mod nodes;
 mod render;
 
-pub use json::Json;
+pub use json::{Json, Number};
 pub use nodes::Mdast;
 pub use render::{to_json, to_mdast};
 

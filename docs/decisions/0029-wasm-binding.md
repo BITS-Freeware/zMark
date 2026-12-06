@@ -123,9 +123,9 @@ work.
 
 M21 (decision 0068) packed the entity table and took `serde` out of
 the bindings' exporters, then added the in-place update to every
-binding: 1,012,059 raw / 423,435 gzipped, the same way, against
+binding: 1,009,145 raw / 422,801 gzipped, the same way, against
 M20's module at 1,033,336 / 425,719 rebuilt beside it. The budgets
-stay as they are, with 36,517 raw and 18,933 gzipped bytes of
+stay as they are, with 39,431 raw and 19,567 gzipped bytes of
 headroom.
 
 ## Consequences

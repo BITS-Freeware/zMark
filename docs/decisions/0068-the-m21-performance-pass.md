@@ -88,7 +88,9 @@ The WebAssembly module:
   strings with `u16` end offsets.
 - The JSON tree and mdast exports no longer need `serde`. Shallow
   values are a small `Json` type written by the existing JSON writer
-  with `serde_json`'s formatting. `serde` is an optional default
+  with `serde_json`'s formatting. Its numbers are a `Number` that can
+  hold only an `i64` or a `u64` value, so each is written exactly and
+  formatting one never needs `i128`. `serde` is an optional default
   feature of `zmark-mdast` and `zmark-json`, and the workspace builds
   the bindings without it.
 - `opt-level = "z"` was measured and rejected: the module came out
@@ -109,11 +111,14 @@ The WebAssembly module:
 - API changes for M22 to review: `NodeEntry.children` is gone,
   `Editor::update`'s lifetimes say the result borrows only the new
   source, `ExtNode.kind` and attribute names are `Name`s, mdast fields
-  that held a `serde_json::Value` hold a `Json`, and the arena gains
+  that held a `serde_json::Value` hold a `Json` (with `Number`), and the arena gains
   `copy_subtrees`, `track_changes`, `take_changes`, `into_rebased`,
   `release_subtrees`, `released` and `compact`.
 - A binding that holds a document in place has no previous document
   to fall back to if the engine panics; the safe layer parses the
-  current source again, so the handle stays usable.
+  current source again, so the handle stays usable, reports the whole
+  source as changed, and carries the extension errors of that parse.
+  Errors a panicked run latched are dropped on every path, so they are
+  never reported with a later document.
 - After an in-place update, node ids are no longer in document order.
   Nothing in zMark relies on that order.

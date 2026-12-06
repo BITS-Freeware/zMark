@@ -20,14 +20,68 @@ pub enum Json {
     Null,
     /// `true` or `false`.
     Bool(bool),
-    /// A whole number: any `i64` or `u64`.
-    Number(i128),
+    /// A whole number.
+    Number(Number),
     /// A string.
     String(String),
     /// An array.
     Array(Vec<Json>),
     /// An object, its keys in sorted order.
     Object(BTreeMap<String, Json>),
+}
+
+/// A whole JSON number: any `i64` or `u64`, and nothing else, so every
+/// value written is the value held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Number(Repr);
+
+/// A number above `i64::MAX` is the only one held unsigned, so each
+/// value has one representation and equality is the derived one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Repr {
+    Signed(i64),
+    Unsigned(u64),
+}
+
+impl Number {
+    /// The number as an `i64`, or `None` above `i64::MAX`.
+    #[must_use]
+    pub fn as_i64(self) -> Option<i64> {
+        match self.0 {
+            Repr::Signed(number) => Some(number),
+            Repr::Unsigned(_) => None,
+        }
+    }
+
+    /// The number as a `u64`, or `None` below zero.
+    #[must_use]
+    pub fn as_u64(self) -> Option<u64> {
+        match self.0 {
+            Repr::Signed(number) => u64::try_from(number).ok(),
+            Repr::Unsigned(number) => Some(number),
+        }
+    }
+}
+
+impl std::fmt::Display for Number {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.0 {
+            Repr::Signed(number) => number.fmt(f),
+            Repr::Unsigned(number) => number.fmt(f),
+        }
+    }
+}
+
+impl From<i64> for Number {
+    fn from(number: i64) -> Number {
+        Number(Repr::Signed(number))
+    }
+}
+
+impl From<u64> for Number {
+    fn from(number: u64) -> Number {
+        Number(i64::try_from(number).map_or(Repr::Unsigned(number), Repr::Signed))
+    }
 }
 
 impl Json {
@@ -89,25 +143,31 @@ impl From<bool> for Json {
 
 impl From<i64> for Json {
     fn from(number: i64) -> Json {
-        Json::Number(i128::from(number))
+        Json::Number(Number::from(number))
     }
 }
 
 impl From<u64> for Json {
     fn from(number: u64) -> Json {
-        Json::Number(i128::from(number))
+        Json::Number(Number::from(number))
     }
 }
 
 impl From<u32> for Json {
     fn from(number: u32) -> Json {
-        Json::Number(i128::from(number))
+        Json::Number(Number::from(u64::from(number)))
     }
 }
 
 impl From<u8> for Json {
     fn from(number: u8) -> Json {
-        Json::Number(i128::from(number))
+        Json::Number(Number::from(u64::from(number)))
+    }
+}
+
+impl From<Number> for Json {
+    fn from(number: Number) -> Json {
+        Json::Number(number)
     }
 }
 
@@ -124,18 +184,23 @@ impl From<Vec<Json>> for Json {
 }
 
 #[cfg(feature = "serde")]
+impl serde::Serialize for Number {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0 {
+            Repr::Signed(number) => serializer.serialize_i64(number),
+            Repr::Unsigned(number) => serializer.serialize_u64(number),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
 impl serde::Serialize for Json {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::{SerializeMap, SerializeSeq};
         match self {
             Json::Null => serializer.serialize_unit(),
             Json::Bool(flag) => serializer.serialize_bool(*flag),
-            Json::Number(number) => match i64::try_from(*number) {
-                Ok(signed) => serializer.serialize_i64(signed),
-                Err(_) => serializer.serialize_u64(u64::try_from(*number).map_err(|_| {
-                    serde::ser::Error::custom("a JSON number outside the i64 and u64 ranges")
-                })?),
-            },
+            Json::Number(number) => number.serialize(serializer),
             Json::String(text) => serializer.serialize_str(text),
             Json::Array(items) => {
                 let mut seq = serializer.serialize_seq(Some(items.len()))?;
@@ -152,5 +217,31 @@ impl serde::Serialize for Json {
                 map.end()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Number;
+
+    /// Each value has one representation, whichever type it came from.
+    #[test]
+    fn a_number_equals_itself_from_either_type() {
+        assert_eq!(Number::from(5_u64), Number::from(5_i64));
+        let i64_max = u64::try_from(i64::MAX).unwrap();
+        assert_eq!(Number::from(i64_max), Number::from(i64::MAX));
+        assert_ne!(Number::from(i64_max + 1), Number::from(i64::MAX));
+    }
+
+    #[test]
+    fn a_number_reads_back_as_the_types_that_hold_it() {
+        let above = Number::from(u64::MAX);
+        assert_eq!((above.as_i64(), above.as_u64()), (None, Some(u64::MAX)));
+        let below = Number::from(i64::MIN);
+        assert_eq!((below.as_i64(), below.as_u64()), (Some(i64::MIN), None));
+        let both = Number::from(7_u64);
+        assert_eq!((both.as_i64(), both.as_u64()), (Some(7), Some(7)));
+        assert_eq!(above.to_string(), u64::MAX.to_string());
+        assert_eq!(below.to_string(), i64::MIN.to_string());
     }
 }

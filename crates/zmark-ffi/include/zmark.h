@@ -1064,9 +1064,11 @@ struct zmark_document *zmark_update(const struct zmark_document *previous,
  * before the call (problems, changed spans) is invalid afterwards; read
  * them again. Strings it returned are the caller's and stay valid.
  *
- * On failure the error buffer explains why and the document is as it
- * was: a source over the limit is refused before anything changes, and
- * after an engine panic the document is parsed again from its source.
+ * On failure the error buffer explains why and the document keeps its
+ * source: a source over the limit is refused before anything changes,
+ * and after an engine panic the document is parsed again from its
+ * source and its changed spans cover all of it, as after a full-parse
+ * fallback.
  *
  * # Safety
  * `data` must be readable for `len` bytes for the duration of the
