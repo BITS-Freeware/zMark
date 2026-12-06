@@ -63,6 +63,11 @@ cargo fuzz run parse_with_extension    -- -max_total_time=3600  # every built-in
 cargo fuzz run parse_manifest          -- -max_total_time=3600  # extension manifest parser
 cargo fuzz run load_component          -- -max_total_time=3600  # WebAssembly component loader
 cargo fuzz run round_trip              -- -max_total_time=3600  # the writer's round trip
+cargo fuzz run edit_sequence           -- -max_total_time=3600  # incremental updates vs full parses
+cargo fuzz run exports                 -- -max_total_time=3600  # JSON tree and mdast vs serde_json
+cargo fuzz run safe_preset             -- -max_total_time=3600  # no raw tag or dangerous URL survives
+cargo fuzz run load_package            -- -max_total_time=3600  # packages loaded from memory
+cargo fuzz run host_boundary           -- -max_total_time=3600  # a C host answering every hook
 cargo fuzz cmin to_html                                         # minimize the corpus
 ```
 
@@ -78,7 +83,9 @@ every built-in, the GFM set or none (the first byte picks) and fails
 when the written text renders differently or writes differently a
 second time. `parse_manifest` holds the manifest parser to its promise of a manifest
 or a one-line error with a span inside the input, and `load_component`
-holds the component loader to a working, capped sandbox or an error.
+holds the component loader to a working, capped sandbox or an error. The
+five M20 targets are described in `docs/security-model.md`, under
+the surfaces they cover.
 
 The minimized corpus is not committed in full (it is tens of megabytes
 of near-duplicate files); instead a deterministic subset is checked in
@@ -718,19 +725,39 @@ None of them is labeled a zMark bug. The built-in extensions' own choices of ref
 
 ## Results
 
-Latest long-run results (2026-11-13). These hour-long runs cover the
-first two fuzz targets only. All five targets (`to_html`,
-`parse_document`, `parse_with_extension`, `parse_manifest`,
-`load_component`) run for three minutes each in the Fuzz workflow on
+All eleven targets run for three minutes each in the Fuzz workflow on
 every pull request and every push to `main`, from their committed
-seeds. Hour-long runs of the other
-three have not been recorded yet.
+seeds. The hour-long runs recorded so far:
 
-- `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
+- M20 (2026-12-06), the five new targets, one hour each with
+  `-max_len=4096`, each finishing with no crash, hang, slow input or
+  out-of-memory:
+  - `edit_sequence`: 578,819 executions.
+  - `safe_preset`: 3,869,314 executions.
+  - `load_package`: 4,363,148 executions.
+  - `host_boundary`: 928,487 executions. The first hour ran only
+    72,239, because two 47-byte inputs took 15 and 20 seconds each: a
+    host's block-start count of `u32::MAX` was walked one step at a
+    time past the end of the line. Counts now stop at the line's end
+    (regression test in `extension_boundaries.rs`), and the rerun
+    hour is the one recorded.
+  - `exports`: 656,869 executions. The first hour crashed after 18
+    minutes on a wiki link in the text a table keeps in front of its
+    header, which had no source map (fixed, regression tests in
+    `spans.rs` and `untrusted_spans.rs`). The second stopped on the
+    harness itself: `serde_json`'s reader refuses JSON nested past
+    128 levels, which a few kilobytes of block quotes exceed, so the
+    target now reads back with the limit off and a growing stack.
+    The third hour is the one recorded.
+
+  `edit_sequence`, `safe_preset` and `load_package` ran on the code
+  before the count fix, which only stops a walk at the end of its
+  line; the two reruns ran on the final parser.
+- 2026-11-13: `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
   hangs, 0 OOMs. One real panic found in an earlier run (title
   post-processing slicing past a one-byte quoted title) fixed and made a
   regression test.
-- `parse_document` (parser only): 1 hour, 11.67M executions, 0 crashes,
+- 2026-11-13: `parse_document` (parser only): 1 hour, 11.67M executions, 0 crashes,
   0 hangs, 0 OOMs.
 - Corpora after `cargo fuzz cmin`: 9,334 files (`to_html`), 8,919 files
   (`parse_document`), from ~35k raw files per target.

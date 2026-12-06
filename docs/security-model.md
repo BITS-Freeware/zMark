@@ -379,7 +379,12 @@ inside a UTF-8 character, which shifted every later span and let an
 exporter slice inside a character. Counts now run on to the end of the
 character they end in, a character counts as one column, a claim never
 cuts a character reference, and the exporters take any span an
-extension sets back to a character boundary instead of panicking.
+extension sets back to a character boundary instead of panicking. It
+also found that a block-start count walked its whole length even past
+the end of the line, so a host answering `u32::MAX` held the parser
+for seconds on a short line; every count now stops at the end of its
+line, so a host's answers cost no more than the input they count
+over.
 
 ### Output formats in every binding
 

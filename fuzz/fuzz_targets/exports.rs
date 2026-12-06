@@ -2,7 +2,8 @@
 //! the extension set (every built-in, the GFM set, or none); the rest
 //! is the document. Both exports write their JSON from work stacks; the
 //! text must be valid JSON, equal byte for byte to what `serde_json`
-//! writes from the same tree, compact and pretty.
+//! writes from the same tree, compact and pretty, and must read back
+//! to the same value at any depth.
 
 #![no_main]
 
@@ -39,7 +40,7 @@ fuzz_target!(|data: &[u8]| {
         pretty,
         serde_json::to_string_pretty(&value).expect("a value serializes")
     );
-    let parsed: serde_json::Value = serde_json::from_str(&compact).expect("the tree is JSON");
+    let parsed = read_back(&compact).expect("the tree is JSON");
     assert_eq!(parsed, value, "the tree reads back as a different value");
 
     let mdast = zmark_mdast::to_mdast(&source, &document);
@@ -53,5 +54,16 @@ fuzz_target!(|data: &[u8]| {
         pretty,
         serde_json::to_string_pretty(&mdast).expect("mdast serializes")
     );
-    let _: serde_json::Value = serde_json::from_str(&compact).expect("the mdast is JSON");
+    read_back(&compact).expect("the mdast is JSON");
 });
+
+/// Parses `json` however deep it nests, as the exports write it:
+/// `serde_json`'s reader stops at 128 levels by default, and an input
+/// of a few kilobytes nests deeper, so the limit is off and the stack
+/// grows on the heap as the reader goes down.
+fn read_back(json: &str) -> serde_json::Result<serde_json::Value> {
+    let mut reader = serde_json::Deserializer::from_str(json);
+    reader.disable_recursion_limit();
+    let reader = serde_stacker::Deserializer::new(&mut reader);
+    serde::Deserialize::deserialize(reader)
+}

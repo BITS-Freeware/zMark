@@ -172,27 +172,12 @@ impl Extension for DescriptionLists {
         let Some(last) = ctx.arena.last_child(ctx.container) else {
             return false;
         };
-        match ctx.arena.kind(last) {
-            // This extension's own item: its close builds the list this
-            // line's definition joins.
-            Node::Extension(ext) if ext.kind == KIND_ITEM => true,
-            // This extension's list: the line would continue its last
-            // term, when that item ended in a definition.
-            Node::Extension(ext) if ext.kind == KIND_LIST => {
-                let Some(item) = ctx.arena.last_child(last) else {
-                    return false;
-                };
-                let Some(details) = ctx.arena.last_child(item) else {
-                    return false;
-                };
-                matches!(
-                    ctx.arena.kind(details),
-                    Node::Extension(ext)
-                        if ext.kind == KIND_DETAILS || ext.kind == KIND_DETAILS_LOOSE
-                )
-            }
-            _ => false,
-        }
+        // The container's last child is the open block the line failed
+        // to continue. When it is this extension's own item, the item's
+        // close builds the list this line's definition joins. (A
+        // description list is only built when its item closes, so it is
+        // never that open block.)
+        matches!(ctx.arena.kind(last), Node::Extension(ext) if ext.kind == KIND_ITEM)
     }
 
     fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
@@ -225,10 +210,14 @@ impl Extension for DescriptionLists {
             // description list it becomes that list's last term's next
             // definition, tight or loose as that definition is.
             start => {
+                // The holder is the open container the line is in: a
+                // block quote or list item, or a block-holding
+                // extension's block (this one's item, or a footnote
+                // definition), as comrak treats every container alike.
                 let holder = match start {
                     StartContainer::Container => ctx.container_node(),
-                    StartContainer::Extension(index) if index == ctx.extension() => ctx.open_node(),
-                    _ => None,
+                    StartContainer::Extension(_) => ctx.open_node(),
+                    StartContainer::Paragraph => None,
                 };
                 let Some(holder) = holder else {
                     return;

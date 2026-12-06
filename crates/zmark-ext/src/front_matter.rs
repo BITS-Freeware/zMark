@@ -73,16 +73,14 @@ impl Extension for FrontMatterWith {
         }]
     }
 
+    /// Front matter is data for the host, not content: it renders
+    /// nothing.
     fn render(
         &self,
-        node: &ExtNode,
+        _node: &ExtNode,
         _children: &[zmark_core::extension::RenderedChild<'_>],
-        out: &mut String,
+        _out: &mut String,
     ) {
-        if node.kind != FrontMatter::KIND {
-            return;
-        }
-        let _ = out;
     }
 }
 
@@ -110,16 +108,14 @@ impl Extension for FrontMatter {
         }]
     }
 
+    /// Front matter is data for the host, not content: it renders
+    /// nothing.
     fn render(
         &self,
-        node: &ExtNode,
+        _node: &ExtNode,
         _children: &[zmark_core::extension::RenderedChild<'_>],
-        out: &mut String,
+        _out: &mut String,
     ) {
-        if node.kind != Self::KIND {
-            return;
-        }
-        let _ = out;
     }
 }
 

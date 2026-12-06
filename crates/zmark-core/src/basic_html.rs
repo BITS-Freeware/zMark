@@ -310,7 +310,11 @@ impl Renderer<'_> {
     /// Expands one block node into work-stack steps.
     fn block(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
         match self.arena.kind(id) {
-            Node::Document => unreachable!("the document root has no parent to render it"),
+            Node::Document => {
+                // A document inside the tree (an extension can build
+                // one) renders its blocks in place.
+                self.push_children(id, tight, stack);
+            }
             Node::BlockQuote => {
                 self.cr();
                 self.out.push_str("<blockquote>\n");
@@ -333,8 +337,9 @@ impl Renderer<'_> {
                 }
             }
             Node::Item(_) => {
-                // Items are rendered by their list.
-                unreachable!("an item is always inside a list");
+                // An item renders through its list; one an extension
+                // moved out of its list renders as a loose item.
+                stack.push(Step::Item(id, false));
             }
             Node::Heading(data) => {
                 let level = data.level;
@@ -433,9 +438,6 @@ impl Renderer<'_> {
                 self.cr();
                 self.push_filtered(&data.literal);
                 self.cr();
-            }
-            Node::Text(_) => {
-                // Text outside a leaf is not rendered at block level.
             }
             _ => {
                 // Inline nodes only appear inside leaf blocks.

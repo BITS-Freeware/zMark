@@ -569,8 +569,7 @@ impl Autolink {
     /// fragment stays, as the reference's zero-length chunk does.
     fn split_text_at_emails(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, id: NodeId) -> Vec<NodeId> {
         let content = match ctx.arena.kind(id) {
-            Node::Text(Cow::Borrowed(text)) => (*text).to_owned(),
-            Node::Text(Cow::Owned(text)) => text.clone(),
+            Node::Text(text) => text.to_string(),
             _ => return Vec::new(),
         };
         let spans = scan_emails(content.as_bytes());

@@ -34,6 +34,13 @@ default-features = false
 
 [dependencies.serde_json]
 version = "1"
+features = ["unbounded_depth"]
+
+[dependencies.serde]
+version = "1"
+
+[dependencies.serde_stacker]
+version = "0.1"
 
 [dependencies.zmark-ext-loader]
 path = "../crates/zmark-ext-loader"
