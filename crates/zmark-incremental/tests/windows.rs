@@ -77,6 +77,10 @@ const BLOCKS: &[&[&str]] = &[
     &["Term", ": definition"],
     &["$$", "x + y", "$$"],
     &["+++", "title = \"t\"", "+++"],
+    &["  indented para"],
+    &[" > spaced quote"],
+    &["   # spaced heading"],
+    &["\t\ttabbed code"],
 ];
 
 /// Text an edit inserts.
@@ -90,6 +94,17 @@ fn document(rng: &mut Rng) -> String {
     let ending = if crlf { "\r\n" } else { "\n" };
     let blocks = 3 + rng.below(12);
     let mut out = String::new();
+    // Sometimes a byte order mark, or blank lines, before the first
+    // block.
+    match rng.below(10) {
+        0 => out.push('\u{feff}'),
+        1 => out.push_str(ending),
+        2 => {
+            out.push_str(" \t");
+            out.push_str(ending);
+        }
+        _ => {}
+    }
     for index in 0..blocks {
         if index > 0 {
             // Mostly a blank line between blocks; sometimes none, or a
@@ -97,7 +112,7 @@ fn document(rng: &mut Rng) -> String {
             match rng.below(8) {
                 0 => {}
                 1 => {
-                    out.push_str("  ");
+                    out.push_str(if rng.below(2) == 0 { "  " } else { "\t" });
                     out.push_str(ending);
                 }
                 2 => {
@@ -120,11 +135,17 @@ fn document(rng: &mut Rng) -> String {
 
 /// One edit at a random place: a deletion, an insertion, or both.
 fn edit(rng: &mut Rng, old: &str) -> String {
-    let at = rng.below(old.len() + 1);
-    let delete = match rng.below(3) {
+    let mut at = rng.below(old.len() + 1);
+    while !old.is_char_boundary(at) {
+        at -= 1;
+    }
+    let mut delete = match rng.below(3) {
         0 => 0,
         _ => rng.below(12).min(old.len() - at),
     };
+    while !old.is_char_boundary(at + delete) {
+        delete += 1;
+    }
     let insert = match rng.below(3) {
         0 => "",
         _ => INSERTS[rng.below(INSERTS.len())],
