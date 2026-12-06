@@ -26,7 +26,7 @@ use zmark_ext_loader::sandbox::SandboxExtension;
 use zmark_ext_loader::types::{Extension as ManifestExtension, Manifest, Wasm};
 
 /// The fixture component: a real tier-2 extension with probe hooks.
-const MINIMAL: &[u8] = include_bytes!("fixtures/minimal.wasm");
+const MINIMAL: &[u8] = include_bytes!("../../tests/fixtures/minimal.wasm");
 
 /// A tier-2 manifest for the fixture component, built directly: the
 /// fields mirror what `manifest::parse` produces for the package

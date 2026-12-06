@@ -14,6 +14,7 @@ use zmark_core::extension::{
 use crate::types::{Behavior, Manifest};
 
 /// One loaded extension manifest compiled onto the extension API.
+#[doc(hidden)]
 pub struct Compiled {
     manifest: Manifest,
     inline: crate::decl_inline::InlineTier,
@@ -78,6 +79,7 @@ impl Compiled {
 
 /// The manifest's `[options.*]` declarations as the core declares
 /// options, in name order (the order the manifest map keeps).
+#[doc(hidden)]
 pub fn option_decls(manifest: &Manifest) -> Vec<OptionDecl> {
     manifest
         .options
@@ -101,6 +103,7 @@ pub fn option_decls(manifest: &Manifest) -> Vec<OptionDecl> {
 /// work as a post-parse pass over each block's text, so they declare
 /// [`Incremental::BlockLocalPass`], which reruns the pass on the
 /// reparsed blocks alone.
+#[doc(hidden)]
 pub fn incremental_class(manifest: &Manifest) -> Incremental {
     let mut class = Incremental::BlockLocal;
     for entry in &manifest.behavior {

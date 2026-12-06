@@ -259,7 +259,7 @@ fn parse_update_and_render_refuse_input_over_the_limit() {
     options.set_max_input_bytes(4);
     assert_eq!(options.max_input_bytes(), Some(4));
     let too_large = |result: Result<String, ParseError>| match result {
-        Err(ParseError::TooLarge(InputTooLarge { len, limit })) => (len, limit),
+        Err(ParseError::TooLarge(InputTooLarge { len, limit, .. })) => (len, limit),
         other => panic!("expected the size limit, got {other:?}"),
     };
     assert_eq!(too_large(render_html("hello", Some(&options))), (5, 4));
@@ -343,12 +343,13 @@ fn a_package_that_conflicts_with_a_registered_extension_is_refused() {
 #[test]
 fn extension_options_round_trip_through_the_safe_surface() {
     use zmark_ffi::safe::{HostExtension, HostHooks, OptionDecl, OptionValue};
-    let hooks = HostHooks {
-        options: vec![OptionDecl {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.options = vec![OptionDecl {
             name: "ratio".to_string(),
             default: OptionValue::Number(0.5),
-        }],
-        ..HostHooks::default()
+        }];
+        built
     };
     let mut options = zmark_ffi::safe::Options::new();
     options
@@ -378,15 +379,16 @@ fn extension_options_round_trip_through_the_safe_surface() {
 fn host_option_declarations_follow_the_manifest_rules() {
     use zmark_ffi::safe::{HostError, HostExtension, HostHooks, OptionDecl, OptionValue};
     let build = |names: &[&str]| {
-        let hooks = HostHooks {
-            options: names
+        let hooks = {
+            let mut built = HostHooks::default();
+            built.options = names
                 .iter()
                 .map(|name| OptionDecl {
                     name: (*name).to_string(),
                     default: OptionValue::Bool(true),
                 })
-                .collect(),
-            ..HostHooks::default()
+                .collect();
+            built
         };
         HostExtension::from_hooks("opts".to_string(), vec![], vec![], hooks).map(|_| ())
     };

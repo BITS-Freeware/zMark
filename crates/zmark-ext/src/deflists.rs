@@ -217,7 +217,9 @@ impl Extension for DescriptionLists {
                 let holder = match start {
                     StartContainer::Container => ctx.container_node(),
                     StartContainer::Extension(_) => ctx.open_node(),
-                    StartContainer::Paragraph => None,
+                    // A paragraph took the arm above; a kind of place a
+                    // later version adds holds no description list.
+                    _ => None,
                 };
                 let Some(holder) = holder else {
                     return;

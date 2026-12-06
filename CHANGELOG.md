@@ -110,8 +110,62 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `reserve_children`.
 - A benchmark scenario for the large note an editor holds open: 1 MiB
   in about 25,000 blocks, typed into a keystroke at a time.
+- The C header carries its version: `ZMARK_VERSION_MAJOR`,
+  `ZMARK_VERSION_MINOR` and `ZMARK_VERSION_PATCH`, with
+  `zmark_version_major()` and `zmark_version_minor()` to compare the
+  header a program was built with to the library it loaded. The
+  header has an include guard and compiles as C++ (decision 0069).
+- Release artifacts for the C library: an archive per platform (Linux
+  x86_64 and aarch64, macOS universal, Windows x86_64) with the header,
+  the static and shared libraries, a relocatable `pkg-config` file and
+  the licenses. The Linux library needs glibc 2.17 and its soname
+  carries the major version.
+- The Swift package as a binary release: `CZMark.xcframework.zip` on
+  each GitHub release and a release manifest, `Package.swift` at the
+  repository root, so an app adds zMark by URL and version.
+- Stability checks: `cargo-semver-checks` against the latest release
+  for the Rust crates, a frozen baseline of the C header's
+  declarations, and frozen copies of the tree schema, the extension
+  world and the conformance kit's cases (decision 0069).
+- `RELEASING.md` states the release cadence, how security fixes are
+  released and how long each release line is supported.
 
 ### Changed
+
+- The 1.0 API review (decision 0069). These are the last breaking
+  changes before the freeze:
+  - Types a later minor release may extend are `#[non_exhaustive]`:
+    in `zmark-core`, `Document`, `Problem`, `InputTooLarge`,
+    `ContinueOutcome`, `RenderedChild`, `CoreNode`, `LookCtx`,
+    `Incremental`, `OptionError`, `Run`, `StartContainer`, `TreeCtx`,
+    `WindowCtx` and `RawHtml`; the manifest types, `LoadError` and the
+    sandbox's decisions in `zmark-ext-loader`; every mdast node and
+    `Mdast`; the spec harness's `Example`, `Failure`, `ParseError` and
+    `SectionFailures`; and in `zmark-ffi`, the safe layer's `Format`,
+    `PanicReport`, `ParseError`, `ProblemReport` and `Updated`, with
+    `HostHooks` and `HostError`. Match them with a wildcard arm and
+    `..`. Build `HostHooks` from `HostHooks::default()` and set its
+    fields; build `TreeCtx`, `WindowCtx` and `Document` with their new
+    constructors.
+  - Internals the crates share are `#[doc(hidden)]` and outside the
+    semver promise: `zmark_core::debug`, `zmark_core::parser::textmap`,
+    `Options::begin_parse`, `sort_problems`, `parse_fragment`,
+    `zmark_ext::slug_table`, `tasklist::scan_tasklist`, the
+    incremental crate's region helpers and the loader's compiler
+    internals.
+  - The mdast node structs are public in `zmark_mdast::nodes`.
+  - The C types use C's snake-case names: `ZMarkSpan` is `zmark_span`,
+    `ZMarkHostVTable` is `zmark_host_vtable`, `ZMarkHighlighter` is
+    `zmark_highlighter`, the hook types are `zmark_hook_*`, and so on
+    for every struct.
+  - `zmark_host_vtable` and `zmark_highlighter` start with
+    `size_t struct_size`, which the host sets to `sizeof` of the
+    struct. Later minor releases add hooks at their end, and a host
+    built against an older header keeps working. A vtable or
+    highlighter whose `struct_size` is missing, or that sets fields
+    this library does not know, is refused with `ZMARK_ERR_INVALID`.
+- The MSRV job reads the minimum Rust version from the workspace's
+  `rust-version`.
 
 - Faster parsing and updates (M21, decision 0068). Text borrows the
   source wherever it reads as written, children live in one shared

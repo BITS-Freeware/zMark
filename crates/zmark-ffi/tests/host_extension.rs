@@ -34,11 +34,12 @@ fn extension(
 /// children and the render hook owns the output.
 #[test]
 fn fenced_block_starts_continues_and_renders() {
-    let hooks = HostHooks {
-        block_start_look: Some(Box::new(|line: &str, _indented: bool, _column: u32| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.block_start_look = Some(Box::new(|line: &str, _indented: bool, _column: u32| {
             Ok(line.starts_with(":::"))
-        })),
-        block_start: Some(Box::new(
+        }));
+        built.block_start = Some(Box::new(
             |line: &str, _indented: bool, _column: u32, _container: Option<&str>| {
                 if line.trim_start_matches(":::").trim() == "note" {
                     Ok(Some(StartDecision {
@@ -50,8 +51,8 @@ fn fenced_block_starts_continues_and_renders() {
                     Ok(None)
                 }
             },
-        )),
-        block_continue: Some(Box::new(
+        ));
+        built.block_continue = Some(Box::new(
             |line: &str, _indented: bool, _column: u32, _blank: bool| {
                 if line.trim() == ":::" {
                     Ok(Some(ContinueDecision::CloseLine))
@@ -59,15 +60,15 @@ fn fenced_block_starts_continues_and_renders() {
                     Ok(Some(ContinueDecision::Keep(ContinueConsume::Rest)))
                 }
             },
-        )),
-        render: Some(Box::new(
+        ));
+        built.render = Some(Box::new(
             |kind: &str, attrs: &[(String, String)], children: &str| {
                 assert_eq!(kind, "note");
                 assert_eq!(attrs, &[("class".to_string(), "tip".to_string())]);
                 Ok(Some(format!("<aside class=\"tip\">{children}</aside>\n")))
             },
-        )),
-        ..HostHooks::default()
+        ));
+        built
     };
     let kinds = vec![KindDecl {
         kind: "note".to_string(),
@@ -93,8 +94,9 @@ fn fenced_block_starts_continues_and_renders() {
 /// the children render nowhere — the raw-HTML realization.
 #[test]
 fn block_close_html_replaces_the_children() {
-    let hooks = HostHooks {
-        block_start: Some(Box::new(
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.block_start = Some(Box::new(
             |line: &str, _indented: bool, _column: u32, _container: Option<&str>| {
                 // Decline is Ok(None); only a genuine error is Err (it latches).
                 Ok(line.starts_with("%%%").then(|| StartDecision {
@@ -103,9 +105,9 @@ fn block_close_html_replaces_the_children() {
                     attrs: vec![],
                 }))
             },
-        )),
-        block_close: Some(Box::new(|| Ok(Some("<hr class=\"sign\">\n".to_string())))),
-        block_continue: Some(Box::new(
+        ));
+        built.block_close = Some(Box::new(|| Ok(Some("<hr class=\"sign\">\n".to_string()))));
+        built.block_continue = Some(Box::new(
             |line: &str, _indented: bool, _column: u32, _blank: bool| {
                 if line.starts_with("%%%") {
                     Ok(Some(ContinueDecision::CloseLine))
@@ -113,8 +115,8 @@ fn block_close_html_replaces_the_children() {
                     Ok(Some(ContinueDecision::Keep(ContinueConsume::Rest)))
                 }
             },
-        )),
-        ..HostHooks::default()
+        ));
+        built
     };
     let kinds = vec![KindDecl {
         kind: "sign".to_string(),
@@ -141,11 +143,12 @@ fn block_close_html_replaces_the_children() {
 /// whole output — no built-in fallback.
 #[test]
 fn claim_marks_the_container_and_the_override_renders() {
-    let hooks = HostHooks {
-        block_start_look: Some(Box::new(|line: &str, _indented: bool, _column: u32| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.block_start_look = Some(Box::new(|line: &str, _indented: bool, _column: u32| {
             Ok(line.starts_with("TODO: "))
-        })),
-        block_start: Some(Box::new(
+        }));
+        built.block_start = Some(Box::new(
             |line: &str, _indented: bool, _column: u32, _container: Option<&str>| {
                 if line.starts_with("TODO: ") {
                     Ok(Some(StartDecision {
@@ -157,12 +160,12 @@ fn claim_marks_the_container_and_the_override_renders() {
                     Ok(None)
                 }
             },
-        )),
-        render_override: Some(Box::new(|_node, children: &[String], out: &mut String| {
+        ));
+        built.render_override = Some(Box::new(|_node, children: &[String], out: &mut String| {
             let _ = write!(out, "<div class=\"todo\">{}</div>", children.concat());
             Ok(true)
-        })),
-        ..HostHooks::default()
+        }));
+        built
     };
     let mut options = Options::new();
     options
@@ -185,11 +188,12 @@ fn claim_marks_the_container_and_the_override_renders() {
 /// its inline text children. An unclosed run stays literal text.
 #[test]
 fn trigger_tags_a_run_and_renders() {
-    let hooks = HostHooks {
-        inline_trigger: Some(Box::new(|_line: &str, _pos: u32| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32| {
             Ok(Some(TriggerDecision::Delimiter("mark".to_string())))
-        })),
-        render: Some(Box::new(
+        }));
+        built.render = Some(Box::new(
             |kind: &str, _attrs: &[(String, String)], children: &str| {
                 if kind == "mark" {
                     Ok(Some(format!("<mark>{children}</mark>")))
@@ -197,8 +201,8 @@ fn trigger_tags_a_run_and_renders() {
                     Ok(None)
                 }
             },
-        )),
-        ..HostHooks::default()
+        ));
+        built
     };
     let kinds = vec![KindDecl {
         kind: "mark".to_string(),
@@ -232,8 +236,9 @@ fn trigger_tags_a_run_and_renders() {
 /// note-ref node with the whole content kept as its children.
 #[test]
 fn bracket_claims_an_unmatched_group() {
-    let hooks = HostHooks {
-        inline_bracket: Some(Box::new(|content: &str| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.inline_bracket = Some(Box::new(|content: &str| {
             if content == "note" {
                 Ok(Some(BracketClaim {
                     kind: "note-ref".to_string(),
@@ -243,13 +248,13 @@ fn bracket_claims_an_unmatched_group() {
             } else {
                 Ok(None)
             }
-        })),
-        render: Some(Box::new(
+        }));
+        built.render = Some(Box::new(
             |kind: &str, _attrs: &[(String, String)], children: &str| {
                 Ok((kind == "note-ref").then(|| format!("<a class=\"note-ref\">{children}</a>")))
             },
-        )),
-        ..HostHooks::default()
+        ));
+        built
     };
     let kinds = vec![KindDecl {
         kind: "note-ref".to_string(),
@@ -275,9 +280,10 @@ fn bracket_claims_an_unmatched_group() {
 /// offered.
 #[test]
 fn post_process_rewrites_text_only() {
-    let hooks = HostHooks {
-        post_process: Some(Box::new(|text: &str| Ok(Some(text.replace("GMT", "UTC"))))),
-        ..HostHooks::default()
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.post_process = Some(Box::new(|text: &str| Ok(Some(text.replace("GMT", "UTC")))));
+        built
     };
     let mut options = Options::new();
     options
@@ -301,11 +307,12 @@ fn post_process_rewrites_text_only() {
 /// document, so text nodes visited after it were never offered.
 #[test]
 fn post_process_goes_on_after_a_declined_text_node() {
-    let hooks = HostHooks {
-        post_process: Some(Box::new(|text: &str| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.post_process = Some(Box::new(|text: &str| {
             Ok(text.contains("GMT").then(|| text.replace("GMT", "UTC")))
-        })),
-        ..HostHooks::default()
+        }));
+        built
     };
     let mut options = Options::new();
     options
@@ -326,11 +333,12 @@ fn post_process_goes_on_after_a_declined_text_node() {
 /// through `problems` exactly once (the first read drains it).
 #[test]
 fn hook_failure_latches_and_surfaces_once() {
-    let hooks = HostHooks {
-        post_process: Some(Box::new(|_text: &str| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.post_process = Some(Box::new(|_text: &str| {
             Err("host callback exploded".to_string())
-        })),
-        ..HostHooks::default()
+        }));
+        built
     };
     let host =
         Arc::new(HostExtension::from_hooks("boom".to_string(), vec![], vec![], hooks).unwrap());
@@ -432,8 +440,9 @@ fn render(source: &str, options: &Options) -> String {
 /// from the attribute the claim set.
 #[test]
 fn trigger_claims_a_whole_span_as_one_node() {
-    let hooks = HostHooks {
-        inline_trigger: Some(Box::new(|line: &str, pos: u32| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.inline_trigger = Some(Box::new(|line: &str, pos: u32| {
             let rest = &line[pos as usize..];
             let Some(inner) = rest.strip_prefix("{{") else {
                 return Ok(None);
@@ -446,14 +455,14 @@ fn trigger_claims_a_whole_span_as_one_node() {
                 attrs: vec![("name".into(), AttrValue::Str(inner[..end].to_string()))],
                 take: u32::try_from(end + 4).unwrap(),
             })))
-        })),
-        render: Some(Box::new(
+        }));
+        built.render = Some(Box::new(
             |kind: &str, attrs: &[(String, String)], _children: &str| {
                 assert_eq!(kind, "variable");
                 Ok(Some(format!("<var>{}</var>", attrs[0].1)))
             },
-        )),
-        ..HostHooks::default()
+        ));
+        built
     };
     let kinds = vec![KindDecl {
         kind: "variable".to_string(),
@@ -475,15 +484,16 @@ fn trigger_claims_a_whole_span_as_one_node() {
 /// undeclared kind.
 #[test]
 fn trigger_claims_need_a_declared_kind() {
-    let hooks = HostHooks {
-        inline_trigger: Some(Box::new(|_line: &str, _pos: u32| {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32| {
             Ok(Some(TriggerDecision::Node(NodeClaim {
                 kind: "stranger".to_string(),
                 attrs: vec![],
                 take: 1,
             })))
-        })),
-        ..HostHooks::default()
+        }));
+        built
     };
     let mut options = Options::new();
     options
@@ -506,9 +516,10 @@ fn trigger_claims_need_a_declared_kind() {
 /// declines the rest.
 #[test]
 fn render_kind_renders_some_core_nodes_and_declines_others() {
-    let hooks = HostHooks {
-        render_kinds: vec!["link".to_string(), "paragraph".to_string()],
-        render_kind: Some(Box::new(
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["link".to_string(), "paragraph".to_string()];
+        built.render_kind = Some(Box::new(
             |node: &zmark_ffi::safe::CoreNode<'_>, children: &[(String, String)]| {
                 let attr = |name: &str| {
                     node.attrs
@@ -543,8 +554,8 @@ fn render_kind_renders_some_core_nodes_and_declines_others() {
                     _ => Ok(None),
                 }
             },
-        )),
-        ..HostHooks::default()
+        ));
+        built
     };
     let mut options = Options::new();
     options
@@ -566,9 +577,10 @@ fn render_kind_renders_some_core_nodes_and_declines_others() {
 fn begin_render_and_document_suffix_bracket_every_render() {
     let notes = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let (reset, collect, finish) = (Arc::clone(&notes), Arc::clone(&notes), Arc::clone(&notes));
-    let hooks = HostHooks {
-        render_kinds: vec!["code_span".to_string()],
-        render_kind: Some(Box::new(
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["code_span".to_string()];
+        built.render_kind = Some(Box::new(
             move |node: &zmark_ffi::safe::CoreNode<'_>, _children: &[(String, String)]| {
                 let Some((_, AttrValue::Str(literal))) =
                     node.attrs.iter().find(|(key, _)| key == "literal")
@@ -579,12 +591,12 @@ fn begin_render_and_document_suffix_bracket_every_render() {
                 notes.push(literal.clone());
                 Ok(Some(format!("<sup>{}</sup>", notes.len())))
             },
-        )),
-        begin_render: Some(Box::new(move || {
+        ));
+        built.begin_render = Some(Box::new(move || {
             reset.lock().unwrap().clear();
             Ok(())
-        })),
-        document_suffix: Some(Box::new(move || {
+        }));
+        built.document_suffix = Some(Box::new(move || {
             let notes = finish.lock().unwrap();
             if notes.is_empty() {
                 return Ok(None);
@@ -595,8 +607,8 @@ fn begin_render_and_document_suffix_bracket_every_render() {
             }
             out.push_str("</ol>\n");
             Ok(Some(out))
-        })),
-        ..HostHooks::default()
+        }));
+        built
     };
     let mut options = Options::new();
     options
@@ -613,9 +625,10 @@ fn begin_render_and_document_suffix_bracket_every_render() {
 /// handles exactly as the built-in front matter.
 #[test]
 fn a_host_extension_claims_a_front_matter_delimiter() {
-    let hooks = HostHooks {
-        front_matter_delimiter: Some("+++".to_string()),
-        ..HostHooks::default()
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.front_matter_delimiter = Some("+++".to_string());
+        built
     };
     let mut options = Options::new();
     options
@@ -626,37 +639,41 @@ fn a_host_extension_claims_a_front_matter_delimiter() {
 
 #[test]
 fn render_kinds_and_front_matter_are_validated() {
-    let build =
+    let validate =
         |hooks: HostHooks| HostExtension::from_hooks("ok".to_string(), vec![], vec![], hooks);
     for bad in ["Link", "document", ""] {
-        let hooks = HostHooks {
-            render_kinds: vec![bad.to_string()],
-            ..HostHooks::default()
+        let hooks = {
+            let mut built = HostHooks::default();
+            built.render_kinds = vec![bad.to_string()];
+            built
         };
         assert!(
-            matches!(build(hooks), Err(HostError::RenderKind { .. })),
+            matches!(validate(hooks), Err(HostError::RenderKind { .. })),
             "{bad:?}"
         );
     }
-    let twice = HostHooks {
-        render_kinds: vec!["link".to_string(), "link".to_string()],
-        ..HostHooks::default()
+    let twice = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["link".to_string(), "link".to_string()];
+        built
     };
-    assert!(matches!(build(twice), Err(HostError::RenderKind { .. })));
+    assert!(matches!(validate(twice), Err(HostError::RenderKind { .. })));
     for bad in ["", "- -", "a\n", "12345678901234567"] {
-        let hooks = HostHooks {
-            front_matter_delimiter: Some(bad.to_string()),
-            ..HostHooks::default()
+        let hooks = {
+            let mut built = HostHooks::default();
+            built.front_matter_delimiter = Some(bad.to_string());
+            built
         };
         assert!(
-            matches!(build(hooks), Err(HostError::FrontMatter { .. })),
+            matches!(validate(hooks), Err(HostError::FrontMatter { .. })),
             "{bad:?}"
         );
     }
-    let fine = HostHooks {
-        render_kinds: vec!["footnote_reference".to_string(), "inline_html".to_string()],
-        front_matter_delimiter: Some("---".to_string()),
-        ..HostHooks::default()
+    let fine = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["footnote_reference".to_string(), "inline_html".to_string()];
+        built.front_matter_delimiter = Some("---".to_string());
+        built
     };
-    assert!(build(fine).is_ok());
+    assert!(validate(fine).is_ok());
 }

@@ -1227,18 +1227,19 @@ impl JsHooks {
         let begin_render = self.begin_render.as_ref().map(table_index);
         let document_suffix = self.document_suffix.as_ref().map(table_index);
 
-        HostHooks {
-            options: Vec::new(),
-            incremental: Incremental::FullParse,
-            init: init.map(|index| -> InitHook {
+        {
+            let mut built = HostHooks::default();
+            built.options = Vec::new();
+            built.incremental = Incremental::FullParse;
+            built.init = init.map(|index| -> InitHook {
                 Box::new(move |values: &[(String, OptionValue)]| {
                     table_call(index)
                         .call1(&JsValue::UNDEFINED, &options_to_js(values))
                         .map(|_| ())
                         .map_err(js_message)
                 })
-            }),
-            block_start_look: block_start_look.map(|index| -> LookHook {
+            });
+            built.block_start_look = block_start_look.map(|index| -> LookHook {
                 Box::new(move |line: &str, indented: bool, column: u32| {
                     let hook = table_call(index);
                     expect_bool(
@@ -1252,8 +1253,8 @@ impl JsHooks {
                         "block-start-look",
                     )
                 })
-            }),
-            block_start: block_start.map(|index| -> StartHook {
+            });
+            built.block_start = block_start.map(|index| -> StartHook {
                 Box::new(
                     move |line: &str, indented: bool, column: u32, container: Option<&str>| {
                         let hook = table_call(index);
@@ -1274,8 +1275,8 @@ impl JsHooks {
                             .map_err(|message| format!("block-start: {message}"))
                     },
                 )
-            }),
-            block_continue: block_continue.map(|index| -> ContinueHook {
+            });
+            built.block_continue = block_continue.map(|index| -> ContinueHook {
                 Box::new(
                     move |line: &str, indented: bool, column: u32, blank: bool| {
                         let hook = table_call(index);
@@ -1296,8 +1297,8 @@ impl JsHooks {
                             .map_err(|message| format!("block-continue: {message}"))
                     },
                 )
-            }),
-            block_close: block_close.map(|index| -> CloseHook {
+            });
+            built.block_close = block_close.map(|index| -> CloseHook {
                 Box::new(move || {
                     let hook = table_call(index);
                     optional_string(
@@ -1305,8 +1306,8 @@ impl JsHooks {
                         "block-close",
                     )
                 })
-            }),
-            inline_trigger: inline_trigger.map(|index| -> TriggerHook {
+            });
+            built.inline_trigger = inline_trigger.map(|index| -> TriggerHook {
                 Box::new(move |text: &str, column: u32| {
                     let hook = table_call(index);
                     // The cursor and a claim's `take` cross in UTF-16
@@ -1332,8 +1333,8 @@ impl JsHooks {
                         delimiter @ TriggerDecision::Delimiter(_) => delimiter,
                     }))
                 })
-            }),
-            inline_bracket: inline_bracket.map(|index| -> BracketHook {
+            });
+            built.inline_bracket = inline_bracket.map(|index| -> BracketHook {
                 Box::new(move |text: &str| {
                     let hook = table_call(index);
                     let answer = hook
@@ -1348,8 +1349,8 @@ impl JsHooks {
                     claim.end = utf16_to_bytes(text, claim.end);
                     Ok(Some(claim))
                 })
-            }),
-            post_process: post_process.map(|index| -> PostHook {
+            });
+            built.post_process = post_process.map(|index| -> PostHook {
                 Box::new(move |text: &str| {
                     let hook = table_call(index);
                     optional_string(
@@ -1358,8 +1359,8 @@ impl JsHooks {
                         "post-process",
                     )
                 })
-            }),
-            render: render.map(|index| -> RenderNodeHook {
+            });
+            built.render = render.map(|index| -> RenderNodeHook {
                 Box::new(
                     move |kind: &str, attrs: &[(String, String)], children: &str| {
                         let hook = table_call(index);
@@ -1387,8 +1388,8 @@ impl JsHooks {
                             .map_err(|message| format!("render: {message}"))
                     },
                 )
-            }),
-            render_override: render_override.map(|index| -> OverrideHook {
+            });
+            built.render_override = render_override.map(|index| -> OverrideHook {
                 Box::new(
                     move |node: &CoreNode<'_>, children: &[String], out: &mut String| {
                         let hook = table_call(index);
@@ -1419,11 +1420,11 @@ impl JsHooks {
                         Ok(true)
                     },
                 )
-            }),
+            });
             // The declared data is set by `HostExtension::to_extension`.
-            front_matter_delimiter: None,
-            render_kinds: Vec::new(),
-            render_kind: render_kind.map(|index| -> RenderKindHook {
+            built.front_matter_delimiter = None;
+            built.render_kinds = Vec::new();
+            built.render_kind = render_kind.map(|index| -> RenderKindHook {
                 Box::new(move |node: &CoreNode<'_>, children: &[(String, String)]| {
                     let hook = table_call(index);
                     let attrs = node
@@ -1451,16 +1452,16 @@ impl JsHooks {
                         "render-kind",
                     )
                 })
-            }),
-            begin_render: begin_render.map(|index| -> BeginRenderHook {
+            });
+            built.begin_render = begin_render.map(|index| -> BeginRenderHook {
                 Box::new(move || {
                     table_call(index)
                         .call0(&JsValue::UNDEFINED)
                         .map(|_| ())
                         .map_err(js_message)
                 })
-            }),
-            document_suffix: document_suffix.map(|index| -> SuffixHook {
+            });
+            built.document_suffix = document_suffix.map(|index| -> SuffixHook {
                 Box::new(move || {
                     optional_string(
                         table_call(index)
@@ -1469,7 +1470,8 @@ impl JsHooks {
                         "document-suffix",
                     )
                 })
-            }),
+            });
+            built
         }
     }
 }

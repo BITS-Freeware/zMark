@@ -152,10 +152,10 @@ public final class ZMarkOptions {
         try call { err in
             nameBytes.withUnsafeBufferPointer { (nameBuffer) -> Int32 in
                 textBytes.withUnsafeBufferPointer { (textBuffer) -> Int32 in
-                    var option = ZMarkOptionValue(
-                        name: ZMarkSpan(data: nameBuffer.baseAddress, len: nameBuffer.count),
+                    var option = zmark_option_value(
+                        name: zmark_span(data: nameBuffer.baseAddress, len: nameBuffer.count),
                         tag: ZMARK_OPTION_STRING,
-                        string: ZMarkSpan(data: textBuffer.baseAddress, len: textBuffer.count),
+                        string: zmark_span(data: textBuffer.baseAddress, len: textBuffer.count),
                         boolean: 0,
                         number: 0)
                     switch value {
@@ -197,7 +197,8 @@ public final class ZMarkOptions {
         let box = HighlightBox(highlight: highlight)
         // The engine owns one retain of the box from here on and
         // releases it through `free_ctx` when its last reference drops.
-        var highlighter = ZMarkHighlighter(
+        var highlighter = zmark_highlighter(
+            struct_size: MemoryLayout<zmark_highlighter>.size,
             ctx: Unmanaged.passRetained(box).toOpaque(),
             highlight: { ctx, code, codeLen, language, languageLen, out in
                 highlightTrampoline(ctx, code, codeLen, language, languageLen, out)
@@ -248,7 +249,7 @@ private func highlightTrampoline(
     _ ctx: UnsafeMutableRawPointer?,
     _ code: UnsafePointer<UInt8>?, _ codeLen: Int,
     _ language: UnsafePointer<UInt8>?, _ languageLen: Int,
-    _ out: UnsafeMutablePointer<ZMarkSpan>?
+    _ out: UnsafeMutablePointer<zmark_span>?
 ) -> Int32 {
     let box = Unmanaged<HighlightBox>.fromOpaque(ctx!).takeUnretainedValue()
     guard let out else { return 0 }
@@ -260,7 +261,7 @@ private func highlightTrampoline(
         guard let html = try box.highlight(decode(code, codeLen), decode(language, languageLen))
         else { return 0 }
         let bytes = Array(html.utf8)
-        out.pointee = ZMarkSpan(data: box.hold(bytes), len: bytes.count)
+        out.pointee = zmark_span(data: box.hold(bytes), len: bytes.count)
         return 1
     } catch {
         return -1

@@ -4,6 +4,19 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Prefer python3, fall back to python (Windows names it the latter).
+# The ABI and format checks and the Python binding gate need it.
+if [ -z "${PYTHON:-}" ]; then
+    if command -v python3 >/dev/null 2>&1; then
+        PYTHON=python3
+    elif command -v python >/dev/null 2>&1; then
+        PYTHON=python
+    else
+        echo 'python not found; check.sh needs Python 3.9 or newer' >&2
+        exit 1
+    fi
+fi
+
 echo '== no merge conflict markers =='
 # A merge once left its markers in CHANGELOG.md, and nothing noticed:
 # Markdown renders them as text. The opening and closing markers fail
@@ -37,6 +50,18 @@ cmp crates/zmark-ffi/include/zmark.h "$header_tmp" || {
     echo '  cbindgen --config crates/zmark-ffi/cbindgen.toml --crate zmark-ffi --output crates/zmark-ffi/include/zmark.h' >&2
     exit 1
 }
+
+echo '== stability promises =='
+# The 1.0 freezes (decision 0069): the C header may only add to the
+# frozen ABI, and the files that define the tree format, the extension
+# world and the conformance kit never change. The checkers' own tests
+# run first.
+"$PYTHON" -m unittest discover -s tools/tests
+"$PYTHON" tools/check_abi.py
+"$PYTHON" tools/check_frozen.py
+# The Swift package's release manifest, once a release has written it,
+# names the workspace version (RELEASING.md).
+sh scripts/swift-manifest.sh check
 
 echo '== C ABI tests =='
 sh crates/zmark-ffi/c-tests/run.sh
@@ -183,17 +208,6 @@ command -v maturin >/dev/null 2>&1 || {
     echo 'maturin not found; install it with: cargo install --locked maturin@1.16.0' >&2
     exit 1
 }
-# Prefer python3, fall back to python (Windows names it the latter).
-if [ -z "${PYTHON:-}" ]; then
-    if command -v python3 >/dev/null 2>&1; then
-        PYTHON=python3
-    elif command -v python >/dev/null 2>&1; then
-        PYTHON=python
-    else
-        echo 'python not found; the Python binding gate needs Python 3.9 or newer' >&2
-        exit 1
-    fi
-fi
 # Build the wheel exactly as pip users receive it, install it into a
 # throwaway venv, and run the contract suite against the installed
 # package — not a source-tree import (decision 0034).

@@ -16,7 +16,7 @@ use zmark_ext_loader::sandbox::SandboxExtension;
 use zmark_ext_loader::types::{Extension as ManifestExtension, KindEntry, Manifest, Wasm};
 
 /// The hostile component.
-const HOSTILE: &[u8] = include_bytes!("fixtures/hostile.wasm");
+const HOSTILE: &[u8] = include_bytes!("../../tests/fixtures/hostile.wasm");
 
 /// A tier-2 manifest for the hostile component. The one declared kind
 /// is `hug`; the probes answer with `bogus` (undeclared), oversized

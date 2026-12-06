@@ -167,7 +167,7 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
 
     // ---------------------------------------------------------------------------
     // Host extensions: the tier-3 surface, registered through the C ABI's
-    // `ZMarkHostVTable` with Swift closures bridged by trampolines.
+    // `zmark_host_vtable` with Swift closures bridged by trampolines.
     // ---------------------------------------------------------------------------
 
     run("host extension renders a fenced block through the hooks") {

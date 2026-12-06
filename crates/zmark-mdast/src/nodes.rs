@@ -213,11 +213,18 @@ macro_rules! mdast_struct {
     ) => {
         $(#[$doc])*
         #[derive(Debug, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+        #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+        #[non_exhaustive]
         pub struct $name {
+            /// The mdast node type, serialized as `type`.
             #[cfg_attr(feature = "serde", serde(rename = "type"))]
             pub type_: &'static str,
-            $(#[cfg_attr(feature = "serde", serde(rename = $serde))] pub $field: $ty,)*
+            $(
+                $(#[$field_doc])*
+                #[doc = concat!("The mdast `", $serde, "` field.")]
+                #[cfg_attr(feature = "serde", serde(rename = $serde))]
+                pub $field: $ty,
+            )*
         }
 
         node_fields!($name { $([$serde] $field),* });
@@ -255,18 +262,24 @@ mdast_struct!(
 /// identifiers extension assigns, as `hProperties`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct Heading {
+    /// The mdast node type, `heading`.
     #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub type_: &'static str,
+    /// The heading level, 1 to 6.
     #[cfg_attr(feature = "serde", serde(rename = "depth"))]
     pub depth: u8,
+    /// The heading's inline content.
     #[cfg_attr(feature = "serde", serde(rename = "children"))]
     pub children: Vec<Mdast>,
+    /// The `hProperties` with the heading's `id`, when one was assigned.
     #[cfg_attr(
         feature = "serde",
         serde(rename = "data", skip_serializing_if = "Option::is_none")
     )]
     pub data: Option<Json>,
+    /// Where the heading sits in the source.
     #[cfg_attr(feature = "serde", serde(rename = "position"))]
     pub position: Position,
 }
@@ -415,11 +428,15 @@ mdast_struct!(
 /// a `code` element with the math classes, holding the value as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct MathData {
+    /// The element's name, `code`.
     #[cfg_attr(feature = "serde", serde(rename = "hName"))]
     pub h_name: &'static str,
+    /// The element's classes.
     #[cfg_attr(feature = "serde", serde(rename = "hProperties"))]
     pub h_properties: MathProperties,
+    /// The element's text.
     #[cfg_attr(feature = "serde", serde(rename = "hChildren"))]
     pub h_children: Vec<MathText>,
 }
@@ -427,7 +444,9 @@ pub struct MathData {
 /// The classes of a math span's element.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct MathProperties {
+    /// The class names, in order.
     #[cfg_attr(feature = "serde", serde(rename = "className"))]
     pub class_name: Vec<&'static str>,
 }
@@ -435,9 +454,12 @@ pub struct MathProperties {
 /// The text inside a math span's element, without a position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct MathText {
+    /// The hast node type, `text`.
     #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub type_: &'static str,
+    /// The math source.
     #[cfg_attr(feature = "serde", serde(rename = "value"))]
     pub value: String,
 }
@@ -468,13 +490,19 @@ mdast_struct!(
 /// in declaration order, and its children.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
 pub struct Unknown {
+    /// The extension's kind name.
     #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub type_: String,
+    /// The node's attributes, as an object from each attribute's name
+    /// to its value.
     #[cfg_attr(feature = "serde", serde(rename = "attributes"))]
     pub attributes: Json,
+    /// The node's children.
     #[cfg_attr(feature = "serde", serde(rename = "children"))]
     pub children: Vec<Mdast>,
+    /// Where the node sits in the source.
     #[cfg_attr(feature = "serde", serde(rename = "position"))]
     pub position: Position,
 }
@@ -492,6 +520,7 @@ pub struct Deferred(pub(crate) usize);
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
+#[non_exhaustive]
 pub enum Mdast {
     /// The document root.
     Root(Root),

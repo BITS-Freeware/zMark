@@ -168,6 +168,7 @@ pub mod front_matter;
 pub mod heading_identifiers;
 pub mod highlight;
 pub mod math;
+#[doc(hidden)]
 pub mod slug_table;
 pub mod slugger;
 pub mod smart_typography;

@@ -310,13 +310,13 @@ fn the_footnote_pass_starts_again_from_the_parse() {
     let root = document.root;
     let first = document.arena.children(root)[0];
     document.arena.set_children(root, vec![first]);
-    footnotes.post_process(&mut TreeCtx {
-        arena: &mut document.arena,
+    footnotes.post_process(&mut TreeCtx::new(
+        &mut document.arena,
         root,
         source,
-        options: &options,
-        problems: &mut document.problems,
-    });
+        &options,
+        &mut document.problems,
+    ));
     assert_eq!(render_with(&document, &options), "<p>x[^1]</p>\n");
 }
 

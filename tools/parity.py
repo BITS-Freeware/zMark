@@ -48,11 +48,24 @@ BINDINGS = ("javascript", "python", "swift")
 # `ZMarkOptions.enable(builtin:)`, `ZMarkDocument.init(_:options:)`.
 NO_FREE = "- released with the object"
 COPIED = "- each string is copied into a native string"
+# The version checks compare a C header with the library a program
+# loads; every binding ships its engine with its own declarations.
+SAME_BUILD = "- the binding and its engine are built together, so they cannot differ"
 COUNTERPARTS = {
     "zmark_version": {
         "javascript": ["version"],
         "python": ["version"],
         "swift": ["zmarkVersion()"],
+    },
+    "zmark_version_major": {
+        "javascript": SAME_BUILD,
+        "python": SAME_BUILD,
+        "swift": SAME_BUILD,
+    },
+    "zmark_version_minor": {
+        "javascript": SAME_BUILD,
+        "python": SAME_BUILD,
+        "swift": SAME_BUILD,
     },
     "zmark_options_create": {
         "javascript": ["new Options"],

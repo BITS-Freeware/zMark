@@ -32,15 +32,15 @@ fn window<'a>(
     let mut document = parse_fragment(new, options);
     let window = document.arena.children(document.root).to_vec();
     let replaced = previous.arena.children(previous.root).to_vec();
-    let mut ctx = WindowCtx {
-        arena: &mut document.arena,
-        root: document.root,
-        source: new,
+    let mut ctx = WindowCtx::new(
+        &mut document.arena,
+        document.root,
+        new,
         options,
-        window: &window,
-        previous: &previous.arena,
-        replaced: &replaced,
-    };
+        &window,
+        &previous.arena,
+        &replaced,
+    );
     let settled = extension.post_process_window(&mut ctx);
     (settled, document)
 }

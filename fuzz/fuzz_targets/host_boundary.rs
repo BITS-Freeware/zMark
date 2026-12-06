@@ -107,6 +107,7 @@ type ChildFetch = unsafe extern "C" fn(ctx: *mut c_void, index: u32, out: *mut S
 
 #[repr(C)]
 struct HostVTable {
+    struct_size: usize,
     ctx: *mut c_void,
     free_ctx: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
     name: Span,
@@ -610,6 +611,7 @@ fuzz_target!(|data: &[u8]| {
         number: 0.0,
     };
     let vtable = HostVTable {
+        struct_size: std::mem::size_of::<HostVTable>(),
         ctx: host.cast(),
         free_ctx: Some(free_ctx),
         name: Span::of(b"fuzzhost"),
