@@ -19,15 +19,29 @@ impl NodeId {
     }
 }
 
-/// One stored node: its kind, its source span, and its children.
-#[derive(Debug)]
+/// One stored node: its kind and its source span. Its children live
+/// in the arena's shared child list; [`Arena::children`] reads them.
+#[derive(Debug, Clone)]
 pub struct NodeEntry<'a> {
     /// What kind of node this is.
     pub kind: Node<'a>,
     /// The source span the node was parsed from.
     pub span: Span,
-    /// The child nodes, in document order.
-    pub children: Vec<NodeId>,
+}
+
+/// Where a node's children sit in the arena's shared child list: `len`
+/// ids from `start`, with room for `cap` before the list must move.
+#[derive(Debug, Clone, Copy, Default)]
+struct Kids {
+    start: usize,
+    len: usize,
+    cap: usize,
+}
+
+impl Kids {
+    fn range(self) -> std::ops::Range<usize> {
+        self.start..self.start + self.len
+    }
 }
 
 /// An arena of nodes.
@@ -35,10 +49,17 @@ pub struct NodeEntry<'a> {
 /// The document is an arena tree: nodes live in one `Vec` and refer to each
 /// other by index, so there is no reference counting and no per-node
 /// allocation. Every node records its source span as byte offsets into the
-/// input.
+/// input. Children live in one shared list too: each node owns a range
+/// of it, which moves to the list's end, at twice the room, when it
+/// outgrows its place (decision 0068).
 #[derive(Debug, Default)]
 pub struct Arena<'a> {
     nodes: Vec<NodeEntry<'a>>,
+    /// Per-node child range in `kids`, indexed by node id.
+    ranges: Vec<Kids>,
+    /// Every node's children, each node's in one contiguous range.
+    /// Ranges a node moved out of stay behind unused.
+    kids: Vec<NodeId>,
     /// Per-node extension attributes, indexed by node id. Entries stay
     /// empty (and unallocated) until a hook sets an attribute.
     attrs: Vec<Vec<(String, crate::extension::AttrValue)>>,
@@ -57,6 +78,8 @@ impl<'a> Arena<'a> {
     pub fn new() -> Self {
         Arena {
             nodes: Vec::new(),
+            ranges: Vec::new(),
+            kids: Vec::new(),
             attrs: Vec::new(),
             ext_owner: Vec::new(),
             parents: Vec::new(),
@@ -67,16 +90,17 @@ impl<'a> Arena<'a> {
     /// not repeatedly move the whole node vector.
     pub fn reserve(&mut self, additional: usize) {
         self.nodes.reserve(additional);
+        self.ranges.reserve(additional);
+        self.parents.reserve(additional);
+        self.kids.reserve(additional);
     }
 
     /// Allocates a node with no children and returns its id.
     pub fn alloc(&mut self, kind: Node<'a>, span: Span) -> NodeId {
         let id = NodeId(self.nodes.len());
-        self.nodes.push(NodeEntry {
-            kind,
-            span,
-            children: Vec::new(),
-        });
+        self.nodes.push(NodeEntry { kind, span });
+        self.ranges.push(Kids::default());
+        self.parents.push(None);
         id
     }
 
@@ -106,13 +130,13 @@ impl<'a> Arena<'a> {
     /// The children of node `id`, in document order.
     #[must_use]
     pub fn children(&self, id: NodeId) -> &[NodeId] {
-        &self.nodes[id.0].children
+        &self.kids[self.ranges[id.0].range()]
     }
 
     /// The last child of node `id`, if any.
     #[must_use]
     pub fn last_child(&self, id: NodeId) -> Option<NodeId> {
-        self.nodes[id.0].children.last().copied()
+        self.children(id).last().copied()
     }
 
     /// The container `id` was last attached to, if any.
@@ -124,28 +148,84 @@ impl<'a> Arena<'a> {
     /// frame but never attached has no parent.
     #[must_use]
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.parents.get(id.0).copied().flatten()
+        self.parents[id.0]
     }
 
     /// Appends `child` as the last child of `parent`.
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
-        let kids = &mut self.nodes[parent.0].children;
-        // Most containers hold a handful of children; one reserve keeps
-        // the 1 -> 2 -> 4 regrowth from reallocating per append.
-        if kids.capacity() == 0 {
-            kids.reserve(4);
-        }
-        kids.push(child);
+        let range = self.room_for(parent, 1);
+        self.kids[range.start + range.len] = child;
+        self.ranges[parent.0].len += 1;
         self.set_parent(child, parent);
     }
 
     /// Removes and returns the last child of `parent`, if any.
     pub fn pop_child(&mut self, parent: NodeId) -> Option<NodeId> {
-        let kid = self.nodes[parent.0].children.pop();
-        if let Some(kid) = kid {
+        let range = &mut self.ranges[parent.0];
+        if range.len == 0 {
+            return None;
+        }
+        range.len -= 1;
+        let kid = self.kids[range.start + range.len];
+        self.clear_parent(kid);
+        Some(kid)
+    }
+
+    /// Detaches every child of `parent`, keeping the nodes themselves.
+    pub fn clear_children(&mut self, parent: NodeId) {
+        let range = self.ranges[parent.0];
+        for at in range.range() {
+            let kid = self.kids[at];
             self.clear_parent(kid);
         }
-        kid
+        self.ranges[parent.0].len = 0;
+    }
+
+    /// Detaches every child of `parent` and returns them in order, so
+    /// a pass can wrap them in a new node or move them elsewhere.
+    pub fn take_children(&mut self, parent: NodeId) -> Vec<NodeId> {
+        let range = self.ranges[parent.0];
+        let kids = self.kids[range.range()].to_vec();
+        self.ranges[parent.0].len = 0;
+        for &kid in &kids {
+            self.clear_parent(kid);
+        }
+        kids
+    }
+
+    /// Makes room for `additional` more children of `parent`, so a pass
+    /// that knows how many it will append moves the list at most once.
+    pub fn reserve_children(&mut self, parent: NodeId, additional: usize) {
+        self.room_for(parent, additional);
+    }
+
+    /// Makes room for `more` children after `parent`'s last one and
+    /// returns its range. A range at the list's end grows in place;
+    /// any other moves to the end with twice the room, so appends stay
+    /// amortized constant and the room left behind stays within a
+    /// constant factor of the children in use.
+    fn room_for(&mut self, parent: NodeId, more: usize) -> Kids {
+        let range = self.ranges[parent.0];
+        let needed = range.len + more;
+        if needed <= range.cap {
+            return range;
+        }
+        let cap = needed.max(range.cap * 2).max(4);
+        let start = if range.start + range.cap == self.kids.len() {
+            range.start
+        } else {
+            let start = self.kids.len();
+            self.kids.extend_from_within(range.range());
+            start
+        };
+        self.kids.resize(start + cap, NodeId(0));
+        let grown = Kids {
+            start,
+            len: range.len,
+            cap,
+        };
+        self.ranges[parent.0] = grown;
+        grown
     }
 
     /// Sets an attribute on a node, replacing a same-named attribute and
@@ -213,11 +293,12 @@ impl<'a> Arena<'a> {
     /// rest right. Post-processing passes splice nodes this way: one
     /// text node becomes text, link and text again.
     pub fn insert_child(&mut self, parent: NodeId, index: usize, child: NodeId) {
-        let kids = &mut self.nodes[parent.0].children;
-        if kids.capacity() == 0 {
-            kids.reserve(4);
-        }
-        kids.insert(index.min(kids.len()), child);
+        let range = self.room_for(parent, 1);
+        let at = range.start + index.min(range.len);
+        let end = range.start + range.len;
+        self.kids.copy_within(at..end, at + 1);
+        self.kids[at] = child;
+        self.ranges[parent.0].len += 1;
         self.set_parent(child, parent);
     }
 
@@ -225,16 +306,16 @@ impl<'a> Arena<'a> {
     /// is one. Post-processing passes drop the swallowed halves of
     /// merged text runs this way.
     pub fn remove_child(&mut self, parent: NodeId, index: usize) -> Option<NodeId> {
-        let kids = &mut self.nodes[parent.0].children;
-        let kid = if index < kids.len() {
-            Some(kids.remove(index))
-        } else {
-            None
-        };
-        if let Some(kid) = kid {
-            self.clear_parent(kid);
+        let range = self.ranges[parent.0];
+        if index >= range.len {
+            return None;
         }
-        kid
+        let at = range.start + index;
+        let kid = self.kids[at];
+        self.kids.copy_within(at + 1..range.start + range.len, at);
+        self.ranges[parent.0].len -= 1;
+        self.clear_parent(kid);
+        Some(kid)
     }
 
     /// Replaces all of `parent`'s children with `children`, in order.
@@ -243,29 +324,30 @@ impl<'a> Arena<'a> {
     /// with `insert_child` and `remove_child` shifts the list on every
     /// call, which is quadratic in the number of children.
     pub fn set_children(&mut self, parent: NodeId, children: Vec<NodeId>) {
-        let old = std::mem::take(&mut self.nodes[parent.0].children);
-        for kid in old {
-            self.clear_parent(kid);
-        }
-        for &kid in &children {
-            self.set_parent(kid, parent);
-        }
-        self.nodes[parent.0].children = children;
+        self.set_children_from(parent, &children);
     }
 
-    /// Records `parent` as the container of `child`, growing the table.
-    fn set_parent(&mut self, child: NodeId, parent: NodeId) {
-        if self.parents.len() <= child.0 {
-            self.parents.resize_with(child.0 + 1, || None);
+    /// Replaces all of `parent`'s children with a copy of `children`,
+    /// in order: [`set_children`](Self::set_children) without handing
+    /// over a vector.
+    pub fn set_children_from(&mut self, parent: NodeId, children: &[NodeId]) {
+        self.clear_children(parent);
+        let range = self.room_for(parent, children.len());
+        self.kids[range.start..range.start + children.len()].copy_from_slice(children);
+        self.ranges[parent.0].len = children.len();
+        for &kid in children {
+            self.set_parent(kid, parent);
         }
+    }
+
+    /// Records `parent` as the container of `child`.
+    fn set_parent(&mut self, child: NodeId, parent: NodeId) {
         self.parents[child.0] = Some(parent);
     }
 
     /// Clears the parent record of a detached child.
     fn clear_parent(&mut self, child: NodeId) {
-        if self.parents.len() > child.0 {
-            self.parents[child.0] = None;
-        }
+        self.parents[child.0] = None;
     }
 
     /// Replaces the kind of node `id`, keeping span and children.

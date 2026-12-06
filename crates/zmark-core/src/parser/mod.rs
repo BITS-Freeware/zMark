@@ -1969,12 +1969,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         text.push_str(part);
                     }
                 }
-                self.arena.entry_mut(id).children.clear();
+                self.arena.clear_children(id);
                 let block_span = self.arena.span(id);
                 let span_map = self.text_map_slot(id).take();
                 crate::inline::parse_inlines_into(
                     &mut session,
                     &text,
+                    self.src,
                     &self.link_defs,
                     &mut self.arena,
                     id,

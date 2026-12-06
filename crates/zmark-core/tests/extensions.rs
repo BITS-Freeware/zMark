@@ -57,7 +57,7 @@ impl Extension for Marker {
                 }),
                 zmark_core::span::Span::empty(0),
             );
-            ctx.arena.entry_mut(id).children.clear();
+            ctx.arena.clear_children(id);
             ctx.arena.push_child(id, ext_id);
             ctx.arena.push_child(ext_id, text_id);
         }

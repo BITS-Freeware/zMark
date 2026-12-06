@@ -518,6 +518,29 @@ pub trait Extension: Send + Sync {
         let _ = ctx;
     }
 
+    /// Brings this extension's pass up to date over an incremental
+    /// update's reparsed window alone, where it can. Only a
+    /// [`WholeTreePass`](Incremental::WholeTreePass) or
+    /// [`DocumentPass`](Incremental::DocumentPass) extension is asked.
+    ///
+    /// The update mounted the blocks before and after the window from
+    /// the previous document, with what the pass wrote there last time;
+    /// `ctx` names the window's new blocks and the previous document's
+    /// blocks they replace. Return true only when writing to the new
+    /// blocks alone gives exactly what running
+    /// [`post_process`](Extension::post_process) over the whole
+    /// document would, and the new blocks hold nothing the pass would
+    /// record a problem for; a slug that depends only on the headings
+    /// before it, say, is unchanged everywhere when the replaced and
+    /// the new blocks hold headings with the same slugs. Return false,
+    /// having written nothing, to have the update run
+    /// [`post_process`](Extension::post_process) over the whole
+    /// document instead. Default false.
+    fn post_process_window(&self, ctx: &mut WindowCtx<'_, '_, '_>) -> bool {
+        let _ = ctx;
+        false
+    }
+
     /// Whether `problem` is one this extension's
     /// [`post_process`](Extension::post_process) records. Only a
     /// [`DocumentPass`](Incremental::DocumentPass) extension needs it:
@@ -690,6 +713,29 @@ pub struct TreeCtx<'ctx, 'doc, 'opts, 'problems> {
     /// The parse's problems; a hook that finds a broken reference or
     /// similar records it here with its source span.
     pub problems: &'problems mut Vec<crate::problems::Problem>,
+}
+
+/// The context of [`Extension::post_process_window`]: an incremental
+/// update's assembled document, the blocks it reparsed, and the
+/// previous document's blocks they replace.
+pub struct WindowCtx<'ctx, 'doc, 'prev> {
+    /// The assembled document's arena. A window pass writes only to
+    /// the nodes of [`window`](Self::window)'s blocks.
+    pub arena: &'ctx mut crate::arena::Arena<'doc>,
+    /// The assembled document's root.
+    pub root: crate::arena::NodeId,
+    /// The new source the assembled document's spans index into.
+    pub source: &'doc str,
+    /// The options the update runs with.
+    pub options: &'ctx Options,
+    /// The reparsed top-level blocks, in document order, in `arena`.
+    pub window: &'ctx [crate::arena::NodeId],
+    /// The previous document's arena, with everything this and every
+    /// other pass wrote there.
+    pub previous: &'ctx crate::arena::Arena<'prev>,
+    /// The previous document's top-level blocks the window replaces,
+    /// in document order, in [`previous`](Self::previous).
+    pub replaced: &'ctx [crate::arena::NodeId],
 }
 
 /// What the place a new block would open in is.

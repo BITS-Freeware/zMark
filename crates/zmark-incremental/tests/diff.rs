@@ -200,3 +200,42 @@ fn the_diff_matches_its_contract_on_every_line_ending_shape() {
     }
     assert!(checked > 600_000);
 }
+
+/// The same contract with long common ends around the short sources:
+/// the diff skips common bytes a chunk at a time before it walks
+/// lines, so the ends here run past a chunk and stop on every line
+/// ending shape, a lone `\r` right before the short source included.
+#[test]
+fn long_common_ends_diff_as_the_contract_says() {
+    const PIECES: &[&str] = &["a", "b", "\n", "\r", "\r\n"];
+    let mut sources = vec![String::new()];
+    let mut layer = vec![String::new()];
+    for _ in 0..3 {
+        layer = layer
+            .iter()
+            .flat_map(|prefix| PIECES.iter().map(move |piece| format!("{prefix}{piece}")))
+            .collect();
+        sources.extend(layer.iter().cloned());
+    }
+    let body = "line one\nline two\r\nline three\rline four\n".repeat(4);
+    let mut checked = 0usize;
+    for lead in ["", "\n", "\r", "\r\n", "x"] {
+        for trail in ["", "\n", "\r", "\r\n", "x"] {
+            let before = format!("{body}{lead}");
+            let after = format!("{trail}{body}");
+            for old in &sources {
+                for new in &sources {
+                    let old = format!("{before}{old}{after}");
+                    let new = format!("{before}{new}{after}");
+                    let got: Vec<_> = diff_regions(&old, &new)
+                        .iter()
+                        .map(|r| (r.old_start, r.old_end, r.new_start, r.new_end))
+                        .collect();
+                    assert_eq!(got, reference(&old, &new), "old {old:?}, new {new:?}");
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 500_000);
+}

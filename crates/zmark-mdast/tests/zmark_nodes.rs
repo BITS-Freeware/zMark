@@ -196,7 +196,7 @@ impl Extension for Marker {
             .collect();
         for id in paragraphs {
             let span = ctx.arena.span(id);
-            let children = std::mem::take(&mut ctx.arena.entry_mut(id).children);
+            let children = ctx.arena.take_children(id);
             let marked = ctx.arena.alloc(
                 Node::Extension(ExtNode {
                     kind: "marked".to_owned(),

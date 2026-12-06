@@ -27,7 +27,7 @@ use zmark_core::arena::{Arena, NodeId};
 use zmark_core::basic_html::escape_href;
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    InlineBracketCtx, KindDecl, RenderedChild, TreeCtx,
+    InlineBracketCtx, KindDecl, RenderedChild, TreeCtx, WindowCtx,
 };
 use zmark_core::node::Node;
 
@@ -278,29 +278,11 @@ impl Extension for Footnotes {
         // definition: one inside another belongs to the outer one's
         // content), the definitions nested inside those, and every
         // reference (a reference inside a definition counts).
-        let mut all_defs: Vec<NodeId> = Vec::new();
-        let mut nested: Vec<(NodeId, usize)> = Vec::new();
-        let mut refs: Vec<(NodeId, NodeId)> = Vec::new();
-        // (node, parent, the index in `all_defs` of the definition
-        // holding it)
-        let mut stack: Vec<(NodeId, NodeId, Option<usize>)> = vec![(root, root, None)];
-        while let Some((id, parent, outer)) = stack.pop() {
-            let mut inside = outer;
-            if is_definition(arena, id) {
-                match outer {
-                    None => {
-                        all_defs.push(id);
-                        inside = Some(all_defs.len() - 1);
-                    }
-                    Some(index) => nested.push((id, index)),
-                }
-            } else if is_reference(arena, id) {
-                refs.push((id, parent));
-            }
-            for &child in arena.children(id).iter().rev() {
-                stack.push((child, id, inside));
-            }
-        }
+        let Notes {
+            defs: all_defs,
+            nested,
+            refs,
+        } = Notes::of(arena, &[root]);
 
         // Every run starts from what the parse produced: an update
         // runs this pass again over blocks an earlier run wrote to
@@ -314,7 +296,7 @@ impl Extension for Footnotes {
             for name in ["name", "ix", "ref_num"] {
                 payload_remove(arena, id, name);
             }
-            arena.entry_mut(id).children.clear();
+            arena.clear_children(id);
         }
 
         // The last definition of a label wins; an overwritten one stays
@@ -387,6 +369,52 @@ impl Extension for Footnotes {
                 payload_set(arena, id, "nested", AttrValue::Bool(true));
             }
         }
+    }
+
+    fn post_process_window(&self, ctx: &mut WindowCtx<'_, '_, '_>) -> bool {
+        // Numbering, counts and which definition wins depend only on
+        // the labels of the references and definitions in document
+        // order. When the replaced blocks and the new ones hold the
+        // same labels in the same places, everything the pass wrote
+        // outside the window stays right, and each new node takes what
+        // its replaced counterpart holds. A broken reference records a
+        // problem, so a window that holds one runs the whole pass.
+        let old = Notes::of(ctx.previous, ctx.replaced);
+        let new = Notes::of(ctx.arena, ctx.window);
+        if old.signature(ctx.previous) != new.signature(ctx.arena) {
+            return false;
+        }
+        if old.refs.iter().any(|&(id, _)| {
+            !matches!(ctx.previous.kind(id), Node::Extension(ext) if attr_int(ext, "ix").is_some())
+        }) {
+            return false;
+        }
+        let pairs = old
+            .defs
+            .iter()
+            .zip(&new.defs)
+            .chain(
+                old.nested
+                    .iter()
+                    .map(|(id, _)| id)
+                    .zip(new.nested.iter().map(|(id, _)| id)),
+            )
+            .chain(
+                old.refs
+                    .iter()
+                    .map(|(id, _)| id)
+                    .zip(new.refs.iter().map(|(id, _)| id)),
+            );
+        for (&before, &after) in pairs {
+            let Node::Extension(ext) = ctx.previous.kind(before) else {
+                continue;
+            };
+            ctx.arena.set_kind(after, Node::Extension(ext.clone()));
+        }
+        for &(id, _) in &new.refs {
+            ctx.arena.clear_children(id);
+        }
+        true
     }
 
     fn owns_problem(&self, problem: &zmark_core::problems::Problem) -> bool {
@@ -682,6 +710,77 @@ impl Footnotes {
     }
 }
 
+/// The footnote nodes under some roots, in document order.
+struct Notes {
+    /// The definitions not inside another definition.
+    defs: Vec<NodeId>,
+    /// The definitions inside one of `defs`, with its index there.
+    nested: Vec<(NodeId, usize)>,
+    /// Every reference, with the node holding it.
+    refs: Vec<(NodeId, NodeId)>,
+}
+
+impl Notes {
+    /// One walk in document order finds the definitions the
+    /// reference's collection pass sees (it does not descend into a
+    /// definition: one inside another belongs to the outer one's
+    /// content), the definitions nested inside those, and every
+    /// reference (a reference inside a definition counts). A root
+    /// holds no definition of its own outside the walk.
+    fn of(arena: &Arena<'_>, roots: &[NodeId]) -> Notes {
+        let mut notes = Notes {
+            defs: Vec::new(),
+            nested: Vec::new(),
+            refs: Vec::new(),
+        };
+        // (node, parent, the index in `defs` of the definition
+        // holding it)
+        let mut stack: Vec<(NodeId, NodeId, Option<usize>)> = roots
+            .iter()
+            .rev()
+            .map(|&root| (root, arena.parent(root).unwrap_or(root), None))
+            .collect();
+        while let Some((id, parent, outer)) = stack.pop() {
+            let mut inside = outer;
+            if is_definition(arena, id) {
+                match outer {
+                    None => {
+                        notes.defs.push(id);
+                        inside = Some(notes.defs.len() - 1);
+                    }
+                    Some(index) => notes.nested.push((id, index)),
+                }
+            } else if is_reference(arena, id) {
+                notes.refs.push((id, parent));
+            }
+            for &child in arena.children(id).iter().rev() {
+                stack.push((child, id, inside));
+            }
+        }
+        notes
+    }
+
+    /// What the pass's results depend on: each definition's and each
+    /// reference's label as written, and which definition holds each
+    /// nested one, in document order.
+    fn signature(&self, arena: &Arena<'_>) -> (Vec<String>, Vec<(String, usize)>, Vec<String>) {
+        (
+            self.defs
+                .iter()
+                .map(|&id| payload_label(arena, id))
+                .collect(),
+            self.nested
+                .iter()
+                .map(|&(id, outer)| (payload_label(arena, id), outer))
+                .collect(),
+            self.refs
+                .iter()
+                .map(|&(id, _)| payload_label(arena, id))
+                .collect(),
+        )
+    }
+}
+
 fn is_definition(arena: &zmark_core::arena::Arena<'_>, id: NodeId) -> bool {
     matches!(arena.kind(id), Node::Extension(ext) if ext.kind == "footnote_definition")
 }
@@ -703,15 +802,12 @@ fn payload_label(arena: &Arena<'_>, id: NodeId) -> String {
 
 /// Sets a payload attribute on an extension node, replacing a same-named one.
 fn payload_set(arena: &mut Arena<'_>, id: NodeId, name: &str, value: AttrValue) {
-    if let Node::Extension(ext) = arena.kind(id) {
-        let kind = ext.kind.clone();
-        let mut attrs = ext.attrs.clone();
-        if let Some(slot) = attrs.iter_mut().find(|(key, _)| key == name) {
+    if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
+        if let Some(slot) = ext.attrs.iter_mut().find(|(key, _)| key == name) {
             slot.1 = value;
         } else {
-            attrs.push((name.to_owned(), value));
+            ext.attrs.push((name.to_owned(), value));
         }
-        arena.set_kind(id, Node::Extension(ExtNode { kind, attrs }));
     }
 }
 
@@ -731,17 +827,8 @@ fn attr_bool(node: &ExtNode, name: &str) -> bool {
 
 /// Removes a payload attribute from an extension node, if it is there.
 fn payload_remove(arena: &mut Arena<'_>, id: NodeId, name: &str) {
-    if let Node::Extension(ext) = arena.kind(id) {
-        if ext.attrs.iter().any(|(key, _)| key == name) {
-            let kind = ext.kind.clone();
-            let attrs = ext
-                .attrs
-                .iter()
-                .filter(|(key, _)| key != name)
-                .cloned()
-                .collect();
-            arena.set_kind(id, Node::Extension(ExtNode { kind, attrs }));
-        }
+    if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
+        ext.attrs.retain(|(key, _)| key != name);
     }
 }
 

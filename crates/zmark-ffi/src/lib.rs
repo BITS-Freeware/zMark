@@ -1887,15 +1887,13 @@ pub mod safe {
         /// The input the document's borrows point into. It keeps the
         /// allocation alive for exactly the document's lifetime;
         /// dropping it after `document` is the whole soundness
-        /// argument. The `Arc` lets an incremental update retain the
-        /// previous document's allocation by reference count, sharing
-        /// it with its handle. [`source`](Self::source) reads it.
+        /// argument. An update's document borrows only its own new
+        /// input, so no handle ever needs another's. An `Arc` rather
+        /// than a `Box`: moving a `Box` asserts unique access to its
+        /// allocation, which the document's borrows contradict, and
+        /// moving an `Arc` asserts nothing. [`source`](Self::source)
+        /// reads it.
         input: Arc<str>,
-        /// The previous document's input an update mounted into this
-        /// document's tree: the prefix and tail borrows point into it.
-        /// Empty for a document from `parse`.
-        #[allow(dead_code)]
-        retained: Vec<Arc<str>>,
         /// The registration the document was parsed with.
         options: CoreOptions,
         /// Errors the extensions latched, drained after the parse and
@@ -1967,7 +1965,6 @@ pub mod safe {
             Ok(Self {
                 document,
                 input,
-                retained: Vec::new(),
                 options: options.clone(),
                 extension_errors: Mutex::new(extension_errors),
             })
@@ -1979,9 +1976,9 @@ pub mod safe {
         /// falling back to a full parse otherwise. The result is
         /// value-identical to parsing `new_source` fresh.
         ///
-        /// The returned document keeps this document's options and
-        /// retains this document's input allocation for as long as it
-        /// lives — parts of this parse mount into its tree. The spans
+        /// The returned document keeps this document's options and owns
+        /// a copy of `new_source`, the only text it borrows; this
+        /// document can be dropped at any time. The spans
         /// list reports, in new-source coordinates, the byte ranges
         /// that were reparsed or whose spans moved; a full-parse
         /// fallback reports the whole source, and identical sources
@@ -1993,15 +1990,12 @@ pub mod safe {
         /// panicked — always a bug.
         pub fn update(&self, new_source: &str) -> Result<Updated, ParseError> {
             check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
-            // The previous document's input allocation, shared by
-            // reference count: the update's assembled tree borrows it.
-            // The allocation outlives the borrows as long as either
-            // document lives, and the new document keeps a handle to
-            // it in `retained` (dropped after its `document`, same
-            // field-order argument as `input`).
-            let old_input = self.input.clone();
+            // The new document borrows only the source it is updated
+            // to (the editor's signature says so), so that source goes
+            // into the allocation the new handle owns first.
+            let input: Arc<str> = Arc::from(new_source);
             let updated = catch_unwind(AssertUnwindSafe(|| {
-                self.editor().update(&self.document, &old_input, new_source)
+                self.editor().update(&self.document, &self.input, &input)
             }));
             let (document, spans) = match updated {
                 Ok(updated) => updated,
@@ -2011,10 +2005,10 @@ pub mod safe {
                     }));
                 }
             };
-            // SAFETY: the new document's borrows point into two heap
-            // allocations: `retained`'s (the mounted prefix and tail)
-            // and the new input's own (the reparsed window). Both are
-            // kept alive by fields dropped after `document`. The
+            // SAFETY: the new document borrows only `input`'s heap
+            // allocation (`Editor::update` returns a document tied to
+            // the new source alone, decision 0068), which the handle
+            // keeps alive in a field dropped after `document`. The
             // `'static` is erased, not real, for exactly that span
             // (decision 0028).
             let document: Document<'static> =
@@ -2024,8 +2018,7 @@ pub mod safe {
             Ok(Updated {
                 owned: Self {
                     document,
-                    input: Arc::from(new_source),
-                    retained: vec![old_input],
+                    input,
                     options: self.options.clone(),
                     extension_errors: Mutex::new(extension_errors),
                 },

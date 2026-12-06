@@ -509,3 +509,79 @@ fn a_whole_tree_pass_that_changes_a_prefix_attribute_reports_it() {
     assert_same(&document, &parse_with(new, &options), "census");
     assert_eq!(changed, vec![Span::new(0, new.len())]);
 }
+
+/// Heading identifiers behind a wrapper that counts how often the
+/// update runs each of its passes.
+struct CountedHeadings {
+    inner: Arc<dyn Extension>,
+    full: std::sync::atomic::AtomicUsize,
+    window: std::sync::atomic::AtomicUsize,
+}
+
+impl CountedHeadings {
+    fn new() -> Arc<CountedHeadings> {
+        Arc::new(CountedHeadings {
+            inner: zmark_ext::heading_identifiers(),
+            full: std::sync::atomic::AtomicUsize::new(0),
+            window: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        (self.full.swap(0, SeqCst), self.window.swap(0, SeqCst))
+    }
+}
+
+impl Extension for CountedHeadings {
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        self.inner.incremental()
+    }
+
+    fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+        self.full.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.post_process(ctx);
+    }
+
+    fn post_process_window(&self, ctx: &mut zmark_core::extension::WindowCtx<'_, '_, '_>) -> bool {
+        self.window
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.post_process_window(ctx)
+    }
+}
+
+#[test]
+fn a_whole_tree_pass_settles_a_window_that_keeps_its_slugs() {
+    let counted = CountedHeadings::new();
+    let mut options = Options::new();
+    options.extension(counted.clone());
+    let old = "# Intro\n\nfirst\n\n# Intro\n\nmiddle text\n\n# Intro\n\nlast\n";
+    let previous = parse_with(old, &options);
+    assert_eq!(counted.counts(), (1, 0));
+    let editor = Editor::new(options.clone());
+    // Prose: the window holds no heading, and nothing runs in full.
+    let new = old.replace("middle text", "middle words");
+    let (document, changed) = editor.update(&previous, old, &new);
+    assert_eq!(counted.counts(), (0, 1), "the window settled it");
+    assert_same(&document, &parse_with(&new, &options), "prose edit");
+    assert_eq!(changed[0].start, new.find("middle").unwrap());
+    // A heading whose slug changes: the later duplicates renumber, so
+    // the pass runs over the whole document.
+    let renamed = old.replacen("# Intro\n\nmiddle", "# Other\n\nmiddle", 1);
+    counted.counts();
+    let (document, _) = editor.update(&previous, old, &renamed);
+    assert_eq!(
+        counted.counts(),
+        (1, 1),
+        "the window declined, the pass ran in full"
+    );
+    assert_same(
+        &document,
+        &parse_with(&renamed, &options),
+        "renamed heading",
+    );
+}

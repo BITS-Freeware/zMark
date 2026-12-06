@@ -85,9 +85,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use zmark_core::arena::{Arena, NodeId};
-use zmark_core::extension::{Incremental, Options, TreeCtx};
-use zmark_core::node::{Node, SpannedDef};
+use zmark_core::extension::{Incremental, Options, TreeCtx, WindowCtx};
+
+use zmark_core::node::{
+    CodeBlockData, HtmlBlockData, LinkData, LinkDef, LinkRef, Node, SpannedDef,
+};
 use zmark_core::parser::{Document, parse_with};
 use zmark_core::problems::Problem;
 use zmark_core::span::Span;
@@ -214,10 +218,9 @@ impl Editor {
     ///
     /// `old_source` must be the exact source `previous` was parsed
     /// from, with the same options; the crate cannot recover it from
-    /// the document, because the arena stores nodes, not text. Both
-    /// sources must outlive the returned document: the mounted prefix
-    /// and tail borrow `old_source`, the reparsed window borrows
-    /// `new_source`.
+    /// the document, because the arena stores nodes, not text. The
+    /// returned document borrows only `new_source`: the old source and
+    /// the previous document may go as soon as this returns.
     ///
     /// The returned span list reports, in new-source coordinates, the
     /// byte ranges that were reparsed, whose spans moved, or whose
@@ -226,12 +229,12 @@ impl Editor {
     /// reports the whole source; an update on an unchanged source
     /// reports nothing.
     #[must_use]
-    pub fn update<'doc>(
+    pub fn update<'old, 'new>(
         &self,
-        previous: &Document<'doc>,
-        old_source: &'doc str,
-        new_source: &'doc str,
-    ) -> (Document<'doc>, Vec<Span>) {
+        previous: &Document<'old>,
+        old_source: &'old str,
+        new_source: &'new str,
+    ) -> (Document<'new>, Vec<Span>) {
         let full = || {
             (
                 parse_with(new_source, &self.options),
@@ -250,6 +253,7 @@ impl Editor {
                 assemble(
                     previous,
                     &checkpoint,
+                    old_source,
                     new_source,
                     checkpoint.blocks.len(),
                     old_source.len(),
@@ -295,15 +299,15 @@ impl Editor {
     /// tail with shifted spans, and re-derive the document-wide
     /// collections. `None` means a guard failed and the caller takes
     /// the full parse.
-    fn update_region<'doc>(
+    fn update_region<'old, 'new>(
         &self,
-        previous: &Document<'doc>,
+        previous: &Document<'old>,
         checkpoint: &Checkpoint,
         plan: &Plan,
-        old_source: &'doc str,
-        new_source: &'doc str,
+        old_source: &'old str,
+        new_source: &'new str,
         region: &EditRegion,
-    ) -> Option<(Document<'doc>, Vec<Span>)> {
+    ) -> Option<(Document<'new>, Vec<Span>)> {
         let mut first = region_blocks(checkpoint, region.old_start, region.old_end)?;
         // A block that may continue across a blank line cannot end the
         // prefix: the edited text after it could continue it. Start
@@ -415,7 +419,7 @@ impl Editor {
             .blocks
             .partition_point(|block| block.span.start < region.old_end);
         let new_bytes = new_source.as_bytes();
-        let mut chosen: Option<(Document<'doc>, &'doc str, usize, usize)> = None;
+        let mut chosen: Option<(Document<'new>, &'new str, usize, usize)> = None;
         let mut attempts = 0usize;
         for index in start..checkpoint.blocks.len() {
             let candidate_old = checkpoint.blocks[index].span.start;
@@ -518,6 +522,7 @@ impl Editor {
         let mut document = assemble(
             previous,
             checkpoint,
+            old_source,
             new_source,
             first,
             prefix_end,
@@ -531,27 +536,60 @@ impl Editor {
         // restores document order.
         zmark_core::parser::sort_problems(&mut document.problems);
         if !plan.whole_passes.is_empty() {
-            // A document pass records its problems afresh: the copied
-            // ones it recorded last time go first.
             let extensions = self.options.extensions();
-            document.problems.retain(|problem| {
-                !plan
-                    .document_passes
-                    .iter()
-                    .any(|&index| extensions[index].owns_problem(problem))
-            });
+            // Each whole-tree pass first gets the chance to bring the
+            // window alone up to date, in registration order. Once one
+            // cannot, it and every pass after it run over the whole
+            // document: a full run may rewrite the prefix or the tail,
+            // which the later passes' window updates take as settled.
+            let replaced: Vec<NodeId> = checkpoint.blocks
+                [first..tail.unwrap_or(checkpoint.blocks.len())]
+                .iter()
+                .map(|block| block.root)
+                .collect();
+            let window: Vec<NodeId> =
+                document.arena.children(document.root)[first..first + window_blocks].to_vec();
+            let mut settled = 0;
             for &index in &plan.whole_passes {
-                let problems = document.problems.len();
-                self.run_passes(&mut document, new_source, &[index]);
-                if document.problems.len() != problems && !plan.document_passes.contains(&index) {
-                    return None;
+                let mut ctx = WindowCtx {
+                    arena: &mut document.arena,
+                    root: document.root,
+                    source: new_source,
+                    options: &self.options,
+                    window: &window,
+                    previous: &previous.arena,
+                    replaced: &replaced,
+                };
+                if !extensions[index].post_process_window(&mut ctx) {
+                    break;
                 }
+                settled += 1;
             }
-            zmark_core::parser::sort_problems(&mut document.problems);
-            // A whole-tree pass may rewrite prefix blocks too: report
-            // from the first one it changed.
-            if let Some(at) = first_changed_prefix_block(previous, checkpoint, &document, first) {
-                changed_from = at;
+            let rest = &plan.whole_passes[settled..];
+            if !rest.is_empty() {
+                // A document pass records its problems afresh: the
+                // copied ones it recorded last time go first.
+                document.problems.retain(|problem| {
+                    !rest.iter().any(|&index| {
+                        plan.document_passes.contains(&index)
+                            && extensions[index].owns_problem(problem)
+                    })
+                });
+                for &index in rest {
+                    let problems = document.problems.len();
+                    self.run_passes(&mut document, new_source, &[index]);
+                    if document.problems.len() != problems && !plan.document_passes.contains(&index)
+                    {
+                        return None;
+                    }
+                }
+                zmark_core::parser::sort_problems(&mut document.problems);
+                // A whole-tree pass may rewrite prefix blocks too:
+                // report from the first one it changed.
+                if let Some(at) = first_changed_prefix_block(previous, checkpoint, &document, first)
+                {
+                    changed_from = at;
+                }
             }
         }
         let changed = vec![Span::new(changed_from, new_source.len())];
@@ -719,29 +757,70 @@ fn region_blocks(checkpoint: &Checkpoint, start: usize, end: usize) -> Option<us
 /// old source's length and no tail this mounts the whole checkpoint —
 /// the identical-sources path.
 #[allow(clippy::too_many_arguments)]
-fn assemble<'doc>(
-    previous: &Document<'doc>,
+fn assemble<'old, 'new>(
+    previous: &Document<'old>,
     checkpoint: &Checkpoint,
-    new_source: &'doc str,
+    old_source: &'old str,
+    new_source: &'new str,
     first: usize,
     prefix_end: usize,
-    fragment: &Document<'doc>,
+    fragment: &Document<'new>,
     window_blocks: usize,
     tail: Option<(usize, usize, isize)>,
-) -> Document<'doc> {
+) -> Document<'new> {
     let delta = prefix_end as isize;
     let mut arena = Arena::new();
-    arena.reserve(checkpoint.blocks.len() + fragment.arena.len() + 1);
+    arena.reserve(previous.arena.len() + fragment.arena.len() + 1);
     let root = arena.alloc(Node::Document, Span::new(0, new_source.len()));
+    let tail_blocks = tail.map_or(0, |(from, _, _)| checkpoint.blocks.len() - from);
+    arena.reserve_children(root, first + window_blocks + tail_blocks);
+    let mut stack = Vec::new();
+    // The prefix is byte-identical at the same offsets; the tail at
+    // offsets moved by its delta.
+    let prefix = Moved {
+        old: old_source,
+        new: new_source,
+        same: 0..prefix_end,
+        delta: 0,
+        text_delta: 0,
+    };
     for meta in &checkpoint.blocks[..first] {
-        mount_subtree(&mut arena, &previous.arena, meta.root, root, 0);
+        mount_subtree(
+            &mut arena,
+            &previous.arena,
+            meta.root,
+            root,
+            &prefix,
+            &mut stack,
+        );
     }
+    let window = Moved {
+        old: new_source,
+        new: new_source,
+        same: 0..new_source.len(),
+        delta,
+        text_delta: 0,
+    };
     for &top in &fragment.arena.children(fragment.root)[..window_blocks] {
-        mount_subtree(&mut arena, &fragment.arena, top, root, delta);
+        mount_subtree(&mut arena, &fragment.arena, top, root, &window, &mut stack);
     }
-    if let Some((from, _, tail_delta)) = tail {
+    if let Some((from, window_end_old, tail_delta)) = tail {
+        let moved = Moved {
+            old: old_source,
+            new: new_source,
+            same: window_end_old..old_source.len(),
+            delta: tail_delta,
+            text_delta: tail_delta,
+        };
         for meta in &checkpoint.blocks[from..] {
-            mount_subtree(&mut arena, &previous.arena, meta.root, root, tail_delta);
+            mount_subtree(
+                &mut arena,
+                &previous.arena,
+                meta.root,
+                root,
+                &moved,
+                &mut stack,
+            );
         }
     }
 
@@ -751,13 +830,21 @@ fn assemble<'doc>(
     // the definitions guard proves the discards held none — so the
     // map is the prefix's map. With `first` covering everything, this
     // is every definition of the previous document.
-    let defs: Vec<SpannedDef<'doc>> = previous
+    let defs: Vec<SpannedDef<'new>> = previous
         .defs
         .iter()
         .filter(|def| def.span.end <= prefix_end)
-        .cloned()
+        .map(|def| SpannedDef {
+            def: prefix.def(&def.def),
+            span: def.span,
+            titled: def.titled,
+        })
         .collect();
-    let link_defs = previous.link_defs.clone();
+    let link_defs = previous
+        .link_defs
+        .iter()
+        .map(|(key, def)| (key.clone(), prefix.def(def)))
+        .collect();
     // Problems follow the same partition: the prefix's carry
     // verbatim, the window's shift into document coordinates (the
     // overlap line's are dropped with its block), the tail's shift by
@@ -803,24 +890,120 @@ fn assemble<'doc>(
     }
 }
 
+/// How a mounted node's spans and borrowed text move from the source
+/// its arena was parsed from (`old`) to the new source: every span by
+/// `delta`, and text borrowed from `old` to the same bytes of `new`,
+/// `text_delta` further on. The bytes of `old` in `same` are known to
+/// sit unchanged there; text borrowed from elsewhere in `old` moves
+/// only when the bytes match, and is copied otherwise, as is text
+/// borrowed from anywhere but `old`. A fragment's spans count from the
+/// window's start while its text borrows the new source itself, so
+/// the two deltas differ there.
+struct Moved<'old, 'new> {
+    old: &'old str,
+    new: &'new str,
+    same: std::ops::Range<usize>,
+    delta: isize,
+    text_delta: isize,
+}
+
+impl<'new> Moved<'_, 'new> {
+    /// `text` as the new document holds it. Text inside `old` was
+    /// borrowed from it (an owned string never lies inside another
+    /// allocation), so only that text can move.
+    fn text(&self, text: &str) -> Cow<'new, str> {
+        let base = self.old.as_ptr() as usize;
+        let at = (text.as_ptr() as usize).wrapping_sub(base);
+        let end = at.wrapping_add(text.len());
+        if at <= end && end <= self.old.len() {
+            let moved = at as isize + self.text_delta;
+            if moved >= 0 {
+                let moved = moved as usize;
+                if let Some(there) = self.new.get(moved..moved + text.len()) {
+                    let known = self.same.start <= at && end <= self.same.end;
+                    if known || there == text {
+                        return Cow::Borrowed(there);
+                    }
+                }
+            }
+        }
+        Cow::Owned(text.to_owned())
+    }
+
+    fn maybe(&self, text: Option<&Cow<'_, str>>) -> Option<Cow<'new, str>> {
+        text.map(|text| self.text(text))
+    }
+
+    /// A link reference definition as the new document holds it.
+    fn def(&self, def: &LinkDef<'_>) -> LinkDef<'new> {
+        LinkDef {
+            label: self.text(&def.label),
+            destination: self.text(&def.destination),
+            title: self.maybe(def.title.as_ref()),
+        }
+    }
+
+    /// `node` as the new document holds it.
+    fn node(&self, node: &Node<'_>) -> Node<'new> {
+        match node {
+            Node::Document => Node::Document,
+            Node::BlockQuote => Node::BlockQuote,
+            Node::List(data) => Node::List(data.clone()),
+            Node::Item(data) => Node::Item(data.clone()),
+            Node::Heading(data) => Node::Heading(data.clone()),
+            Node::ThematicBreak => Node::ThematicBreak,
+            Node::Paragraph => Node::Paragraph,
+            Node::CodeBlock(data) => Node::CodeBlock(CodeBlockData {
+                fenced: data.fenced,
+                fence_char: data.fence_char,
+                info: self.maybe(data.info.as_ref()),
+                literal: self.text(&data.literal),
+            }),
+            Node::HtmlBlock(data) => Node::HtmlBlock(HtmlBlockData {
+                kind: data.kind,
+                literal: self.text(&data.literal),
+            }),
+            Node::Text(text) => Node::Text(self.text(text)),
+            Node::CodeSpan(text) => Node::CodeSpan(self.text(text)),
+            Node::InlineHtml(text) => Node::InlineHtml(self.text(text)),
+            Node::SoftBreak => Node::SoftBreak,
+            Node::HardBreak => Node::HardBreak,
+            Node::Emphasis => Node::Emphasis,
+            Node::Strong => Node::Strong,
+            Node::Link(data) => Node::Link(LinkData {
+                url: self.text(&data.url),
+                title: self.maybe(data.title.as_ref()),
+                image: data.image,
+                reference: data.reference.as_ref().map(|reference| LinkRef {
+                    label: self.text(&reference.label),
+                    kind: reference.kind,
+                }),
+            }),
+            Node::Extension(data) => Node::Extension(data.clone()),
+        }
+    }
+}
+
 /// Mounts `source`'s subtree from `src` into `arena` under `parent`,
-/// shifting every span by `delta`. Returns the new root's id. Nodes are
-/// allocated in document order, as a recursive copy would, from an
-/// explicit stack, so nesting costs heap and never call stack
-/// (decision 0063).
-fn mount_subtree<'doc>(
-    arena: &mut Arena<'doc>,
-    src: &Arena<'doc>,
+/// moving every span and borrowed text as `moved` says. Returns the
+/// new root's id. Nodes are allocated in document order, as a
+/// recursive copy would, from an explicit stack, so nesting costs heap
+/// and never call stack (decision 0063). `stack` is scratch space the
+/// caller reuses across subtrees; it is empty again on return.
+fn mount_subtree<'new>(
+    arena: &mut Arena<'new>,
+    src: &Arena<'_>,
     source: NodeId,
     parent: NodeId,
-    delta: isize,
+    moved: &Moved<'_, 'new>,
+    stack: &mut Vec<(NodeId, NodeId)>,
 ) -> NodeId {
     let mut root = None;
-    let mut stack = vec![(source, parent)];
+    stack.push((source, parent));
     while let Some((source, parent)) = stack.pop() {
         let new_id = arena.alloc(
-            src.kind(source).clone(),
-            shift_span(src.span(source), delta),
+            moved.node(src.kind(source)),
+            shift_span(src.span(source), moved.delta),
         );
         for (name, value) in src.attrs(source) {
             arena.set_attr(new_id, name.clone(), value.clone());
@@ -830,6 +1013,10 @@ fn mount_subtree<'doc>(
         }
         arena.push_child(parent, new_id);
         root.get_or_insert(new_id);
+        let children = src.children(source).len();
+        if children > 0 {
+            arena.reserve_children(new_id, children);
+        }
         stack.extend(
             src.children(source)
                 .iter()
@@ -981,8 +1168,11 @@ pub fn diff_regions(old: &str, new: &str) -> Vec<EditRegion> {
     // Forward: walk the common prefix line by line; the first unequal
     // line bounds it. Equal lines have equal endings, so the walk
     // stays aligned.
-    let mut o = 0usize;
-    let mut n = 0usize;
+    // The lines before the first differing byte are common to both;
+    // start the walk at the last line start that both sources agree
+    // is one, which the walk would have reached line by line.
+    let mut o = agreed_line_start(ob, common_prefix(ob, nb));
+    let mut n = o;
     let p_old;
     let p_new;
     loop {
@@ -1011,6 +1201,21 @@ pub fn diff_regions(old: &str, new: &str) -> Vec<EditRegion> {
     let mut n_stop = nb.len();
     let mut o_edge = ob.len();
     let mut n_edge = nb.len();
+    // Likewise from the ends: the lines inside the common suffix of
+    // bytes are common, so the walk starts at the first line start
+    // the suffix decides for both sources.
+    let suffix = common_suffix(ob, nb)
+        .min(ob.len() - p_old)
+        .min(nb.len() - p_new);
+    if let Some(start) = suffix_line_start(ob, ob.len() - suffix) {
+        let back = ob.len() - start;
+        if start > p_old && nb.len() - back > p_new {
+            o_stop = start;
+            n_stop = nb.len() - back;
+            o_edge = o_stop;
+            n_edge = n_stop;
+        }
+    }
     while o_stop > p_old && n_stop > p_new {
         let os = line_start(ob, o_edge);
         let ns = line_start(nb, n_edge);
@@ -1031,6 +1236,73 @@ pub fn diff_regions(old: &str, new: &str) -> Vec<EditRegion> {
         new_start: p_new,
         new_end: n_stop,
     }]
+}
+
+/// How many leading bytes `a` and `b` share, compared a chunk at a
+/// time.
+fn common_prefix(a: &[u8], b: &[u8]) -> usize {
+    const CHUNK: usize = 64;
+    let len = a.len().min(b.len());
+    let mut at = 0;
+    while at + CHUNK <= len && a[at..at + CHUNK] == b[at..at + CHUNK] {
+        at += CHUNK;
+    }
+    while at < len && a[at] == b[at] {
+        at += 1;
+    }
+    at
+}
+
+/// How many trailing bytes `a` and `b` share, compared a chunk at a
+/// time.
+fn common_suffix(a: &[u8], b: &[u8]) -> usize {
+    const CHUNK: usize = 64;
+    let len = a.len().min(b.len());
+    let (a, b) = (&a[a.len() - len..], &b[b.len() - len..]);
+    let mut back = 0;
+    while back + CHUNK <= len
+        && a[len - back - CHUNK..len - back] == b[len - back - CHUNK..len - back]
+    {
+        back += CHUNK;
+    }
+    while back < len && a[len - back - 1] == b[len - back - 1] {
+        back += 1;
+    }
+    back
+}
+
+/// The last line start at or before `at` that the bytes before `at`
+/// decide, for any source that shares `bytes[..at]`: the document
+/// start, or a position after `\n`, or after a `\r` not followed by
+/// `\n` where that next byte is still before `at`.
+fn agreed_line_start(bytes: &[u8], at: usize) -> usize {
+    let mut q = at;
+    while q > 0 {
+        let ending =
+            bytes[q - 1] == b'\n' || (bytes[q - 1] == b'\r' && q < at && bytes[q] != b'\n');
+        if ending {
+            return q;
+        }
+        q -= 1;
+    }
+    0
+}
+
+/// The first line start after `from` that the bytes from `from` on
+/// decide, for any source that shares `bytes[from..]` at its end: a
+/// position after a `\n` or after a lone `\r`, where that line
+/// ending lies at or after `from`. `None` when there is none.
+fn suffix_line_start(bytes: &[u8], from: usize) -> Option<usize> {
+    let mut q = from + 1;
+    while q <= bytes.len() {
+        let ending =
+            bytes[q - 1] == b'\n' || (bytes[q - 1] == b'\r' && bytes.get(q) != Some(&b'\n'));
+        if ending && q < bytes.len() {
+            return Some(q);
+        }
+        q += 1;
+    }
+    None
 }
 
 /// Shifts a span by `delta` bytes, clamped at zero.

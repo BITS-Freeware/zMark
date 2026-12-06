@@ -364,7 +364,7 @@ impl Extension for Marker {
                 }),
                 Span::empty(0),
             );
-            ctx.arena.entry_mut(id).children.clear();
+            ctx.arena.clear_children(id);
             ctx.arena.push_child(id, ext_id);
             for kid in kids {
                 ctx.arena.push_child(ext_id, kid);

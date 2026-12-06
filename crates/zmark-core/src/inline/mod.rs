@@ -12,6 +12,7 @@ mod entity_table;
 pub(crate) mod fold;
 pub(crate) mod unicode;
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
@@ -270,11 +271,12 @@ impl InlineSession {
 // The parse-scoped arguments are all needed and read in one place;
 // bundling them would trade a clear call for an args struct.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn parse_inlines_into(
+pub(crate) fn parse_inlines_into<'a>(
     session: &mut InlineSession,
     text: &str,
+    source: &'a str,
     link_defs: &HashMap<String, LinkDef<'_>>,
-    arena: &mut crate::arena::Arena<'_>,
+    arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
     block_span: crate::span::Span,
     problems: &mut Vec<crate::problems::Problem>,
@@ -364,6 +366,7 @@ pub(crate) fn parse_inlines_into(
     attach_pool(
         &mut parser.pool,
         parser.head,
+        source,
         arena,
         parent,
         span_map,
@@ -444,10 +447,16 @@ fn widen_container_spans(pool: &mut [Cell]) {
 /// siblings on one stack — so a 10,000-deep emphasis tree cannot overflow
 /// the call stack. Consumed cells become empty text cells; the pool is
 /// cleared right after, so the placeholder is never observed.
-fn attach_pool(
+///
+/// Text and inline HTML that read exactly as the source bytes their span
+/// covers borrow those bytes instead of keeping their own copy, so a
+/// tree's nodes own memory only where the text differs from its source
+/// (decision 0068).
+fn attach_pool<'a>(
     pool: &mut [Cell],
     head: Option<u32>,
-    arena: &mut crate::arena::Arena<'_>,
+    source: &'a str,
+    arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
     span_map: Option<&crate::parser::TextMap>,
     fallback_start: usize,
@@ -483,7 +492,6 @@ fn attach_pool(
             work.extend(kids.drain(..).map(|child| (arena_parent, child)));
             continue;
         }
-        let node = node_from_kind(kind);
         let span = match span_map {
             Some(map) => {
                 let cell = &pool[cell_id as usize];
@@ -497,6 +505,7 @@ fn attach_pool(
                 )
             }
         };
+        let node = node_from_kind(kind, source.get(span.start..span.end));
         let id = arena.alloc(node, span);
         arena.push_child(arena_parent, id);
         // Children in reverse, for the same reason as the roots.
@@ -512,12 +521,18 @@ fn attach_pool(
     }
 }
 
-/// The node of one pool cell, moving the cell's strings into it.
-fn node_from_kind(kind: Kind) -> Node<'static> {
+/// The node of one pool cell, moving the cell's strings into it. Text
+/// and inline HTML equal to `spanned`, the source bytes the cell's span
+/// covers, borrow them instead.
+fn node_from_kind<'a>(kind: Kind, spanned: Option<&'a str>) -> Node<'a> {
+    let text = |text: String| match spanned {
+        Some(source) if source == text => Cow::Borrowed(source),
+        _ => Cow::Owned(text),
+    };
     match kind {
-        Kind::Text(text) => Node::Text(text.into()),
-        Kind::Code(text) => Node::CodeSpan(text.into()),
-        Kind::Html(text) => Node::InlineHtml(text.into()),
+        Kind::Text(owned) => Node::Text(text(owned)),
+        Kind::Code(owned) => Node::CodeSpan(owned.into()),
+        Kind::Html(owned) => Node::InlineHtml(text(owned)),
         Kind::SoftBreak => Node::SoftBreak,
         Kind::HardBreak => Node::HardBreak,
         Kind::Emph => Node::Emphasis,
