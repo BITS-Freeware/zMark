@@ -15,7 +15,9 @@ use zmark_incremental::Editor;
 const BEFORE: usize = 5;
 
 fn paragraphs(n: usize) -> String {
-    (0..n).map(|index| format!("paragraph {index}\n\n")).collect()
+    (0..n)
+        .map(|index| format!("paragraph {index}\n\n"))
+        .collect()
 }
 
 /// The best of five timed updates that open a fence before `n`
