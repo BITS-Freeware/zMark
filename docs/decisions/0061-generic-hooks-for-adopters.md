@@ -54,11 +54,26 @@ kinds reach the hooks only under the `allow` raw HTML policy, so the
 policy always wins; a hook's output is the host's own markup and
 passes no URL check. `document` cannot be listed.
 
-**Each node renders once.** A child that a hook pulls is kept, and the
-parent's usual rendering after a decline, or a second hook for the same
-kind, reuses it. Hooks that number or collect what they render
-therefore see each node once, in document order: inline nodes are
-offered when their turn comes, not when their parent expands.
+**Each node renders once, children first.** A node that a hook may
+render has its children rendered through the renderer's work stack
+before the node is offered, and kept. The hook pulls kept renderings,
+and the parent's usual rendering after a decline, or a second hook for
+the same kind, reuses them. Hooks that number or collect what they
+render therefore see each node once, in document order, except that a
+hooked node's descendants come before it. Inline nodes are offered
+when their turn comes, not when their parent expands. Items and
+headings that an extension claims render through its override the same
+way.
+
+*Amended in M20.* The first version pulled children lazily: a child
+rendered when the hook asked for it, through a nested render, so each
+hooked level of nesting took a level of the call stack. 50,000 nested
+quotes with a block quote hook overflowed it, as did GFM task list
+items nested 3,000 deep, whose claimed items render through the
+override. Rendering children first keeps every walk on an explicit
+stack (decision 0063). It changes two things a hook can observe: a
+descendant is offered before its hooked ancestor, and a child renders
+even when its parent's hook never pulls it.
 
 **Claim a whole span.** `InlineTriggerCtx::emit_node(take, kind,
 attrs)` turns `take` bytes from the cursor (at least the trigger byte,

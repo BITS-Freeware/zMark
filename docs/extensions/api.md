@@ -163,9 +163,16 @@ returns true, or returns false to decline; what it wrote is then
 dropped and the next listing extension, in registration order, is
 offered the node, and after the last the node renders as usual.
 
-- **Each node renders once.** A child a hook pulled is kept: a second
-  hook, or the usual rendering after a decline, reuses it. A hook can
-  therefore number or collect what it renders, in document order.
+- **Children render first, and once.** A node a hook may render has
+  its children rendered before it is offered, and kept: `render_next`
+  hands the hook a kept rendering, and a second hook, or the usual
+  rendering after a decline, reuses it. Rendering never nests a call
+  per level, so hooked nodes nest as deep as the input does. A hook can
+  number or collect what it renders: it sees each node once, in
+  document order, except that a node's descendants come before the
+  node itself (a quote inside a hooked quote is offered first). A
+  child renders, and meets its own hooks, even when the hook that
+  holds it never pulls it.
 - **The raw HTML policy wins.** `html_block` and `inline_html` reach
   a hook only under `RawHtml::Allow`, so a sanitizing hook replaces
   the built-in allowlist only where raw HTML is allowed at all.

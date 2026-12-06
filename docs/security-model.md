@@ -44,8 +44,10 @@ what the host must still do.
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
   pointer dereference can cross the ABI. No other crate in the tree
   contains `unsafe`.
-- **Bounded work.** The parser, the renderer, every built-in
-  extension, the exporters and the CommonMark writer contain no
+- **Bounded work.** The parser, the renderer (including the hooks
+  that render any node kind, which get their children rendered
+  first), every built-in extension, incremental updates, the exporters
+  and the CommonMark writer contain no
   recursion, no regular expressions, no global state and no
   quadratic-or-worse algorithms on adversarial input (decision 0063
   extends the parser's rule to every surface). The pathological suites
@@ -385,6 +387,16 @@ the end of the line, so a host answering `u32::MAX` held the parser
 for seconds on a short line; every count now stops at the end of its
 line, so a host's answers cost no more than the input they count
 over.
+
+A render hook (`render_kind`, or the override that renders a claimed
+item or heading) pulls a node's children as HTML. They used to render
+when pulled, through a nested render, so each hooked level of nesting
+took a level of the call stack: 50,000 nested quotes under a block
+quote hook, or GFM task list items nested 3,000 deep, ended the process.
+Children now render through the work stack before their node is
+offered (decision 0061's M20 amendment), so a hook's depth costs heap
+like every other walk. The tests run these depths on a 256 KiB
+stack.
 
 ### Output formats in every binding
 

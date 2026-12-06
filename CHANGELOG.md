@@ -156,8 +156,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   them; earlier lists stay valid until the document is freed.
 - Deep nesting no longer overflows the call stack anywhere: the JSON
   and mdast exports, the CommonMark writer and its verification,
-  extension rendering, nested footnote definitions and the autolink
-  passes all work from explicit stacks. Each is tested at tens of
+  extension rendering, nested footnote definitions, the autolink
+  passes, heading identifiers, the subtree copy of incremental updates,
+  and render hooks with claimed items (GFM task list items overflowed
+  at 3,000 levels) all work from explicit stacks. A render hook gets
+  its node's children rendered before the node is offered, so it sees
+  a node's descendants before the node itself. Each is tested at tens of
   thousands of levels.
 - Inputs that were quadratic or worse are linear: a line of nested
   list markers (the thematic break scan), long lines full of

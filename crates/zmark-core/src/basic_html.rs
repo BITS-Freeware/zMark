@@ -46,7 +46,8 @@ pub fn render_with(
         highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
         kind_hooks: kind_hooks(options.extensions()),
-        prerendered: Vec::new(),
+        prerendered: std::collections::HashMap::new(),
+        prerendering: Vec::new(),
         empty_cr: false,
         out: String::new(),
         saved: Vec::new(),
@@ -108,6 +109,20 @@ enum Step {
     /// its leading line break, so a node that renders nothing leaves no
     /// line break behind.
     FinishExtension(Box<FinishExtension>),
+    /// Renders a child of a node that a hook will render into a buffer
+    /// of its own and keeps it, so the hook pulls it without rendering
+    /// anything itself (children first, decision 0061). A child already
+    /// kept is skipped.
+    Prerender(NodeId, ChildMode, bool),
+    /// Ends the innermost prerender: its buffer is kept for the child
+    /// and the set-aside output is restored.
+    EndPrerender(NodeId),
+    /// Offers a node whose children are kept to the kind hooks, and
+    /// renders it as usual when they decline.
+    Offer(NodeId, bool, ChildMode),
+    /// Renders an item or heading an extension claimed through its
+    /// render override, its children kept.
+    Marked(NodeId),
 }
 
 /// The state an extension node's finish step needs.
@@ -144,7 +159,10 @@ pub(crate) struct Renderer<'a> {
     /// declines and the parent falls back to its usual rendering, or
     /// a second hook for the same kind pulls it again. Hooks with side
     /// effects (numbering, collecting) therefore see each node once.
-    pub(crate) prerendered: Vec<(NodeId, Prerendered)>,
+    pub(crate) prerendered: std::collections::HashMap<NodeId, Prerendered>,
+    /// Outputs and conditional-newline flags set aside while a child
+    /// prerenders, innermost last.
+    pub(crate) prerendering: Vec<(String, bool)>,
     /// Set when a conditional newline met an empty output: the newline
     /// a rendering into an empty buffer left out, which replaying that
     /// rendering in place must write back.
@@ -169,8 +187,9 @@ pub(crate) struct Prerendered {
 }
 
 /// How an override child renders: as inline content, as a list item,
-/// or as a block.
-#[derive(Debug, Clone, Copy)]
+/// or as a block. As an [`Step::Offer`]'s mode, where the node itself
+/// sits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ChildMode {
     Inline,
     Item,
@@ -422,32 +441,16 @@ impl Renderer<'_> {
         attrs
     }
 
-    /// Offers a node to the extensions listed for its kind, in
-    /// registration order, appending the first rendering to `buf`.
-    /// `inline` says the node sits in inline content. Returns whether
-    /// an extension rendered; a declining hook's output is dropped.
-    fn offer_kind(
-        &mut self,
-        id: NodeId,
-        hooks: &[usize],
-        tight: bool,
-        inline: bool,
-        buf: &mut String,
-    ) -> bool {
+    /// Offers a node, its children kept, to the extensions listed for
+    /// its kind, in registration order, appending the first rendering
+    /// to `buf`. Returns whether an extension rendered; a declining
+    /// hook's output is dropped.
+    fn offer_kind(&mut self, id: NodeId, hooks: &[usize], tight: bool, buf: &mut String) -> bool {
         let attrs = self.kind_hook_attrs(id, tight);
         let node = self.arena.kind(id);
         let kind: String = match node {
             Node::Extension(ext) => ext.kind.clone(),
             core => core.kind_name().to_owned(),
-        };
-        let (child_tight, child_inline, child_items) = match node {
-            Node::List(data) => (data.tight, false, true),
-            Node::Item(_) => (tight, false, false),
-            Node::Heading(_) | Node::Paragraph | Node::Emphasis | Node::Strong | Node::Link(_) => {
-                (false, true, false)
-            }
-            Node::Extension(ext) => (false, inline || self.kind_is_inline_text(&ext.kind), false),
-            _ => (false, inline, false),
         };
         let children_ids = self.arena.children(id).to_vec();
         let extensions = self.extensions;
@@ -459,9 +462,6 @@ impl Renderer<'_> {
             let mut children = crate::extension::OverrideChildren {
                 renderer: self,
                 children: &children_ids,
-                tight: child_tight,
-                inline: child_inline,
-                items: child_items,
                 next: 0,
             };
             let core = crate::extension::CoreNode {
@@ -475,6 +475,99 @@ impl Renderer<'_> {
             buf.truncate(mark);
         }
         false
+    }
+
+    /// How a hooked node's children render, and the `tight` they get:
+    /// the way the node's usual rendering renders them, so a kept
+    /// rendering serves both the hook and a decline.
+    fn hooked_child_mode(&self, id: NodeId, tight: bool, inline: bool) -> (ChildMode, bool) {
+        let inline_mode = |inline: bool| {
+            if inline {
+                ChildMode::Inline
+            } else {
+                ChildMode::Block
+            }
+        };
+        match self.arena.kind(id) {
+            Node::List(data) => (ChildMode::Item, data.tight),
+            Node::Item(_) => (ChildMode::Block, tight),
+            Node::Heading(_) | Node::Paragraph | Node::Emphasis | Node::Strong | Node::Link(_) => {
+                (ChildMode::Inline, false)
+            }
+            Node::Extension(ext) => (
+                inline_mode(inline || self.kind_is_inline_text(&ext.kind)),
+                false,
+            ),
+            _ => (inline_mode(inline), false),
+        }
+    }
+
+    /// Schedules `then` after keeping a rendering of each of `id`'s
+    /// children, so the hook that `then` runs pulls kept renderings and
+    /// a hooked node nests as deep as the input does without growing
+    /// the call stack.
+    fn children_first(
+        &self,
+        id: NodeId,
+        mode: ChildMode,
+        tight: bool,
+        then: Step,
+        stack: &mut Vec<Step>,
+    ) {
+        stack.push(then);
+        for child in self.arena.children(id).iter().rev() {
+            stack.push(Step::Prerender(*child, mode, tight));
+        }
+    }
+
+    /// Starts a child's prerender (see [`Step::Prerender`]).
+    fn prerender(&mut self, child: NodeId, mode: ChildMode, tight: bool, stack: &mut Vec<Step>) {
+        if self.prerendered.contains_key(&child) {
+            return;
+        }
+        let out = std::mem::take(&mut self.out);
+        let empty_cr = std::mem::replace(&mut self.empty_cr, false);
+        self.prerendering.push((out, empty_cr));
+        stack.push(Step::EndPrerender(child));
+        match mode {
+            ChildMode::Inline => self.inline_child(child, stack),
+            ChildMode::Item => stack.push(Step::Item(child, tight)),
+            ChildMode::Block => stack.push(Step::Block(child, tight)),
+        }
+    }
+
+    /// Ends the innermost prerender (see [`Step::EndPrerender`]).
+    fn end_prerender(&mut self, child: NodeId) {
+        let (out, empty_cr) = self.prerendering.pop().expect("a prerender is open");
+        let html = std::mem::replace(&mut self.out, out);
+        let leading_cr = std::mem::replace(&mut self.empty_cr, empty_cr);
+        self.prerendered
+            .insert(child, Prerendered { leading_cr, html });
+    }
+
+    /// Offers a node whose children are kept (see [`Step::Offer`]).
+    fn offer(&mut self, id: NodeId, tight: bool, at: ChildMode, stack: &mut Vec<Step>) {
+        match at {
+            ChildMode::Block => {
+                if !self.offer_block_kind(id, tight) {
+                    self.block_plain(id, tight, stack);
+                }
+            }
+            ChildMode::Item => {
+                if !self.offer_block_kind(id, tight) {
+                    self.item_plain(id, tight, stack);
+                }
+            }
+            ChildMode::Inline => {
+                let hooks = self.kind_hooks_for(id).unwrap_or_default();
+                let mut out = String::new();
+                if self.offer_kind(id, &hooks, false, &mut out) {
+                    self.out.push_str(&out);
+                } else {
+                    self.inline_child_plain(id, stack);
+                }
+            }
+        }
     }
 
     /// Offers a block-level node (a block, an item, or a block-level
@@ -491,7 +584,7 @@ impl Renderer<'_> {
             self.cr();
         }
         let mut out = std::mem::take(&mut self.out);
-        let rendered = self.offer_kind(id, &hooks, tight, false, &mut out);
+        let rendered = self.offer_kind(id, &hooks, tight, &mut out);
         self.out = out;
         if !rendered {
             self.out.truncate(before);
@@ -523,12 +616,25 @@ impl Renderer<'_> {
                 if self.replay(id) {
                     return;
                 }
-                let hooks = self.kind_hooks_for(id).unwrap_or_default();
-                let mut out = String::new();
-                if self.offer_kind(id, &hooks, false, true, &mut out) {
-                    self.out.push_str(&out);
-                } else {
-                    self.inline_child_plain(id, stack);
+                let (mode, child_tight) = self.hooked_child_mode(id, false, true);
+                let then = Step::Offer(id, false, ChildMode::Inline);
+                self.children_first(id, mode, child_tight, then, stack);
+            }
+            Step::Prerender(child, mode, tight) => self.prerender(child, mode, tight, stack),
+            Step::EndPrerender(child) => self.end_prerender(child),
+            Step::Offer(id, tight, at) => self.offer(id, tight, at, stack),
+            Step::Marked(id) => {
+                let claimer = self
+                    .arena
+                    .extension_of(id)
+                    .and_then(|index| self.extensions.get(index))
+                    .cloned();
+                if let Some(ext) = claimer {
+                    if matches!(self.arena.kind(id), Node::Heading(_)) {
+                        self.render_marked_heading(&ext, id);
+                    } else {
+                        self.render_marked_item(&ext, id);
+                    }
                 }
             }
         }
@@ -540,11 +646,7 @@ impl Renderer<'_> {
         if self.prerendered.is_empty() {
             return None;
         }
-        let at = self
-            .prerendered
-            .iter()
-            .position(|(child, _)| *child == id)?;
-        Some(self.prerendered.swap_remove(at).1)
+        self.prerendered.remove(&id)
     }
 
     /// Writes a kept rendering in place of rendering the node again.
@@ -560,35 +662,15 @@ impl Renderer<'_> {
         true
     }
 
-    /// Renders one override child into `out`, rendering it only the
-    /// first time a hook pulls it: later pulls, and the parent's own
-    /// rendering when its hook declines, reuse the kept rendering.
-    pub(crate) fn render_child_once(
-        &mut self,
-        id: NodeId,
-        mode: ChildMode,
-        tight: bool,
-        out: &mut String,
-    ) {
-        let kept = self
-            .prerendered
-            .iter()
-            .find(|(child, _)| *child == id)
-            .map(|(_, done)| done.clone());
-        let done = if let Some(done) = kept {
-            done
-        } else {
-            let saved = std::mem::replace(&mut self.empty_cr, false);
-            let mut html = String::new();
-            match mode {
-                ChildMode::Inline => self.render_inline_into(id, &mut html),
-                ChildMode::Item => self.render_item_into(id, tight, &mut html),
-                ChildMode::Block => self.render_block_into(id, tight, &mut html),
-            }
-            let leading_cr = std::mem::replace(&mut self.empty_cr, saved);
-            let done = Prerendered { leading_cr, html };
-            self.prerendered.push((id, done.clone()));
-            done
+    /// Writes one override child's kept rendering into `out`. Every
+    /// child of a node offered to a hook or to a render override was
+    /// rendered before the offer (children first), so the pull renders
+    /// nothing itself, and later pulls and the parent's own rendering
+    /// when its hook declines reuse the rendering.
+    pub(crate) fn write_kept_child(&mut self, id: NodeId, out: &mut String) {
+        let Some(done) = self.prerendered.get(&id) else {
+            debug_assert!(false, "an override child renders before the offer");
+            return;
         };
         if done.leading_cr && !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
@@ -600,7 +682,9 @@ impl Renderer<'_> {
     /// rendered through a hook, which used them.
     fn forget_children(&mut self, children: &[NodeId]) {
         if !self.prerendered.is_empty() {
-            self.prerendered.retain(|(id, _)| !children.contains(id));
+            for child in children {
+                self.prerendered.remove(child);
+            }
         }
     }
 
@@ -620,11 +704,21 @@ impl Renderer<'_> {
         }
     }
 
-    /// Expands one block node into work-stack steps.
+    /// Expands one block node into work-stack steps. A node the kind
+    /// hooks may render is offered once its children are kept.
     fn block(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
-        if self.offer_block_kind(id, tight) {
+        if self.kind_hooks_for(id).is_some() {
+            let (mode, child_tight) = self.hooked_child_mode(id, tight, false);
+            let then = Step::Offer(id, tight, ChildMode::Block);
+            self.children_first(id, mode, child_tight, then, stack);
             return;
         }
+        self.block_plain(id, tight, stack);
+    }
+
+    /// Expands one block node into work-stack steps with its usual
+    /// rendering.
+    fn block_plain(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
         match self.arena.kind(id) {
             Node::Document => {
                 // A document inside the tree (an extension can build
@@ -661,8 +755,9 @@ impl Renderer<'_> {
                 let level = data.level;
                 let level_char = char::from(b'0' + level);
                 if let Some(ext_index) = self.arena.extension_of(id) {
-                    if let Some(ext) = self.extensions.get(ext_index) {
-                        self.render_marked_heading(ext, id);
+                    if self.extensions.get(ext_index).is_some() {
+                        let then = Step::Marked(id);
+                        self.children_first(id, ChildMode::Inline, false, then, stack);
                         return;
                     }
                     // The claiming extension is not registered for
@@ -766,12 +861,21 @@ impl Renderer<'_> {
     /// An item the parse phase claimed for an extension renders through
     /// that extension's render override instead.
     fn item(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
-        if self.offer_block_kind(id, tight) {
+        if self.kind_hooks_for(id).is_some() {
+            let then = Step::Offer(id, tight, ChildMode::Item);
+            self.children_first(id, ChildMode::Block, tight, then, stack);
             return;
         }
+        self.item_plain(id, tight, stack);
+    }
+
+    /// Expands one list item with its usual rendering, or its claiming
+    /// extension's.
+    fn item_plain(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
         if let Some(ext_index) = self.arena.extension_of(id) {
-            if let Some(ext) = self.extensions.get(ext_index) {
-                self.render_marked_item(ext, id, tight);
+            if self.extensions.get(ext_index).is_some() {
+                let then = Step::Marked(id);
+                self.children_first(id, ChildMode::Block, tight, then, stack);
                 return;
             }
             // The claiming extension is not registered for this render;
@@ -791,7 +895,6 @@ impl Renderer<'_> {
         &mut self,
         ext: &std::sync::Arc<dyn crate::extension::Extension>,
         id: NodeId,
-        tight: bool,
     ) {
         self.cr();
         let kind = match self.arena.kind(id) {
@@ -804,9 +907,6 @@ impl Renderer<'_> {
         let mut children = crate::extension::OverrideChildren {
             renderer: self,
             children: &children_ids,
-            tight,
-            inline: false,
-            items: false,
             next: 0,
         };
         let core = crate::extension::CoreNode {
@@ -837,9 +937,6 @@ impl Renderer<'_> {
         let mut children = crate::extension::OverrideChildren {
             renderer: self,
             children: &children_ids,
-            tight: false,
-            inline: true,
-            items: false,
             next: 0,
         };
         let core = crate::extension::CoreNode {
@@ -849,51 +946,6 @@ impl Renderer<'_> {
         ext.render_override(&core, &mut children, &mut saved);
         self.out = saved;
         self.forget_children(&children_ids);
-    }
-
-    /// Renders one block node into a given output string with the same
-    /// walk and conventions as the main rendering pass. The override
-    /// children use it, with `self.out` swapped out for the caller's
-    /// buffer so every conditional newline sees the output as it stands.
-    pub(crate) fn render_block_into(&mut self, id: NodeId, tight: bool, out: &mut String) {
-        std::mem::swap(self.out_mut(), out);
-        let mut stack = Vec::new();
-        stack.push(Step::Block(id, tight));
-        while let Some(step) = stack.pop() {
-            self.run(step, &mut stack);
-        }
-        std::mem::swap(self.out_mut(), out);
-    }
-
-    /// Renders one list item into a given output string with the same
-    /// walk and conventions as the main rendering pass, for the
-    /// children of a list a kind hook renders.
-    pub(crate) fn render_item_into(&mut self, id: NodeId, tight: bool, out: &mut String) {
-        std::mem::swap(self.out_mut(), out);
-        let mut stack = Vec::new();
-        stack.push(Step::Item(id, tight));
-        while let Some(step) = stack.pop() {
-            self.run(step, &mut stack);
-        }
-        std::mem::swap(self.out_mut(), out);
-    }
-
-    /// Renders one inline node into a given output string with the same
-    /// walk and conventions as the main rendering pass, for override
-    /// children that render inline.
-    pub(crate) fn render_inline_into(&mut self, id: NodeId, out: &mut String) {
-        std::mem::swap(self.out_mut(), out);
-        let mut stack = Vec::new();
-        self.inline_child(id, &mut stack);
-        while let Some(step) = stack.pop() {
-            self.run(step, &mut stack);
-        }
-        std::mem::swap(self.out_mut(), out);
-    }
-
-    /// The renderer's output buffer, borrowed mutably through the field.
-    fn out_mut(&mut self) -> &mut String {
-        &mut self.out
     }
 
     /// Writes the opening tag of a list: `<ol>` with a `start` attribute

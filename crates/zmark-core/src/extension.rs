@@ -124,11 +124,6 @@ pub struct CoreNode<'a> {
 pub struct OverrideChildren<'c, 'doc> {
     pub(crate) renderer: &'c mut crate::basic_html::Renderer<'doc>,
     pub(crate) children: &'c [crate::arena::NodeId],
-    pub(crate) tight: bool,
-    pub(crate) inline: bool,
-    /// Whether the children are a list's items, which render as items
-    /// rather than as plain blocks.
-    pub(crate) items: bool,
     pub(crate) next: usize,
 }
 
@@ -163,15 +158,7 @@ impl OverrideChildren<'_, '_> {
             return false;
         };
         self.next += 1;
-        let mode = if self.inline {
-            crate::basic_html::ChildMode::Inline
-        } else if self.items {
-            crate::basic_html::ChildMode::Item
-        } else {
-            crate::basic_html::ChildMode::Block
-        };
-        self.renderer
-            .render_child_once(child, mode, self.tight, out);
+        self.renderer.write_kept_child(child, out);
         true
     }
 }
