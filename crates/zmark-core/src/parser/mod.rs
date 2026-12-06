@@ -12,6 +12,7 @@
 //! tight versus loose lists when a list closes.
 
 mod cursor;
+pub(crate) mod gathered;
 mod leaf;
 pub mod textmap;
 
@@ -21,13 +22,14 @@ use crate::node::{
 };
 use crate::span::Span;
 pub(crate) use cursor::Cursor;
+use gathered::Gathered;
 use std::borrow::Cow;
 use std::collections::HashMap;
 use textmap::LineAnchor;
 pub use textmap::TextMap;
 
 /// The mutable state of one open block while parsing.
-enum OpenKind {
+enum OpenKind<'a> {
     /// The document root.
     Document,
     /// A `>` block quote.
@@ -38,7 +40,7 @@ enum OpenKind {
     /// starts past its parent container's content column.
     Item { content_offset: usize },
     /// A paragraph accumulating text.
-    Paragraph { text: String },
+    Paragraph { text: Gathered<'a> },
     /// A paragraph that became a setext heading; the node is finished and
     /// the frame only carries its span.
     Heading,
@@ -50,10 +52,10 @@ enum OpenKind {
         fence_char: u8,
         fence_len: usize,
         fence_offset: usize,
-        literal: String,
+        literal: Gathered<'a>,
     },
     /// A raw HTML block of one of the seven kinds.
-    HtmlBlock { kind: u8, literal: String },
+    HtmlBlock { kind: u8, literal: Gathered<'a> },
     /// An extension block: which registered extension owns it and its
     /// opaque state, taken out for hook calls and put back after.
     Extension {
@@ -63,9 +65,9 @@ enum OpenKind {
 }
 
 /// One entry in the stack of open blocks.
-struct Frame {
+struct Frame<'a> {
     id: NodeId,
-    kind: OpenKind,
+    kind: OpenKind<'a>,
     /// The line number the block started on, counting from one.
     start_line: usize,
     /// The source offset where the block began.
@@ -398,7 +400,7 @@ fn unescape_pipes_trim(raw: &str) -> (String, Vec<usize>) {
 struct Parser<'a, 'ext> {
     src: &'a str,
     arena: Arena<'a>,
-    open: Vec<Frame>,
+    open: Vec<Frame<'a>>,
     line_number: usize,
     link_defs: HashMap<String, LinkDef<'a>>,
     /// Every definition scanned, in document order with duplicates;
@@ -1765,7 +1767,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 fence_char: 0,
                 fence_len: 0,
                 fence_offset: 0,
-                literal: String::new(),
+                literal: Gathered::default(),
             },
             start_line: self.line_number,
             start_offset: at_indent,
@@ -1803,7 +1805,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 fence_char: fence.ch,
                 fence_len: fence.len,
                 fence_offset,
-                literal: String::new(),
+                literal: Gathered::default(),
             },
             start_line: self.line_number,
             start_offset: at_fence,
@@ -1831,7 +1833,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             id,
             kind: OpenKind::HtmlBlock {
                 kind,
-                literal: String::new(),
+                literal: Gathered::default(),
             },
             start_line: self.line_number,
             start_offset: at_start,
@@ -1961,30 +1963,34 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 _ => false,
             };
             if is_leaf {
-                // A paragraph's one owned text part becomes the inline
-                // text as it is; otherwise one append per text part.
-                text.clear();
+                // A leaf's one text part is the inline text as it is,
+                // borrowed from the source or owned; several parts join
+                // in the reused buffer.
                 let kids = self.arena.children(id);
-                let owned = kids.len() == 1
-                    && matches!(self.arena.kind(kids[0]), Node::Text(Cow::Owned(_)));
-                if owned {
-                    let part = kids[0];
-                    if let Node::Text(Cow::Owned(part)) = &mut self.arena.entry_mut(part).kind {
-                        std::mem::swap(&mut text, part);
+                let lone = match kids {
+                    [only] if matches!(self.arena.kind(*only), Node::Text(_)) => Some(*only),
+                    _ => None,
+                };
+                let mut part: Cow<'_, str> = Cow::Borrowed("");
+                if let Some(only) = lone {
+                    if let Node::Text(only) = &mut self.arena.entry_mut(only).kind {
+                        part = std::mem::take(only);
                     }
                 } else {
+                    text.clear();
                     for child in kids {
                         if let Node::Text(part) = self.arena.kind(*child) {
                             text.push_str(part);
                         }
                     }
                 }
+                let input: &str = if lone.is_some() { &part } else { &text };
                 self.arena.clear_children(id);
                 let block_span = self.arena.span(id);
                 let span_map = self.text_map_slot(id).take();
                 crate::inline::parse_inlines_into(
                     &mut session,
-                    &text,
+                    input,
                     self.src,
                     &self.link_defs,
                     &mut self.arena,
@@ -2166,7 +2172,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     self.open.push(Frame {
                         id: last,
                         kind: OpenKind::Paragraph {
-                            text: String::new(),
+                            text: Gathered::default(),
                         },
                         start_line: self.line_number,
                         start_offset: content_start,
@@ -2183,7 +2189,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.open.push(Frame {
             id,
             kind: OpenKind::Paragraph {
-                text: text.to_string(),
+                text: Gathered::from_piece(self.src, text),
             },
             start_line: self.line_number,
             // The paragraph's span starts at its own first byte: its
@@ -2202,14 +2208,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// line's anchor after any joining newline.
     fn append_paragraph_text(&mut self, id: NodeId, text: &str, anchor: LineAnchor) {
         let mut joined = false;
+        let source = self.src;
         for frame in self.open.iter_mut().rev() {
             if frame.id == id {
                 if let OpenKind::Paragraph { text: buf } = &mut frame.kind {
                     if !buf.is_empty() {
-                        buf.push('\n');
+                        buf.push(source, '\n');
                         joined = true;
                     }
-                    buf.push_str(text);
+                    buf.push_str(source, text);
                     break;
                 }
             }
@@ -2394,14 +2401,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         next_line_start: usize,
     ) {
         let text = self.line_rest(cursor, line_offset);
+        let source = self.src;
         for frame in self.open.iter_mut().rev() {
             if frame.id == id {
                 if let OpenKind::CodeBlock {
                     literal, fenced, ..
                 } = &mut frame.kind
                 {
-                    literal.push_str(&text);
-                    literal.push('\n');
+                    literal.push_str(source, &text);
+                    literal.push(source, '\n');
                     // A fenced block's span covers its literal's line ends,
                     // but only at the document's end, where the flow's
                     // final newline belongs to the unclosed fence; a fence
@@ -2426,11 +2434,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Appends the cursor's remaining line to an HTML block's literal.
     fn append_html_rest(&mut self, id: NodeId, cursor: &Cursor<'_>, line_offset: usize) {
         let text = self.line_rest(cursor, line_offset);
+        let source = self.src;
         for frame in self.open.iter_mut().rev() {
             if frame.id == id {
                 if let OpenKind::HtmlBlock { literal, .. } = &mut frame.kind {
-                    literal.push_str(&text);
-                    literal.push('\n');
+                    literal.push_str(source, &text);
+                    literal.push(source, '\n');
                     return;
                 }
             }
@@ -2515,7 +2524,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let end = frame.end_offset;
         match &mut frame.kind {
             OpenKind::Paragraph { text } => {
-                let text = std::mem::take(text);
+                let mut text = text.take();
                 // The map leaves its slot for the extraction (the call
                 // needs `&mut self`) and returns only when a text child
                 // keeps needing it.
@@ -2538,9 +2547,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     if let Some(map) = map {
                         *self.text_map_slot(frame.id) = Some(map);
                     }
-                    let mut text = text;
-                    text.drain(..consumed);
-                    let text_id = self.arena.alloc(Node::Text(Cow::Owned(text)), text_span);
+                    gathered::drop_front(&mut text, consumed);
+                    let text_id = self.arena.alloc(Node::Text(text), text_span);
                     self.arena.push_child(frame.id, text_id);
                 }
             }
@@ -2552,7 +2560,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // Remove trailing blank lines: walk back over spaces, tabs
                 // and line ends to the last real byte, then cut at the next
                 // line end and re-add one, as the reference finalize does.
-                let mut text = std::mem::take(literal);
+                let mut text = literal.take();
                 let mut end = text.len();
                 while end > 0 && matches!(text.as_bytes()[end - 1], b' ' | b'\t' | b'\r' | b'\n') {
                     end -= 1;
@@ -2566,15 +2574,23 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         .iter()
                         .position(|&b| b == b'\n' || b == b'\r')
                         .map_or(text.len(), |pos| end + pos);
-                    text.truncate(cut);
-                    text.push('\n');
+                    // The cut leaves the line end the literal had there
+                    // when it is a `\n`, so a borrowed literal stays
+                    // borrowed.
+                    if text.as_bytes().get(cut) == Some(&b'\n') {
+                        gathered::truncate(&mut text, cut + 1);
+                    } else {
+                        let owned = text.to_mut();
+                        owned.truncate(cut);
+                        owned.push('\n');
+                    }
                     self.arena.set_kind(
                         frame.id,
                         Node::CodeBlock(CodeBlockData {
                             fenced: false,
                             fence_char: 0,
                             info: None,
-                            literal: Cow::Owned(text),
+                            literal: text,
                         }),
                     );
                 }
@@ -2585,34 +2601,34 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 literal,
                 ..
             } => {
-                let (fence_char, text) = (*fence_char, std::mem::take(literal));
+                let (fence_char, mut text) = (*fence_char, literal.take());
                 // The literal's first line is the opening fence's info
                 // string: HTML-unescaped, trimmed, then backslash-unescaped.
                 let end = text.find('\n').unwrap_or(text.len());
-                let raw_info = &text[..end];
-                let info = decode_info_string(raw_info);
-                let rest = if end < text.len() {
-                    text[end + 1..].to_string()
-                } else {
-                    String::new()
-                };
+                let info = decode_info_string(&text[..end]).map(|info| match &text {
+                    Cow::Borrowed(whole) => gathered::within(&info, whole)
+                        .map_or_else(|| Cow::Owned(info.into_owned()), Cow::Borrowed),
+                    Cow::Owned(_) => Cow::Owned(info.into_owned()),
+                });
+                let len = text.len();
+                gathered::drop_front(&mut text, (end + 1).min(len));
                 self.arena.set_kind(
                     frame.id,
                     Node::CodeBlock(CodeBlockData {
                         fenced: true,
                         fence_char,
-                        info: info.map(Cow::Owned),
-                        literal: Cow::Owned(rest),
+                        info,
+                        literal: text,
                     }),
                 );
             }
             OpenKind::HtmlBlock { kind, literal } => {
-                let (kind, text) = (*kind, std::mem::take(literal));
+                let (kind, text) = (*kind, literal.take());
                 self.arena.set_kind(
                     frame.id,
                     Node::HtmlBlock(HtmlBlockData {
                         kind,
-                        literal: Cow::Owned(text),
+                        literal: text,
                     }),
                 );
             }
@@ -2753,10 +2769,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             let consumed_len = scanned.consumed;
             let def = LinkDef {
                 label: Cow::Owned(scanned.label),
-                destination: Cow::Owned(crate::inline::clean_url(&scanned.destination)),
+                destination: Cow::Owned(
+                    crate::inline::clean_url(&scanned.destination).into_owned(),
+                ),
                 title: scanned
                     .title
-                    .and_then(|t| crate::inline::clean_title(&t))
+                    .and_then(|t| crate::inline::clean_title(&t).map(Cow::into_owned))
                     .map(Cow::Owned),
             };
             // The definition's span: the scanned buffer bytes mapped back
@@ -2791,25 +2809,27 @@ impl<'a, 'ext> Parser<'a, 'ext> {
 
 /// Decodes a fenced code block's info string: HTML entities, then trimming,
 /// then backslash escapes. Empty results become `None`.
-fn decode_info_string(raw: &str) -> Option<String> {
-    if raw.is_empty() {
-        return None;
-    }
-    let unescaped = crate::inline::unescape_entities(raw);
+fn decode_info_string(raw: &str) -> Option<Cow<'_, str>> {
     // The trim follows the reference's `cmark_isspace`, whose class is
     // the spec's whitespace definition: vertical tab and form feed are
     // whitespace and trim away.
-    let trimmed =
-        unescaped.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
+    let is_space = |c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n');
+    // Without a character reference or an escape, decoding changes
+    // nothing and the info string is the trimmed line itself.
+    if !raw.bytes().any(|byte| byte == b'&' || byte == b'\\') {
+        let trimmed = raw.trim_matches(is_space);
+        return (!trimmed.is_empty()).then_some(Cow::Borrowed(trimmed));
+    }
+    let unescaped = crate::inline::unescape_entities(raw);
+    let trimmed = unescaped.trim_matches(is_space);
     if trimmed.is_empty() {
         return None;
     }
-    let bytes = trimmed.as_bytes();
-    let final_unescaped = leaf::unescape(bytes);
+    let final_unescaped = leaf::unescape(trimmed.as_bytes());
     if final_unescaped.is_empty() {
         None
     } else {
-        Some(final_unescaped)
+        Some(Cow::Owned(final_unescaped))
     }
 }
 

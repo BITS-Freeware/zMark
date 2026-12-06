@@ -16,15 +16,16 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
+use crate::parser::gathered::{drop_front, truncate, within};
 use unicode::{is_ascii_punct_byte, is_punct_or_symbol, is_space};
 
 /// The longest link label the inline phase will scan.
 const MAX_LINK_LABEL_LENGTH: usize = 1000;
 
 /// An inline node in the parser's working pool.
-struct Cell {
+struct Cell<'a> {
     alive: bool,
-    kind: Kind,
+    kind: Kind<'a>,
     prev: Option<u32>,
     next: Option<u32>,
     first_child: Option<u32>,
@@ -42,13 +43,17 @@ struct Cell {
 }
 
 /// What a [`Cell`] holds.
-pub(crate) enum Kind {
+///
+/// Text borrows the block's inline text wherever it is that text's bytes
+/// unchanged, so most cells own nothing; only decoded text (a character
+/// reference, an escape) and an extension's replacement own a copy.
+pub(crate) enum Kind<'a> {
     /// Literal text; emphasis processing shortens these in place.
-    Text(String),
-    /// A code span's content, already normalized.
-    Code(String),
+    Text(Cow<'a, str>),
+    /// A code span's raw content; the renderers normalize it.
+    Code(Cow<'a, str>),
     /// Raw inline HTML, verbatim.
-    Html(String),
+    Html(Cow<'a, str>),
     /// A line break inside a paragraph.
     SoftBreak,
     /// A hard line break.
@@ -73,12 +78,12 @@ pub(crate) enum Kind {
     },
     /// A link or image; children are its content.
     Link {
-        url: String,
-        title: Option<String>,
+        url: Cow<'a, str>,
+        title: Option<Cow<'a, str>>,
         image: bool,
         /// The reference provenance when the link resolved through a
         /// link reference definition, `None` for inline links.
-        reference: Option<crate::node::LinkRef<'static>>,
+        reference: Option<crate::node::LinkRef<'a>>,
     },
 }
 
@@ -168,7 +173,7 @@ struct Parser<'defs, 'a, 'ext> {
     input: &'a str,
     bytes: &'a [u8],
     pos: usize,
-    pool: Vec<Cell>,
+    pool: Vec<Cell<'a>>,
     /// The first and last nodes of the output list.
     head: Option<u32>,
     tail: Option<u32>,
@@ -246,7 +251,10 @@ const MEMO_POS_MASK: u64 = (1 << 40) - 1;
 /// pool, delimiter list, bracket stack and backtick memo would otherwise
 /// be reallocated for every leaf block.
 pub(crate) struct InlineSession {
-    pool: Vec<Cell>,
+    /// The cell pool's storage, empty between leaf blocks; its cells
+    /// borrow each block's text, so it changes lifetime on the way in
+    /// and out (see [`recycle`]).
+    pool: Vec<Cell<'static>>,
     delims: DelimList,
     brackets: Vec<Bracket>,
     backticks_memo: Vec<u64>,
@@ -336,7 +344,7 @@ pub(crate) fn parse_inlines_into<'a>(
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        pool: std::mem::take(&mut session.pool),
+        pool: recycle(std::mem::take(&mut session.pool)),
         head: None,
         tail: None,
         delims: std::mem::take(&mut session.delims),
@@ -383,8 +391,7 @@ pub(crate) fn parse_inlines_into<'a>(
     );
     // Give the grown buffers back to the session so the next leaf block
     // reuses their capacity instead of allocating from scratch.
-    parser.pool.clear();
-    session.pool = parser.pool;
+    session.pool = recycle(parser.pool);
     parser.delims.cells.clear();
     parser.delims.last = None;
     session.delims = parser.delims;
@@ -404,7 +411,7 @@ pub(crate) enum Visit {
 /// subtree, bottom-up. Nested emphasis matches can share a delimiter run,
 /// so a child's matched range may reach past its parent's own closer;
 /// the union keeps every container's span enclosing its content.
-fn widen_container_spans(pool: &mut [Cell], stack: &mut Vec<Visit>) {
+fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
     // Dead cells' ranges are stale; only alive subtrees matter, and the
     // attach walk below visits exactly those.
     stack.clear();
@@ -465,7 +472,7 @@ fn widen_container_spans(pool: &mut [Cell], stack: &mut Vec<Visit>) {
 /// (decision 0068).
 #[allow(clippy::too_many_arguments)]
 fn attach_pool<'a>(
-    pool: &mut [Cell],
+    pool: &mut [Cell<'_>],
     head: Option<u32>,
     source: &'a str,
     arena: &mut crate::arena::Arena<'a>,
@@ -488,7 +495,7 @@ fn attach_pool<'a>(
     work.extend(kids.drain(..).map(|cell| (parent, cell)));
     while let Some((arena_parent, cell_id)) = work.pop() {
         let cell = &mut pool[cell_id as usize];
-        let kind = std::mem::replace(&mut cell.kind, Kind::Text(String::new()));
+        let kind = std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")));
         let first_child = cell.first_child;
         // An escaped character's wrapper dissolves here: its text
         // joins the wrapper's siblings in its place, so nothing past
@@ -518,7 +525,7 @@ fn attach_pool<'a>(
                 )
             }
         };
-        let node = node_from_kind(kind, source.get(span.start..span.end));
+        let node = node_from_kind(kind, source.get(span.start..span.end), source);
         let id = arena.alloc(node, span);
         arena.push_child(arena_parent, id);
         // Children in reverse, for the same reason as the roots.
@@ -534,18 +541,47 @@ fn attach_pool<'a>(
     }
 }
 
-/// The node of one pool cell, moving the cell's strings into it. Text
-/// and inline HTML equal to `spanned`, the source bytes the cell's span
-/// covers, borrow them instead.
-fn node_from_kind<'a>(kind: Kind, spanned: Option<&'a str>) -> Node<'a> {
-    let text = |text: String| match spanned {
-        Some(source) if source == text => Cow::Borrowed(source),
-        _ => Cow::Owned(text),
+/// The node of one pool cell. A string that reads as bytes of
+/// `source` borrows them instead of owning a copy (decision 0068):
+/// text and inline HTML when they equal `spanned`, the bytes their span
+/// covers; a code span's content when it sits centered between the
+/// span's backtick runs; a link's fields when they came from a
+/// definition that borrows the source, or appear in the link's span.
+fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str) -> Node<'a> {
+    let whole = |text: Cow<'_, str>| -> Cow<'a, str> {
+        match spanned {
+            Some(bytes) if bytes == text => Cow::Borrowed(bytes),
+            _ => Cow::Owned(text.into_owned()),
+        }
+    };
+    let found = |text: Cow<'_, str>| -> Cow<'a, str> {
+        if text.is_empty() {
+            return Cow::Borrowed("");
+        }
+        if let Some(bytes) = within(&text, source) {
+            return Cow::Borrowed(bytes);
+        }
+        match spanned.and_then(|bytes| bytes.find(&*text).map(|at| &bytes[at..at + text.len()])) {
+            Some(bytes) => Cow::Borrowed(bytes),
+            None => Cow::Owned(text.into_owned()),
+        }
     };
     match kind {
-        Kind::Text(owned) => Node::Text(text(owned)),
-        Kind::Code(owned) => Node::CodeSpan(owned.into()),
-        Kind::Html(owned) => Node::InlineHtml(text(owned)),
+        Kind::Text(text) => Node::Text(whole(text)),
+        Kind::Code(text) => {
+            let centered = spanned.and_then(|bytes| {
+                let pad = bytes.len().checked_sub(text.len())?;
+                (pad % 2 == 0)
+                    .then(|| bytes.get(pad / 2..pad / 2 + text.len()))
+                    .flatten()
+                    .filter(|middle| *middle == text)
+            });
+            Node::CodeSpan(match centered {
+                Some(bytes) => Cow::Borrowed(bytes),
+                None => Cow::Owned(text.into_owned()),
+            })
+        }
+        Kind::Html(text) => Node::InlineHtml(whole(text)),
         Kind::SoftBreak => Node::SoftBreak,
         Kind::HardBreak => Node::HardBreak,
         Kind::Emph => Node::Emphasis,
@@ -560,11 +596,43 @@ fn node_from_kind<'a>(kind: Kind, spanned: Option<&'a str>) -> Node<'a> {
             image,
             reference,
         } => Node::Link(crate::node::LinkData {
-            url: url.into(),
-            title: title.map(std::borrow::Cow::Owned),
+            url: found(url),
+            title: title.map(found),
             image,
-            reference,
+            reference: reference.map(|reference| crate::node::LinkRef {
+                label: found(reference.label),
+                kind: reference.kind,
+            }),
         }),
+    }
+}
+
+/// Moves a pool's storage to a pool of another lifetime: the cells are
+/// dropped and the allocation is kept, so each leaf block reuses the
+/// capacity the ones before it grew. Collecting an emptied vector's
+/// iterator into one of a type with the same layout reuses the
+/// allocation in place.
+fn recycle<'to>(mut pool: Vec<Cell<'_>>) -> Vec<Cell<'to>> {
+    pool.clear();
+    pool.into_iter()
+        .map(|_| unreachable!("the pool was cleared"))
+        .collect()
+}
+
+/// Splits `text` at `cut`: both halves borrow what a borrowed text
+/// borrowed.
+fn split_text<'a>(text: &Cow<'a, str>, cut: usize) -> (Cow<'a, str>, Cow<'a, str>, usize) {
+    match text {
+        Cow::Borrowed(slice) => (
+            Cow::Borrowed(&slice[..cut]),
+            Cow::Borrowed(&slice[cut..]),
+            cut,
+        ),
+        Cow::Owned(owned) => (
+            Cow::Owned(owned[..cut].to_owned()),
+            Cow::Owned(owned[cut..].to_owned()),
+            cut,
+        ),
     }
 }
 
@@ -716,8 +784,9 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// decides whether it joins the delimiter stack.
     pub fn scan_run(&mut self) -> crate::extension::Run {
         let (length, can_open, can_close) = self.inner.parser.scan_delims(self.inner.byte);
-        let text = self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos]
-            .to_string();
+        let text = Cow::Borrowed(
+            &self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos],
+        );
         let node = self.inner.parser.push_spanned(
             Kind::Text(text),
             self.inner.parser.pos - length,
@@ -739,7 +808,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     pub fn scan_one(&mut self) -> crate::extension::Run {
         let (can_open, can_close) = self.inner.parser.scan_one_delim();
         let end = self.inner.parser.pos;
-        let text = self.inner.parser.input[end - 1..end].to_string();
+        let text = Cow::Borrowed(&self.inner.parser.input[end - 1..end]);
         let node = self
             .inner
             .parser
@@ -775,7 +844,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let Some((node, position)) = self.inner.pending.take() else {
             panic!("push_quote without a pending scan_one");
         };
-        self.inner.parser.pool[node as usize].kind = Kind::Text(unmatched.to_owned());
+        self.inner.parser.pool[node as usize].kind = Kind::Text(Cow::Borrowed(unmatched));
         if run.can_open || run.can_close {
             self.inner.parser.delims.push(DelimCell {
                 alive: true,
@@ -802,7 +871,9 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let start = self.inner.parser.pos;
         let end = self.inner.parser.char_end(start.saturating_add(take));
         self.inner.parser.pos = end;
-        self.inner.parser.push_spanned(Kind::Text(text), start, end);
+        self.inner
+            .parser
+            .push_spanned(Kind::Text(Cow::Owned(text)), start, end);
     }
 
     /// Consumes the next `take` bytes from the cursor (at least the
@@ -992,7 +1063,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             if text.len() < n {
                 n -= text.len();
                 unwritten += text.len();
-                text.clear();
+                truncate(text, 0);
                 cell.end = cell.start;
                 cursor = cell.prev;
             } else {
@@ -1001,7 +1072,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
                     keep -= 1;
                 }
                 let gone = text.len() - keep;
-                text.truncate(keep);
+                truncate(text, keep);
                 cell.end -= gone as u32;
                 unwritten += gone;
                 n = 0;
@@ -1013,6 +1084,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     /// Emits a link around the span `[pos - rewind, pos + take)`,
     /// unwriting the rewind first and consuming the whole span.
     fn emit_link(&mut self, rewind: usize, take: usize, url: String) {
+        let url = Cow::Owned(url);
         let mut rewind = if rewind > 0 { self.unput(rewind) } else { 0 };
         // Unwritten text is normally the source's bytes before the
         // cursor; after an escape or a character reference it is
@@ -1022,7 +1094,8 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             rewind += 1;
         }
         let take = self.parser.char_end(self.parser.pos.saturating_add(take)) - self.parser.pos;
-        let text = self.parser.input[self.parser.pos - rewind..self.parser.pos + take].to_string();
+        let text =
+            Cow::Borrowed(&self.parser.input[self.parser.pos - rewind..self.parser.pos + take]);
         let link = self.parser.alloc(Kind::Link {
             url,
             title: None,
@@ -1098,16 +1171,22 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // The image marker stays a text node of its own,
                         // as the reference keeps it: a footnote claim
                         // leaves it behind, a matched link removes it.
-                        let bang =
-                            self.push_spanned(Kind::Text("!".to_string()), self.pos, self.pos + 1);
+                        let bang = self.push_spanned(
+                            Kind::Text(Cow::Borrowed("!")),
+                            self.pos,
+                            self.pos + 1,
+                        );
                         self.pos += 1;
-                        let id =
-                            self.push_spanned(Kind::Text("[".to_string()), self.pos, self.pos + 1);
+                        let id = self.push_spanned(
+                            Kind::Text(Cow::Borrowed("[")),
+                            self.pos,
+                            self.pos + 1,
+                        );
                         self.pos += 1;
                         self.push_bracket(true, id, Some(bang));
                     } else {
                         self.pos += 1;
-                        self.push_spanned(Kind::Text("!".to_string()), self.pos - 1, self.pos);
+                        self.push_spanned(Kind::Text(Cow::Borrowed("!")), self.pos - 1, self.pos);
                     }
                 }
                 b']' => self.handle_close_bracket(),
@@ -1157,7 +1236,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     }
 
     /// Allocates a cell and appends it to the output list.
-    fn push(&mut self, kind: Kind) -> u32 {
+    fn push(&mut self, kind: Kind<'a>) -> u32 {
         let id = self.pool.len() as u32;
         self.pool.push(Cell {
             alive: true,
@@ -1181,7 +1260,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Allocates a cell with its byte range in the inline text and
     /// appends it to the output list.
-    fn push_spanned(&mut self, kind: Kind, start: usize, end: usize) -> u32 {
+    fn push_spanned(&mut self, kind: Kind<'a>, start: usize, end: usize) -> u32 {
         let id = self.push(kind);
         let cell = &mut self.pool[id as usize];
         cell.start = start as u32;
@@ -1190,7 +1269,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     }
 
     /// Allocates a detached container cell (not in any list yet).
-    fn alloc(&mut self, kind: Kind) -> u32 {
+    fn alloc(&mut self, kind: Kind<'a>) -> u32 {
         let id = self.pool.len() as u32;
         self.pool.push(Cell {
             alive: true,
@@ -1313,17 +1392,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         {
             end += 1;
         }
-        let mut text = self.input[start..end].to_string();
+        let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace
         // definition includes vertical tab and form feed.
         if end < self.bytes.len() && matches!(self.bytes[end], b'\n' | b'\r') {
-            while matches!(
-                text.as_bytes().last(),
-                Some(b' ') | Some(b'\t') | Some(b'\x0B') | Some(b'\x0C')
-            ) {
-                text.pop();
-            }
+            text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C']);
         }
         let text_len = text.len();
         self.pos = end;
@@ -1333,7 +1407,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         if text_len == 0 {
             return;
         }
-        self.push_spanned(Kind::Text(text), start, start + text_len);
+        self.push_spanned(Kind::Text(Cow::Borrowed(text)), start, start + text_len);
     }
 
     /// Handles a line break inside the block's text.
@@ -1383,7 +1457,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // matching the reference's node for an escape: hooks
                 // reading the sibling chain see the wrapper, not text.
                 let esc = self.alloc(Kind::Escaped);
-                let text = self.alloc(Kind::Text((next as char).to_string()));
+                let text = self.alloc(Kind::Text(Cow::Borrowed(
+                    &self.input[self.pos - 1..self.pos],
+                )));
                 {
                     let cell = &mut self.pool[esc as usize];
                     cell.start = (self.pos - 2) as u32;
@@ -1409,7 +1485,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.push_spanned(Kind::HardBreak, bs as usize, nl_end as usize);
             }
             _ => {
-                self.push_spanned(Kind::Text("\\".to_string()), self.pos - 1, self.pos);
+                self.push_spanned(Kind::Text(Cow::Borrowed("\\")), self.pos - 1, self.pos);
             }
         }
     }
@@ -1459,7 +1535,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         };
         if numticks > MAXBACKTICKS || optimistic_fail {
             let tstart = self.pos - numticks;
-            self.push_spanned(Kind::Text("`".repeat(numticks)), tstart, self.pos);
+            self.push_spanned(
+                Kind::Text(Cow::Borrowed(&self.input[tstart..self.pos])),
+                tstart,
+                self.pos,
+            );
             return;
         }
         match self.scan_to_closing_backticks(numticks) {
@@ -1470,13 +1550,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // per CommonMark when they emit.
                 let content = &self.input[startpos..closer - numticks];
                 self.pos = closer;
-                self.push_spanned(Kind::Code(content.to_string()), startpos - numticks, closer);
+                self.push_spanned(
+                    Kind::Code(Cow::Borrowed(content)),
+                    startpos - numticks,
+                    closer,
+                );
             }
             None => {
                 self.scanned_for_backticks = true;
                 self.pos = startpos;
                 self.push_spanned(
-                    Kind::Text("`".repeat(numticks)),
+                    Kind::Text(Cow::Borrowed(&self.input[startpos - numticks..startpos])),
                     startpos - numticks,
                     startpos,
                 );
@@ -1522,10 +1606,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         match entities::scan_entity(&self.input[self.pos..]) {
             Some((text, len)) => {
                 self.pos += len;
-                self.push_spanned(Kind::Text(text), amp, self.pos);
+                self.push_spanned(Kind::Text(Cow::Owned(text)), amp, self.pos);
             }
             None => {
-                self.push_spanned(Kind::Text("&".to_string()), amp, self.pos);
+                self.push_spanned(Kind::Text(Cow::Borrowed("&")), amp, self.pos);
             }
         }
     }
@@ -1533,7 +1617,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans an emphasis delimiter run and records it.
     fn handle_delim(&mut self, ch: u8) {
         let (numdelims, can_open, can_close) = self.scan_delims(ch);
-        let text = self.input[self.pos - numdelims..self.pos].to_string();
+        let text = Cow::Borrowed(&self.input[self.pos - numdelims..self.pos]);
         let id = self.push_spanned(Kind::Text(text), self.pos - numdelims, self.pos);
         if can_open || can_close {
             self.delims.push(DelimCell {
@@ -1663,7 +1747,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Opens a link or image bracket.
     fn handle_open_bracket(&mut self) {
-        let id = self.push_spanned(Kind::Text("[".to_string()), self.pos, self.pos + 1);
+        let id = self.push_spanned(Kind::Text(Cow::Borrowed("[")), self.pos, self.pos + 1);
         self.pos += 1;
         self.push_bracket(false, id, None);
     }
@@ -1673,19 +1757,19 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.pos += 1;
         let initial_pos = self.pos;
         let Some(opener_index) = (self.brackets.len()).checked_sub(1) else {
-            self.push_spanned(Kind::Text("]".to_string()), initial_pos - 1, initial_pos);
+            self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
             return;
         };
         let is_image = self.brackets[opener_index].image;
         if !is_image && self.no_link_openers {
             self.brackets.pop();
-            self.push_spanned(Kind::Text("]".to_string()), initial_pos - 1, initial_pos);
+            self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
             return;
         }
         let after_link_text_pos = self.pos;
 
         // An inline link: `(url "title")`.
-        let mut matched: Option<(String, Option<String>)> = None;
+        let mut matched: Option<(Cow<'a, str>, Option<Cow<'a, str>>)> = None;
         if self.bytes.get(self.pos) == Some(&b'(') {
             let after_paren = self.pos + 1;
             let sps = scan_spacechars(self.bytes, after_paren);
@@ -1723,48 +1807,45 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // definition: the exported trees show `linkReference` nodes for
         // these, with the label as written and the reference form the
         // source used.
-        let mut reference: Option<crate::node::LinkRef<'static>> = None;
+        let mut reference: Option<crate::node::LinkRef<'a>> = None;
         if matched.is_none() {
             // A reference link: a following label or the link text itself.
             self.pos = after_link_text_pos;
-            let mut scanned_label: Option<String> = None;
-            if let Some((label, len)) = scan_link_label(self.bytes, self.pos) {
+            let mut scanned_label: Option<&'a str> = None;
+            if let Some((label, len)) = scan_link_label(self.input, self.pos) {
                 self.pos += len;
                 scanned_label = Some(label);
             } else {
                 self.pos = initial_pos;
             }
-            let shortcut = scanned_label.as_ref().is_none_or(String::is_empty)
+            let shortcut = scanned_label.is_none_or(str::is_empty)
                 && !self.brackets[opener_index].bracket_after;
-            let mut raw_label = scanned_label.clone();
+            let mut raw_label = scanned_label;
             if shortcut {
                 // The link text itself becomes the label.
                 let text_start = self.brackets[opener_index].position;
-                raw_label = Some(self.input[text_start..initial_pos - 1].to_string());
+                raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
-            if let Some(label) = &raw_label {
+            if let Some(label) = raw_label {
                 self.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.label_scratch);
                 if let Some(def) = self.link_defs.get(self.label_scratch.as_str()) {
-                    matched = Some((
-                        def.destination.to_string(),
-                        def.title.as_ref().map(|t| t.to_string()),
-                    ));
+                    matched = Some((def.destination.clone(), def.title.clone()));
                     // The scanned label decides the form: a non-empty
                     // one is a full reference, an empty one a collapsed
                     // reference, none a shortcut reference.
-                    let kind = match &scanned_label {
+                    let kind = match scanned_label {
                         Some(label) if !label.is_empty() => crate::node::LinkRefKind::Full,
                         Some(_) => crate::node::LinkRefKind::Collapsed,
                         None => crate::node::LinkRefKind::Shortcut,
                     };
                     reference = Some(crate::node::LinkRef {
-                        label: raw_label.clone().unwrap_or_default().into(),
+                        label: Cow::Borrowed(label),
                         kind,
                     });
                 }
             }
-            broken_label = raw_label;
+            broken_label = raw_label.map(str::to_owned);
         }
 
         match matched {
@@ -1953,7 +2034,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                     while cut > 0 && !text.is_char_boundary(cut) {
                                         cut -= 1;
                                     }
-                                    (text[..cut].to_owned(), text[cut..].to_owned(), cut)
+                                    split_text(text, cut)
                                 };
                                 self.pool[cur as usize].kind = Kind::Text(head);
                                 let cell_end = self.pool[cur as usize].end;
@@ -2037,7 +2118,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     let retried = self.brackets[opener_index].rescued;
                     self.brackets.pop();
                     self.pos = initial_pos;
-                    self.push_spanned(Kind::Text("]".to_string()), initial_pos - 1, initial_pos);
+                    self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
                     if !retried {
                         // The group matched nothing: no inline link, no
                         // reference definition, no extension claim. The
@@ -2149,11 +2230,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // A closing quote takes its closing text whether or not
                 // it found an opener; a pair also turns the opener's.
                 let closer_node = self.delims.cells[closer_id as usize].node;
-                self.pool[closer_node as usize].kind = Kind::Text(close.to_owned());
+                self.pool[closer_node as usize].kind = Kind::Text(Cow::Borrowed(close));
                 closer = next_of(self, closer_id);
                 if let Some(opener_id) = opener_id {
                     let opener_node = self.delims.cells[opener_id as usize].node;
-                    self.pool[opener_node as usize].kind = Kind::Text(open.to_owned());
+                    self.pool[opener_node as usize].kind = Kind::Text(Cow::Borrowed(open));
                     self.delims.remove(opener_id);
                     self.delims.remove(closer_id);
                 }
@@ -2307,7 +2388,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             // them.
             let cell = &mut self.pool[closer_node as usize];
             if let Kind::Text(text) = &mut cell.kind {
-                text.replace_range(..use_delims, "");
+                drop_front(text, use_delims);
             }
             cell.start += use_delims as u32;
         }
@@ -2387,7 +2468,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Shortens a text cell in place, keeping the first `len` bytes.
     fn set_text_len(&mut self, id: u32, len: usize) {
         if let Kind::Text(text) = &mut self.pool[id as usize].kind {
-            text.truncate(len);
+            truncate(text, len);
         }
         let cell = &mut self.pool[id as usize];
         cell.end = cell.start + len as u32;
@@ -2410,34 +2491,34 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.pos += 1; // past '<'
         let lt = self.pos - 1;
         if let Some(len) = scan_autolink_uri(self.bytes, self.pos) {
-            let contents = self.input[self.pos..self.pos + len - 1].to_string();
+            let contents = &self.input[self.pos..self.pos + len - 1];
             self.pos += len;
-            let url = clean_autolink(&contents, false);
-            let text = entities::unescape_html_f(&contents);
+            let url = clean_autolink(contents, false);
+            let text = entities::unescape_html_f(contents);
             self.append_autolink(url, text, lt, self.pos);
             return;
         }
         if let Some(len) = scan_autolink_email(self.bytes, self.pos) {
-            let contents = self.input[self.pos..self.pos + len - 1].to_string();
+            let contents = &self.input[self.pos..self.pos + len - 1];
             self.pos += len;
-            let url = clean_autolink(&contents, true);
-            let text = entities::unescape_html_f(&contents);
+            let url = clean_autolink(contents, true);
+            let text = entities::unescape_html_f(contents);
             self.append_autolink(url, text, lt, self.pos);
             return;
         }
         if let Some(len) = self.scan_inline_html() {
-            let raw = self.input[self.pos - 1..self.pos - 1 + len].to_string();
+            let raw = Cow::Borrowed(&self.input[self.pos - 1..self.pos - 1 + len]);
             self.pos += len - 1;
             self.push_spanned(Kind::Html(raw), lt, self.pos);
         } else {
-            self.push_spanned(Kind::Text("<".to_string()), lt, self.pos);
+            self.push_spanned(Kind::Text(Cow::Borrowed("<")), lt, self.pos);
         }
     }
 
     /// Builds an autolink node with its single text child and appends it.
     /// The node's range is `[lt, end)`; the child covers the angle
     /// brackets' contents.
-    fn append_autolink(&mut self, url: String, text: String, lt: usize, end: usize) {
+    fn append_autolink(&mut self, url: Cow<'a, str>, text: Cow<'a, str>, lt: usize, end: usize) {
         let link = self.alloc(Kind::Link {
             url,
             title: None,
@@ -2673,7 +2754,8 @@ fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
 
 /// Scans a link label. Returns the raw label text and the number of bytes
 /// consumed, including the brackets. Unescaped brackets are not allowed.
-fn scan_link_label(bytes: &[u8], start: usize) -> Option<(String, usize)> {
+fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
+    let bytes = input.as_bytes();
     let len = bytes.len();
     if bytes.get(start) != Some(&b'[') {
         return None;
@@ -2701,23 +2783,11 @@ fn scan_link_label(bytes: &[u8], start: usize) -> Option<(String, usize)> {
         }
     }
     if bytes.get(i) == Some(&b']') {
-        let label = trim_ascii_spaces(&bytes[start + 1..i]);
+        // `[` and `]` are ASCII, so both ends sit on boundaries.
+        let label = input[start + 1..i].trim_matches(|c: char| c.is_ascii_whitespace());
         return Some((label, i + 1 - start));
     }
     None
-}
-
-/// Trims ASCII whitespace from both ends of a byte slice.
-fn trim_ascii_spaces(bytes: &[u8]) -> String {
-    let mut start = 0usize;
-    let mut end = bytes.len();
-    while start < end && bytes[start].is_ascii_whitespace() {
-        start += 1;
-    }
-    while end > start && bytes[end - 1].is_ascii_whitespace() {
-        end -= 1;
-    }
-    String::from_utf8_lossy(&bytes[start..end]).into_owned()
 }
 
 /// Decodes every HTML entity in `text` using the full entity table.
@@ -2775,7 +2845,7 @@ pub(crate) fn decode_label(raw: &str) -> String {
 
 /// Cleans a link destination: trims whitespace, decodes entities, then
 /// removes backslash escapes.
-pub(crate) fn clean_url(url: &str) -> String {
+pub(crate) fn clean_url(url: &str) -> Cow<'_, str> {
     // The trim follows the reference's `cmark_isspace`, whose class is
     // the spec's whitespace definition: vertical tab and form feed are
     // whitespace and trim away.
@@ -2786,7 +2856,7 @@ pub(crate) fn clean_url(url: &str) -> String {
 
 /// Cleans a link title: removes the surrounding quotes when present, then
 /// decodes entities and removes backslash escapes.
-pub(crate) fn clean_title(title: &str) -> Option<String> {
+pub(crate) fn clean_title(title: &str) -> Option<Cow<'_, str>> {
     let bytes = title.as_bytes();
     if bytes.is_empty() {
         return None;
@@ -2804,23 +2874,26 @@ pub(crate) fn clean_title(title: &str) -> Option<String> {
 
 /// Cleans an autolink destination: trims, prepends `mailto:` for email
 /// autolinks, then decodes entities.
-fn clean_autolink(url: &str, is_email: bool) -> String {
+fn clean_autolink(url: &str, is_email: bool) -> Cow<'_, str> {
     // The trim follows the reference's `cmark_isspace`, whose class is
     // the spec's whitespace definition: vertical tab and form feed are
     // whitespace and trim away.
     let trimmed =
         url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    let mut out = String::new();
+    let decoded = entities::unescape_html_f(trimmed);
     if is_email {
-        out.push_str("mailto:");
+        Cow::Owned(format!("mailto:{decoded}"))
+    } else {
+        decoded
     }
-    out.push_str(&entities::unescape_html_f(trimmed));
-    out
 }
 
 /// Removes backslashes that escape ASCII punctuation, copying the text
-/// between them a run at a time.
-fn unescape_backslashes(text: &str) -> String {
+/// between them a run at a time; text without one comes back borrowed.
+fn unescape_backslashes(text: &str) -> Cow<'_, str> {
+    if !text.contains('\\') {
+        return Cow::Borrowed(text);
+    }
     let bytes = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut run = 0usize;
@@ -2837,16 +2910,17 @@ fn unescape_backslashes(text: &str) -> String {
         }
     }
     out.push_str(&text[run..]);
-    out
+    Cow::Owned(out)
 }
 
 /// Decodes entities, then removes backslash escapes; text holding
-/// neither an `&` nor a backslash is copied as it is.
-fn unescape_all(text: &str) -> String {
-    if !text.bytes().any(|byte| byte == b'&' || byte == b'\\') {
-        return text.to_owned();
+/// neither comes back borrowed.
+fn unescape_all(text: &str) -> Cow<'_, str> {
+    let decoded = entities::unescape_html_f(text);
+    match unescape_backslashes(&decoded) {
+        Cow::Borrowed(_) => decoded,
+        Cow::Owned(unescaped) => Cow::Owned(unescaped),
     }
-    unescape_backslashes(&entities::unescape_html_f(text))
 }
 
 /// Scans a URI autolink body (after `<`). Returns the length including

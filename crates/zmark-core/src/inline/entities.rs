@@ -95,34 +95,29 @@ fn lookup(name: &str) -> Option<&'static [u32]> {
 }
 
 /// Decodes every entity in `text`, leaving unparseable `&` characters
-/// alone.
-pub(crate) fn unescape_html_f(text: &str) -> String {
-    if !text.contains('&') {
-        return text.to_string();
-    }
-    let bytes = text.as_bytes();
+/// alone; text without an `&` comes back borrowed.
+pub(crate) fn unescape_html_f(text: &str) -> std::borrow::Cow<'_, str> {
+    let Some(first) = text.find('&') else {
+        return std::borrow::Cow::Borrowed(text);
+    };
     let mut out = String::with_capacity(text.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'&' {
-            match scan_entity(&text[i + 1..]) {
-                Some((replacement, consumed)) => {
-                    out.push_str(&replacement);
-                    i += 1 + consumed;
-                }
-                None => {
-                    out.push('&');
-                    i += 1;
-                }
+    out.push_str(&text[..first]);
+    let mut rest = &text[first..];
+    // `rest` starts at an `&` on every pass.
+    while !rest.is_empty() {
+        match scan_entity(&rest[1..]) {
+            Some((replacement, consumed)) => {
+                out.push_str(&replacement);
+                rest = &rest[1 + consumed..];
             }
-        } else {
-            let start = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] & 0xC0 == 0x80 {
-                i += 1;
+            None => {
+                out.push('&');
+                rest = &rest[1..];
             }
-            out.push_str(&text[start..i]);
         }
+        let run = rest.find('&').unwrap_or(rest.len());
+        out.push_str(&rest[..run]);
+        rest = &rest[run..];
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
