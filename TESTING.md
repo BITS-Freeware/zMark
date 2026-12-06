@@ -835,6 +835,13 @@ seeds. The hour-long runs recorded so far:
   next text scan panicked slicing there (fixed for every trigger count,
   regression test in `extension_boundaries.rs`). The rerun hour ran
   718,293 executions with no finding.
+
+  The final fixes (decision 0067's email pass and the renderer's path
+  for a misplaced list item) touch what four of the targets cover, so
+  those four ran another hour together on the final code, four cores
+  shared, with no finding: `edit_sequence` 507,944 executions,
+  `exports` 364,113, `safe_preset` 2,146,439 and `host_boundary`
+  554,511.
 - 2026-11-13: `to_html` (full pipeline): 1 hour, 8.27M executions, 0 crashes, 0
   hangs, 0 OOMs. One real panic found in an earlier run (title
   post-processing slicing past a one-byte quoted title) fixed and made a
