@@ -199,3 +199,21 @@ fn a_prefix_end_inside_a_new_character_does_not_panic() {
         assert_update_matches(pair[0], pair[1], &options);
     }
 }
+
+/// A full parse skips a leading byte order mark and a fragment parse
+/// does not, so an edit in the first block of a document that starts
+/// with one (or gains or loses one) must not reparse a window from the
+/// first byte.
+#[test]
+fn an_edit_near_a_leading_byte_order_mark_matches_a_full_parse() {
+    let options = all_options();
+    for (old, new) in [
+        ("\u{feff}# a\n\nb\n", "\u{feff}# ab\n\nb\n"),
+        ("\u{feff}# a\n\nb\n", "# a\n\nb\n"),
+        ("# a\n\nb\n", "\u{feff}# a\n\nb\n"),
+        ("\u{feff}a\n\nb\n", "\u{feff}- a\n\nb\n"),
+    ] {
+        assert_update_matches(old, new, &options);
+        assert_update_matches(old, new, &zmark_core::extension::Options::new());
+    }
+}

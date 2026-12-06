@@ -16,24 +16,26 @@ fn autolink_html(src: &str) -> String {
     render_with(&parse_with(src, &options), &options)
 }
 
-/// `check_domain`'s guards: a one-byte slice is zero, the
-/// allow-short form needs no dot, the non-short form needs one, and
-/// more than ten segments accepts an underscore anyway.
+/// `check_domain`'s guards: the allow-short form needs no dot, the
+/// non-short form needs one, and more than ten segments accepts an
+/// underscore anyway.
 #[test]
 fn check_domain_rules() {
-    // The scan excludes the last byte on purpose; the caller extends
-    // to the line end, so a short subject still links.
+    // The scan excludes the subject's last byte on purpose; the caller
+    // extends to the line end, so a short subject still links.
     assert_eq!(
         autolink_html("www.a"),
         "<p><a href=\"http://www.a\">www.a</a></p>\n",
         "the excluded last byte is added by the line-end extension"
     );
-    // A one-byte host declines (check_domain's scan window is empty),
-    // but two bytes suffice.
+    // A one-byte host links: the reference's scan window is empty, and
+    // the short form returns the one byte it started from. This test
+    // once asserted the opposite; the cmark-gfm differential showed
+    // cmark-gfm 0.29.0.gfm.13 links it.
     assert_eq!(
         autolink_html("http://a"),
-        "<p>http://a</p>\n",
-        "a one-byte host declines"
+        "<p><a href=\"http://a\">http://a</a></p>\n",
+        "a one-byte host links"
     );
     assert_eq!(
         autolink_html("http://ab"),
@@ -408,4 +410,65 @@ fn trait_surface() {
         "<p><a href=\"http://www.x.com\">www.x.com</a></p>\n"
     );
     assert_eq!(autolink_html(":x"), "<p>:x</p>\n");
+}
+
+fn gfm_html(src: &str) -> String {
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("gfm").expect("a built-in name") {
+        options.extension(extension);
+    }
+    render_with(&parse_with(src, &options), &options)
+}
+
+/// The reference's domain scan runs to the end of the whole subject,
+/// not of the line, and stops one byte early; so the last byte of a
+/// line that a line break follows is scanned, and `www.` there finds
+/// its dot (found by the cmark-gfm differential).
+#[test]
+fn a_domain_scan_reaches_the_end_of_a_line_a_break_follows() {
+    assert_eq!(
+        autolink_html("www.\nx"),
+        "<p><a href=\"http://www\">www</a>.\nx</p>\n"
+    );
+    assert_eq!(
+        autolink_html("http://a\nb"),
+        "<p><a href=\"http://a\">http://a</a>\nb</p>\n"
+    );
+    // On the subject's last line the last byte is still left out.
+    assert_eq!(autolink_html("x\nwww."), "<p>x\nwww.</p>\n");
+}
+
+/// The autolink's trigger characters, `w` and `:`, are ordinary
+/// characters to the emphasis flanking rules: the reference steps over
+/// the characters of emphasis extensions only (found by the cmark-gfm
+/// differential).
+#[test]
+fn autolink_triggers_do_not_change_emphasis_flanking() {
+    assert_eq!(gfm_html("1*w*"), "<p>1<em>w</em></p>\n");
+    assert_eq!(gfm_html("_w__`"), "<p><em>w</em>_`</p>\n");
+    assert_eq!(gfm_html("*b\n:*"), "<p><em>b\n:</em></p>\n");
+    assert_eq!(gfm_html("~w 0~"), "<p><del>w 0</del></p>\n");
+}
+
+/// A second `@` restarts the email scan at the new anchor with fresh
+/// state. The reference keeps the abandoned candidate's period count and
+/// scheme flags, linking a domain with no period and dropping `mailto:`
+/// from an `href` (found by the cmark-gfm differential); zMark follows
+/// the GFM specification's rules.
+#[test]
+fn an_email_scan_restarted_at_a_second_at_sign_starts_fresh() {
+    assert_eq!(gfm_html("x@y.d@p\n"), "<p>x@y.d@p</p>\n");
+    assert_eq!(
+        gfm_html("mailto:x@y.z@e.fg\n"),
+        "<p>mailto:x@<a href=\"mailto:y.z@e.fg\">y.z@e.fg</a></p>\n"
+    );
+    assert_eq!(
+        gfm_html("xmpp:x@y.z/r@e.fg\n"),
+        "<p>xmpp:x@y.z/<a href=\"mailto:r@e.fg\">r@e.fg</a></p>\n"
+    );
+    // A real scheme on the address itself still holds.
+    assert_eq!(
+        gfm_html("mailto:a@b.cd\n"),
+        "<p><a href=\"mailto:a@b.cd\">mailto:a@b.cd</a></p>\n"
+    );
 }

@@ -230,9 +230,12 @@ impl<'t> Cursor<'t> {
         self.partial_tab = 0;
     }
 
-    /// Advances `n` bytes, tabs expanding to tab stops of four.
+    /// Advances `n` bytes, tabs expanding to tab stops of four, and
+    /// stops at the end of the line. The count can come from a host
+    /// (up to `u32::MAX`), so the walk is bounded by the line, not by
+    /// the count.
     pub(super) fn bump_n(&mut self, n: usize) {
-        for _ in 0..n {
+        for _ in 0..n.min(self.line.len().saturating_sub(self.pos)) {
             self.bump();
         }
     }

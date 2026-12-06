@@ -528,8 +528,10 @@ pub trait Extension: Send + Sync {
     /// Decides whether a raw HTML literal that starts at `<` may pass
     /// through the output as is. Returning false has the renderer
     /// replace that one `<` with `&lt;`; every other `<` in the same
-    /// literal is checked on its own, exactly like the reference's
-    /// html-filter hook. The default allows everything.
+    /// literal is checked on its own, in inline raw HTML as in an HTML
+    /// block. (The reference checks only the start of inline raw HTML;
+    /// see `zmark_ext::tagfilter` for why zMark checks every `<`.) The
+    /// default allows everything.
     fn html_filter(&self, literal: &[u8]) -> bool {
         let _ = literal;
         true

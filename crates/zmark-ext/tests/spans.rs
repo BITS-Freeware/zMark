@@ -248,3 +248,43 @@ fn autolink_pieces_split_only_text_that_is_its_source() {
         }
     }
 }
+
+#[test]
+fn text_kept_in_front_of_a_table_maps_back_to_the_source() {
+    // Regression (found by fuzzing the exporters): the lines a table
+    // keeps in front of its header became a new paragraph with no map
+    // from its text to the source, so its inline spans counted the
+    // text's bytes from the paragraph's start. A NUL there is three
+    // bytes of U+FFFD in the text but one in the source; the spans ran
+    // past the paragraph, and the mdast export panicked slicing the
+    // source inside a character.
+    let source = "\0\0[[a *b*]] \u{fffd}c\n|x|\n|-|\n";
+    let document = parse_with(source, &all());
+    assert_spans_on_boundaries(&document, source);
+    let texts = texts_of(&document, source, "text");
+    assert_eq!(texts.first().map(|(slice, _)| *slice), Some("\0\0"));
+    assert_eq!(texts.get(1).map(|(slice, _)| *slice), Some(" \u{fffd}c"));
+    let links = texts_of(&document, source, "wiki_link");
+    assert_eq!(links.first().map(|(slice, _)| *slice), Some("[[a *b*]]"));
+}
+
+#[test]
+fn text_kept_in_front_of_a_table_maps_around_escaped_pipes() {
+    // The kept text has its `\|` unescaped, as the reference does, so it
+    // is a byte shorter than its source per escape; spans still cover
+    // the source, escapes included.
+    let source = "  a\\|b *c\\|d* e\n|x|\n|-|\n";
+    let mut options = Options::new();
+    options.extension(zmark_ext::tables());
+    let document = parse_with(source, &options);
+    assert_spans_on_boundaries(&document, source);
+    let texts = texts_of(&document, source, "text");
+    assert_eq!(
+        texts[..3],
+        [
+            ("a\\|b ", "a|b ".to_owned()),
+            ("c\\|d", "c|d".to_owned()),
+            (" e", " e".to_owned()),
+        ]
+    );
+}

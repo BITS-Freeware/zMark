@@ -813,6 +813,15 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.rest_of_line()
     }
 
+    /// Whether a line break follows [`rest_of_line`](Self::rest_of_line)
+    /// in the subject, so the subject goes on past the current line.
+    /// The reference's matchers see the whole subject; a scan whose
+    /// bound is the subject's end, not the line's, needs to know.
+    #[must_use]
+    pub fn line_break_follows(&self) -> bool {
+        self.inner.parser.pos + self.inner.rest_of_line().len() < self.inner.parser.bytes.len()
+    }
+
     /// The subject's bytes from the start of the current line to the
     /// cursor, as the reference's chunk view lets a matcher rewind
     /// before the trigger byte: a newline or carriage return bounds

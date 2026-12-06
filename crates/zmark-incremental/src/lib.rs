@@ -368,6 +368,14 @@ impl Editor {
                 return None;
             }
         }
+        // Guard: a full parse skips a leading byte order mark, and a
+        // fragment parse does not, so a window from the first byte of a
+        // source that starts with one takes the full parse.
+        if prefix_end == 0
+            && (old_source.starts_with('\u{feff}') || new_source.starts_with('\u{feff}'))
+        {
+            return None;
+        }
         // Guard: bytes before the first reparsed block belong to no
         // block. They are droppable only as whole blank lines — a full
         // parse gives blank lines no nodes, definitions or problems —

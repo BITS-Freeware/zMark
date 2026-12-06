@@ -1,8 +1,10 @@
 //! Positions an extension hands the parser in bytes or columns can
 //! name a point inside a UTF-8 character. The parser must never act on
 //! such a point: it would slice text inside a character, or give a node
-//! a span that no exporter can turn into a line and column. Each case
-//! here was found by fuzzing the host boundary and the package loader.
+//! a span that no exporter can turn into a line and column. A count can
+//! also reach far past the end of the line, and must cost no more than
+//! the line. Each case here was found by fuzzing the host boundary and
+//! the package loader.
 
 use std::sync::Arc;
 use zmark_core::Document;
@@ -247,4 +249,105 @@ fn a_claim_never_cuts_a_decoded_character_reference() {
     let document = parse_with(source, &options_with(Claimer { end: 2 }));
     assert_eq!(text_span(&document, "ab"), (1, 3));
     assert_eq!(text_span(&document, "c"), (3, 4));
+}
+
+/// Answers every line starting with `@` with a count far past the end
+/// of any line, as a host can (the C ABI's counts are `u32`).
+struct Greedy {
+    count: usize,
+}
+
+impl Extension for Greedy {
+    fn name(&self) -> &str {
+        "greedy"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![
+            KindDecl {
+                kind: "box".to_owned(),
+                container: true,
+                inline_text: false,
+                attrs: Vec::new(),
+            },
+            KindDecl {
+                kind: "tag".to_owned(),
+                container: true,
+                inline_text: true,
+                attrs: Vec::new(),
+            },
+        ]
+    }
+
+    fn contains_blocks(&self) -> bool {
+        true
+    }
+
+    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        match ctx.line() {
+            [b'@', b'@', ..] => {
+                ctx.seek_content(self.count);
+                ctx.open_extension_keep_rest("box".to_owned(), Box::new(()));
+            }
+            [b'@', ..] => ctx.consume(self.count),
+            _ => {}
+        }
+    }
+
+    fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+        if ctx.line().starts_with(b">") {
+            ctx.consume_cols(self.count);
+            ContinueOutcome::Continue
+        } else {
+            ContinueOutcome::Close
+        }
+    }
+
+    fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
+        ctx.claim_with_content("tag".to_owned(), Vec::new(), self.count);
+    }
+
+    fn render(
+        &self,
+        node: &zmark_core::extension::ExtNode,
+        children: &[RenderedChild<'_>],
+        out: &mut String,
+    ) {
+        out.push_str(&format!("<{}>", node.kind));
+        for child in children {
+            out.push_str(&child.html);
+        }
+        out.push_str(&format!("</{}>", node.kind));
+    }
+}
+
+/// Parses and renders `source` on another thread, failing if that takes
+/// longer than `limit`.
+fn render_within(source: &'static str, extension: Greedy, limit: std::time::Duration) -> String {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let options = options_with(extension);
+        let document = parse_with(source, &options);
+        assert_spans_on_boundaries(source, &document);
+        let _ = done.send(render_with(&document, &options));
+    });
+    finished
+        .recv_timeout(limit)
+        .expect("parsing took as long as the count, not the line")
+}
+
+#[test]
+fn a_count_past_the_line_costs_no_more_than_the_line() {
+    // A count stops at the end of the line it counts on: each line
+    // here is taken whole, and the claim keeps the whole content. The
+    // block-start consume once stepped once per unit of the count, so
+    // a host that answered `u32::MAX` held the parser for seconds on a
+    // short line (found by the host-boundary fuzzer), and `usize::MAX`
+    // held it for ever.
+    let source = "@ a\n\n[b] c\n\n@@ d\n> e\n";
+    let limit = std::time::Duration::from_secs(10);
+    for count in [usize::MAX, u32::MAX as usize] {
+        let html = render_within(source, Greedy { count }, limit);
+        assert_eq!(html, "<p><tag>b</tag> c</p>\n<box></box>", "count {count}");
+    }
 }

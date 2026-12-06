@@ -685,8 +685,8 @@ pub(super) struct ScannedDef {
     pub destination: String,
     /// The optional title, with backslash escapes resolved.
     pub title: Option<String>,
-    /// Whether the construct consumed the title: `false` when the title
-    /// failed its own end-of-line check and the definition ends at the
+    /// `false` when what looked like a title had text after it on its
+    /// line, so the definition has no title and ends at the
     /// destination's line.
     pub titled: bool,
     /// How many bytes of `text` the definition consumed, through the end of
@@ -748,8 +748,10 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef> {
     // and tabs, at most one newline, spaces and tabs; then an optional
     // title; then spaces and a line end. When the direct end check fails
     // but a title was scanned, the scan rewinds before the title and
-    // requires the destination's own line to end: the title stays captured
-    // while the title's line remains paragraph text.
+    // requires the destination's own line to end. The title is then not
+    // part of the definition, so the definition has none, and the title's
+    // line remains paragraph text (cmark 0.31.2 as released kept the
+    // title for link resolution; commonmark.js and cmark since do not).
     let mut j = i;
     while matches!(bytes.get(j), Some(b' ') | Some(b'\t')) {
         j += 1;
@@ -798,10 +800,9 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef> {
             return Some(ScannedDef {
                 label,
                 destination,
-                // The title failed its own end-of-line check: it stays
-                // captured for link resolution, but the definition's
-                // construct ends at the destination's line without it.
-                title: title.map(|(found, _)| found),
+                // Text followed what looked like a title, so it was no
+                // title: the definition ends at the destination's line.
+                title: None,
                 titled: false,
                 consumed,
             });

@@ -367,22 +367,31 @@ fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
 
 /// Prepares a converted paragraph's prefix as paragraph text: `\|`
 /// unescapes to `|` and the whole prefix is trimmed, as the reference
-/// implementations prepare a table's pre-header text.
-fn unescape_pipes_trim(raw: &str) -> String {
+/// implementations prepare a table's pre-header text. Returns the text
+/// with each of its bytes' offsets in `raw`: an unescaped `|` stands
+/// for the pipe after its backslash.
+fn unescape_pipes_trim(raw: &str) -> (String, Vec<usize>) {
     let mut out = String::with_capacity(raw.len());
+    let mut offsets = Vec::with_capacity(raw.len());
     let bytes = raw.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'\\' && bytes.get(i + 1) == Some(&b'|') {
             out.push('|');
+            offsets.push(i + 1);
             i += 2;
         } else {
             let ch = raw[i..].chars().next().unwrap();
             out.push(ch);
+            offsets.extend(i..i + ch.len_utf8());
             i += ch.len_utf8();
         }
     }
-    out.trim().to_owned()
+    let start = out.len() - out.trim_start().len();
+    let end = out.trim_end().len().max(start);
+    offsets.truncate(end);
+    offsets.drain(..start);
+    (out[start..end].to_owned(), offsets)
 }
 
 /// Parses the block structure of `src`.
@@ -712,7 +721,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             .arena
             .set_span(frame.id, Span::empty(block_start));
         if pre_len > 0 && pre_len <= text.len() {
-            let pre = unescape_pipes_trim(&text[..pre_len]);
+            let (pre, offsets) = unescape_pipes_trim(&text[..pre_len]);
             if !pre.is_empty() {
                 let parent = self.parser.open.last().unwrap().id;
                 let pre_end = text[..pre_len].trim_end().len();
@@ -720,15 +729,29 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                     .parser
                     .arena
                     .alloc(Node::Paragraph, map_range(0, pre_end));
+                // The kept text is not the paragraph's text: the trim
+                // and the unescaping moved its bytes. Each byte keeps
+                // the source offset of the paragraph byte it came from,
+                // so the inline phase maps its spans to the source.
+                let sources: Vec<usize> = offsets
+                    .iter()
+                    .map(|&at| match map {
+                        Some(map) => map.map_byte(at),
+                        None => frame.start_offset + at,
+                    })
+                    .collect();
+                let pre_map = TextMap::from_offsets(&pre, &sources);
+                let text_span = pre_map.map_span(0, pre.len(), frame.start_offset);
                 let text_id = self
                     .parser
                     .arena
-                    .alloc(Node::Text(Cow::Owned(pre)), Span::empty(frame.start_offset));
+                    .alloc(Node::Text(Cow::Owned(pre)), text_span);
                 self.parser.arena.push_child(pre_id, text_id);
                 let pre_index = pre_id.index();
                 if self.parser.last_line_blank.len() <= pre_index {
                     self.parser.last_line_blank.resize(pre_index + 1, false);
                 }
+                *self.parser.text_map_slot(pre_id) = Some(pre_map);
                 // The former paragraph node was the parent's last
                 // child; put the new paragraph in front of it.
                 let last = self.parser.arena.pop_child(parent);
@@ -936,6 +959,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // any line is parsed; the rest parses as if the prologue were
         // not part of the source, while spans keep their real offsets.
         let mut line_start = self.claim_front_matter();
+        // A document's leading byte order mark is not content: the
+        // reference skips one before the first line, so a heading or a
+        // list on that line still starts there. A fragment never starts
+        // a document, and a prologue claimed it already.
+        if line_start == 0 && self.claim_prologue && self.src.starts_with('\u{feff}') {
+            line_start = '\u{feff}'.len_utf8();
+        }
         while line_start < bytes.len() {
             // Lines end at `\n`, at `\r\n`, or at a bare `\r`, as in the
             // reference implementation; the carriage return itself is

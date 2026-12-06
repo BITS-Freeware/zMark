@@ -8,7 +8,8 @@
 //! inside matched URLs. The email matcher is a post-process pass over
 //! consolidated text nodes. All three port the reference's
 //! `extensions/autolink.c` exactly, including its punctuation trimming
-//! and its guards against pathological input.
+//! and its guards against pathological input, except where the email
+//! scan restarts at a second `@` (see `scan_emails`).
 
 use std::borrow::Cow;
 use zmark_core::arena::NodeId;
@@ -88,28 +89,33 @@ fn sd_autolink_issafe(url: &[u8]) -> bool {
 /// the check linear against denial of service. `allow_short` selects
 /// the scheme-URL form, whose host needs no dot.
 ///
-/// The scan stops one byte before the end on purpose; the caller
-/// extends the match to the line end afterwards, so the excluded byte
-/// is covered there. A one-byte slice returns zero, where the
-/// reference reads past its buffer; no input reaches that path, and
-/// declining keeps the Rust port memory-safe.
-fn check_domain(data: &[u8], allow_short: bool) -> usize {
-    let size = data.len();
+/// The reference scans the rest of the whole subject, not of the line,
+/// and stops one byte before its end; the caller extends the match to
+/// the line end afterwards. `data` is the rest of the line, and `size`
+/// the reference's length: one more than the line when a line break
+/// follows, which no host character can be, so the scan stops there
+/// as the reference's does. On the subject's last line the line's last
+/// byte is left out, and on any other it is scanned.
+fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
     let mut np = 0usize;
     let mut uscore1 = 0usize;
     let mut uscore2 = 0usize;
     let mut i = 1usize;
     while i < size.saturating_sub(1) {
-        if data[i] == b'\\' && i < size - 2 {
+        if data.get(i) == Some(&b'\\') && i < size - 2 {
             i += 1;
         }
-        if data[i] == b'_' {
+        let Some(&byte) = data.get(i) else {
+            // The line break after the line.
+            break;
+        };
+        if byte == b'_' {
             uscore2 += 1;
-        } else if data[i] == b'.' {
+        } else if byte == b'.' {
             uscore1 = uscore2;
             uscore2 = 0;
             np += 1;
-        } else if !is_valid_hostchar(&data[i..]) && data[i] != b'-' {
+        } else if !is_valid_hostchar(&data[i..]) && byte != b'-' {
             break;
         }
         i += 1;
@@ -121,14 +127,11 @@ fn check_domain(data: &[u8], allow_short: bool) -> usize {
 
     if allow_short {
         // A scheme URL's host needs no dot; the length of the valid
-        // sequence is enough.
-        if size <= 1 {
-            return 0;
-        }
-        return i;
+        // sequence is enough, one byte included.
+        return i.min(size);
     }
     // A valid domain needs at least a dot.
-    if np > 0 && size > 1 { i } else { 0 }
+    if np > 0 { i } else { 0 }
 }
 
 /// The reference's `autolink_delim`: trims the matched end. Balanced
@@ -203,7 +206,8 @@ fn www_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         return;
     }
 
-    let mut link_end = check_domain(data, false);
+    let size = data.len() + usize::from(ctx.line_break_follows());
+    let mut link_end = check_domain(data, size, false);
     if link_end == 0 {
         return;
     }
@@ -250,7 +254,8 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     }
 
     let mut link_end = 3; // "://"
-    let domain_len = check_domain(&data[link_end..], true);
+    let size = data.len() + usize::from(ctx.line_break_follows());
+    let domain_len = check_domain(&data[link_end..], size - link_end, true);
     if domain_len == 0 {
         return;
     }
@@ -337,7 +342,13 @@ fn scan_emails(content: &[u8]) -> Vec<EmailSpan> {
         let mut max_rewind = at_offset;
 
         // The reference's `found_at` label: a second `@` inside a
-        // candidate restarts here with the new anchor.
+        // candidate restarts here with the new anchor. Each candidate
+        // starts with fresh state, which the reference does not do: its
+        // jump back keeps the period count and the `mailto:`/`xmpp:`
+        // flags of the abandoned candidate, so `x@y.d@p` linked `y.d@p`
+        // although its domain has no period, and `mailto:x@y.z@e.fg`
+        // linked `y.z@e.fg` with no scheme in its `href`. Both break the
+        // GFM specification's rules for an email address.
         'found_at: loop {
             let window = start + offset;
             let at = window + max_rewind;
@@ -633,6 +644,13 @@ impl Extension for Autolink {
         // `w` starts a www domain; `:` starts a scheme URL. Email
         // addresses need no trigger: the post-process pass finds them.
         b"w:"
+    }
+
+    fn inline_skip_bytes(&self) -> &[u8] {
+        // `w` and `:` are ordinary characters to the emphasis flanking
+        // rules: the reference steps over the characters of emphasis
+        // extensions only (strikethrough's `~`), never the autolink's.
+        &[]
     }
 
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {

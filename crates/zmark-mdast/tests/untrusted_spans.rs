@@ -49,3 +49,23 @@ fn spans_off_the_boundaries_export() {
         assert!(json.contains("\"end\""), "{value}");
     }
 }
+
+#[test]
+fn a_wiki_link_in_text_kept_in_front_of_a_table_exports() {
+    // Regression (found by fuzzing the exporters): the text a table
+    // keeps in front of its header had spans counted in its NUL-replaced
+    // text, and the wiki link mapping sliced the source inside a
+    // character. Five NULs put the link's inner text, counted in the
+    // replaced text, inside the U+FFFD after it.
+    let source = "\0\0\0\0\0[[a *b*]] \u{fffd}c\n|x|\n|-|\n";
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("all").expect("the bundle exists") {
+        options.extension(extension);
+    }
+    let document = parse_with(source, &options);
+    let json = zmark_mdast::to_json(&zmark_mdast::to_mdast(source, &document), false);
+    assert!(
+        json.contains(r#""type":"wikiLink","target":"a *b*""#),
+        "{json}"
+    );
+}

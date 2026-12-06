@@ -75,6 +75,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `omit`, and no dangerous URL survives), `load_package` (packages
   loaded from memory) and `host_boundary` (a C host answering every
   hook from the input). All eleven targets run in the Fuzz workflow.
+- A differential test against cmark-gfm 0.29.0.gfm.13 (M20): 3,511
+  generated and fuzzed documents rendered with the GFM extensions on,
+  every difference listed with its cause, its label and its reason in
+  `tests/cmark-gfm/differences.json`. The pinned generator is
+  `tools/cmark-gfm/gen_cases.py`.
+- `InlineTriggerCtx::line_break_follows`, whether a line break follows
+  the subject's current line, for a trigger hook that scans to the end
+  of the paragraph as the reference's autolink scan does.
 
 ### Changed
 
@@ -149,7 +157,28 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   shifted every later span; an email autolink split a run that was
   not its source byte for byte as if it were; and an inline claim
   gave part of a decoded character reference the span of its first
-  bytes.
+  bytes. Later, the text a table keeps in front of its header had no
+  map to the source, so its inline spans were counted in the text as
+  rewritten (NULs replaced, `\|` unescaped, the ends trimmed); a wiki
+  link there panicked the mdast export. A block-start `consume` walked
+  once per unit of its count even past the end of the line, so a host
+  that answered `u32::MAX` held the parser for seconds on a short line.
+- A link reference definition kept a title that had more text after
+  it on its line (`[a]: /url` then `"t" ok`), and links to it carried
+  that title. The title is not part of the definition, as the
+  specification, commonmark.js and cmark since 0.31.2 agree; the line
+  stays paragraph text and the definition has no title. cmark 0.31.2
+  as released keeps it, so the core differential explains that one
+  difference case by case (decision 0065). Found by running the
+  differential against a newer cmark build.
+- Found by the cmark-gfm differential, each with a regression test:
+  the autolink triggers `w` and `:` changed the emphasis flanking of
+  the text around them; a `www.` domain at the end of a line that a
+  line break follows was not linked, because the domain scan stopped at
+  the line's end where the reference's runs on into the next byte;
+  `http://a`, a one-character host, was not linked; and a document
+  starting with a byte order mark kept it, so a heading on the first
+  line was a paragraph (cmark skips it).
 - `zmark_options_enable_host` freed the host's context when it refused
   a duplicate name but not when it refused invalid data, and the Swift
   binding leaked its box on a refusal. Every refusal now leaves the
