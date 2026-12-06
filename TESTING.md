@@ -28,8 +28,8 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does, as HTML, the JSON tree, mdast and CommonMark; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
 | Binding parity | Every C ABI entry point has a counterpart in every binding, or a stated reason it needs none, and `docs/bindings.md` is the table generated from the check | `tools/parity.py` | every CI run |
 | C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
-| Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI | `crates/zmark-wasm/node-tests/` | every CI run |
-| Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
+| Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI, in Node, Deno with no permissions, Chromium, Firefox and WebKit (on the page and in a module Web Worker) and WKWebView on macOS and the iOS simulator | `crates/zmark-wasm/js-tests/`, `crates/zmark-wasm/node-tests/`, `tools/browser-tests/`, `tools/deno-tests/`, `bindings/swift/Tests/` | every CI run (browsers on Linux, WKWebView on macOS) |
+| Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, on macOS and on the iOS simulator, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
 | Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/zmark-python/tests/` | every CI run |
 | mdast export | The mdast tree equals the reference JavaScript implementation's tree byte for byte on every spec example and boundary probe, and on the GFM, footnotes, front matter and math spec files except differences listed with a label and a reason | `crates/zmark-mdast/tests/` | every CI run |
 | micromark differential | zMark's HTML equals micromark's on the spec examples, the mdast probes and the GFM and front matter spec files, except differences listed with a label and a reason | `crates/zmark-ext/tests/micromark.rs`, `crates/zmark-ext/tests/micromark/` | every CI run |
@@ -368,7 +368,40 @@ imports it by name and runs the harness against the installed copy
 `zmark-wasm`: wasm-bindgen's shims for exported types cannot run off
 WebAssembly, so the contract is pinned where it actually runs.
 
-### The Swift binding and contract executable
+### The wasm binding where it runs (M19)
+
+The contract checks and the cross-binding runner live in
+`crates/zmark-wasm/js-tests/` and use no runtime's own API (decision
+0062). Each driver loads the glue its own way and passes in the
+conformance packages and case list:
+
+| Runtime | Driver | Where check.sh runs it |
+| --- | --- | --- |
+| Node | `crates/zmark-wasm/node-tests/run.mjs`, `cross.mjs` | everywhere |
+| Deno, no permissions granted | `tools/deno-tests/run.mjs` | everywhere |
+| Chromium, Firefox, WebKit: the page and a module Web Worker | `tools/browser-tests/run.mjs` (Playwright) | Linux |
+| WKWebView on macOS and the iOS simulator | `bindings/swift/Tests/ZMarkTests/WebKitTests.swift` | macOS |
+
+The browser driver serves the glue over local HTTP, so `init()`
+fetches the module as it does on a page. The Deno driver writes the
+glue, the suites and their inputs as plain modules and runs them with
+`--no-prompt` and no `--allow-*` flag, after checking that Deno reports
+no permission granted. Each runs the 74 contract checks. The browsers
+and Deno also run the cross-binding cases, which `tools/cross_binding.py`
+compares with the core. The WKWebView test compares them with the Swift
+binding's output.
+
+```sh
+(cd tools/browser-tests && npm ci && npx playwright install --with-deps chromium firefox webkit)
+node tools/browser-tests/run.mjs contract              # all three engines
+node tools/browser-tests/run.mjs contract firefox      # one engine
+(cd tools/deno-tests && npm ci)
+node tools/deno-tests/run.mjs contract npm             # the pinned Deno
+python3 tools/cross_binding.py --reference target/release/cross_reference \
+    --node node --deno npm --browser chromium --browser firefox --browser webkit
+```
+
+### The Swift binding, its contract and the XCTest suite
 
 `bindings/swift` is a Swift package that links the C ABI's static
 library (decision 0033). The XCFramework is a build artifact, never
@@ -385,7 +418,10 @@ not even for the iOS triples.
 ```sh
 sh bindings/swift/make-xcframework.sh aarch64-apple-darwin \
     aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios  # full framework
-cd bindings/swift && swift run ZMarkContract    # the contract executable
+cd bindings/swift && swift run ZMarkContract    # the contract, Command Line Tools only
+cd bindings/swift && swift test                 # the XCTest suite on macOS (needs Xcode)
+cd bindings/swift && xcodebuild test -scheme ZMark-Package \
+    -destination "platform=iOS Simulator,name=iPhone 16"   # on the simulator
 ```
 
 The contract executable mirrors the C contract test's byte-exact
@@ -393,10 +429,14 @@ expectations: the same HTML for plain and GFM rendering, one problem
 per author mistake, unknown-extension rejection listing the valid
 names, and documents that outlive their options. The C-only cases
 (null input, invalid UTF-8) are unreachable from Swift, where a
-`String` is always valid UTF-8 and never null. `scripts/check.sh`
-builds the full framework — macOS plus the iOS device and simulator
-slices — and runs the contract on macOS, and skips elsewhere; CI runs
-the same script, so the iOS paths are proven identically everywhere.
+`String` is always valid UTF-8 and never null. The checks live in the
+`ZMarkChecks` library, which the executable and the `ZMarkTests`
+XCTest suite share (decision 0062). The suite also runs the WebAssembly
+binding in WKWebView and probes whether a bare `JSContext` can run
+WebAssembly, printing the answer for each platform. `scripts/check.sh`
+builds the full framework (macOS plus the iOS device and simulator
+slices) and runs the suite on macOS and on the newest available iPhone
+simulator. It skips the suite elsewhere. CI runs the same script.
 
 ### The Python binding and its contract suite
 

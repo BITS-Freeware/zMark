@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>zMark browser suites</title>
+<script type="module">
+  // ?suite=contract|cross&context=page|worker. The outcome lands in
+  // window.zmarkOutcome for the Playwright driver to read.
+  import { run } from "./harness.mjs";
+
+  const params = new URLSearchParams(location.search);
+  const suite = params.get("suite");
+  const finish = (outcome) => {
+    window.zmarkOutcome = outcome;
+  };
+  if (params.get("context") === "worker") {
+    const worker = new Worker(`./worker.mjs?suite=${suite}`, { type: "module" });
+    worker.onmessage = (event) => finish(event.data);
+    worker.onerror = (event) => finish({ error: `worker: ${event.message}` });
+  } else {
+    run(suite).then(
+      (result) => finish({ result }),
+      (error) => finish({ error: String(error?.stack ?? error) }),
+    );
+  }
+</script>

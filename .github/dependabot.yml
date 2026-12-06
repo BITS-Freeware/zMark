@@ -8,3 +8,11 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /tools/browser-tests
+    schedule:
+      interval: weekly
+  - package-ecosystem: npm
+    directory: /tools/deno-tests
+    schedule:
+      interval: weekly

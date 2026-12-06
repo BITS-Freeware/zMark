@@ -1,0 +1,7 @@
+{
+  "private": true,
+  "description": "Pins the Deno that runs the WebAssembly binding's suites with no permissions granted (decision 0062). Install with `npm ci`; run through scripts/check.sh.",
+  "dependencies": {
+    "deno": "2.9.6"
+  }
+}
