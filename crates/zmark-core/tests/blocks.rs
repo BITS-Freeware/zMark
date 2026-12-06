@@ -124,11 +124,12 @@ fn reference_whitespace_and_control_bytes() {
     assert_eq!(html("a\u{a0}**b**"), "<p>a\u{a0}<strong>b</strong></p>");
     // An indented code block's final whitespace-only line is dropped.
     assert_eq!(html("\tx\u{1f}\n\t\t"), "<pre><code>x\u{1f}\n</code></pre>");
-    // A lazy continuation line keeps its leading whitespace, and a
-    // consumed reference definition does not hide it.
+    // A lazy continuation line loses its leading whitespace as any
+    // paragraph line does, also when a reference definition before it is
+    // consumed (decision 0066; cmark 0.31.2 keeps it).
     assert_eq!(
         html(">[-]:x\n    >"),
-        "<blockquote>\n<p>    &gt;</p>\n</blockquote>"
+        "<blockquote>\n<p>&gt;</p>\n</blockquote>"
     );
 }
 

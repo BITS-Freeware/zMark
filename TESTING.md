@@ -563,7 +563,8 @@ where zMark follows 0.31.2, so the two differ in places. Each
 differing case is listed in `tests/cmark-gfm/differences.json` with
 every cause it differs for, and each cause is a group with a label
 (`interpretation`, `spec-version`, `reference-quirk`, `extension`,
-`cmark-gfm-bug`, or `zmark-bug`, which fails the test until fixed)
+`cmark-gfm-bug`, `reference-bug`, or `zmark-bug`, which fails the test
+until fixed)
 and a reason. As with the micromark differential, the test holds both
 directions.
 
@@ -715,11 +716,11 @@ demonstration.
 
 ## Known Differences
 
-Against cmark, the reference implementation for plain CommonMark, every spec example matches byte for byte, and so does every differential case except in two explained ways that `crates/zmark-core/tests/differential.rs` checks case by case: a link to a dangerous URL, which zMark's renderer empties (the safe forms are compared instead), and a link reference definition whose title has text after it on its line. That title is not part of the definition, as the specification, commonmark.js and cmark after 0.31.2 agree; cmark 0.31.2 as released still resolves links with it. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
+Against cmark, the reference implementation for plain CommonMark, every spec example matches byte for byte, and so does every differential case except in three explained ways that `crates/zmark-core/tests/differential.rs` checks case by case: a link to a dangerous URL, which zMark's renderer empties (the safe forms are compared instead); a link reference definition whose title has text after it on its line, whose title is not part of the definition, as the specification, commonmark.js and cmark after 0.31.2 agree, though cmark 0.31.2 as released still resolves links with it; and a lazy continuation line's leading spaces and tabs, which the specification and commonmark.js remove as on any paragraph line and cmark 0.31.2 keeps (decision 0066). Where cmark 0.31.2 departs from the specification's text and commonmark.js does not, zMark follows the specification: the two cases so far are these lazy lines and a whitespace-only line after an empty list item's first line (decision 0066), and each has a regression fixture. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
 
 - micromark's HTML: 188 cases in 24 groups, in `crates/zmark-ext/tests/micromark/differences.json` (decision 0052).
 - remark's mdast trees for the GFM, footnote, front matter and math spec files: 49 cases in 16 groups, in `crates/zmark-mdast/tests/differences.json` (decision 0055).
-- cmark-gfm's HTML with the GFM extensions: 186 cases in 13 groups, in `tests/cmark-gfm/differences.json` (decision 0064). cmark-gfm follows CommonMark 0.29, so most are core rule changes since then.
+- cmark-gfm's HTML with the GFM extensions: 187 cases in 14 groups, in `tests/cmark-gfm/differences.json` (decision 0064). cmark-gfm follows CommonMark 0.29, so most are core rule changes since then.
 
 None of them is labeled a zMark bug. The built-in extensions' own choices of reference (cmark-gfm, comrak, GitHub's slugger) are listed in `docs/migration-guide.md`, "Known output differences".
 

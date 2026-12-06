@@ -51,6 +51,10 @@
     "definition-title": {
       "label": "cmark-gfm-bug",
       "reason": "A link reference definition whose title has more text after it on its line (`[a]: /url` then `\"t\" ok`): that title is not part of the definition, so links to it have no title, as the specification, commonmark.js and cmark after 0.31.2 agree. cmark-gfm, like cmark 0.31.2 as released, still gives the links that title; zMark does not."
+    },
+    "lazy-whitespace": {
+      "label": "reference-bug",
+      "reason": "A lazy continuation line that starts with spaces or tabs: it is paragraph continuation text, so the specification removes them, as it does from every paragraph line, and commonmark.js does too. cmark-gfm and cmark 0.31.2 keep them, at the start of a paragraph left after a consumed reference definition, after a hard break, in a code span and in raw HTML (decision 0066)."
     }
   },
   "cases": {
@@ -194,6 +198,7 @@
     "fuzz to_html b0c47581fb58": "vt-ff",
     "fuzz to_html b14da535f017": "symbol-punct",
     "fuzz to_html b2d8b19069b5": "symbol-punct",
+    "fuzz to_html b5e6915a4009": "lazy-whitespace",
     "fuzz to_html b7a8ad0a3b2f": "symbol-punct",
     "fuzz to_html b89f0a50de3d": "vt-ff",
     "fuzz to_html bc8140e3acd0": "vt-ff",

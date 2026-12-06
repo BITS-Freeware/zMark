@@ -36,7 +36,7 @@ fn corpus(name: &str) -> String {
 }
 
 /// The labels a difference may carry.
-const LABELS: [&str; 6] = [
+const LABELS: [&str; 7] = [
     // Both outputs are valid readings of the specification.
     "interpretation",
     // cmark-gfm follows CommonMark 0.29 where a later version of the
@@ -52,6 +52,10 @@ const LABELS: [&str; 6] = [
     // cmark-gfm differs from the specification it implements (CommonMark
     // 0.29 and the GFM specification) and from cmark 0.31.2.
     "cmark-gfm-bug",
+    // cmark-gfm and cmark 0.31.2 both break the specification's text
+    // where commonmark.js follows it; zMark follows the specification
+    // (decision 0066).
+    "reference-bug",
     // zMark is wrong. A difference with this label is a bug to fix, so
     // the test fails while one is listed.
     "zmark-bug",

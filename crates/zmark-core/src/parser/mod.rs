@@ -1063,9 +1063,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         depth,
                     )
                 {
-                    // The line's leading whitespace stays in the buffer;
-                    // the inline phase strips it after each newline, and a
-                    // consumed reference definition must not hide it.
+                    // A lazy line is paragraph continuation text, so its
+                    // leading whitespace goes as any continuation line's
+                    // does (decision 0066; cmark 0.31.2 keeps it).
+                    cursor.skip_to_content();
                     let id = self.open.last().unwrap().id;
                     self.append_paragraph_rest(
                         id,
@@ -2063,7 +2064,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             OpenKind::Paragraph { .. } => {
                 // A normal continuation line: its leading whitespace is
                 // consumed here, as the reference parser does. Lazy lines
-                // (handled in the walk) keep theirs.
+                // (handled in the walk) lose theirs there.
                 cursor.skip_to_content();
                 self.append_paragraph_rest(id, cursor, line_offset, line_stop, next_line_start);
                 Some(id)
@@ -2689,15 +2690,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Whether the block ends with a blank line, following the last-child
     /// chain through lists and items.
     fn ends_with_blank_line(&self, id: NodeId) -> bool {
-        if self.is_last_line_blank(id) {
-            return true;
-        }
-        match self.arena.kind(id) {
-            Node::List(_) | Node::Item(_) => match self.arena.last_child(id) {
-                Some(child) => self.ends_with_blank_line(child),
-                None => false,
-            },
-            _ => false,
+        let mut id = id;
+        loop {
+            if self.is_last_line_blank(id) {
+                return true;
+            }
+            match self.arena.kind(id) {
+                Node::List(_) | Node::Item(_) => match self.arena.last_child(id) {
+                    Some(child) => id = child,
+                    None => return false,
+                },
+                _ => return false,
+            }
         }
     }
 

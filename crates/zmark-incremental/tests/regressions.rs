@@ -217,3 +217,27 @@ fn an_edit_near_a_leading_byte_order_mark_matches_a_full_parse() {
         assert_update_matches(old, new, &zmark_core::extension::Options::new());
     }
 }
+
+/// An update copied the blocks it kept from the old tree with a
+/// recursive walk, so a deeply nested block before the edit overflowed
+/// the stack. The copy now runs on an explicit stack (decision 0063).
+#[test]
+fn a_deeply_nested_block_before_the_edit_is_copied_without_recursion() {
+    let deep = format!("{}a\n\npara\n", "> ".repeat(50_000));
+    let edited = deep.replace("para", "paragraph");
+    let options = zmark_core::extension::Options::new();
+    let editor = Editor::new(options.clone());
+    let previous = zmark_core::parser::parse_with(&deep, &options);
+    let (document, spans) = editor.update(&previous, &deep, &edited);
+    let full = zmark_core::parser::parse_with(&edited, &options);
+    assert_eq!(
+        zmark_core::basic_html::render(&document),
+        zmark_core::basic_html::render(&full),
+        "the update must match a full parse"
+    );
+    assert_eq!(
+        spans.len(),
+        1,
+        "only the edited paragraph changes, so the quote was copied"
+    );
+}

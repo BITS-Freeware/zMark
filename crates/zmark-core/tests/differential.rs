@@ -2,8 +2,9 @@
 //!
 //! Inputs are generated deterministically from a Markdown vocabulary and
 //! run through both engines; the HTML output must be byte-identical,
-//! except in the two ways `explained` checks: zMark's URL policy, and a
-//! definition title that cmark 0.31.2 as released keeps by mistake. The
+//! except in the three ways `explained` checks: zMark's URL policy, a
+//! definition title that cmark 0.31.2 as released keeps by mistake, and
+//! the leading whitespace of a lazy continuation line, which it keeps. The
 //! test skips itself when the `cmark` binary is not on PATH (CI installs
 //! it on Linux and macOS; Windows has no package, so the differential
 //! layer runs only where the reference binary exists).
@@ -217,8 +218,46 @@ fn without_titles(html: &str) -> String {
     out
 }
 
+/// `html` with the whitespace a lazy continuation line can carry taken
+/// out, outside code blocks: spaces and tabs at the start of a line or
+/// right after a tag go, and other runs of them shrink to one space (a
+/// code span turns the line ending before a lazy line into a space).
+fn without_lazy_whitespace(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    loop {
+        let (prose, code) = match rest.find("<pre>") {
+            Some(at) => rest.split_at(at),
+            None => (rest, ""),
+        };
+        let mut after_break = true;
+        let mut in_run = false;
+        for c in prose.chars() {
+            if c == ' ' || c == '\t' {
+                in_run = true;
+                continue;
+            }
+            if in_run && !after_break {
+                out.push(' ');
+            }
+            in_run = false;
+            out.push(c);
+            after_break = c == '\n' || c == '>';
+        }
+        if code.is_empty() {
+            break;
+        }
+        let end = code
+            .find("</pre>")
+            .map_or(code.len(), |at| at + "</pre>".len());
+        out.push_str(&code[..end]);
+        rest = &code[end..];
+    }
+    out
+}
+
 /// Whether zMark's output for `input` is right where it differs from
-/// the reference's in one of the two known, explained ways:
+/// the reference's in one of the three known, explained ways:
 ///
 /// - The source links to a dangerous URL. zMark's renderer writes an
 ///   empty destination (decision 0010) where `cmark --unsafe` writes
@@ -231,6 +270,11 @@ fn without_titles(html: &str) -> String {
 ///   0.31.2 as released still resolves links with it. The outputs must
 ///   then differ in `title` attributes only, and zMark must have dropped
 ///   such a title.
+/// - A lazy continuation line starts with spaces or tabs. It is
+///   paragraph continuation text, so they are not content, as the
+///   specification and commonmark.js agree; cmark 0.31.2 keeps them
+///   (decision 0066). zMark's output must then be shorter, and the two
+///   must agree once that whitespace is taken out of both.
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
     if url_attributes(theirs).any(zmark_core::basic_html::is_dangerous_url) {
         let mut options = zmark_core::extension::Options::new();
@@ -240,6 +284,13 @@ fn explained(input: &str, ours: &str, theirs: &str) -> bool {
             &options,
         );
         return safe == reference_safe_html(input);
+    }
+    let lazy_whitespace = input.lines().any(|line| line.starts_with([' ', '\t']));
+    if lazy_whitespace
+        && ours.len() < theirs.len()
+        && without_lazy_whitespace(ours) == without_lazy_whitespace(theirs)
+    {
+        return true;
     }
     let dropped_title = zmark_core::parser::parse_document(input)
         .defs

@@ -38,7 +38,7 @@ uses the label.
 - Where cmark 0.31.2 as released has a bug that cmark has since fixed,
   and the specification and commonmark.js agree with the fix, zMark
   follows the fix. Decision 0016's byte-for-byte rule holds everywhere
-  else.
+  else. (Decision 0066 widens this to bugs cmark has not fixed.)
 - The core differential explains each such difference case by case
   instead of listing inputs: for this one, the outputs must differ in
   `title` attributes only, and zMark must have dropped a definition's

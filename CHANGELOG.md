@@ -200,6 +200,21 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `http://a`, a one-character host, was not linked; and a document
   starting with a byte order mark kept it, so a heading on the first
   line was a paragraph (cmark skips it).
+- Found by a random differential against cmark and commonmark.js,
+  each with a regression test: an HTML block's opening tag was scanned
+  by a copy of the tag rule that differed from the inline one, so an
+  attribute without a value before another (`<b a c="d">`) made the
+  line paragraph text, and `=` with no value (`<b a=>`) opened an
+  HTML block. The block parser now uses the inline scanner.
+- A lazy continuation line's leading spaces and tabs are no longer
+  content: after a hard break they were dropped, but in a code span, in
+  raw HTML and after a consumed definition they were kept, as cmark
+  0.31.2 keeps them. The specification and commonmark.js remove them,
+  and so does zMark now (decision 0066).
+- Footnotes, checked against comrak: a definition nested in another
+  now renders inside it with one backref, in reference order, and a
+  description list in a definition after a blank line is a description
+  list instead of paragraph text.
 - `zmark_options_enable_host` freed the host's context when it refused
   a duplicate name but not when it refused invalid data, and the Swift
   binding leaked its box on a refusal. Every refusal now leaves the

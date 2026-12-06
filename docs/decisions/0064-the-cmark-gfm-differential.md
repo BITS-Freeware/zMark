@@ -34,7 +34,9 @@ behaviors break the rules the extensions exist to apply.
   `extension`, `reference-quirk`, `zmark-bug`), plus `spec-version`
   for a rule that changed between CommonMark 0.29 and 0.31, and
   `cmark-gfm-bug` for output that breaks the specification cmark-gfm
-  implements and differs from cmark 0.31.2.
+  implements and differs from cmark 0.31.2, and `reference-bug` for
+  output that breaks the specification in cmark-gfm and cmark 0.31.2
+  alike where commonmark.js follows it (decision 0066).
 - **Causes are found one at a time.** `tools/cmark-gfm/triage.py`
   shrinks a case to a minimal input that still differs, names the
   cause, removes it from the case (by rewriting the input or by
@@ -66,7 +68,7 @@ behaviors break the rules the extensions exist to apply.
   domain scan stopped at the end of a line where the reference's runs
   on, `http://a` was not linked, and a leading byte order mark was
   kept.
-- 186 cases differ, in 13 groups, none labeled `zmark-bug`:
+- 187 cases differ, in 14 groups, none labeled `zmark-bug`:
 
   | Label | Cases | Groups |
   | --- | --- | --- |
@@ -75,6 +77,7 @@ behaviors break the rules the extensions exist to apply.
   | cmark-gfm-bug | 49 | Email scan restart (17), the tag filter's inline check (10), strong inside strong (7), unbalanced parentheses in a destination (6), a definition title with text after it (4, decision 0065), the emphasis opener search (3), footnote syntax with footnotes off (2), eight-digit character references (1) |
   | interpretation | 2 | An empty link title |
   | extension | 1 | An empty footnote definition, as comrak writes it |
+  | reference-bug | 1 | A lazy continuation line's leading whitespace (decision 0066) |
 
   A case counts once under each label it has; 33 cases have more than
   one cause. The triage tool names every one of them, so a case's list

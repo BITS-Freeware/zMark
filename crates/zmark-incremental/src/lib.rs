@@ -804,7 +804,10 @@ fn assemble<'doc>(
 }
 
 /// Mounts `source`'s subtree from `src` into `arena` under `parent`,
-/// shifting every span by `delta`. Returns the new root's id.
+/// shifting every span by `delta`. Returns the new root's id. Nodes are
+/// allocated in document order, as a recursive copy would, from an
+/// explicit stack, so nesting costs heap and never call stack
+/// (decision 0063).
 fn mount_subtree<'doc>(
     arena: &mut Arena<'doc>,
     src: &Arena<'doc>,
@@ -812,21 +815,29 @@ fn mount_subtree<'doc>(
     parent: NodeId,
     delta: isize,
 ) -> NodeId {
-    let new_id = arena.alloc(
-        src.kind(source).clone(),
-        shift_span(src.span(source), delta),
-    );
-    for (name, value) in src.attrs(source) {
-        arena.set_attr(new_id, name.clone(), value.clone());
+    let mut root = None;
+    let mut stack = vec![(source, parent)];
+    while let Some((source, parent)) = stack.pop() {
+        let new_id = arena.alloc(
+            src.kind(source).clone(),
+            shift_span(src.span(source), delta),
+        );
+        for (name, value) in src.attrs(source) {
+            arena.set_attr(new_id, name.clone(), value.clone());
+        }
+        if let Some(owner) = src.extension_of(source) {
+            arena.set_extension(new_id, owner);
+        }
+        arena.push_child(parent, new_id);
+        root.get_or_insert(new_id);
+        stack.extend(
+            src.children(source)
+                .iter()
+                .rev()
+                .map(|&child| (child, new_id)),
+        );
     }
-    if let Some(owner) = src.extension_of(source) {
-        arena.set_extension(new_id, owner);
-    }
-    arena.push_child(parent, new_id);
-    for child in src.children(source).to_vec() {
-        mount_subtree(arena, src, child, new_id, delta);
-    }
-    new_id
+    root.expect("the subtree has its root")
 }
 
 /// Extracts a checkpoint from a finished document: per-top-level-block
