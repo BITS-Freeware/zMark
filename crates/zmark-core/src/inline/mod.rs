@@ -2994,9 +2994,10 @@ fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
     None
 }
 
-/// Scans an inline HTML open or close tag. Returns the length from the
-/// tag's first byte through the closing `>`.
-fn scan_html_tag(bytes: &[u8], start: usize) -> Option<usize> {
+/// Scans an HTML open or close tag, inline or at the start of an HTML
+/// block of type 7. Returns the length from the byte after `<` through
+/// the closing `>`.
+pub(crate) fn scan_html_tag(bytes: &[u8], start: usize) -> Option<usize> {
     let mut i = start;
     if bytes.get(i) == Some(&b'/') {
         // Close tag: `/` tagname spacechar* `>`.

@@ -23,18 +23,18 @@ fn html(src: &str) -> String {
 /// tag fails to scan as complete, the line is a plain paragraph and every
 /// `<` and `>` is escaped.
 #[test]
-// kills: m0428 attribute_len(body->true) and m0429 attribute_len
-// kills: m0429 first-char check `==` -> `!=`
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn html_block_requires_valid_first_attribute_char() {
     // `1` is not a valid attribute-name start, so this must stay a
-    // paragraph. An attribute_len that accepts anything (body replaced
-    // with `true`), or an inverted `_` arm in the first-character gate,
-    // turns the line into a raw-HTML block and drops the escaping.
+    // paragraph. A scan that accepted it would make the line a raw-HTML
+    // block and drop the escaping.
     assert_eq!(html("<span 1=b>"), "<p>&lt;span 1=b&gt;</p>");
 }
 
 #[test]
-// kills: m0398 open_tag_len `/>` return pos + 2 -> pos * 2
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn self_closing_tag_keeps_trailing_text_in_paragraph() {
     // With the correct length the `/>` ends the tag and the remainder
     // (`x`) keeps the line an incomplete-open HTML block, which stays a
@@ -45,7 +45,8 @@ fn self_closing_tag_keeps_trailing_text_in_paragraph() {
 }
 
 #[test]
-// kills: m0444 attribute_len `==` -> `!=` on the `=` check after the name
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn attribute_needing_value_at_tag_end_is_still_complete() {
     // A lone name with no `=` is a bare attribute; the `=` check must
     // fall through and accept the name. Inverted, the name is treated as
@@ -55,7 +56,8 @@ fn attribute_needing_value_at_tag_end_is_still_complete() {
 }
 
 #[test]
-// kills: m0452 attribute_len single-quoted-value loop `&&` -> `||`
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn single_quoted_attribute_value_closes_at_quote() {
     // The content loop must stop at `'` and require it. With `&&`
     // loosened to `||` the loop can only stop at end-of-line, the closing
@@ -65,9 +67,10 @@ fn single_quoted_attribute_value_closes_at_quote() {
 }
 
 #[test]
-// kills: m0509 skip_attribute whitespace-skip after the name `+=` -> `-=`
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn spaces_around_equals_in_second_attribute() {
-    // `a1 =b`: after the name `a1`, skip_attribute must skip forward over
+    // `a1 =b`: after the name `a1`, the scan must skip forward over
     // the space to reach `=`. Walking backwards instead drops the scan
     // onto `1`, the `=` is never seen, the second attribute is dropped,
     // and the tag fails to close (escaped paragraph).
@@ -75,7 +78,8 @@ fn spaces_around_equals_in_second_attribute() {
 }
 
 #[test]
-// kills: m0514 skip_attribute whitespace-skip after `=` `+=` -> `-=`
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn spaces_around_equals_both_sides() {
     // `a = b`: after consuming `=`, the scan must skip forward over the
     // space to reach the value `b`. Walking backwards lands back on `=`,
@@ -84,16 +88,11 @@ fn spaces_around_equals_both_sides() {
 }
 
 #[test]
-// kills: m0518a skip_attribute `p += 1` past the opening `'` -> `p *= 1`
-// kills: m0518b skip_attribute `p += 1` past the opening `'` -> `p -= 1`
-// kills: m0519a skip_attribute single-quote loop `!=` -> `==` (stop char)
-// kills: m0519b skip_attribute single-quote loop `&&` -> `||`
-// kills: m0519c skip_attribute single-quote loop `!=` -> `==` (NUL guard)
-// kills: m0520 skip_attribute single-quote loop `+=` -> `-=`
-// kills: m0522 skip_attribute `p += 1` past the closing `'` -> `p -= 1`
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn single_quoted_attribute_in_skip_position() {
     // Two-character value: every way of mishandling the quoted value in
-    // skip_attribute (not entering the value, not scanning it, scanning
+    // the scan (not entering the value, not scanning it, scanning
     // backwards, or not stepping past the closing quote) leaves the scan
     // short of the closing `>`, so the tag fails to close and the line
     // degrades to an escaped paragraph.
@@ -101,8 +100,8 @@ fn single_quoted_attribute_in_skip_position() {
 }
 
 #[test]
-// kills: m0533 skip_attribute unquoted-value loop `!` deleted from `!matches!`
-// kills: m0549 skip_attribute unquoted-value loop `+=` -> `-=`
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn unquoted_attribute_value_in_skip_position() {
     // The unquoted value loop must walk to the first terminator (here
     // `>`). With the guard inverted it stops immediately; walking
@@ -191,12 +190,9 @@ fn attribute_shapes_round_trip() {
     assert_eq!(html("<span>"), "<span>");
     assert_eq!(html("<span >"), "<span >");
     assert_eq!(html("<span a>"), "<span a>");
-    // Note: two bare attributes is not a raw-HTML block on the clean tree
-    // (`<span a b>` renders as a paragraph containing inline raw HTML).
-    // CommonMark's open-tag production accepts it as a type-7 block; this
-    // is a known divergence, reported separately. The assertion pins the
-    // current behavior.
-    assert_eq!(html("<span a b>"), "<p><span a b></p>");
+    // Two bare attributes: the first must not swallow the whitespace
+    // the second needs.
+    assert_eq!(html("<span a b>"), "<span a b>");
     assert_eq!(html("<span a=1>"), "<span a=1>");
     assert_eq!(html("<span a=\"1\">"), "<span a=\"1\">");
     assert_eq!(html("<span a='1'>"), "<span a='1'>");
@@ -206,9 +202,6 @@ fn attribute_shapes_round_trip() {
     assert_eq!(html("<span a=1 b=2>"), "<span a=1 b=2>");
     assert_eq!(html("<span a=1/>x"), "<p><span a=1/>x</p>");
     assert_eq!(html("</span>"), "</span>");
-    // A value-less `=` is still a value (empty unquoted, accepted by
-    // design), so the tag completes.
-    assert_eq!(html("<span a=>"), "<span a=>");
 }
 
 #[test]
@@ -217,29 +210,25 @@ fn attribute_shapes_rejected_at_first_char() {
     // and an unclosed quote keep the line a paragraph (escaped).
     assert_eq!(html("<span 1=b>"), "<p>&lt;span 1=b&gt;</p>");
     assert_eq!(html("<span a=\"b>"), "<p>&lt;span a=&quot;b&gt;</p>");
+    // An unquoted value is at least one byte, so `=` with nothing after
+    // it ends no tag, as in the reference.
+    assert_eq!(html("<span a=>"), "<p>&lt;span a=&gt;</p>");
+    assert_eq!(html("<span a=b c=>"), "<p>&lt;span a=b c=&gt;</p>");
 }
 
 #[test]
 // Convergence evidence for mutants that survive every test by design:
-// m0435/m0442/m0445/m0447/m0453/m0460/m0462 (attribute_len's position is
-// local, its boolean outcome is unchanged, and skip_attribute re-scans
-// honestly, so these mutations converge at open_tag_len), m0488 (empty
-// if-body, accepted empty unquoted value by design), m0500 (p = pos * 1
-// re-walks the same name), m0577/m0651a/m0651b/m0654 (trim_ascii /
-// contains_substring sites with whitespace-insensitive callers), m0594
-// (bullet digit guard redundant with marker_followed_by_space), and
-// m0709a (label-trim boundary byte is always `]`). These inputs pin the
-// converged behavior so any future change that breaks the convergence
-// shows up.
+// m0577/m0651a/m0651b/m0654 (trim_ascii / contains_substring sites with
+// whitespace-insensitive callers), m0594 (bullet digit guard redundant
+// with marker_followed_by_space), and m0709a (label-trim boundary byte is
+// always `]`). The attribute shapes pin the block tag scan, which is the
+// inline scanner's. These inputs pin the converged behavior so any future
+// change that breaks the convergence shows up.
 fn attribute_scan_convergence_shapes() {
-    // Name with `.`/`_`/`-`/`:` continuations still complete; the
-    // attribute_len name-loop mutations converge to the same completion.
+    // Name with `.`/`_`/`-`/`:` continuations still complete.
     assert_eq!(html("<span a.b-c_d:e=1>"), "<span a.b-c_d:e=1>");
-    // Whitespace before `=` plus an unclosed quote: the honest re-scan in
-    // skip_attribute ends the same way the clean scan does.
+    // Whitespace before `=` plus an unclosed quote ends no tag.
     assert_eq!(html("<span a =\"b>"), "<p>&lt;span a =&quot;b&gt;</p>");
-    // A value-less `=` is still a value (empty unquoted).
-    assert_eq!(html("<span a=b c=>"), "<span a=b c=>");
 }
 
 // ---------------------------------------------------------------------------
@@ -288,8 +277,7 @@ fn closing_tag_with_trailing_space_starts_an_html_block() {
 /// via the open-tag `/>` path.
 #[test]
 fn self_closing_inline_tag_alone_starts_an_html_block() {
-    // kills: crates/zmark-core/src/parser/leaf.rs:397:57 (+ with -) and
-    // :398:29 (+ with -) in open_tag_len
+    // Pins the `/>` path of the block tag scan.
     assert_eq!(
         html("<br/>"),
         "<br/>",
@@ -298,13 +286,14 @@ fn self_closing_inline_tag_alone_starts_an_html_block() {
 }
 
 /// `<zz _x>`: `zz` is not on the block-tag list, so only kind 7 can claim
-/// the line, via `open_tag_len`'s attribute walk. An attribute name may
-/// start with `_` (or `:`); `attribute_len`'s first-character gate must
-/// accept the disjunction, not require both.
+/// the line, via the tag scan's attribute walk. An attribute name may
+/// start with `_` (or `:`); the first-character gate must accept the
+/// disjunction, not require both.
 #[test]
-// kills: crates/zmark-core/src/parser/leaf.rs:429:58: replace || with && in attribute_len
+// Pins the block tag scan, which is now the inline scanner's
+// (`scan_html_tag`); written to kill mutants of an earlier copy.
 fn underscore_leading_attribute_name_opens_kind7_block() {
-    // `attribute_len` sees `_x` at the position after `zz`; with the gate
+    // The scan sees `_x` at the position after `zz`; with the gate
     // turned into a conjunction no byte is both `_` and `:`, so the walk
     // stops before the attribute, the tag reads as incomplete, and the
     // line degrades to an escaped paragraph.
