@@ -76,19 +76,25 @@ build() {
     cargo clean --release --target "$triple" -p zmark-ffi >/dev/null 2>&1 || true
     flags="$link --print native-static-libs"
     if [ "${ZIGBUILD:-0}" = 1 ] && [ "${platform%%-*}" = linux ]; then
-        RUSTFLAGS="$flags" cargo zigbuild -p zmark-ffi --lib --release \
+        RUSTFLAGS="$flags" cargo zigbuild --color never -p zmark-ffi --lib --release \
             --target "$triple.2.17" 2>"$work/build-$triple.log" || {
             cat "$work/build-$triple.log" >&2
             exit 1
         }
     else
-        RUSTFLAGS="$flags" cargo build -p zmark-ffi --lib --release \
+        RUSTFLAGS="$flags" cargo build --color never -p zmark-ffi --lib --release \
             --target "$triple" 2>"$work/build-$triple.log" || {
             cat "$work/build-$triple.log" >&2
             exit 1
         }
     fi
+    # --color never keeps escape codes out of the log even where
+    # CARGO_TERM_COLOR asks for them; the line goes into zmark.pc.
     sed -n 's/.*native-static-libs: //p' "$work/build-$triple.log" | tail -n 1 >"$work/native-$triple"
+    if grep -q "$(printf '\033')" "$work/native-$triple"; then
+        echo "the native-static-libs line for $triple has escape codes" >&2
+        exit 1
+    fi
     [ -s "$work/native-$triple" ] || {
         echo "rustc printed no native-static-libs line for $triple" >&2
         cat "$work/build-$triple.log" >&2
