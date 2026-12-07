@@ -145,8 +145,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
     `PanicReport`, `ParseError`, `ProblemReport` and `Updated`, with
     `HostHooks` and `HostError`. Match them with a wildcard arm and
     `..`. Build `HostHooks` from `HostHooks::default()` and set its
-    fields; build `TreeCtx`, `WindowCtx` and `Document` with their new
-    constructors.
+    fields; build `TreeCtx` and `WindowCtx` with their new constructors.
+    A `Document` comes from parsing; the hidden `Document::from_parts`
+    serves the incremental engine.
   - Internals the crates share are `#[doc(hidden)]` and outside the
     semver promise: `zmark_core::debug`, `zmark_core::parser::textmap`,
     `Options::begin_parse`, `sort_problems`, `parse_fragment`,
