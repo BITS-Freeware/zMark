@@ -11,6 +11,7 @@ use std::ops::Range;
 /// applies to — the offending value for validation errors, the exact
 /// spot for TOML syntax errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct LoadError {
     /// What failed, which key, and what would satisfy the rule.
     pub message: String,

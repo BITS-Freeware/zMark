@@ -26,7 +26,7 @@
 mod json;
 #[doc(hidden)]
 pub mod json_writer;
-mod nodes;
+pub mod nodes;
 mod render;
 
 pub use json::{Json, Number};

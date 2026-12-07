@@ -28,6 +28,9 @@ static SAFE_HIGHLIGHTER: zmark_highlight::SyntaxHighlighter = zmark_highlight::S
 
 mod highlighter;
 mod host;
+mod sized;
+
+pub use highlighter::{ZMarkHighlight, ZMarkHighlighter};
 
 // The C structs and constants of the host extension boundary,
 // nameable from Rust so that a Rust program written as a C host (the
@@ -39,8 +42,12 @@ pub use host::{
     ZMARK_INCREMENTAL_FULL_PARSE, ZMARK_INLINE_DELIMITER, ZMARK_INLINE_LITERAL, ZMARK_INLINE_NODE,
     ZMARK_OPTION_BOOL, ZMARK_OPTION_NUMBER, ZMARK_OPTION_STRING, ZMARK_OUT_HTML, ZMARK_OUT_NONE,
     ZMARK_START_CLAIM, ZMARK_START_COLUMNS, ZMARK_START_REST, ZMARK_START_WHOLE_LINE, ZMarkAttr,
-    ZMarkChild, ZMarkContinueDecision, ZMarkHostVTable, ZMarkInlineDecision, ZMarkKindDecl,
-    ZMarkOptionValue, ZMarkRendered, ZMarkSpan, ZMarkStartDecision,
+    ZMarkChild, ZMarkChildFetch, ZMarkContinueDecision, ZMarkFreeCtx, ZMarkHookBeginRender,
+    ZMarkHookBracket, ZMarkHookClose, ZMarkHookContinue, ZMarkHookDocumentSuffix, ZMarkHookInit,
+    ZMarkHookLook, ZMarkHookPostProcess, ZMarkHookRender, ZMarkHookRenderKind,
+    ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger, ZMarkHostVTable,
+    ZMarkInlineDecision, ZMarkKindDecl, ZMarkOptionValue, ZMarkRendered, ZMarkSpan,
+    ZMarkStartDecision,
 };
 
 /// The outcome of an FFI call.
@@ -79,6 +86,20 @@ pub enum Status {
     /// (`zmark_options_set_max_input_bytes`); nothing was parsed.
     ZMARK_ERR_TOO_LARGE = 8,
 }
+
+/// The major version of the library this header belongs to. The C ABI
+/// is stable within a major version (decision 0069): a program built
+/// against this header runs against any library with the same major
+/// version and the same or a later minor version. Compare it with
+/// `zmark_version_major()` at run time to check the library loaded.
+pub const ZMARK_VERSION_MAJOR: u32 = 0;
+
+/// The minor version of the library this header belongs to. A minor
+/// version adds to the ABI and never changes what was there.
+pub const ZMARK_VERSION_MINOR: u32 = 3;
+
+/// The patch version of the library this header belongs to.
+pub const ZMARK_VERSION_PATCH: u32 = 0;
 
 /// The raw HTML policy `allow`: raw HTML passes through byte for byte,
 /// as the specification requires. The default.
@@ -229,6 +250,22 @@ pub unsafe extern "C" fn zmark_version() -> *const c_char {
         CString::new(env!("CARGO_PKG_VERSION")).expect("a version number carries no NUL")
     });
     VERSION.as_ptr()
+}
+
+/// The major version of the library loaded, which a program compares
+/// with the `ZMARK_VERSION_MAJOR` it was built against: the ABI is
+/// stable only within a major version.
+#[unsafe(no_mangle)]
+pub extern "C" fn zmark_version_major() -> u32 {
+    ZMARK_VERSION_MAJOR
+}
+
+/// The minor version of the library loaded. A program built against a
+/// header with a later minor version may call functions this library
+/// lacks.
+#[unsafe(no_mangle)]
+pub extern "C" fn zmark_version_minor() -> u32 {
+    ZMARK_VERSION_MINOR
 }
 
 /// Creates an empty options handle: plain `CommonMark` until a built-in
@@ -469,15 +506,17 @@ pub unsafe extern "C" fn zmark_options_enable_highlighting(
 /// function pointers must stay valid for as long as the options value
 /// and every document parsed with it. A vtable that breaks the
 /// manifest's rules, or whose name is already registered, is rejected
-/// with `ZMARK_ERR_INVALID` and the reason in the error buffer; nothing
-/// is registered and `free_ctx` has not run, so the host still owns
-/// the context. Once registered, `free_ctx` runs once, when the last
+/// with `ZMARK_ERR_INVALID` and the reason in the error buffer, as is
+/// a `struct_size` smaller than the 1.0 vtable or one that sets hooks
+/// this library does not know; nothing is registered and `free_ctx`
+/// has not run, so the host still owns the context. Once registered, `free_ctx` runs once, when the last
 /// options value or document holding the extension is freed.
 ///
 /// # Safety
 /// `options` must be a live handle from `zmark_options_create`;
-/// `vtable` must be a valid read for the duration of the call, and its
-/// spans must be valid reads; `err` must be null or writable for
+/// `vtable` must be valid for reads of the `struct_size` bytes it
+/// declares for the duration of the call, and its spans must be valid
+/// reads; `err` must be null or writable for
 /// `err_cap` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zmark_options_enable_host(
@@ -490,14 +529,23 @@ pub unsafe extern "C" fn zmark_options_enable_host(
         set_error(err, err_cap, "options handle is null");
         return Status::ZMARK_ERR_NULL;
     };
-    let Some(vtable) = (unsafe { vtable.as_ref() }) else {
+    if vtable.is_null() {
         set_error(err, err_cap, "host vtable pointer is null");
         return Status::ZMARK_ERR_NULL;
+    }
+    // SAFETY: the caller promises `struct_size` bytes of the vtable are
+    // valid reads for the duration of the call.
+    let vtable = match unsafe { sized::read_sized(vtable) } {
+        Ok(vtable) => vtable,
+        Err(message) => {
+            set_error(err, err_cap, &message);
+            return Status::ZMARK_ERR_INVALID;
+        }
     };
-    // SAFETY: the caller promises the vtable and its spans are valid
-    // reads for the duration of the call; `from_vtable` copies
-    // everything it keeps.
-    let mut extension = match unsafe { host::HostExtension::from_vtable(vtable) } {
+    // SAFETY: the caller promises the vtable's spans are valid reads
+    // for the duration of the call; `from_vtable` copies everything it
+    // keeps.
+    let mut extension = match unsafe { host::HostExtension::from_vtable(&vtable) } {
         Ok(extension) => extension,
         Err(error) => {
             set_error(err, err_cap, &error.to_string());
@@ -1267,16 +1315,20 @@ fn render_request(format: i32, flags: u32) -> Result<(safe::Format, bool), Strin
 /// any previous one (`zmark_options_enable_highlighting` included).
 ///
 /// The engine copies the struct; the callbacks and `ctx` stay the
-/// host's, under the contract `ZMarkHighlighter` states. Documents
+/// host's, under the contract `zmark_highlighter` states. Documents
 /// parsed with these options keep the highlighter alive after the
 /// options are freed. A failed callback renders its block as plain
-/// code, and the document's problems report the failure. On failure
-/// nothing is registered and `free_ctx` has not run.
+/// code, and the document's problems report the failure. A null
+/// `highlight` callback, a `struct_size` smaller than the 1.0 struct,
+/// or one that sets callbacks this library does not know is refused
+/// with `ZMARK_ERR_INVALID`; on failure nothing is registered and
+/// `free_ctx` has not run.
 ///
 /// # Safety
 /// `options` must be a live handle from `zmark_options_create`;
-/// `highlighter` must be readable; its callbacks and `ctx` must stay
-/// valid as `ZMarkHighlighter` describes; `err` must be null or
+/// `highlighter` must be valid for reads of the `struct_size` bytes it
+/// declares; its callbacks and `ctx` must stay
+/// valid as `zmark_highlighter` describes; `err` must be null or
 /// writable for `err_cap` bytes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn zmark_options_set_highlighter(
@@ -1289,12 +1341,20 @@ pub unsafe extern "C" fn zmark_options_set_highlighter(
         set_error(err, err_cap, "options handle is null");
         return Status::ZMARK_ERR_NULL;
     };
-    let Some(highlighter) = (unsafe { highlighter.as_ref() }) else {
+    if highlighter.is_null() {
         set_error(err, err_cap, "highlighter pointer is null");
         return Status::ZMARK_ERR_NULL;
+    }
+    // SAFETY: the caller promises `struct_size` bytes are valid reads.
+    let highlighter = match unsafe { sized::read_sized(highlighter) } {
+        Ok(highlighter) => highlighter,
+        Err(message) => {
+            set_error(err, err_cap, &message);
+            return Status::ZMARK_ERR_INVALID;
+        }
     };
     // SAFETY: the caller's contract, passed through.
-    match unsafe { highlighter::HostHighlighter::from_c(highlighter) } {
+    match unsafe { highlighter::HostHighlighter::from_c(&highlighter) } {
         Ok(built) => {
             options.options.highlighter(Arc::new(built));
             Status::ZMARK_OK
@@ -1461,6 +1521,7 @@ pub mod safe {
 
     /// The output formats every binding renders (decision 0060).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    #[non_exhaustive]
     pub enum Format {
         /// The HTML the renderer produces.
         Html,
@@ -1515,6 +1576,7 @@ pub mod safe {
     /// outcome. The C ABI reports it as `ZMARK_ERR_PANIC`; this module
     /// hands it to the caller as a value.
     #[derive(Debug, Clone)]
+    #[non_exhaustive]
     pub struct PanicReport {
         /// What the panic carried.
         pub message: String,
@@ -1530,6 +1592,7 @@ pub mod safe {
 
     /// Why a parse or an update produced no document.
     #[derive(Debug, Clone)]
+    #[non_exhaustive]
     pub enum ParseError {
         /// The engine panicked: always an engine bug.
         Panic(PanicReport),
@@ -1612,6 +1675,7 @@ pub mod safe {
 
     /// One problem the parse noticed, with its source span.
     #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
     pub struct ProblemReport {
         /// What the problem is, as one line.
         pub message: String,
@@ -1897,6 +1961,7 @@ pub mod safe {
     /// The result of [`OwnedDocument::update`]: the new document plus
     /// the changed spans, in new-source coordinates, a renderer patches
     /// its output with.
+    #[non_exhaustive]
     pub struct Updated {
         /// The document for the new source.
         pub owned: OwnedDocument,
@@ -2434,5 +2499,22 @@ mod panic_recovery {
         drop(problems);
         // SAFETY: `handle` came from `build_handle` and is freed once.
         unsafe { zmark_document_free(handle) };
+    }
+}
+
+#[cfg(test)]
+mod header_version {
+    use super::*;
+
+    /// The header's version constants are the crate's version, so a
+    /// release that bumps one and not the other fails here.
+    #[test]
+    fn the_header_version_is_the_crate_version() {
+        let number = |text: &str| text.parse::<u32>().unwrap();
+        assert_eq!(ZMARK_VERSION_MAJOR, number(env!("CARGO_PKG_VERSION_MAJOR")));
+        assert_eq!(ZMARK_VERSION_MINOR, number(env!("CARGO_PKG_VERSION_MINOR")));
+        assert_eq!(ZMARK_VERSION_PATCH, number(env!("CARGO_PKG_VERSION_PATCH")));
+        assert_eq!(zmark_version_major(), ZMARK_VERSION_MAJOR);
+        assert_eq!(zmark_version_minor(), ZMARK_VERSION_MINOR);
     }
 }

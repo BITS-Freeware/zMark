@@ -11,6 +11,7 @@
 
 pub mod arena;
 pub mod basic_html;
+#[doc(hidden)]
 pub mod debug;
 pub mod extension;
 mod inline;

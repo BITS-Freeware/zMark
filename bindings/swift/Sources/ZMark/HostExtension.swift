@@ -2,7 +2,7 @@ import CZMark
 
 // The tier-3 host-extension surface for Swift: extensions whose behavior
 // is supplied as Swift closures, registered through the C ABI's
-// `ZMarkHostVTable`. The C ABI is a function-pointer table, so each hook
+// `zmark_host_vtable`. The C ABI is a function-pointer table, so each hook
 // is bridged by a static trampoline: the extension's context is a box
 // holding the closures, and every trampoline unpacks it, calls the
 // closure, and marshals the answer across the ABI.
@@ -14,7 +14,7 @@ import CZMark
 // next hook of the same extension runs and when the box is released, so
 // no buffer is freed while the engine can still read it.
 
-/// One declared attribute value, tagged the way the ABI's `ZMarkAttr`
+/// One declared attribute value, tagged the way the ABI's `zmark_attr`
 /// carries it: a string, an integer, or a boolean.
 public struct ZMarkAttribute: Equatable {
     public enum Value: Equatable {
@@ -256,10 +256,10 @@ extension ZMarkOptions {
             raw.copyMemory(from: bytes, byteCount: bytes.count)
             return UnsafePointer(raw.assumingMemoryBound(to: UInt8.self))
         }
-        func pinText(_ text: String) -> ZMarkSpan {
+        func pinText(_ text: String) -> zmark_span {
             let bytes = Array(text.utf8)
-            guard !bytes.isEmpty else { return ZMarkSpan(data: nil, len: 0) }
-            return ZMarkSpan(data: pin(bytes, as: UInt8.self), len: bytes.count)
+            guard !bytes.isEmpty else { return zmark_span(data: nil, len: 0) }
+            return zmark_span(data: pin(bytes, as: UInt8.self), len: bytes.count)
         }
 
         let nameSpan = pinText(host.name)
@@ -269,39 +269,39 @@ extension ZMarkOptions {
 
         // Per kind: the declared attribute names as spans, then the
         // declaration itself.
-        var attrArrays: [UnsafeMutablePointer<ZMarkSpan>?] = []
-        var kindDecls: [ZMarkKindDecl] = []
+        var attrArrays: [UnsafeMutablePointer<zmark_span>?] = []
+        var kindDecls: [zmark_kind_decl] = []
         for kind in host.kinds {
             let spans = kind.attributes.map { pinText($0) }
             if spans.isEmpty {
                 attrArrays.append(nil)
             } else {
-                let buffer = UnsafeMutablePointer<ZMarkSpan>.allocate(capacity: spans.count)
+                let buffer = UnsafeMutablePointer<zmark_span>.allocate(capacity: spans.count)
                 pinned.append(UnsafeMutableRawPointer(buffer))
                 for (index, span) in spans.enumerated() { buffer[index] = span }
                 attrArrays.append(buffer)
             }
-            kindDecls.append(ZMarkKindDecl(
+            kindDecls.append(zmark_kind_decl(
                 kind: pinText(kind.name),
                 container: kind.container ? 1 : 0,
                 inline_text: kind.inlineText ? 1 : 0,
                 attrs: attrArrays.last ?? nil,
                 attrs_len: spans.count))
         }
-        let kinds: UnsafeMutablePointer<ZMarkKindDecl>? = kindDecls.isEmpty
+        let kinds: UnsafeMutablePointer<zmark_kind_decl>? = kindDecls.isEmpty
             ? nil
-            : UnsafeMutablePointer<ZMarkKindDecl>.allocate(capacity: kindDecls.count)
+            : UnsafeMutablePointer<zmark_kind_decl>.allocate(capacity: kindDecls.count)
         if let kinds {
             pinned.append(UnsafeMutableRawPointer(kinds))
             for (index, decl) in kindDecls.enumerated() { kinds[index] = decl }
         }
 
         // The declared options, each with its default value.
-        var optionValues: [ZMarkOptionValue] = []
+        var optionValues: [zmark_option_value] = []
         for declaration in host.options {
-            var value = ZMarkOptionValue(
+            var value = zmark_option_value(
                 name: pinText(declaration.name), tag: ZMARK_OPTION_STRING,
-                string: ZMarkSpan(data: nil, len: 0), boolean: 0, number: 0)
+                string: zmark_span(data: nil, len: 0), boolean: 0, number: 0)
             switch declaration.defaultValue {
             case .string(let text):
                 value.string = pinText(text)
@@ -314,9 +314,9 @@ extension ZMarkOptions {
             }
             optionValues.append(value)
         }
-        let options: UnsafeMutablePointer<ZMarkOptionValue>? = optionValues.isEmpty
+        let options: UnsafeMutablePointer<zmark_option_value>? = optionValues.isEmpty
             ? nil
-            : UnsafeMutablePointer<ZMarkOptionValue>.allocate(capacity: optionValues.count)
+            : UnsafeMutablePointer<zmark_option_value>.allocate(capacity: optionValues.count)
         if let options {
             pinned.append(UnsafeMutableRawPointer(options))
             for (index, value) in optionValues.enumerated() { options[index] = value }
@@ -324,15 +324,16 @@ extension ZMarkOptions {
 
         let frontMatterSpan = pinText(host.frontMatter ?? "")
         let renderKindSpans = host.renderKinds.map { pinText($0) }
-        let renderKinds: UnsafeMutablePointer<ZMarkSpan>? = renderKindSpans.isEmpty
+        let renderKinds: UnsafeMutablePointer<zmark_span>? = renderKindSpans.isEmpty
             ? nil
-            : UnsafeMutablePointer<ZMarkSpan>.allocate(capacity: renderKindSpans.count)
+            : UnsafeMutablePointer<zmark_span>.allocate(capacity: renderKindSpans.count)
         if let renderKinds {
             pinned.append(UnsafeMutableRawPointer(renderKinds))
             for (index, span) in renderKindSpans.enumerated() { renderKinds[index] = span }
         }
 
-        var vtable = ZMarkHostVTable(
+        var vtable = zmark_host_vtable(
+            struct_size: MemoryLayout<zmark_host_vtable>.size,
             ctx: Unmanaged.passRetained(box).toOpaque(),
             free_ctx: { ctx in Unmanaged<HostBox>.fromOpaque(ctx!).release() },
             name: nameSpan,
@@ -457,34 +458,34 @@ final class HostBox {
 
     /// Builds the ABI's attribute array for a decision, with every byte
     /// payload in the same arena.
-    func attributes(_ list: [ZMarkAttribute]) -> (ptr: UnsafePointer<ZMarkAttr>?, len: Int) {
+    func attributes(_ list: [ZMarkAttribute]) -> (ptr: UnsafePointer<zmark_attr>?, len: Int) {
         guard !list.isEmpty else { return (nil, 0) }
         let raw = UnsafeMutableRawPointer.allocate(
-            byteCount: list.count * MemoryLayout<ZMarkAttr>.stride,
-            alignment: MemoryLayout<ZMarkAttr>.alignment)
+            byteCount: list.count * MemoryLayout<zmark_attr>.stride,
+            alignment: MemoryLayout<zmark_attr>.alignment)
         pending.append(raw)
-        let buffer = raw.assumingMemoryBound(to: ZMarkAttr.self)
+        let buffer = raw.assumingMemoryBound(to: zmark_attr.self)
         for (index, attribute) in list.enumerated() {
             let tag: Int32
             let number: Int64
-            let textSpan: ZMarkSpan
+            let textSpan: zmark_span
             switch attribute.value {
             case .text(let value):
                 tag = ZMARK_ATTR_STR
                 number = 0
                 let bytes = Array(value.utf8)
-                textSpan = ZMarkSpan(data: copy(bytes), len: bytes.count)
+                textSpan = zmark_span(data: copy(bytes), len: bytes.count)
             case .integer(let value):
                 tag = ZMARK_ATTR_INT
                 number = Int64(truncatingIfNeeded: value)
-                textSpan = ZMarkSpan(data: nil, len: 0)
+                textSpan = zmark_span(data: nil, len: 0)
             case .boolean(let value):
                 tag = ZMARK_ATTR_BOOL
                 number = value ? 1 : 0
-                textSpan = ZMarkSpan(data: nil, len: 0)
+                textSpan = zmark_span(data: nil, len: 0)
             }
-            buffer[index] = ZMarkAttr(
-                name: ZMarkSpan(data: copy(attribute.name), len: attribute.name.utf8.count),
+            buffer[index] = zmark_attr(
+                name: zmark_span(data: copy(attribute.name), len: attribute.name.utf8.count),
                 tag: tag, number: number, text: textSpan)
         }
         return (ptr: UnsafePointer(buffer), len: list.count)
@@ -492,7 +493,7 @@ final class HostBox {
 }
 
 /// The name bytes, or `""` when the pointer is null.
-private func text(_ span: ZMarkSpan) -> String {
+private func text(_ span: zmark_span) -> String {
     guard let data = span.data, span.len > 0 else { return "" }
     return String(decoding: UnsafeRawBufferPointer(start: data, count: span.len),
                   as: UTF8.self)
@@ -506,7 +507,7 @@ private func text(_ data: UnsafePointer<UInt8>?, _ len: Int) -> String? {
 }
 
 /// The attributes the ABI points at, translated to their Swift shape.
-private func readAttrs(_ attrs: UnsafePointer<ZMarkAttr>?, _ len: Int)
+private func readAttrs(_ attrs: UnsafePointer<zmark_attr>?, _ len: Int)
     -> [ZMarkAttribute] {
     guard let attrs, len > 0 else { return [] }
     return (0..<len).map { index in
@@ -533,7 +534,7 @@ private func fail(_ error: Error) -> Int32 {
 
 private func hostInit(
     _ ctx: UnsafeMutableRawPointer?,
-    _ values: UnsafePointer<ZMarkOptionValue>?, _ count: Int
+    _ values: UnsafePointer<zmark_option_value>?, _ count: Int
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -575,7 +576,7 @@ private func hostBlockStart(
     _ line: UnsafePointer<UInt8>?, _ lineLen: Int,
     _ indented: Int32, _ column: UInt32,
     _ containerKind: UnsafePointer<UInt8>?, _ containerKindLen: Int,
-    _ out: UnsafeMutablePointer<ZMarkStartDecision>?
+    _ out: UnsafeMutablePointer<zmark_start_decision>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -593,7 +594,7 @@ private func hostBlockStart(
 /// Marshals a Swift start decision into the ABI's out parameter.
 private func startDecision(
     _ decision: ZMarkStart, _ box: HostBox
-) -> ZMarkStartDecision {
+) -> zmark_start_decision {
     let kindBytes = Array(decision.kind.utf8)
     let tag: Int32
     let columns: UInt32
@@ -612,9 +613,9 @@ private func startDecision(
         columns = UInt32(truncatingIfNeeded: max(0, count))
     }
     let attrs = box.attributes(decision.attributes)
-    return ZMarkStartDecision(
+    return zmark_start_decision(
         tag: tag,
-        kind: ZMarkSpan(data: box.copy(kindBytes), len: kindBytes.count),
+        kind: zmark_span(data: box.copy(kindBytes), len: kindBytes.count),
         attrs: attrs.ptr, attrs_len: attrs.len,
         columns: columns)
 }
@@ -623,7 +624,7 @@ private func hostBlockContinue(
     _ ctx: UnsafeMutableRawPointer?,
     _ line: UnsafePointer<UInt8>?, _ lineLen: Int,
     _ indented: Int32, _ column: UInt32, _ blank: Int32,
-    _ out: UnsafeMutablePointer<ZMarkContinueDecision>?
+    _ out: UnsafeMutablePointer<zmark_continue_decision>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -634,10 +635,10 @@ private func hostBlockContinue(
         else { return 0 }
         switch decision {
         case .keep(let columns):
-            out.pointee = ZMarkContinueDecision(
+            out.pointee = zmark_continue_decision(
                 tag: ZMARK_CONTINUE_KEEP, columns: columns)
         case .closeLine:
-            out.pointee = ZMarkContinueDecision(
+            out.pointee = zmark_continue_decision(
                 tag: ZMARK_CONTINUE_CLOSE_LINE, columns: 0)
         }
         return 1
@@ -646,15 +647,15 @@ private func hostBlockContinue(
 
 /// Marshals a rendering outcome into the ABI's out parameter: `nil`
 /// means no HTML, a string means the HTML applies.
-private func rendered(_ html: String?, _ box: HostBox) -> ZMarkRendered {
-    guard let html else { return ZMarkRendered(tag: ZMARK_OUT_NONE, html: ZMarkSpan(data: nil, len: 0)) }
+private func rendered(_ html: String?, _ box: HostBox) -> zmark_rendered {
+    guard let html else { return zmark_rendered(tag: ZMARK_OUT_NONE, html: zmark_span(data: nil, len: 0)) }
     let bytes = Array(html.utf8)
-    return ZMarkRendered(tag: ZMARK_OUT_HTML,
-                          html: ZMarkSpan(data: box.copy(bytes), len: bytes.count))
+    return zmark_rendered(tag: ZMARK_OUT_HTML,
+                          html: zmark_span(data: box.copy(bytes), len: bytes.count))
 }
 
 private func hostBlockClose(
-    _ ctx: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<ZMarkRendered>?
+    _ ctx: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<zmark_rendered>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -667,24 +668,24 @@ private func hostBlockClose(
 
 /// Marshals an inline decision into the ABI's out parameter.
 private func inlineDecision(_ decision: ZMarkInline, _ box: HostBox)
-    -> ZMarkInlineDecision {
+    -> zmark_inline_decision {
     switch decision {
     case .literal:
-        return ZMarkInlineDecision(
-            tag: ZMARK_INLINE_LITERAL, kind: ZMarkSpan(data: nil, len: 0),
+        return zmark_inline_decision(
+            tag: ZMARK_INLINE_LITERAL, kind: zmark_span(data: nil, len: 0),
             end: 0, attrs: nil, attrs_len: 0)
     case .delimiter(let kind):
         let bytes = Array(kind.utf8)
-        return ZMarkInlineDecision(
+        return zmark_inline_decision(
             tag: ZMARK_INLINE_DELIMITER,
-            kind: ZMarkSpan(data: box.copy(bytes), len: bytes.count),
+            kind: zmark_span(data: box.copy(bytes), len: bytes.count),
             end: 0, attrs: nil, attrs_len: 0)
     case .node(let kind, let end, let attributes):
         let bytes = Array(kind.utf8)
         let attrs = box.attributes(attributes)
-        return ZMarkInlineDecision(
+        return zmark_inline_decision(
             tag: ZMARK_INLINE_NODE,
-            kind: ZMarkSpan(data: box.copy(bytes), len: bytes.count),
+            kind: zmark_span(data: box.copy(bytes), len: bytes.count),
             end: end, attrs: attrs.ptr, attrs_len: attrs.len)
     }
 }
@@ -692,7 +693,7 @@ private func inlineDecision(_ decision: ZMarkInline, _ box: HostBox)
 private func hostInlineTrigger(
     _ ctx: UnsafeMutableRawPointer?,
     _ line: UnsafePointer<UInt8>?, _ lineLen: Int, _ pos: UInt32,
-    _ out: UnsafeMutablePointer<ZMarkInlineDecision>?
+    _ out: UnsafeMutablePointer<zmark_inline_decision>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -708,7 +709,7 @@ private func hostInlineTrigger(
 private func hostInlineBracket(
     _ ctx: UnsafeMutableRawPointer?,
     _ content: UnsafePointer<UInt8>?, _ contentLen: Int,
-    _ out: UnsafeMutablePointer<ZMarkInlineDecision>?
+    _ out: UnsafeMutablePointer<zmark_inline_decision>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -724,7 +725,7 @@ private func hostInlineBracket(
 private func hostPostProcess(
     _ ctx: UnsafeMutableRawPointer?,
     _ original: UnsafePointer<UInt8>?, _ originalLen: Int,
-    _ out: UnsafeMutablePointer<ZMarkSpan>?
+    _ out: UnsafeMutablePointer<zmark_span>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -733,7 +734,7 @@ private func hostPostProcess(
     do {
         guard let replacement = try hook(text) else { return 0 }
         let bytes = Array(replacement.utf8)
-        out.pointee = ZMarkSpan(data: box.copy(bytes), len: bytes.count)
+        out.pointee = zmark_span(data: box.copy(bytes), len: bytes.count)
         return 1
     } catch { return fail(error) }
 }
@@ -741,9 +742,9 @@ private func hostPostProcess(
 private func hostRender(
     _ ctx: UnsafeMutableRawPointer?,
     _ kind: UnsafePointer<UInt8>?, _ kindLen: Int,
-    _ attrs: UnsafePointer<ZMarkAttr>?, _ attrsLen: Int,
+    _ attrs: UnsafePointer<zmark_attr>?, _ attrsLen: Int,
     _ children: UnsafePointer<UInt8>?, _ childrenLen: Int,
-    _ out: UnsafeMutablePointer<ZMarkRendered>?
+    _ out: UnsafeMutablePointer<zmark_rendered>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -760,9 +761,9 @@ private func hostRender(
 private func hostRenderOverride(
     _ ctx: UnsafeMutableRawPointer?,
     _ kind: UnsafePointer<UInt8>?, _ kindLen: Int,
-    _ attrs: UnsafePointer<ZMarkAttr>?, _ attrsLen: Int,
-    _ childCount: UInt32, _ fetch: ZMarkChildFetch?, _ fetchCtx: UnsafeMutableRawPointer?,
-    _ out: UnsafeMutablePointer<ZMarkRendered>?
+    _ attrs: UnsafePointer<zmark_attr>?, _ attrsLen: Int,
+    _ childCount: UInt32, _ fetch: zmark_child_fetch?, _ fetchCtx: UnsafeMutableRawPointer?,
+    _ out: UnsafeMutablePointer<zmark_rendered>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -770,7 +771,7 @@ private func hostRenderOverride(
           let kind = text(kind, kindLen) else { return 0 }
     let child: (Int) -> String? = { index in
         guard let fetch, index >= 0, index < Int(childCount) else { return nil }
-        var span = ZMarkSpan(data: nil, len: 0)
+        var span = zmark_span(data: nil, len: 0)
         guard fetch(fetchCtx, UInt32(truncatingIfNeeded: index), &span) >= 0 else {
             return nil
         }
@@ -786,9 +787,9 @@ private func hostRenderOverride(
 private func hostRenderKind(
     _ ctx: UnsafeMutableRawPointer?,
     _ kind: UnsafePointer<UInt8>?, _ kindLen: Int,
-    _ attrs: UnsafePointer<ZMarkAttr>?, _ attrsLen: Int,
-    _ children: UnsafePointer<ZMarkChild>?, _ childrenLen: Int,
-    _ out: UnsafeMutablePointer<ZMarkRendered>?
+    _ attrs: UnsafePointer<zmark_attr>?, _ attrsLen: Int,
+    _ children: UnsafePointer<zmark_child>?, _ childrenLen: Int,
+    _ out: UnsafeMutablePointer<zmark_rendered>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
@@ -816,7 +817,7 @@ private func hostBeginRender(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
 }
 
 private func hostDocumentSuffix(
-    _ ctx: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<ZMarkRendered>?
+    _ ctx: UnsafeMutableRawPointer?, _ out: UnsafeMutablePointer<zmark_rendered>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()

@@ -72,7 +72,7 @@ static int site_variables = 0;
 static char site_buffer[256];
 static char site_suffix[64];
 
-static const ZMarkAttr *find_attr(const ZMarkAttr *attrs, size_t len, const char *name) {
+static const zmark_attr *find_attr(const zmark_attr *attrs, size_t len, const char *name) {
     for (size_t i = 0; i < len; i++) {
         if (attrs[i].name.len == strlen(name) &&
             memcmp(attrs[i].name.data, name, attrs[i].name.len) == 0) {
@@ -83,8 +83,8 @@ static const ZMarkAttr *find_attr(const ZMarkAttr *attrs, size_t len, const char
 }
 
 static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos,
-                        ZMarkInlineDecision *out) {
-    static ZMarkAttr attr;
+                        zmark_inline_decision *out) {
+    static zmark_attr attr;
     (void)ctx;
     if (pos + 2 > line_len || line[pos + 1] != '{') {
         return 0;
@@ -110,12 +110,12 @@ static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_
 }
 
 static int site_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
-                            const ZMarkAttr *attrs, size_t attrs_len,
-                            const ZMarkChild *children, size_t children_len,
-                            ZMarkRendered *out) {
+                            const zmark_attr *attrs, size_t attrs_len,
+                            const zmark_child *children, size_t children_len,
+                            zmark_rendered *out) {
     (void)ctx;
     if (kind_len == 8 && memcmp(kind, "variable", 8) == 0) {
-        const ZMarkAttr *name = find_attr(attrs, attrs_len, "name");
+        const zmark_attr *name = find_attr(attrs, attrs_len, "name");
         if (name == NULL || name->tag != ZMARK_ATTR_STR) {
             return -1;
         }
@@ -123,7 +123,7 @@ static int site_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
         snprintf(site_buffer, sizeof(site_buffer), "<var>%.*s</var>", (int)name->text.len,
                  (const char *)name->text.data);
     } else if (kind_len == 4 && memcmp(kind, "link", 4) == 0) {
-        const ZMarkAttr *dest = find_attr(attrs, attrs_len, "destination");
+        const zmark_attr *dest = find_attr(attrs, attrs_len, "destination");
         if (dest == NULL || dest->tag != ZMARK_ATTR_STR || dest->text.len < 3 ||
             memcmp(dest->text.data + dest->text.len - 3, ".md", 3) != 0) {
             return 0;
@@ -150,7 +150,7 @@ static int site_begin(void *ctx) {
     return 0;
 }
 
-static int site_document_suffix(void *ctx, ZMarkRendered *out) {
+static int site_document_suffix(void *ctx, zmark_rendered *out) {
     (void)ctx;
     if (site_variables == 0) {
         return 0;
@@ -165,7 +165,7 @@ static int site_document_suffix(void *ctx, ZMarkRendered *out) {
 /* A host extension's state: the label its init hook last received. */
 static char host_label[64];
 
-static int host_init(void *ctx, const ZMarkOptionValue *options, size_t options_len) {
+static int host_init(void *ctx, const zmark_option_value *options, size_t options_len) {
     (void)ctx;
     host_label[0] = '\0';
     for (size_t i = 0; i < options_len; i++) {
@@ -179,7 +179,7 @@ static int host_init(void *ctx, const ZMarkOptionValue *options, size_t options_
 }
 
 /* Replaces "foo" with the label: one text node at a time. */
-static int host_post_process(void *ctx, const uint8_t *text, size_t text_len, ZMarkSpan *out) {
+static int host_post_process(void *ctx, const uint8_t *text, size_t text_len, zmark_span *out) {
     (void)ctx;
     if (text_len != 3 || memcmp(text, "foo", 3) != 0) {
         return 0;
@@ -195,7 +195,7 @@ static int highlighter_frees = 0;
 static char highlighted[256];
 
 static int host_highlight(void *ctx, const uint8_t *code, size_t code_len,
-                          const uint8_t *language, size_t language_len, ZMarkSpan *out) {
+                          const uint8_t *language, size_t language_len, zmark_span *out) {
     (void)ctx;
     if (language_len == 4 && memcmp(language, "boom", 4) == 0) {
         return -1;
@@ -265,6 +265,18 @@ int main(void) {
     /* Version. */
     CHECK(zmark_version() != NULL, "version is non-null");
     CHECK(strlen(zmark_version()) > 0, "version is %s", zmark_version());
+    /* The header's version is the library's (decision 0069). */
+    CHECK(zmark_version_major() == ZMARK_VERSION_MAJOR, "library major %u, header %u",
+          zmark_version_major(), ZMARK_VERSION_MAJOR);
+    CHECK(zmark_version_minor() == ZMARK_VERSION_MINOR, "library minor %u, header %u",
+          zmark_version_minor(), ZMARK_VERSION_MINOR);
+    {
+        char expected[64];
+        snprintf(expected, sizeof expected, "%u.%u.%u", ZMARK_VERSION_MAJOR,
+                 ZMARK_VERSION_MINOR, ZMARK_VERSION_PATCH);
+        CHECK(strncmp(zmark_version(), expected, strlen(expected)) == 0,
+              "version %s starts with %s", zmark_version(), expected);
+    }
 
     /* Plain parse and render. */
     zmark_options *plain = zmark_options_create();
@@ -568,10 +580,11 @@ int main(void) {
 
     /* A host extension with an option (decision 0059). */
     {
-        ZMarkOptionValue declared = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_STRING,
+        zmark_option_value declared = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_STRING,
                                      {(const uint8_t *)"bar", 3}, 0, 0.0};
-        ZMarkHostVTable vtable;
+        zmark_host_vtable vtable;
         memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
         vtable.name.data = (const uint8_t *)"labels";
         vtable.name.len = 6;
         vtable.options = &declared;
@@ -586,14 +599,14 @@ int main(void) {
         html = render_with(options, "foo\n", 4, err, sizeof(err), &len);
         CHECK(html != NULL && strcmp(html, "<p>bar</p>\n") == 0,
               "init receives the default: %s", html ? html : err);
-        ZMarkOptionValue set = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_STRING,
+        zmark_option_value set = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_STRING,
                                 {(const uint8_t *)"qux", 3}, 0, 0.0};
         status = zmark_options_set_option(options, "labels", 6, &set, err, sizeof(err));
         CHECK(status == ZMARK_OK, "an option value is set: %s", err);
         html = render_with(options, "foo\n", 4, err, sizeof(err), &len);
         CHECK(html != NULL && strcmp(html, "<p>qux</p>\n") == 0,
               "init receives the value set: %s", html ? html : err);
-        ZMarkOptionValue wrong = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_BOOL,
+        zmark_option_value wrong = {{(const uint8_t *)"label", 5}, ZMARK_OPTION_BOOL,
                                   {NULL, 0}, 1, 0.0};
         status = zmark_options_set_option(options, "labels", 6, &wrong, err, sizeof(err));
         CHECK(status == ZMARK_ERR_INVALID && strstr(err, "is a string") != NULL,
@@ -609,13 +622,14 @@ int main(void) {
 
     /* A host extension on the generic hooks (decision 0061). */
     {
-        ZMarkSpan name_attr = {(const uint8_t *)"name", 4};
-        ZMarkKindDecl kind = {{(const uint8_t *)"variable", 8}, 0, 0, &name_attr, 1};
-        ZMarkSpan kinds_rendered[2] = {{(const uint8_t *)"variable", 8},
+        zmark_span name_attr = {(const uint8_t *)"name", 4};
+        zmark_kind_decl kind = {{(const uint8_t *)"variable", 8}, 0, 0, &name_attr, 1};
+        zmark_span kinds_rendered[2] = {{(const uint8_t *)"variable", 8},
                                        {(const uint8_t *)"link", 4}};
         static const uint8_t triggers[1] = {'{'};
-        ZMarkHostVTable vtable;
+        zmark_host_vtable vtable;
         memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
         vtable.name.data = (const uint8_t *)"site";
         vtable.name.len = 4;
         vtable.kinds = &kind;
@@ -649,8 +663,9 @@ int main(void) {
               "the suffix declines when nothing was collected: %s", html ? html : err);
         zmark_options_free(options);
 
-        ZMarkSpan bad_kind = {(const uint8_t *)"document", 8};
+        zmark_span bad_kind = {(const uint8_t *)"document", 8};
         memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
         vtable.name.data = (const uint8_t *)"bad";
         vtable.name.len = 3;
         vtable.render_kinds = &bad_kind;
@@ -699,11 +714,12 @@ int main(void) {
     {
         char err[256] = {0};
         zmark_options *options = zmark_options_create();
-        ZMarkHighlighter missing = {NULL, NULL, host_highlighter_free};
+        zmark_highlighter missing = {sizeof(zmark_highlighter), NULL, NULL, host_highlighter_free};
         zmark_status status = zmark_options_set_highlighter(options, &missing, err, sizeof(err));
         CHECK(status == ZMARK_ERR_INVALID && highlighter_frees == 0,
               "a highlighter without a callback is refused: %s", err);
-        ZMarkHighlighter highlighter = {NULL, host_highlight, host_highlighter_free};
+        zmark_highlighter highlighter = {sizeof(zmark_highlighter), NULL, host_highlight,
+                                         host_highlighter_free};
         status = zmark_options_set_highlighter(options, &highlighter, err, sizeof(err));
         CHECK(status == ZMARK_OK, "highlighter set: %s", err);
         const char *source = "```rust\nfn f() {}\n```\n\n```text\n<x>\n```\n";
@@ -753,8 +769,9 @@ int main(void) {
      * duplicate name no more frees it than a validation failure does. */
     {
         char err[256] = {0};
-        ZMarkHostVTable vtable;
+        zmark_host_vtable vtable;
         memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
         vtable.name.data = (const uint8_t *)"freed";
         vtable.name.len = 5;
         vtable.free_ctx = host_free;
@@ -771,6 +788,39 @@ int main(void) {
               "an invalid name is refused without freeing the context");
         zmark_options_free(options);
         CHECK(host_frees == 1, "the registered context is freed once (%d frees)", host_frees);
+    }
+
+    /* struct_size (decision 0069): the engine reads the fields the
+     * host's header declared and refuses fields it does not know. */
+    {
+        char err[256] = {0};
+        struct {
+            zmark_host_vtable vtable;
+            void *later_hook;
+        } newer;
+        memset(&newer, 0, sizeof(newer));
+        newer.vtable.name.data = (const uint8_t *)"sized";
+        newer.vtable.name.len = 5;
+        zmark_options *options = zmark_options_create();
+        zmark_status status = zmark_options_enable_host(options, &newer.vtable, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "struct_size") != NULL,
+              "a vtable without its size is refused: %s", err);
+        newer.vtable.struct_size = sizeof(newer);
+        newer.later_hook = (void *)&newer;
+        status = zmark_options_enable_host(options, &newer.vtable, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "newer zmark") != NULL,
+              "a hook this library does not know is refused: %s", err);
+        newer.later_hook = NULL;
+        err[0] = '\0';
+        status = zmark_options_enable_host(options, &newer.vtable, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "a larger vtable that leaves its new hooks null registers: %s",
+              err);
+
+        zmark_highlighter unsized_highlighter = {0, NULL, host_highlight, NULL};
+        status = zmark_options_set_highlighter(options, &unsized_highlighter, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID && strstr(err, "struct_size") != NULL,
+              "a highlighter without its size is refused: %s", err);
+        zmark_options_free(options);
     }
 
     /* Null frees are no-ops. */

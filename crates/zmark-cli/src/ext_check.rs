@@ -86,6 +86,7 @@ pub(crate) fn run(path: &Path, extra: &[PathBuf]) -> ExitCode {
         markdown,
         expected,
         actual,
+        ..
     } in report.failures().iter().take(MAX_PRINTED_FAILURES)
     {
         eprintln!("example {number} ({section})");

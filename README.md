@@ -12,8 +12,8 @@ A Markdown engine in Rust: a parser, renderer and checker that conforms exactly 
 | The command line | `cargo install zmark-cli --version 0.3.0-beta.1` | [zmark-cli](crates/zmark-cli/README.md) |
 | JavaScript and TypeScript | `npm install @bits-freeware/zmark@beta` | [the npm package](crates/zmark-wasm/npm/README.md) |
 | Python | `pip install --pre zmark` | [the Python package](crates/zmark-python/README.md) |
-| C | the header and libraries attached to each GitHub release | [zmark-ffi](crates/zmark-ffi/README.md) |
-| Swift | build the XCFramework with `bindings/swift/make-xcframework.sh` | [decision 0033](docs/decisions/0033-swift-binding.md) |
+| C | the `zmark-<version>-<platform>.tar.gz` archive attached to each GitHub release: header, static and shared libraries, and a `pkg-config` file | [zmark-ffi](crates/zmark-ffi/README.md) |
+| Swift | from 1.0.0, add `https://github.com/BITS-Freeware/zMark` in Swift Package Manager; until then, build the XCFramework with `bindings/swift/make-xcframework.sh` | [decision 0033](docs/decisions/0033-swift-binding.md), [decision 0069](docs/decisions/0069-the-1.0-api-and-its-stability-promises.md) |
 
 The other crates are [`zmark-incremental`](crates/zmark-incremental/README.md) for editors, [`zmark-mdast`](crates/zmark-mdast/README.md) and [`zmark-json`](crates/zmark-json/README.md) for the tree exports, [`zmark-highlight`](crates/zmark-highlight/README.md) for code highlighting, [`zmark-ext-loader`](crates/zmark-ext-loader/README.md) for loading extensions, and [`zmark-spec-harness`](crates/zmark-spec-harness/README.md) for testing them.
 

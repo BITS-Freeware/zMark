@@ -10,6 +10,7 @@ use crate::span::Span;
 
 /// One problem the parse noticed in its source.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Problem {
     /// What the problem is, as one line: what failed and what would
     /// satisfy it.

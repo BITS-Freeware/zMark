@@ -23,14 +23,16 @@ use crate::host::ZMarkSpan;
 /// document's problems report it). The span the hook writes is read
 /// before the call returns, so it may point into a buffer the host
 /// reuses.
-pub type ZMarkHighlight = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    code: *const u8,
-    code_len: usize,
-    language: *const u8,
-    language_len: usize,
-    out: *mut ZMarkSpan,
-) -> i32;
+pub type ZMarkHighlight = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        code: *const u8,
+        code_len: usize,
+        language: *const u8,
+        language_len: usize,
+        out: *mut ZMarkSpan,
+    ) -> i32,
+>;
 
 /// A code highlighter the host supplies through the C ABI.
 ///
@@ -38,8 +40,17 @@ pub type ZMarkHighlight = unsafe extern "C" fn(
 /// when the engine drops its last reference to the highlighter: when
 /// the options and every document parsed with them are freed, or when
 /// another highlighter replaces it on those options.
+///
+/// A later minor release may append callbacks; `struct_size` tells the
+/// engine which ones the host's header had (decision 0069). Zero every
+/// field before filling it in, as `= {0}` or `memset` does in C.
 #[repr(C)]
+#[non_exhaustive]
 pub struct ZMarkHighlighter {
+    /// `sizeof(zmark_highlighter)` as the host's header declares it.
+    /// The engine reads the fields that size covers and treats the
+    /// rest as zero.
+    pub struct_size: usize,
     /// The host's context pointer, passed to every call.
     pub ctx: *mut c_void,
     /// The highlight callback: highlights `code` as `language`. Writes
@@ -48,18 +59,25 @@ pub struct ZMarkHighlighter {
     /// code), or returns negative on failure (the block renders as
     /// plain code and the document's problems report it). The span is
     /// read before the call returns.
-    pub highlight: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            code: *const u8,
-            code_len: usize,
-            language: *const u8,
-            language_len: usize,
-            out: *mut ZMarkSpan,
-        ) -> i32,
-    >,
+    pub highlight: ZMarkHighlight,
     /// Releases `ctx`; may be null.
-    pub free_ctx: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    pub free_ctx: crate::host::ZMarkFreeCtx,
+}
+
+impl Default for ZMarkHighlighter {
+    /// A highlighter with `struct_size` set and everything else zero.
+    fn default() -> Self {
+        crate::sized::zeroed_sized()
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and every field a raw
+// pointer or an optional function pointer, all valid when zero.
+unsafe impl crate::sized::SizedStruct for ZMarkHighlighter {
+    const C_NAME: &'static str = "zmark_highlighter";
+    // The 1.0 struct ends with `free_ctx`.
+    const MIN_SIZE: usize = std::mem::offset_of!(ZMarkHighlighter, free_ctx)
+        + std::mem::size_of::<crate::host::ZMarkFreeCtx>();
 }
 
 /// The closure a binding supplies: `Ok(Some(html))` highlights,
@@ -68,7 +86,7 @@ pub type HighlightHook = Box<dyn Fn(&str, &str) -> Result<Option<String>, String
 
 /// The host's context pointer, wrapped so the closure the C surface
 /// builds is `Send` and `Sync`: the host contract for
-/// [`ZMarkHighlighter`] is that the callback may be called from the
+/// `zmark_highlighter` is that the callback may be called from the
 /// thread that renders, which is the host's own.
 #[derive(Clone, Copy)]
 struct HostCtx(*mut c_void);
@@ -86,9 +104,6 @@ impl HostCtx {
         self.0
     }
 }
-
-/// The field and the alias must stay one type.
-const _: fn(&ZMarkHighlighter) -> Option<ZMarkHighlight> = |h| h.highlight;
 
 /// A highlighter a host language supplies.
 pub struct HostHighlighter {

@@ -333,6 +333,9 @@ impl zmark_core::extension::Extension for WasmExtension {
                     _ => None,
                 })
             }
+            // A kind of place a later version adds: the component's
+            // hook has no name for it, so the extension declines.
+            _ => return,
         };
         let line = lossy(ctx.line());
         let indented = ctx.indented();

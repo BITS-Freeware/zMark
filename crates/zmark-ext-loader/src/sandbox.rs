@@ -70,6 +70,7 @@ const HOOKS_INTERFACE: &str = "zmark:extension/hooks@1.0.0";
 /// as a parse problem with a source span, so the message is one line of
 /// prose, not a chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SandboxError {
     /// The hook the error came from: `load` for loading and compiling
     /// the component, `instantiate` for creating an instance, or one of
@@ -132,6 +133,7 @@ impl std::error::Error for SandboxError {}
 /// counted from the engine's cursor: the position the container
 /// prefixes left, where the hook's `line` starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Consume {
     /// The whole line is the block's own — a fence line, say. Nothing
     /// on it becomes the block's content.
@@ -149,6 +151,7 @@ pub enum Consume {
 /// line: [`SandboxInstance::block_start`] returns it when the hook
 /// opens, `None` when it declines.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct BlockStart {
     /// The kind of the block to open: one of the kinds `init`
     /// received, and a container kind when the block holds blocks.
@@ -164,6 +167,7 @@ pub struct BlockStart {
 /// decides, `None` when it closes the block and leaves the line free
 /// to start other blocks.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ContinueDecision {
     /// The block continues, taking as much of the line as `consume`
     /// names.
@@ -176,6 +180,7 @@ pub enum ContinueDecision {
 /// The HTML of a closed block, when the component renders the block's
 /// whole output itself.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct RenderedBlock {
     /// The block's HTML, emitted as the node's whole rendering.
     pub html: String,
@@ -183,6 +188,7 @@ pub struct RenderedBlock {
 
 /// What an inline hook decides at a candidate span.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum InlineAction {
     /// The candidate is plain text: for
     /// [`SandboxInstance::inline_trigger`] the trigger byte itself is
