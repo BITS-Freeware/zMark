@@ -172,16 +172,39 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-      - name: Install Rust 1.85.0
+      - name: Build with the declared minimum Rust version
+        # The version is the workspace's `rust-version`, which every
+        # library crate inherits, so the promise and the check cannot
+        # drift apart (decisions 0053 and 0069). `+$msrv` is needed:
+        # rust-toolchain.toml pins `stable`, which overrides `rustup
+        # default`. The CLI is excluded because it turns on the
+        # wasmtime sandbox, which follows wasmtime's own minimum Rust
+        # version and states it in its own `rust-version`.
         run: |
-          rustup toolchain install 1.85.0 --profile minimal --no-self-update
-          rustup default 1.85.0
-      - name: Build (MSRV)
-        # `+1.85.0` is needed: rust-toolchain.toml pins `stable`, which
-        # overrides `rustup default`. The CLI is excluded because it
-        # turns on the wasmtime sandbox, which follows wasmtime's own
-        # minimum Rust version (decision 0053).
-        run: cargo +1.85.0 build --workspace --exclude zmark-cli
+          msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
+          echo "minimum supported Rust version: $msrv"
+          rustup toolchain install "$msrv" --profile minimal --no-self-update
+          cargo +"$msrv" build --workspace --exclude zmark-cli
+
+  semver:
+    name: Rust API semver
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          # The baseline is the newest release tag, so the job needs
+          # the history and the tags.
+          fetch-depth: 0
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - name: Install cargo-semver-checks
+        run: cargo install --locked cargo-semver-checks@0.52.0
+      - name: Check the published crates against the latest release
+        # Decision 0069: from 1.0.0 on, the version in Cargo.toml must
+        # allow every change since the latest stable release tag.
+        run: sh scripts/semver-check.sh
 
   instructions:
     name: Instruction-count gate

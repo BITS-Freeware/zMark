@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 /// A validated extension manifest.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Manifest {
     /// The `[extension]` table.
     pub extension: Extension,
@@ -24,6 +25,7 @@ pub struct Manifest {
 
 /// The `[extension]` table.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Extension {
     /// The unique name: `[a-z][a-z0-9-]*`, 1–64 bytes.
     pub name: String,
@@ -60,6 +62,7 @@ pub struct KindEntry {
 
 /// One declared option.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct OptionDecl {
     /// string | bool | number
     pub ty: OptionType,
@@ -86,6 +89,7 @@ pub use zmark_core::extension::OptionValue;
 
 /// One tier-1 behavior entry.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum Behavior {
     /// A delimited inline span.
     InlineSpan(InlineSpan),
@@ -103,6 +107,7 @@ pub enum Behavior {
 
 /// A delimited inline span: `==highlight==`, `$x + 1$`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct InlineSpan {
     /// The kind wrapping the span.
     pub kind: String,
@@ -124,6 +129,7 @@ pub struct InlineSpan {
 
 /// A fenced block container: `:::note` … `:::`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct BlockContainer {
     /// The kind of the container node.
     pub kind: String,
@@ -141,6 +147,7 @@ pub struct BlockContainer {
 
 /// A literal replacement.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Replace {
     /// The literal to find, 1–32 bytes, no newline.
     pub from: String,
@@ -152,6 +159,7 @@ pub struct Replace {
 
 /// An attribute list: `{:#id .class key=value}`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct AttributeList {
     /// The kind whose renderer receives the attributes when the target
     /// is an extension node.
@@ -164,6 +172,7 @@ pub struct AttributeList {
 
 /// A wiki link: `[[Page]]` or `[[Page|label]]`.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct WikiLink {
     /// The kind of the node.
     pub kind: String,
@@ -177,6 +186,7 @@ pub struct WikiLink {
 
 /// An output filter, the tagfilter's semantics.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct HtmlFilter {
     /// The denied tag names.
     pub deny: Vec<String>,
@@ -184,6 +194,7 @@ pub struct HtmlFilter {
 
 /// The tier-2 section.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub struct Wasm {
     /// The component file path, relative to the package root.
     pub path: String,

@@ -1,3 +1,6 @@
+#ifndef ZMARK_H
+#define ZMARK_H
+
 /* Generated with cbindgen:0.29.0 */
 
 #include <stdarg.h>
@@ -5,6 +8,26 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
+
+/**
+ * The major version of the library this header belongs to. The C ABI
+ * is stable within a major version (decision 0069): a program built
+ * against this header runs against any library with the same major
+ * version and the same or a later minor version. Compare it with
+ * `zmark_version_major()` at run time to check the library loaded.
+ */
+#define ZMARK_VERSION_MAJOR 0
+
+/**
+ * The minor version of the library this header belongs to. A minor
+ * version adds to the ABI and never changes what was there.
+ */
+#define ZMARK_VERSION_MINOR 3
+
+/**
+ * The patch version of the library this header belongs to.
+ */
+#define ZMARK_VERSION_PATCH 0
 
 /**
  * The raw HTML policy `allow`: raw HTML passes through byte for byte,
@@ -167,7 +190,11 @@
  * leaves the output argument untouched and reports one line into the
  * caller's error buffer.
  */
-enum zmark_status {
+enum zmark_status
+#ifdef __cplusplus
+  : int32_t
+#endif // __cplusplus
+ {
   /**
    * The call succeeded.
    */
@@ -213,7 +240,9 @@ enum zmark_status {
    */
   ZMARK_ERR_TOO_LARGE = 8,
 };
+#ifndef __cplusplus
 typedef int32_t zmark_status;
+#endif // __cplusplus
 
 /**
  * A parsed document, owning the source it was parsed from.
@@ -235,11 +264,16 @@ typedef struct zmark_document zmark_document;
 typedef struct zmark_options zmark_options;
 
 /**
+ * Frees a host's context once nothing in the engine refers to it.
+ */
+typedef void (*zmark_free_ctx)(void *ctx);
+
+/**
  * A borrowed byte span. The engine fills spans it passes to a hook;
  * the host fills spans it hands back, and the engine reads them
  * before the call returns.
  */
-typedef struct ZMarkSpan {
+typedef struct zmark_span {
   /**
    * The bytes, borrowed for the call. Null with `len == 0` is an
    * empty span.
@@ -249,17 +283,17 @@ typedef struct ZMarkSpan {
    * The span's length in bytes.
    */
   size_t len;
-} ZMarkSpan;
+} zmark_span;
 
 /**
  * One declared kind: a name, its two shape flags and the attribute
  * names the kind carries.
  */
-typedef struct ZMarkKindDecl {
+typedef struct zmark_kind_decl {
   /**
    * The kind's name.
    */
-  struct ZMarkSpan kind;
+  struct zmark_span kind;
   /**
    * Non-zero when the kind opens a block that holds blocks.
    */
@@ -271,12 +305,12 @@ typedef struct ZMarkKindDecl {
   /**
    * The kind's attribute names.
    */
-  const struct ZMarkSpan *attrs;
+  const struct zmark_span *attrs;
   /**
    * The number of attribute names.
    */
   size_t attrs_len;
-} ZMarkKindDecl;
+} zmark_kind_decl;
 
 /**
  * One extension option: a name and a typed value. A host extension's
@@ -284,11 +318,11 @@ typedef struct ZMarkKindDecl {
  * `zmark_options_set_option` sets one, and the `init` hook receives
  * every declared option's value for the parse.
  */
-typedef struct ZMarkOptionValue {
+typedef struct zmark_option_value {
   /**
    * The option's name.
    */
-  struct ZMarkSpan name;
+  struct zmark_span name;
   /**
    * `ZMARK_OPTION_STRING`, `ZMARK_OPTION_BOOL` or
    * `ZMARK_OPTION_NUMBER`.
@@ -297,7 +331,7 @@ typedef struct ZMarkOptionValue {
   /**
    * The value of a string option.
    */
-  struct ZMarkSpan string;
+  struct zmark_span string;
   /**
    * The value of a boolean option: zero or non-zero.
    */
@@ -306,7 +340,28 @@ typedef struct ZMarkOptionValue {
    * The value of a number option.
    */
   double number;
-} ZMarkOptionValue;
+} zmark_option_value;
+
+/**
+ * `init`: called once per parse before any other hook, with the
+ * value of every option the vtable declares, in declaration order
+ * (the default, or the value `zmark_options_set_option` set). The
+ * values are borrowed for the call. Negative return rejects the
+ * parse — the extension latches and declines.
+ */
+typedef int32_t (*zmark_hook_init)(void *ctx,
+                                   const struct zmark_option_value *options,
+                                   size_t options_len);
+
+/**
+ * `block-start-look`: whether the extension would start a block on
+ * this line. Returns `1` for yes, `0` for no, negative for failure.
+ */
+typedef int32_t (*zmark_hook_look)(void *ctx,
+                                   const uint8_t *line,
+                                   size_t line_len,
+                                   int32_t indented,
+                                   uint32_t column);
 
 /**
  * One attribute: a name and a typed value. The value's shape follows
@@ -314,11 +369,11 @@ typedef struct ZMarkOptionValue {
  * `number`, [`ZMARK_ATTR_BOOL`] reads `number` as zero or non-zero.
  * Unused fields stay zero/null.
  */
-typedef struct ZMarkAttr {
+typedef struct zmark_attr {
   /**
    * The attribute's name.
    */
-  struct ZMarkSpan name;
+  struct zmark_span name;
   /**
    * Which field carries the value: [`ZMARK_ATTR_STR`],
    * [`ZMARK_ATTR_INT`] or [`ZMARK_ATTR_BOOL`].
@@ -331,8 +386,8 @@ typedef struct ZMarkAttr {
   /**
    * The value for the string tag.
    */
-  struct ZMarkSpan text;
-} ZMarkAttr;
+  struct zmark_span text;
+} zmark_attr;
 
 /**
  * A `block-start` decision. The `tag` picks both the consume and how
@@ -351,7 +406,7 @@ typedef struct ZMarkAttr {
  *   attributes, and open nothing; `columns` and the attributes apply,
  *   `kind` is ignored.
  */
-typedef struct ZMarkStartDecision {
+typedef struct zmark_start_decision {
   /**
    * Which consume the decision names.
    */
@@ -359,11 +414,11 @@ typedef struct ZMarkStartDecision {
   /**
    * The extension kind to open; ignored for the claim tag.
    */
-  struct ZMarkSpan kind;
+  struct zmark_span kind;
   /**
    * The attributes to set on the opened or claimed node.
    */
-  const struct ZMarkAttr *attrs;
+  const struct zmark_attr *attrs;
   /**
    * The number of attributes.
    */
@@ -373,7 +428,23 @@ typedef struct ZMarkStartDecision {
    * to consume for [`ZMARK_START_CLAIM`].
    */
   uint32_t columns;
-} ZMarkStartDecision;
+} zmark_start_decision;
+
+/**
+ * `block-start`: writes a `zmark_start_decision` into `out` and
+ * returns `1`, returns `0` to decline, or returns negative on
+ * failure. `container_kind` is `None` for the document and plain
+ * containers, `"paragraph"` for an open paragraph, the open block's
+ * kind for an extension block — the same values tier 2 passes.
+ */
+typedef int32_t (*zmark_hook_start)(void *ctx,
+                                    const uint8_t *line,
+                                    size_t line_len,
+                                    int32_t indented,
+                                    uint32_t column,
+                                    const uint8_t *container_kind,
+                                    size_t container_kind_len,
+                                    struct zmark_start_decision *out);
 
 /**
  * A `block-continue` decision: [`ZMARK_CONTINUE_KEEP`] consumes the
@@ -382,7 +453,7 @@ typedef struct ZMarkStartDecision {
  * [`ZMARK_CONTINUE_CLOSE_LINE`] closes the block and consumes the
  * line whole.
  */
-typedef struct ZMarkContinueDecision {
+typedef struct zmark_continue_decision {
   /**
    * Which continue the decision names.
    */
@@ -391,13 +462,26 @@ typedef struct ZMarkContinueDecision {
    * The columns to consume for the keep tag.
    */
   uint32_t columns;
-} ZMarkContinueDecision;
+} zmark_continue_decision;
+
+/**
+ * `block-continue`: writes a `zmark_continue_decision` into `out`
+ * and returns `1`, returns `0` to close, or returns negative on
+ * failure.
+ */
+typedef int32_t (*zmark_hook_continue)(void *ctx,
+                                       const uint8_t *line,
+                                       size_t line_len,
+                                       int32_t indented,
+                                       uint32_t column,
+                                       int32_t blank,
+                                       struct zmark_continue_decision *out);
 
 /**
  * A rendering a hook supplies: [`ZMARK_OUT_HTML`] with `html` set,
  * or [`ZMARK_OUT_NONE`] to decline.
  */
-typedef struct ZMarkRendered {
+typedef struct zmark_rendered {
   /**
    * Which outcome the hook chose.
    */
@@ -405,8 +489,15 @@ typedef struct ZMarkRendered {
   /**
    * The HTML, for the [`ZMARK_OUT_HTML`] tag.
    */
-  struct ZMarkSpan html;
-} ZMarkRendered;
+  struct zmark_span html;
+} zmark_rendered;
+
+/**
+ * `block-close`: writes a `zmark_rendered` into `out` and returns
+ * `1`, returns `0` to keep the node with its children rendered as a
+ * plain container renders them, or returns negative on failure.
+ */
+typedef int32_t (*zmark_hook_close)(void *ctx, struct zmark_rendered *out);
 
 /**
  * An inline decision. The `tag` picks the action:
@@ -422,7 +513,7 @@ typedef struct ZMarkRendered {
  *   inline node of `kind` with no children, the attributes carrying
  *   what the span holds (decision 0061).
  */
-typedef struct ZMarkInlineDecision {
+typedef struct zmark_inline_decision {
   /**
    * Which action the decision names.
    */
@@ -430,7 +521,7 @@ typedef struct ZMarkInlineDecision {
   /**
    * The extension kind for the delimiter and node tags.
    */
-  struct ZMarkSpan kind;
+  struct zmark_span kind;
   /**
    * For the node tag: the content length to keep from a bracket
    * group (the whole group when it reaches past the content), or the
@@ -439,15 +530,65 @@ typedef struct ZMarkInlineDecision {
   uint32_t end;
   /**
    * The typed attributes for the node tag, read as
-   * [`ZMarkAttr`] describes; null with zero length for none. Ignored
+   * `zmark_attr` describes; null with zero length for none. Ignored
    * for the other tags.
    */
-  const struct ZMarkAttr *attrs;
+  const struct zmark_attr *attrs;
   /**
    * The attribute count; zero when `attrs` is null.
    */
   size_t attrs_len;
-} ZMarkInlineDecision;
+} zmark_inline_decision;
+
+/**
+ * `inline-trigger`: called for the registered trigger bytes only.
+ * Writes a `zmark_inline_decision` into `out` and returns `1`,
+ * returns `0` to leave the byte as text, or returns negative on
+ * failure. `pos` is the prefix's length: the line is the prefix
+ * before the cursor joined with the rest of the line.
+ */
+typedef int32_t (*zmark_hook_trigger)(void *ctx,
+                                      const uint8_t *line,
+                                      size_t line_len,
+                                      uint32_t pos,
+                                      struct zmark_inline_decision *out);
+
+/**
+ * `inline-bracket`: called for `[`…`]` groups that matched no link,
+ * with the group's content as text. Writes a
+ * `zmark_inline_decision` into `out` and returns `1`, returns `0`
+ * to leave the group as text, or returns negative on failure.
+ */
+typedef int32_t (*zmark_hook_bracket)(void *ctx,
+                                      const uint8_t *content,
+                                      size_t content_len,
+                                      struct zmark_inline_decision *out);
+
+/**
+ * `post-process`: rewrites one text node's contents. Writes the
+ * replacement into `out` and returns `1`, returns `0` to leave the
+ * text unchanged, or returns negative on failure.
+ */
+typedef int32_t (*zmark_hook_post_process)(void *ctx,
+                                           const uint8_t *text,
+                                           size_t text_len,
+                                           struct zmark_span *out);
+
+/**
+ * `render`: renders one extension node whole. `attrs` arrive with
+ * their typed tags; the children's rendered HTML arrives
+ * concatenated. Writes a `zmark_rendered` into `out` and returns
+ * `1`, returns `0` for the neutral result — the node renders
+ * nothing — or returns negative on failure.
+ */
+typedef int32_t (*zmark_hook_render)(void *ctx,
+                                     const uint8_t *kind,
+                                     size_t kind_len,
+                                     const struct zmark_attr *attrs,
+                                     size_t attrs_len,
+                                     const uint8_t *children_html,
+                                     size_t children_html_len,
+                                     struct zmark_rendered *out);
 
 /**
  * The engine-provided fetch a render-override hook pulls children
@@ -456,23 +597,77 @@ typedef struct ZMarkInlineDecision {
  * when the child was delivered, negative when `index` is past the
  * last child, which is how the host stops.
  */
-typedef int32_t (*ZMarkChildFetch)(void *ctx, uint32_t index, struct ZMarkSpan *out);
+typedef int32_t (*zmark_child_fetch)(void *ctx, uint32_t index, struct zmark_span *out);
+
+/**
+ * `render_override`: renders one claimed core node. The children
+ * were pre-rendered with the built-in conventions before the call;
+ * the hook pulls child `i`'s HTML by calling `fetch` with `i` and
+ * `fetch_ctx`, in order, as many times as it wants. Writes a
+ * `zmark_rendered` into `out` and returns `1`, returns `0` to
+ * leave the node's output empty — a claimed node renders only
+ * through its override, so a decline renders nothing — or returns
+ * negative on failure.
+ */
+typedef int32_t (*zmark_hook_render_override)(void *ctx,
+                                              const uint8_t *kind,
+                                              size_t kind_len,
+                                              const struct zmark_attr *attrs,
+                                              size_t attrs_len,
+                                              uint32_t n_children,
+                                              zmark_child_fetch fetch,
+                                              void *fetch_ctx,
+                                              struct zmark_rendered *out);
 
 /**
  * One child a `render-kind` hook sees: the child's kind (a core kind
  * name such as `paragraph` or `text`, or an extension's kind) and its
  * HTML as the engine renders it. Both spans are borrowed for the call.
  */
-typedef struct ZMarkChild {
+typedef struct zmark_child {
   /**
    * The child's kind.
    */
-  struct ZMarkSpan kind;
+  struct zmark_span kind;
   /**
    * The child's rendered HTML.
    */
-  struct ZMarkSpan html;
-} ZMarkChild;
+  struct zmark_span html;
+} zmark_child;
+
+/**
+ * `render-kind`: renders one node of a kind the extension listed in
+ * `render_kinds` (decision 0061). `attrs` arrive typed: the node's own
+ * data first (a link's `destination`, a heading's `level`, raw HTML's
+ * `literal`), then the attributes a claim or its extension set.
+ * `children` holds each child's kind and HTML. Writes a
+ * `zmark_rendered` into `out` and returns `1` to render, returns `0`
+ * to decline — the node then renders as it would without the hook —
+ * or returns negative on failure.
+ */
+typedef int32_t (*zmark_hook_render_kind)(void *ctx,
+                                          const uint8_t *kind,
+                                          size_t kind_len,
+                                          const struct zmark_attr *attrs,
+                                          size_t attrs_len,
+                                          const struct zmark_child *children,
+                                          size_t children_len,
+                                          struct zmark_rendered *out);
+
+/**
+ * `begin-render`: called once at the start of every render, before
+ * any node renders, so the host can reset what it collects during a
+ * render. Returns `0`, or negative on failure.
+ */
+typedef int32_t (*zmark_hook_begin_render)(void *ctx);
+
+/**
+ * `document-suffix`: called once at the end of every render; HTML it
+ * writes into `out` (with `1` returned) follows the document's last
+ * block, the way footnote definitions follow the document. Returns
+ * `0` to add nothing, or negative on failure.
+ */
+typedef int32_t (*zmark_hook_document_suffix)(void *ctx, struct zmark_rendered *out);
 
 /**
  * The tier-3 vtable: the declared data plus one function pointer per
@@ -482,8 +677,19 @@ typedef struct ZMarkChild {
  * [`HostExtension::from_vtable`]; the host may free it afterwards.
  * The context pointer and the function pointers must stay valid for
  * as long as the extension does.
+ *
+ * A later minor release may append hooks; `struct_size` tells the
+ * engine which ones the host's header had (decision 0069). Zero every
+ * field before filling it in, as `= {0}` or `memset` does in C, so a
+ * hook left out declines.
  */
-typedef struct ZMarkHostVTable {
+typedef struct zmark_host_vtable {
+  /**
+   * `sizeof(zmark_host_vtable)` as the host's header declares it.
+   * The engine reads the fields that size covers and treats the
+   * rest as zero.
+   */
+  size_t struct_size;
   /**
    * The host's context, the first argument of every hook.
    */
@@ -492,15 +698,15 @@ typedef struct ZMarkHostVTable {
    * Called with the context when the last engine-side reference to
    * the extension drops. Optional.
    */
-  void (*free_ctx)(void *ctx);
+  zmark_free_ctx free_ctx;
   /**
    * The extension's name.
    */
-  struct ZMarkSpan name;
+  struct zmark_span name;
   /**
    * The declared kinds.
    */
-  const struct ZMarkKindDecl *kinds;
+  const struct zmark_kind_decl *kinds;
   /**
    * The number of declared kinds.
    */
@@ -517,7 +723,7 @@ typedef struct ZMarkHostVTable {
    * The declared options, each with its default value. At most 32,
    * names matching `[a-z][a-z0-9_-]*`, each declared once.
    */
-  const struct ZMarkOptionValue *options;
+  const struct zmark_option_value *options;
   /**
    * The number of declared options.
    */
@@ -531,132 +737,74 @@ typedef struct ZMarkHostVTable {
    */
   int32_t incremental;
   /**
-   * The `init` hook, or null. See [`ZMarkHookInit`] for the
-   * contract.
+   * The `init` hook, or null.
    */
-  int32_t (*init)(void *ctx, const struct ZMarkOptionValue *options, size_t options_len);
+  zmark_hook_init init;
   /**
-   * The `block-start-look` hook, or null. See [`ZMarkHookLook`]
-   * for the contract.
+   * The `block-start-look` hook, or null.
    */
-  int32_t (*block_start_look)(void *ctx,
-                              const uint8_t *line,
-                              size_t line_len,
-                              int32_t indented,
-                              uint32_t column);
+  zmark_hook_look block_start_look;
   /**
-   * The `block-start` hook, or null. See [`ZMarkHookStart`] for
-   * the contract.
+   * The `block-start` hook, or null.
    */
-  int32_t (*block_start)(void *ctx,
-                         const uint8_t *line,
-                         size_t line_len,
-                         int32_t indented,
-                         uint32_t column,
-                         const uint8_t *container_kind,
-                         size_t container_kind_len,
-                         struct ZMarkStartDecision *out);
+  zmark_hook_start block_start;
   /**
-   * The `block-continue` hook, or null. See [`ZMarkHookContinue`]
-   * for the contract.
+   * The `block-continue` hook, or null.
    */
-  int32_t (*block_continue)(void *ctx,
-                            const uint8_t *line,
-                            size_t line_len,
-                            int32_t indented,
-                            uint32_t column,
-                            int32_t blank,
-                            struct ZMarkContinueDecision *out);
+  zmark_hook_continue block_continue;
   /**
-   * The `block-close` hook, or null. See [`ZMarkHookClose`] for
-   * the contract.
+   * The `block-close` hook, or null.
    */
-  int32_t (*block_close)(void *ctx, struct ZMarkRendered *out);
+  zmark_hook_close block_close;
   /**
-   * The `inline-trigger` hook, or null. See [`ZMarkHookTrigger`]
-   * for the contract.
+   * The `inline-trigger` hook, or null.
    */
-  int32_t (*inline_trigger)(void *ctx,
-                            const uint8_t *line,
-                            size_t line_len,
-                            uint32_t pos,
-                            struct ZMarkInlineDecision *out);
+  zmark_hook_trigger inline_trigger;
   /**
-   * The `inline-bracket` hook, or null. See [`ZMarkHookBracket`]
-   * for the contract.
+   * The `inline-bracket` hook, or null.
    */
-  int32_t (*inline_bracket)(void *ctx,
-                            const uint8_t *content,
-                            size_t content_len,
-                            struct ZMarkInlineDecision *out);
+  zmark_hook_bracket inline_bracket;
   /**
-   * The `post-process` hook, or null. See [`ZMarkHookPostProcess`]
-   * for the contract.
+   * The `post-process` hook, or null.
    */
-  int32_t (*post_process)(void *ctx, const uint8_t *text, size_t text_len, struct ZMarkSpan *out);
+  zmark_hook_post_process post_process;
   /**
-   * The `render` hook, or null. See [`ZMarkHookRender`] for the
-   * contract.
+   * The `render` hook, or null.
    */
-  int32_t (*render)(void *ctx,
-                    const uint8_t *kind,
-                    size_t kind_len,
-                    const struct ZMarkAttr *attrs,
-                    size_t attrs_len,
-                    const uint8_t *children_html,
-                    size_t children_html_len,
-                    struct ZMarkRendered *out);
+  zmark_hook_render render;
   /**
-   * The `render_override` hook, or null. See
-   * [`ZMarkHookRenderOverride`] for the contract.
+   * The `render_override` hook, or null.
    */
-  int32_t (*render_override)(void *ctx,
-                             const uint8_t *kind,
-                             size_t kind_len,
-                             const struct ZMarkAttr *attrs,
-                             size_t attrs_len,
-                             uint32_t n_children,
-                             ZMarkChildFetch fetch,
-                             void *fetch_ctx,
-                             struct ZMarkRendered *out);
+  zmark_hook_render_override render_override;
   /**
    * The front matter delimiter the extension claims, such as `---`
    * or `+++`; an empty span claims none. Validated as the built-in
    * front matter extension's delimiter is: 1-16 printable ASCII
    * bytes.
    */
-  struct ZMarkSpan front_matter_delimiter;
+  struct zmark_span front_matter_delimiter;
   /**
    * The node kinds the `render_kind` hook renders: core kind names
    * or other extensions' kinds.
    */
-  const struct ZMarkSpan *render_kinds;
+  const struct zmark_span *render_kinds;
   /**
    * The number of render kinds.
    */
   size_t render_kinds_len;
   /**
-   * The `render_kind` hook, or null. See [`ZMarkHookRenderKind`]
-   * for the contract.
+   * The `render_kind` hook, or null.
    */
-  int32_t (*render_kind)(void *ctx,
-                         const uint8_t *kind,
-                         size_t kind_len,
-                         const struct ZMarkAttr *attrs,
-                         size_t attrs_len,
-                         const struct ZMarkChild *children,
-                         size_t children_len,
-                         struct ZMarkRendered *out);
+  zmark_hook_render_kind render_kind;
   /**
-   * The `begin_render` hook, or null. See [`ZMarkHookBeginRender`].
+   * The `begin_render` hook, or null.
    */
-  int32_t (*begin_render)(void *ctx);
+  zmark_hook_begin_render begin_render;
   /**
-   * The `document_suffix` hook, or null. See
-   * [`ZMarkHookDocumentSuffix`].
+   * The `document_suffix` hook, or null.
    */
-  int32_t (*document_suffix)(void *ctx, struct ZMarkRendered *out);
-} ZMarkHostVTable;
+  zmark_hook_document_suffix document_suffix;
+} zmark_host_vtable;
 
 /**
  * An owned UTF-8 string the engine handed out.
@@ -754,14 +902,40 @@ typedef struct zmark_change_list {
 } zmark_change_list;
 
 /**
+ * The C highlight callback: highlights `code` as `language`. Writes the
+ * inner HTML of the block's `<code>` element into `out` and returns
+ * `1`, returns `0` to decline (the block renders as plain code), or
+ * returns negative on failure (the block renders as plain code and the
+ * document's problems report it). The span the hook writes is read
+ * before the call returns, so it may point into a buffer the host
+ * reuses.
+ */
+typedef int32_t (*zmark_highlight)(void *ctx,
+                                   const uint8_t *code,
+                                   size_t code_len,
+                                   const uint8_t *language,
+                                   size_t language_len,
+                                   struct zmark_span *out);
+
+/**
  * A code highlighter the host supplies through the C ABI.
  *
  * `highlight` is required. `free_ctx`, when set, runs once with `ctx`
  * when the engine drops its last reference to the highlighter: when
  * the options and every document parsed with them are freed, or when
  * another highlighter replaces it on those options.
+ *
+ * A later minor release may append callbacks; `struct_size` tells the
+ * engine which ones the host's header had (decision 0069). Zero every
+ * field before filling it in, as `= {0}` or `memset` does in C.
  */
-typedef struct ZMarkHighlighter {
+typedef struct zmark_highlighter {
+  /**
+   * `sizeof(zmark_highlighter)` as the host's header declares it.
+   * The engine reads the fields that size covers and treats the
+   * rest as zero.
+   */
+  size_t struct_size;
   /**
    * The host's context pointer, passed to every call.
    */
@@ -774,17 +948,16 @@ typedef struct ZMarkHighlighter {
    * plain code and the document's problems report it). The span is
    * read before the call returns.
    */
-  int32_t (*highlight)(void *ctx,
-                       const uint8_t *code,
-                       size_t code_len,
-                       const uint8_t *language,
-                       size_t language_len,
-                       struct ZMarkSpan *out);
+  zmark_highlight highlight;
   /**
    * Releases `ctx`; may be null.
    */
-  void (*free_ctx)(void *ctx);
-} ZMarkHighlighter;
+  zmark_free_ctx free_ctx;
+} zmark_highlighter;
+
+#ifdef __cplusplus
+extern "C" {
+#endif // __cplusplus
 
 /**
  * The version of the engine, as a static NUL-terminated string the
@@ -794,6 +967,20 @@ typedef struct ZMarkHighlighter {
  * The caller must not free or mutate the returned pointer.
  */
 const char *zmark_version(void);
+
+/**
+ * The major version of the library loaded, which a program compares
+ * with the `ZMARK_VERSION_MAJOR` it was built against: the ABI is
+ * stable only within a major version.
+ */
+uint32_t zmark_version_major(void);
+
+/**
+ * The minor version of the library loaded. A program built against a
+ * header with a later minor version may call functions this library
+ * lacks.
+ */
+uint32_t zmark_version_minor(void);
 
 /**
  * Creates an empty options handle: plain `CommonMark` until a built-in
@@ -928,19 +1115,21 @@ zmark_status zmark_options_enable_highlighting(struct zmark_options *options,
  * function pointers must stay valid for as long as the options value
  * and every document parsed with it. A vtable that breaks the
  * manifest's rules, or whose name is already registered, is rejected
- * with `ZMARK_ERR_INVALID` and the reason in the error buffer; nothing
- * is registered and `free_ctx` has not run, so the host still owns
- * the context. Once registered, `free_ctx` runs once, when the last
+ * with `ZMARK_ERR_INVALID` and the reason in the error buffer, as is
+ * a `struct_size` smaller than the 1.0 vtable or one that sets hooks
+ * this library does not know; nothing is registered and `free_ctx`
+ * has not run, so the host still owns the context. Once registered, `free_ctx` runs once, when the last
  * options value or document holding the extension is freed.
  *
  * # Safety
  * `options` must be a live handle from `zmark_options_create`;
- * `vtable` must be a valid read for the duration of the call, and its
- * spans must be valid reads; `err` must be null or writable for
+ * `vtable` must be valid for reads of the `struct_size` bytes it
+ * declares for the duration of the call, and its spans must be valid
+ * reads; `err` must be null or writable for
  * `err_cap` bytes.
  */
 zmark_status zmark_options_enable_host(struct zmark_options *options,
-                                       const struct ZMarkHostVTable *vtable,
+                                       const struct zmark_host_vtable *vtable,
                                        char *err,
                                        size_t err_cap);
 
@@ -992,7 +1181,7 @@ zmark_status zmark_options_enable_package(struct zmark_options *options,
 zmark_status zmark_options_set_option(struct zmark_options *options,
                                       const char *extension,
                                       size_t extension_len,
-                                      const struct ZMarkOptionValue *value,
+                                      const struct zmark_option_value *value,
                                       char *err,
                                       size_t err_cap);
 
@@ -1214,20 +1403,24 @@ zmark_status zmark_render(const struct zmark_options *options,
  * any previous one (`zmark_options_enable_highlighting` included).
  *
  * The engine copies the struct; the callbacks and `ctx` stay the
- * host's, under the contract `ZMarkHighlighter` states. Documents
+ * host's, under the contract `zmark_highlighter` states. Documents
  * parsed with these options keep the highlighter alive after the
  * options are freed. A failed callback renders its block as plain
- * code, and the document's problems report the failure. On failure
- * nothing is registered and `free_ctx` has not run.
+ * code, and the document's problems report the failure. A null
+ * `highlight` callback, a `struct_size` smaller than the 1.0 struct,
+ * or one that sets callbacks this library does not know is refused
+ * with `ZMARK_ERR_INVALID`; on failure nothing is registered and
+ * `free_ctx` has not run.
  *
  * # Safety
  * `options` must be a live handle from `zmark_options_create`;
- * `highlighter` must be readable; its callbacks and `ctx` must stay
- * valid as `ZMarkHighlighter` describes; `err` must be null or
+ * `highlighter` must be valid for reads of the `struct_size` bytes it
+ * declares; its callbacks and `ctx` must stay
+ * valid as `zmark_highlighter` describes; `err` must be null or
  * writable for `err_cap` bytes.
  */
 zmark_status zmark_options_set_highlighter(struct zmark_options *options,
-                                           const struct ZMarkHighlighter *highlighter,
+                                           const struct zmark_highlighter *highlighter,
                                            char *err,
                                            size_t err_cap);
 
@@ -1241,3 +1434,9 @@ zmark_status zmark_options_set_highlighter(struct zmark_options *options,
  * have been grown or replaced by the caller.
  */
 void zmark_string_free(struct zmark_string value);
+
+#ifdef __cplusplus
+}  // extern "C"
+#endif  // __cplusplus
+
+#endif  /* ZMARK_H */

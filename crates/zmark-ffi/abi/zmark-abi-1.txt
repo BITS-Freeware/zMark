@@ -1,0 +1,98 @@
+# zmark C ABI 1
+#
+# The frozen declarations of crates/zmark-ffi/include/zmark.h
+# (decision 0069). tools/check_abi.py checks the header against
+# this list: nothing listed may change or go, and additions are
+# recorded here with `python3 tools/check_abi.py --update`.
+
+define ZMARK_ATTR_BOOL: define ZMARK_ATTR_BOOL 2
+define ZMARK_ATTR_INT: define ZMARK_ATTR_INT 1
+define ZMARK_ATTR_STR: define ZMARK_ATTR_STR 0
+define ZMARK_CONTINUE_CLOSE_LINE: define ZMARK_CONTINUE_CLOSE_LINE 1
+define ZMARK_CONTINUE_KEEP: define ZMARK_CONTINUE_KEEP 0
+define ZMARK_FORMAT_COMMONMARK: define ZMARK_FORMAT_COMMONMARK 3
+define ZMARK_FORMAT_HTML: define ZMARK_FORMAT_HTML 0
+define ZMARK_FORMAT_JSON: define ZMARK_FORMAT_JSON 1
+define ZMARK_FORMAT_MDAST: define ZMARK_FORMAT_MDAST 2
+define ZMARK_INCREMENTAL_BLOCK_LOCAL: define ZMARK_INCREMENTAL_BLOCK_LOCAL 1
+define ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS: define ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS 2
+define ZMARK_INCREMENTAL_FULL_PARSE: define ZMARK_INCREMENTAL_FULL_PARSE 0
+define ZMARK_INLINE_DELIMITER: define ZMARK_INLINE_DELIMITER 1
+define ZMARK_INLINE_LITERAL: define ZMARK_INLINE_LITERAL 0
+define ZMARK_INLINE_NODE: define ZMARK_INLINE_NODE 2
+define ZMARK_OPTION_BOOL: define ZMARK_OPTION_BOOL 1
+define ZMARK_OPTION_NUMBER: define ZMARK_OPTION_NUMBER 2
+define ZMARK_OPTION_STRING: define ZMARK_OPTION_STRING 0
+define ZMARK_OUT_HTML: define ZMARK_OUT_HTML 1
+define ZMARK_OUT_NONE: define ZMARK_OUT_NONE 0
+define ZMARK_RAW_HTML_ALLOW: define ZMARK_RAW_HTML_ALLOW 0
+define ZMARK_RAW_HTML_ESCAPE: define ZMARK_RAW_HTML_ESCAPE 1
+define ZMARK_RAW_HTML_OMIT: define ZMARK_RAW_HTML_OMIT 2
+define ZMARK_RENDER_PRETTY: define ZMARK_RENDER_PRETTY 1
+define ZMARK_START_CLAIM: define ZMARK_START_CLAIM 3
+define ZMARK_START_COLUMNS: define ZMARK_START_COLUMNS 1
+define ZMARK_START_REST: define ZMARK_START_REST 2
+define ZMARK_START_WHOLE_LINE: define ZMARK_START_WHOLE_LINE 0
+typedef zmark_child_fetch: typedef int32_t (*zmark_child_fetch)(void *ctx, uint32_t index, struct zmark_span *out)
+typedef zmark_document: typedef struct zmark_document zmark_document
+typedef zmark_free_ctx: typedef void (*zmark_free_ctx)(void *ctx)
+typedef zmark_highlight: typedef int32_t (*zmark_highlight)(void *ctx, const uint8_t *code, size_t code_len, const uint8_t *language, size_t language_len, struct zmark_span *out)
+typedef zmark_hook_begin_render: typedef int32_t (*zmark_hook_begin_render)(void *ctx)
+typedef zmark_hook_bracket: typedef int32_t (*zmark_hook_bracket)(void *ctx, const uint8_t *content, size_t content_len, struct zmark_inline_decision *out)
+typedef zmark_hook_close: typedef int32_t (*zmark_hook_close)(void *ctx, struct zmark_rendered *out)
+typedef zmark_hook_continue: typedef int32_t (*zmark_hook_continue)(void *ctx, const uint8_t *line, size_t line_len, int32_t indented, uint32_t column, int32_t blank, struct zmark_continue_decision *out)
+typedef zmark_hook_document_suffix: typedef int32_t (*zmark_hook_document_suffix)(void *ctx, struct zmark_rendered *out)
+typedef zmark_hook_init: typedef int32_t (*zmark_hook_init)(void *ctx, const struct zmark_option_value *options, size_t options_len)
+typedef zmark_hook_look: typedef int32_t (*zmark_hook_look)(void *ctx, const uint8_t *line, size_t line_len, int32_t indented, uint32_t column)
+typedef zmark_hook_post_process: typedef int32_t (*zmark_hook_post_process)(void *ctx, const uint8_t *text, size_t text_len, struct zmark_span *out)
+typedef zmark_hook_render: typedef int32_t (*zmark_hook_render)(void *ctx, const uint8_t *kind, size_t kind_len, const struct zmark_attr *attrs, size_t attrs_len, const uint8_t *children_html, size_t children_html_len, struct zmark_rendered *out)
+typedef zmark_hook_render_kind: typedef int32_t (*zmark_hook_render_kind)(void *ctx, const uint8_t *kind, size_t kind_len, const struct zmark_attr *attrs, size_t attrs_len, const struct zmark_child *children, size_t children_len, struct zmark_rendered *out)
+typedef zmark_hook_render_override: typedef int32_t (*zmark_hook_render_override)(void *ctx, const uint8_t *kind, size_t kind_len, const struct zmark_attr *attrs, size_t attrs_len, uint32_t n_children, zmark_child_fetch fetch, void *fetch_ctx, struct zmark_rendered *out)
+typedef zmark_hook_start: typedef int32_t (*zmark_hook_start)(void *ctx, const uint8_t *line, size_t line_len, int32_t indented, uint32_t column, const uint8_t *container_kind, size_t container_kind_len, struct zmark_start_decision *out)
+typedef zmark_hook_trigger: typedef int32_t (*zmark_hook_trigger)(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos, struct zmark_inline_decision *out)
+typedef zmark_options: typedef struct zmark_options zmark_options
+typedef zmark_status: typedef int32_t zmark_status
+enum zmark_status: enum zmark_status { ZMARK_OK = 0, ZMARK_ERR_NULL = 1, ZMARK_ERR_UTF8 = 2, ZMARK_ERR_UNKNOWN_EXT = 3, ZMARK_ERR_OUTPUT = 4, ZMARK_ERR_PANIC = 5, ZMARK_ERR_INVALID = 6, ZMARK_ERR_UNSUPPORTED = 7, ZMARK_ERR_TOO_LARGE = 8 }
+struct zmark_attr: struct zmark_attr { struct zmark_span name; int32_t tag; int64_t number; struct zmark_span text; }
+struct zmark_change: struct zmark_change { size_t start; size_t end; }
+struct zmark_change_list: struct zmark_change_list { const struct zmark_change *items; size_t len; }
+struct zmark_child: struct zmark_child { struct zmark_span kind; struct zmark_span html; }
+struct zmark_continue_decision: struct zmark_continue_decision { int32_t tag; uint32_t columns; }
+struct zmark_highlighter: struct zmark_highlighter { size_t struct_size; void *ctx; zmark_highlight highlight; zmark_free_ctx free_ctx; }
+struct zmark_host_vtable: struct zmark_host_vtable { size_t struct_size; void *ctx; zmark_free_ctx free_ctx; struct zmark_span name; const struct zmark_kind_decl *kinds; size_t kinds_len; const uint8_t *triggers; size_t triggers_len; const struct zmark_option_value *options; size_t options_len; int32_t incremental; zmark_hook_init init; zmark_hook_look block_start_look; zmark_hook_start block_start; zmark_hook_continue block_continue; zmark_hook_close block_close; zmark_hook_trigger inline_trigger; zmark_hook_bracket inline_bracket; zmark_hook_post_process post_process; zmark_hook_render render; zmark_hook_render_override render_override; struct zmark_span front_matter_delimiter; const struct zmark_span *render_kinds; size_t render_kinds_len; zmark_hook_render_kind render_kind; zmark_hook_begin_render begin_render; zmark_hook_document_suffix document_suffix; }
+struct zmark_inline_decision: struct zmark_inline_decision { int32_t tag; struct zmark_span kind; uint32_t end; const struct zmark_attr *attrs; size_t attrs_len; }
+struct zmark_kind_decl: struct zmark_kind_decl { struct zmark_span kind; int32_t container; int32_t inline_text; const struct zmark_span *attrs; size_t attrs_len; }
+struct zmark_option_value: struct zmark_option_value { struct zmark_span name; int32_t tag; struct zmark_span string; int32_t boolean; double number; }
+struct zmark_problem: struct zmark_problem { const char *message; size_t message_len; size_t start; size_t end; }
+struct zmark_problem_list: struct zmark_problem_list { const struct zmark_problem *items; size_t len; }
+struct zmark_rendered: struct zmark_rendered { int32_t tag; struct zmark_span html; }
+struct zmark_span: struct zmark_span { const uint8_t *data; size_t len; }
+struct zmark_start_decision: struct zmark_start_decision { int32_t tag; struct zmark_span kind; const struct zmark_attr *attrs; size_t attrs_len; uint32_t columns; }
+struct zmark_string: struct zmark_string { char *data; size_t len; }
+function zmark_document_free: void zmark_document_free(struct zmark_document *document)
+function zmark_document_html: zmark_status zmark_document_html(const struct zmark_document *document, struct zmark_string *out, char *err, size_t err_cap)
+function zmark_document_problems: zmark_status zmark_document_problems(const struct zmark_document *document, struct zmark_problem_list *out, char *err, size_t err_cap)
+function zmark_document_render: zmark_status zmark_document_render(const struct zmark_document *document, int32_t format, uint32_t flags, struct zmark_string *out, char *err, size_t err_cap)
+function zmark_document_spans: zmark_status zmark_document_spans(const struct zmark_document *document, struct zmark_change_list *out, char *err, size_t err_cap)
+function zmark_options_create: struct zmark_options *zmark_options_create(void)
+function zmark_options_create_safe: struct zmark_options *zmark_options_create_safe(void)
+function zmark_options_enable_builtin: zmark_status zmark_options_enable_builtin(struct zmark_options *options, const char *name, size_t name_len, char *err, size_t err_cap)
+function zmark_options_enable_highlighting: zmark_status zmark_options_enable_highlighting(struct zmark_options *options, char *err, size_t err_cap)
+function zmark_options_enable_host: zmark_status zmark_options_enable_host(struct zmark_options *options, const struct zmark_host_vtable *vtable, char *err, size_t err_cap)
+function zmark_options_enable_package: zmark_status zmark_options_enable_package(struct zmark_options *options, const char *manifest, size_t manifest_len, const char *spec, size_t spec_len, char *err, size_t err_cap)
+function zmark_options_free: void zmark_options_free(struct zmark_options *options)
+function zmark_options_set_highlighter: zmark_status zmark_options_set_highlighter(struct zmark_options *options, const struct zmark_highlighter *highlighter, char *err, size_t err_cap)
+function zmark_options_set_max_highlight_bytes: zmark_status zmark_options_set_max_highlight_bytes(struct zmark_options *options, size_t bytes, char *err, size_t err_cap)
+function zmark_options_set_max_input_bytes: zmark_status zmark_options_set_max_input_bytes(struct zmark_options *options, size_t bytes, char *err, size_t err_cap)
+function zmark_options_set_max_nesting: zmark_status zmark_options_set_max_nesting(struct zmark_options *options, size_t depth, char *err, size_t err_cap)
+function zmark_options_set_option: zmark_status zmark_options_set_option(struct zmark_options *options, const char *extension, size_t extension_len, const struct zmark_option_value *value, char *err, size_t err_cap)
+function zmark_options_set_raw_html: zmark_status zmark_options_set_raw_html(struct zmark_options *options, int32_t policy, char *err, size_t err_cap)
+function zmark_parse: struct zmark_document *zmark_parse(const struct zmark_options *options, const char *data, size_t len, char *err, size_t err_cap)
+function zmark_render: zmark_status zmark_render(const struct zmark_options *options, const char *data, size_t len, int32_t format, uint32_t flags, struct zmark_string *out, char *err, size_t err_cap)
+function zmark_render_html: zmark_status zmark_render_html(const struct zmark_options *options, const char *data, size_t len, struct zmark_string *out, char *err, size_t err_cap)
+function zmark_string_free: void zmark_string_free(struct zmark_string value)
+function zmark_update: struct zmark_document *zmark_update(const struct zmark_document *previous, const char *data, size_t len, char *err, size_t err_cap)
+function zmark_update_in_place: zmark_status zmark_update_in_place(struct zmark_document *document, const char *data, size_t len, char *err, size_t err_cap)
+function zmark_version: const char *zmark_version(void)
+function zmark_version_major: uint32_t zmark_version_major(void)
+function zmark_version_minor: uint32_t zmark_version_minor(void)

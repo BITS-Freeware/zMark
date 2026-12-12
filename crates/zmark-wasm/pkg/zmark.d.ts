@@ -506,6 +506,8 @@ export interface InitOutput {
     readonly zmark_update: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_update_in_place: (a: number, b: number, c: number, d: number, e: number) => number;
     readonly zmark_version: () => number;
+    readonly zmark_version_major: () => number;
+    readonly zmark_version_minor: () => number;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;

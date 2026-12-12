@@ -188,7 +188,7 @@ pub struct ZMarkInlineDecision {
     /// span length to claim from a trigger.
     pub end: u32,
     /// The typed attributes for the node tag, read as
-    /// [`ZMarkAttr`] describes; null with zero length for none. Ignored
+    /// `zmark_attr` describes; null with zero length for none. Ignored
     /// for the other tags.
     pub attrs: *const ZMarkAttr,
     /// The attribute count; zero when `attrs` is null.
@@ -357,156 +357,180 @@ pub fn incremental_from_name(name: &str) -> Option<Incremental> {
 /// (the default, or the value `zmark_options_set_option` set). The
 /// values are borrowed for the call. Negative return rejects the
 /// parse — the extension latches and declines.
-pub type ZMarkHookInit = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    options: *const ZMarkOptionValue,
-    options_len: usize,
-) -> i32;
+pub type ZMarkHookInit = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        options: *const ZMarkOptionValue,
+        options_len: usize,
+    ) -> i32,
+>;
 
 /// `block-start-look`: whether the extension would start a block on
 /// this line. Returns `1` for yes, `0` for no, negative for failure.
-pub type ZMarkHookLook = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    line: *const u8,
-    line_len: usize,
-    indented: i32,
-    column: u32,
-) -> i32;
+pub type ZMarkHookLook = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        line: *const u8,
+        line_len: usize,
+        indented: i32,
+        column: u32,
+    ) -> i32,
+>;
 
-/// `block-start`: writes a `ZMarkStartDecision` into `out` and
+/// `block-start`: writes a `zmark_start_decision` into `out` and
 /// returns `1`, returns `0` to decline, or returns negative on
 /// failure. `container_kind` is `None` for the document and plain
 /// containers, `"paragraph"` for an open paragraph, the open block's
 /// kind for an extension block — the same values tier 2 passes.
-pub type ZMarkHookStart = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    line: *const u8,
-    line_len: usize,
-    indented: i32,
-    column: u32,
-    container_kind: *const u8,
-    container_kind_len: usize,
-    out: *mut ZMarkStartDecision,
-) -> i32;
+pub type ZMarkHookStart = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        line: *const u8,
+        line_len: usize,
+        indented: i32,
+        column: u32,
+        container_kind: *const u8,
+        container_kind_len: usize,
+        out: *mut ZMarkStartDecision,
+    ) -> i32,
+>;
 
-/// `block-continue`: writes a `ZMarkContinueDecision` into `out`
+/// `block-continue`: writes a `zmark_continue_decision` into `out`
 /// and returns `1`, returns `0` to close, or returns negative on
 /// failure.
-pub type ZMarkHookContinue = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    line: *const u8,
-    line_len: usize,
-    indented: i32,
-    column: u32,
-    blank: i32,
-    out: *mut ZMarkContinueDecision,
-) -> i32;
+pub type ZMarkHookContinue = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        line: *const u8,
+        line_len: usize,
+        indented: i32,
+        column: u32,
+        blank: i32,
+        out: *mut ZMarkContinueDecision,
+    ) -> i32,
+>;
 
-/// `block-close`: writes a `ZMarkRendered` into `out` and returns
+/// `block-close`: writes a `zmark_rendered` into `out` and returns
 /// `1`, returns `0` to keep the node with its children rendered as a
 /// plain container renders them, or returns negative on failure.
-pub type ZMarkHookClose = unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32;
+pub type ZMarkHookClose =
+    Option<unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32>;
 
 /// `inline-trigger`: called for the registered trigger bytes only.
-/// Writes a `ZMarkInlineDecision` into `out` and returns `1`,
+/// Writes a `zmark_inline_decision` into `out` and returns `1`,
 /// returns `0` to leave the byte as text, or returns negative on
 /// failure. `pos` is the prefix's length: the line is the prefix
 /// before the cursor joined with the rest of the line.
-pub type ZMarkHookTrigger = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    line: *const u8,
-    line_len: usize,
-    pos: u32,
-    out: *mut ZMarkInlineDecision,
-) -> i32;
+pub type ZMarkHookTrigger = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        line: *const u8,
+        line_len: usize,
+        pos: u32,
+        out: *mut ZMarkInlineDecision,
+    ) -> i32,
+>;
 
 /// `inline-bracket`: called for `[`…`]` groups that matched no link,
 /// with the group's content as text. Writes a
-/// `ZMarkInlineDecision` into `out` and returns `1`, returns `0`
+/// `zmark_inline_decision` into `out` and returns `1`, returns `0`
 /// to leave the group as text, or returns negative on failure.
-pub type ZMarkHookBracket = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    content: *const u8,
-    content_len: usize,
-    out: *mut ZMarkInlineDecision,
-) -> i32;
+pub type ZMarkHookBracket = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        content: *const u8,
+        content_len: usize,
+        out: *mut ZMarkInlineDecision,
+    ) -> i32,
+>;
 
 /// `post-process`: rewrites one text node's contents. Writes the
 /// replacement into `out` and returns `1`, returns `0` to leave the
 /// text unchanged, or returns negative on failure.
-pub type ZMarkHookPostProcess = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    text: *const u8,
-    text_len: usize,
-    out: *mut ZMarkSpan,
-) -> i32;
+pub type ZMarkHookPostProcess = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        text: *const u8,
+        text_len: usize,
+        out: *mut ZMarkSpan,
+    ) -> i32,
+>;
 
 /// `render`: renders one extension node whole. `attrs` arrive with
 /// their typed tags; the children's rendered HTML arrives
-/// concatenated. Writes a `ZMarkRendered` into `out` and returns
+/// concatenated. Writes a `zmark_rendered` into `out` and returns
 /// `1`, returns `0` for the neutral result — the node renders
 /// nothing — or returns negative on failure.
-pub type ZMarkHookRender = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    kind: *const u8,
-    kind_len: usize,
-    attrs: *const ZMarkAttr,
-    attrs_len: usize,
-    children_html: *const u8,
-    children_html_len: usize,
-    out: *mut ZMarkRendered,
-) -> i32;
+pub type ZMarkHookRender = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        kind: *const u8,
+        kind_len: usize,
+        attrs: *const ZMarkAttr,
+        attrs_len: usize,
+        children_html: *const u8,
+        children_html_len: usize,
+        out: *mut ZMarkRendered,
+    ) -> i32,
+>;
 
 /// `render_override`: renders one claimed core node. The children
 /// were pre-rendered with the built-in conventions before the call;
 /// the hook pulls child `i`'s HTML by calling `fetch` with `i` and
 /// `fetch_ctx`, in order, as many times as it wants. Writes a
-/// `ZMarkRendered` into `out` and returns `1`, returns `0` to
+/// `zmark_rendered` into `out` and returns `1`, returns `0` to
 /// leave the node's output empty — a claimed node renders only
 /// through its override, so a decline renders nothing — or returns
 /// negative on failure.
-pub type ZMarkHookRenderOverride = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    kind: *const u8,
-    kind_len: usize,
-    attrs: *const ZMarkAttr,
-    attrs_len: usize,
-    n_children: u32,
-    fetch: ZMarkChildFetch,
-    fetch_ctx: *mut c_void,
-    out: *mut ZMarkRendered,
-) -> i32;
+pub type ZMarkHookRenderOverride = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        kind: *const u8,
+        kind_len: usize,
+        attrs: *const ZMarkAttr,
+        attrs_len: usize,
+        n_children: u32,
+        fetch: ZMarkChildFetch,
+        fetch_ctx: *mut c_void,
+        out: *mut ZMarkRendered,
+    ) -> i32,
+>;
 
 /// `render-kind`: renders one node of a kind the extension listed in
 /// `render_kinds` (decision 0061). `attrs` arrive typed: the node's own
 /// data first (a link's `destination`, a heading's `level`, raw HTML's
 /// `literal`), then the attributes a claim or its extension set.
 /// `children` holds each child's kind and HTML. Writes a
-/// `ZMarkRendered` into `out` and returns `1` to render, returns `0`
+/// `zmark_rendered` into `out` and returns `1` to render, returns `0`
 /// to decline — the node then renders as it would without the hook —
 /// or returns negative on failure.
-pub type ZMarkHookRenderKind = unsafe extern "C" fn(
-    ctx: *mut c_void,
-    kind: *const u8,
-    kind_len: usize,
-    attrs: *const ZMarkAttr,
-    attrs_len: usize,
-    children: *const ZMarkChild,
-    children_len: usize,
-    out: *mut ZMarkRendered,
-) -> i32;
+pub type ZMarkHookRenderKind = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        kind: *const u8,
+        kind_len: usize,
+        attrs: *const ZMarkAttr,
+        attrs_len: usize,
+        children: *const ZMarkChild,
+        children_len: usize,
+        out: *mut ZMarkRendered,
+    ) -> i32,
+>;
 
 /// `begin-render`: called once at the start of every render, before
 /// any node renders, so the host can reset what it collects during a
 /// render. Returns `0`, or negative on failure.
-pub type ZMarkHookBeginRender = unsafe extern "C" fn(ctx: *mut c_void) -> i32;
+pub type ZMarkHookBeginRender = Option<unsafe extern "C" fn(ctx: *mut c_void) -> i32>;
 
 /// `document-suffix`: called once at the end of every render; HTML it
 /// writes into `out` (with `1` returned) follows the document's last
 /// block, the way footnote definitions follow the document. Returns
 /// `0` to add nothing, or negative on failure.
 pub type ZMarkHookDocumentSuffix =
-    unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32;
+    Option<unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32>;
+
+/// Frees a host's context once nothing in the engine refers to it.
+pub type ZMarkFreeCtx = Option<unsafe extern "C" fn(ctx: *mut c_void)>;
 
 /// The tier-3 vtable: the declared data plus one function pointer per
 /// hook, every hook optional. A `None` hook declines.
@@ -515,13 +539,23 @@ pub type ZMarkHookDocumentSuffix =
 /// [`HostExtension::from_vtable`]; the host may free it afterwards.
 /// The context pointer and the function pointers must stay valid for
 /// as long as the extension does.
+///
+/// A later minor release may append hooks; `struct_size` tells the
+/// engine which ones the host's header had (decision 0069). Zero every
+/// field before filling it in, as `= {0}` or `memset` does in C, so a
+/// hook left out declines.
 #[repr(C)]
+#[non_exhaustive]
 pub struct ZMarkHostVTable {
+    /// `sizeof(zmark_host_vtable)` as the host's header declares it.
+    /// The engine reads the fields that size covers and treats the
+    /// rest as zero.
+    pub struct_size: usize,
     /// The host's context, the first argument of every hook.
     pub ctx: *mut c_void,
     /// Called with the context when the last engine-side reference to
     /// the extension drops. Optional.
-    pub free_ctx: Option<unsafe extern "C" fn(ctx: *mut c_void)>,
+    pub free_ctx: ZMarkFreeCtx,
     /// The extension's name.
     pub name: ZMarkSpan,
     /// The declared kinds.
@@ -543,116 +577,26 @@ pub struct ZMarkHostVTable {
     /// `ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS`. A block-local class is a
     /// promise: a wrong one makes updates disagree with a full parse.
     pub incremental: i32,
-    /// The `init` hook, or null. See [`ZMarkHookInit`] for the
-    /// contract.
-    pub init: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            options: *const ZMarkOptionValue,
-            options_len: usize,
-        ) -> i32,
-    >,
-    /// The `block-start-look` hook, or null. See [`ZMarkHookLook`]
-    /// for the contract.
-    pub block_start_look: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            line: *const u8,
-            line_len: usize,
-            indented: i32,
-            column: u32,
-        ) -> i32,
-    >,
-    /// The `block-start` hook, or null. See [`ZMarkHookStart`] for
-    /// the contract.
-    pub block_start: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            line: *const u8,
-            line_len: usize,
-            indented: i32,
-            column: u32,
-            container_kind: *const u8,
-            container_kind_len: usize,
-            out: *mut ZMarkStartDecision,
-        ) -> i32,
-    >,
-    /// The `block-continue` hook, or null. See [`ZMarkHookContinue`]
-    /// for the contract.
-    pub block_continue: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            line: *const u8,
-            line_len: usize,
-            indented: i32,
-            column: u32,
-            blank: i32,
-            out: *mut ZMarkContinueDecision,
-        ) -> i32,
-    >,
-    /// The `block-close` hook, or null. See [`ZMarkHookClose`] for
-    /// the contract.
-    pub block_close: Option<unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32>,
-    /// The `inline-trigger` hook, or null. See [`ZMarkHookTrigger`]
-    /// for the contract.
-    pub inline_trigger: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            line: *const u8,
-            line_len: usize,
-            pos: u32,
-            out: *mut ZMarkInlineDecision,
-        ) -> i32,
-    >,
-    /// The `inline-bracket` hook, or null. See [`ZMarkHookBracket`]
-    /// for the contract.
-    pub inline_bracket: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            content: *const u8,
-            content_len: usize,
-            out: *mut ZMarkInlineDecision,
-        ) -> i32,
-    >,
-    /// The `post-process` hook, or null. See [`ZMarkHookPostProcess`]
-    /// for the contract.
-    pub post_process: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            text: *const u8,
-            text_len: usize,
-            out: *mut ZMarkSpan,
-        ) -> i32,
-    >,
-    /// The `render` hook, or null. See [`ZMarkHookRender`] for the
-    /// contract.
-    pub render: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            kind: *const u8,
-            kind_len: usize,
-            attrs: *const ZMarkAttr,
-            attrs_len: usize,
-            children_html: *const u8,
-            children_html_len: usize,
-            out: *mut ZMarkRendered,
-        ) -> i32,
-    >,
-    /// The `render_override` hook, or null. See
-    /// [`ZMarkHookRenderOverride`] for the contract.
-    pub render_override: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            kind: *const u8,
-            kind_len: usize,
-            attrs: *const ZMarkAttr,
-            attrs_len: usize,
-            n_children: u32,
-            fetch: ZMarkChildFetch,
-            fetch_ctx: *mut c_void,
-            out: *mut ZMarkRendered,
-        ) -> i32,
-    >,
+    /// The `init` hook, or null.
+    pub init: ZMarkHookInit,
+    /// The `block-start-look` hook, or null.
+    pub block_start_look: ZMarkHookLook,
+    /// The `block-start` hook, or null.
+    pub block_start: ZMarkHookStart,
+    /// The `block-continue` hook, or null.
+    pub block_continue: ZMarkHookContinue,
+    /// The `block-close` hook, or null.
+    pub block_close: ZMarkHookClose,
+    /// The `inline-trigger` hook, or null.
+    pub inline_trigger: ZMarkHookTrigger,
+    /// The `inline-bracket` hook, or null.
+    pub inline_bracket: ZMarkHookBracket,
+    /// The `post-process` hook, or null.
+    pub post_process: ZMarkHookPostProcess,
+    /// The `render` hook, or null.
+    pub render: ZMarkHookRender,
+    /// The `render_override` hook, or null.
+    pub render_override: ZMarkHookRenderOverride,
     /// The front matter delimiter the extension claims, such as `---`
     /// or `+++`; an empty span claims none. Validated as the built-in
     /// front matter extension's delimiter is: 1-16 printable ASCII
@@ -663,45 +607,32 @@ pub struct ZMarkHostVTable {
     pub render_kinds: *const ZMarkSpan,
     /// The number of render kinds.
     pub render_kinds_len: usize,
-    /// The `render_kind` hook, or null. See [`ZMarkHookRenderKind`]
-    /// for the contract.
-    pub render_kind: Option<
-        unsafe extern "C" fn(
-            ctx: *mut c_void,
-            kind: *const u8,
-            kind_len: usize,
-            attrs: *const ZMarkAttr,
-            attrs_len: usize,
-            children: *const ZMarkChild,
-            children_len: usize,
-            out: *mut ZMarkRendered,
-        ) -> i32,
-    >,
-    /// The `begin_render` hook, or null. See [`ZMarkHookBeginRender`].
-    pub begin_render: Option<unsafe extern "C" fn(ctx: *mut c_void) -> i32>,
-    /// The `document_suffix` hook, or null. See
-    /// [`ZMarkHookDocumentSuffix`].
-    pub document_suffix:
-        Option<unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32>,
+    /// The `render_kind` hook, or null.
+    pub render_kind: ZMarkHookRenderKind,
+    /// The `begin_render` hook, or null.
+    pub begin_render: ZMarkHookBeginRender,
+    /// The `document_suffix` hook, or null.
+    pub document_suffix: ZMarkHookDocumentSuffix,
 }
 
-// The `ZMarkHook*` aliases above are the documented shapes of the
-// vtable's hooks, spelled out inline in the fields because cbindgen
-// cannot render an `Option<alias>` field. These conversions fail to
-// compile if a field ever drifts from its alias.
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookInit> = |v| v.init;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookLook> = |v| v.block_start_look;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookStart> = |v| v.block_start;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookContinue> = |v| v.block_continue;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookClose> = |v| v.block_close;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookTrigger> = |v| v.inline_trigger;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookBracket> = |v| v.inline_bracket;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookPostProcess> = |v| v.post_process;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookRender> = |v| v.render;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookRenderOverride> = |v| v.render_override;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookRenderKind> = |v| v.render_kind;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookBeginRender> = |v| v.begin_render;
-const _: fn(&ZMarkHostVTable) -> Option<ZMarkHookDocumentSuffix> = |v| v.document_suffix;
+impl Default for ZMarkHostVTable {
+    /// A vtable with `struct_size` set and everything else zero: no
+    /// context, no declared data, every hook null.
+    fn default() -> Self {
+        crate::sized::zeroed_sized()
+    }
+}
+
+// SAFETY: `#[repr(C)]`, `struct_size` first, and every field a raw
+// pointer, an optional function pointer, an integer or a `ZMarkSpan`,
+// all valid when zero.
+unsafe impl crate::sized::SizedStruct for ZMarkHostVTable {
+    const C_NAME: &'static str = "zmark_host_vtable";
+    // The 1.0 table ends with `document_suffix`; hooks a later release
+    // appends go after it and leave this unchanged.
+    const MIN_SIZE: usize = std::mem::offset_of!(ZMarkHostVTable, document_suffix)
+        + std::mem::size_of::<ZMarkHookDocumentSuffix>();
+}
 
 // ---------------------------------------------------------------------------
 // The safe surface: boxed closures.
@@ -859,6 +790,11 @@ pub type SuffixHook = Box<dyn Fn() -> Result<Option<String>, String> + Send + Sy
 /// the language bindings find natural. Callback failures travel
 /// through `Result` where the C surface uses negative returns, and a
 /// panic in any callback latches, like a failed call.
+///
+/// Build one from [`HostHooks::default`] and set the hooks you need:
+/// the struct is `#[non_exhaustive]`, so a later minor version can add
+/// hooks without breaking that code.
+#[non_exhaustive]
 pub struct HostHooks {
     /// The options the extension declares, with their defaults. The
     /// host sets values on the parse options; `init` receives them.
@@ -936,6 +872,7 @@ impl Default for HostHooks {
 
 /// Why a vtable or a hook set was rejected.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum HostError {
     /// The extension's name is not a valid extension name.
     Name {
@@ -1262,7 +1199,7 @@ impl HostCtx {
 /// them when the extension is built.
 ///
 /// # Safety
-/// `options` must hold `options_len` valid `ZMarkOptionValue` entries
+/// `options` must hold `options_len` valid `zmark_option_value` entries
 /// whose spans are valid reads, or be null.
 unsafe fn options_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<OptionDecl>, HostError> {
     let mut options = Vec::new();
@@ -2314,6 +2251,9 @@ impl Extension for HostExtension {
                     _ => None,
                 })
             }
+            // A kind of place a later version adds: the host's hook has
+            // no name for it, so the extension declines.
+            _ => return,
         };
         let line = lossy(ctx.line());
         let column = u32::try_from(ctx.column()).unwrap_or(u32::MAX);
@@ -2589,10 +2529,7 @@ impl Extension for HostExtension {
         while children.render_next(&mut scratch) {
             rendered.push(std::mem::take(&mut scratch));
         }
-        let owned = CoreNode {
-            kind: node.kind,
-            attrs: node.attrs,
-        };
+        let owned = *node;
         let _ = self.call_result(|| hook(&owned, &rendered, out).map(Some));
     }
 
@@ -2767,7 +2704,7 @@ unsafe fn bracket_from_c(
     }
 }
 
-/// Reads a `ZMarkRendered` the C surface wrote.
+/// Reads a `zmark_rendered` the C surface wrote.
 unsafe fn rendered_from_c(
     rendered: &ZMarkRendered,
     error: &Mutex<Option<String>>,

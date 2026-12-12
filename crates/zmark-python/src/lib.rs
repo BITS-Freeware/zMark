@@ -916,10 +916,11 @@ impl HostExtension {
             self.name.clone(),
             self.kinds.clone(),
             self.triggers.clone(),
-            HostHooks {
-                options: self.options.clone(),
-                incremental: self.incremental,
-                init: hooks.init.clone().map(|hook| -> InitHook {
+            {
+                let mut built = HostHooks::default();
+                built.options = self.options.clone();
+                built.incremental = self.incremental;
+                built.init = hooks.init.clone().map(|hook| -> InitHook {
                     Box::new(move |values: &[(String, OptionValue)]| {
                         Python::attach(|py| {
                             let options = options_to_py(py, values).map_err(py_message)?;
@@ -929,8 +930,8 @@ impl HostExtension {
                                 .map_err(py_message)
                         })
                     })
-                }),
-                block_start_look: hooks.block_start_look.clone().map(|hook| -> LookHook {
+                });
+                built.block_start_look = hooks.block_start_look.clone().map(|hook| -> LookHook {
                     Box::new(move |line: &str, indented: bool, column: u32| {
                         Python::attach(|py| {
                             hook.bind(py)
@@ -940,8 +941,8 @@ impl HostExtension {
                                 .map_err(py_message)
                         })
                     })
-                }),
-                block_start: hooks.block_start.clone().map(|hook| -> StartHook {
+                });
+                built.block_start = hooks.block_start.clone().map(|hook| -> StartHook {
                     Box::new(
                         move |line: &str, indented: bool, column: u32, container: Option<&str>| {
                             Python::attach(|py| {
@@ -958,8 +959,8 @@ impl HostExtension {
                             })
                         },
                     )
-                }),
-                block_continue: hooks.block_continue.clone().map(|hook| -> ContinueHook {
+                });
+                built.block_continue = hooks.block_continue.clone().map(|hook| -> ContinueHook {
                     Box::new(
                         move |line: &str, indented: bool, column: u32, blank: bool| {
                             Python::attach(|py| {
@@ -976,8 +977,8 @@ impl HostExtension {
                             })
                         },
                     )
-                }),
-                block_close: hooks.block_close.clone().map(|hook| -> CloseHook {
+                });
+                built.block_close = hooks.block_close.clone().map(|hook| -> CloseHook {
                     Box::new(move || {
                         Python::attach(|py| {
                             hook.bind(py)
@@ -987,8 +988,8 @@ impl HostExtension {
                                 .map_err(py_message)
                         })
                     })
-                }),
-                inline_trigger: hooks.inline_trigger.clone().map(|hook| -> TriggerHook {
+                });
+                built.inline_trigger = hooks.inline_trigger.clone().map(|hook| -> TriggerHook {
                     Box::new(move |text: &str, column: u32| {
                         // The cursor and a claim's `take` cross in
                         // characters, the units a Python `str` indexes by.
@@ -1010,8 +1011,8 @@ impl HostExtension {
                             }))
                         })
                     })
-                }),
-                inline_bracket: hooks.inline_bracket.clone().map(|hook| -> BracketHook {
+                });
+                built.inline_bracket = hooks.inline_bracket.clone().map(|hook| -> BracketHook {
                     Box::new(move |text: &str| {
                         Python::attach(|py| {
                             let answer = hook.bind(py).call1((text,)).map_err(py_message)?;
@@ -1025,8 +1026,8 @@ impl HostExtension {
                             Ok(Some(claim))
                         })
                     })
-                }),
-                post_process: hooks.post_process.clone().map(|hook| -> PostHook {
+                });
+                built.post_process = hooks.post_process.clone().map(|hook| -> PostHook {
                     Box::new(move |text: &str| {
                         Python::attach(|py| {
                             hook.bind(py)
@@ -1036,8 +1037,8 @@ impl HostExtension {
                                 .map_err(py_message)
                         })
                     })
-                }),
-                render: hooks.render.clone().map(|hook| -> RenderNodeHook {
+                });
+                built.render = hooks.render.clone().map(|hook| -> RenderNodeHook {
                     Box::new(
                         move |kind: &str, attrs: &[(String, String)], children: &str| {
                             Python::attach(|py| {
@@ -1053,8 +1054,8 @@ impl HostExtension {
                             })
                         },
                     )
-                }),
-                render_override: hooks.render_override.clone().map(|hook| -> OverrideHook {
+                });
+                built.render_override = hooks.render_override.clone().map(|hook| -> OverrideHook {
                     Box::new(
                         move |node: &CoreNode<'_>, children: &[String], out: &mut String| {
                             Python::attach(|py| {
@@ -1078,10 +1079,10 @@ impl HostExtension {
                             })
                         },
                     )
-                }),
-                front_matter_delimiter: self.front_matter.clone(),
-                render_kinds: self.render_kinds.clone(),
-                render_kind: hooks.render_kind.clone().map(|hook| -> RenderKindHook {
+                });
+                built.front_matter_delimiter = self.front_matter.clone();
+                built.render_kinds = self.render_kinds.clone();
+                built.render_kind = hooks.render_kind.clone().map(|hook| -> RenderKindHook {
                     Box::new(move |node: &CoreNode<'_>, children: &[(String, String)]| {
                         Python::attach(|py| {
                             let mapping = PyDict::new(py);
@@ -1097,13 +1098,13 @@ impl HostExtension {
                                 .map_err(py_message)
                         })
                     })
-                }),
-                begin_render: hooks.begin_render.clone().map(|hook| -> BeginRenderHook {
+                });
+                built.begin_render = hooks.begin_render.clone().map(|hook| -> BeginRenderHook {
                     Box::new(move || {
                         Python::attach(|py| hook.bind(py).call0().map(|_| ()).map_err(py_message))
                     })
-                }),
-                document_suffix: hooks.document_suffix.clone().map(|hook| -> SuffixHook {
+                });
+                built.document_suffix = hooks.document_suffix.clone().map(|hook| -> SuffixHook {
                     Box::new(move || {
                         Python::attach(|py| {
                             hook.bind(py)
@@ -1113,7 +1114,8 @@ impl HostExtension {
                                 .map_err(py_message)
                         })
                     })
-                }),
+                });
+                built
             },
         )
         .map(|extension| Arc::new(extension) as Arc<dyn Extension>)

@@ -28,6 +28,8 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does, as HTML, the JSON tree, mdast and CommonMark; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
 | Binding parity | Every C ABI entry point has a counterpart in every binding, or a stated reason it needs none, and `docs/bindings.md` is the table generated from the check | `tools/parity.py` | every CI run |
 | C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
+| Stability promises | The C header keeps every declaration of the frozen 1.0 ABI and records each addition; the tree schema, the extension world and the conformance kit's cases are unchanged; the Rust crates follow semver against the latest release; the libraries build with the declared minimum Rust version | `tools/check_abi.py`, `tools/check_frozen.py`, `tools/tests/`, `scripts/semver-check.sh`, the MSRV job | every CI run |
+| Release artifacts | Each C library archive links and runs a program shared and static through its `pkg-config` file, and an app builds and runs against the Swift XCFramework through the release manifest | `scripts/c-library.sh`, `scripts/swift-xcframework.sh` | the Release workflow |
 | Wasm binding | The checked-in JS glue and TypeScript types are current with the Rust source, the .wasm stays inside the size budget, and the real WebAssembly build gives JavaScript the same byte-exact contract as the C ABI, in Node, Deno with no permissions, Chromium, Firefox and WebKit (on the page and in a module Web Worker) and WKWebView on macOS and the iOS simulator | `crates/zmark-wasm/js-tests/`, `crates/zmark-wasm/node-tests/`, `tools/browser-tests/`, `tools/deno-tests/`, `bindings/swift/Tests/` | every CI run (browsers on Linux, WKWebView on macOS) |
 | Swift binding | The Swift wrapper over the C ABI gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test, on macOS and on the iOS simulator, and the XCFramework assembles for macOS and iOS | `bindings/swift/` | every CI run (macOS runner) |
 | Python binding | The wheel `pip` installs gives the same byte-exact contract (HTML, problem reporting, error behavior) as the C test | `crates/zmark-python/tests/` | every CI run |
@@ -38,7 +40,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
 | Round trip | `format` is idempotent and keeps the rendered HTML the same, for the core and with built-in and loaded extensions: every CommonMark and built-in spec example (with its own extension, the GFM set, every built-in and none), the conformance kit's behavior packages, the fuzz seed corpus, and seeded generated documents under seven extension sets | `crates/zmark-writer/tests/` | every CI run |
 | JSON schema | Every JSON tree validates against the published schema | `crates/zmark-json/tests/schema.rs` | every CI run |
-| Extension sandbox | Hostile extensions are stopped by fuel and memory limits | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/tests/hostile.rs` | every CI run |
+| Extension sandbox | Hostile extensions are stopped by fuel and memory limits | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/src/tests/hostile.rs` | every CI run |
 | Benchmarks | Speed against the corpus and other engines | `crates/zmark-bench/benches/` (`criterion`, `iai-callgrind`), corpus and baseline in `bench/` | instruction counts every CI run; wall clock locally |
 | Mutation testing | The tests notice when the code is changed | `cargo-mutants` | before each release, results below |
 | Coverage | Which lines no test reaches | `cargo-llvm-cov` | every CI run, threshold enforced |
@@ -404,7 +406,27 @@ same contract `crates/zmark-ffi/tests/ffi.rs` pins from Rust: null
 rejection, UTF-8 rejection with byte offsets, ownership and free
 discipline, and byte-exact HTML. It needs a C compiler; on platforms
 without one the script skips the C program and the Rust tests still
-pin the contract.
+pin the contract. Where a C++ compiler exists, the script also
+compiles the header as C++ (`c-tests/header.cpp`).
+
+### The stability promises (M22)
+
+Decision 0069 lists what 1.0 promises and the check behind each:
+
+```sh
+python3 -m unittest discover -s tools/tests   # the checkers' own tests
+python3 tools/check_abi.py                    # the header against crates/zmark-ffi/abi/zmark-abi-1.txt
+python3 tools/check_frozen.py                 # the files docs/frozen.txt lists
+sh scripts/semver-check.sh [REV]              # cargo-semver-checks against the latest release tag, or REV
+```
+
+`check_abi.py` fails when the header changes or drops a frozen
+declaration, and also when it adds one: record a deliberate addition
+with `--update`, which refuses to write a baseline that breaks the
+frozen one. `check_frozen.py --update` records new conformance kit
+cases the same way. `check.sh` runs the first three and the Swift
+release manifest's check; CI runs the semver check as its own job,
+with the full history it needs.
 
 ### The wasm binding glue and Node tests
 

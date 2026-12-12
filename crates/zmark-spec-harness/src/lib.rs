@@ -47,6 +47,7 @@ const FENCE: &str = "````````````````````````````````";
 
 /// One test example from a spec file.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Example {
     /// The example's position in its file, counting from one in file order.
     /// This is the numbering the CommonMark project itself uses when it
@@ -65,6 +66,7 @@ pub struct Example {
 
 /// Why a spec file could not be parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct ParseError {
     /// The one-based line in the input where the problem starts.
     pub line: usize,
@@ -166,6 +168,7 @@ fn expand_tabs(text: &str) -> String {
 /// One failing example: the input, the expected output, and what the render
 /// function produced instead.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Failure {
     /// The example's number in its file, counting from one.
     pub number: usize,
@@ -181,6 +184,7 @@ pub struct Failure {
 
 /// The failing examples of one section.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct SectionFailures<'a> {
     /// The section's heading text.
     pub section: &'a str,

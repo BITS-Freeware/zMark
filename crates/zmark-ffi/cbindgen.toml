@@ -4,6 +4,9 @@
 # after any ABI change and commit the result.
 language = "C"
 include_version = true
+# One inclusion per translation unit, and usable from C++ as it is.
+include_guard = "ZMARK_H"
+cpp_compat = true
 
 # Byte lengths are `size_t` in C, not `uintptr_t`; every length and
 # offset in this ABI counts bytes or offsets.
@@ -24,6 +27,33 @@ usize_is_size_t = true
 "ZMarkChange" = "zmark_change"
 "ZMarkChangeList" = "zmark_change_list"
 "Status" = "zmark_status"
+"ZMarkSpan" = "zmark_span"
+"ZMarkKindDecl" = "zmark_kind_decl"
+"ZMarkOptionValue" = "zmark_option_value"
+"ZMarkAttr" = "zmark_attr"
+"ZMarkStartDecision" = "zmark_start_decision"
+"ZMarkContinueDecision" = "zmark_continue_decision"
+"ZMarkRendered" = "zmark_rendered"
+"ZMarkInlineDecision" = "zmark_inline_decision"
+"ZMarkChildFetch" = "zmark_child_fetch"
+"ZMarkChild" = "zmark_child"
+"ZMarkHostVTable" = "zmark_host_vtable"
+"ZMarkHighlighter" = "zmark_highlighter"
+"ZMarkHookInit" = "zmark_hook_init"
+"ZMarkHookLook" = "zmark_hook_look"
+"ZMarkHookStart" = "zmark_hook_start"
+"ZMarkHookContinue" = "zmark_hook_continue"
+"ZMarkHookClose" = "zmark_hook_close"
+"ZMarkHookTrigger" = "zmark_hook_trigger"
+"ZMarkHookBracket" = "zmark_hook_bracket"
+"ZMarkHookPostProcess" = "zmark_hook_post_process"
+"ZMarkHookRender" = "zmark_hook_render"
+"ZMarkHookRenderOverride" = "zmark_hook_render_override"
+"ZMarkHookRenderKind" = "zmark_hook_render_kind"
+"ZMarkHookBeginRender" = "zmark_hook_begin_render"
+"ZMarkHookDocumentSuffix" = "zmark_hook_document_suffix"
+"ZMarkFreeCtx" = "zmark_free_ctx"
+"ZMarkHighlight" = "zmark_highlight"
 
 [export]
 # Entry points and structs are already prefixed zmark_; cbindgen must

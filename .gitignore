@@ -15,4 +15,5 @@ mutants-out*/
 mutants.out/
 target-*/
 crates/zmark-ffi/c-tests/test_ffi
+crates/zmark-ffi/c-tests/header_cpp
 check.log

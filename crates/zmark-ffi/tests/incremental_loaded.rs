@@ -80,32 +80,33 @@ fn host() -> Arc<dyn Extension> {
     let word = Arc::new(std::sync::Mutex::new(String::new()));
     let seen = Arc::clone(&word);
     let used = Arc::clone(&word);
-    let hooks = HostHooks {
-        options: vec![OptionDecl {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.options = vec![OptionDecl {
             name: "word".to_string(),
             default: OptionValue::String("bar".to_string()),
-        }],
-        incremental: Incremental::BlockLocalPass,
-        init: Some(Box::new(move |values: &[(String, OptionValue)]| {
+        }];
+        built.incremental = Incremental::BlockLocalPass;
+        built.init = Some(Box::new(move |values: &[(String, OptionValue)]| {
             for (name, value) in values {
                 if let (true, OptionValue::String(text)) = (name == "word", value) {
                     seen.lock().unwrap().clone_from(text);
                 }
             }
             Ok(())
-        })),
-        inline_bracket: Some(Box::new(|content: &str| {
+        }));
+        built.inline_bracket = Some(Box::new(|content: &str| {
             Ok(content.strip_prefix('!').map(|_| BracketClaim {
                 kind: "badge".to_string(),
                 attrs: vec![],
                 end: u32::MAX,
             }))
-        })),
-        post_process: Some(Box::new(move |text: &str| {
+        }));
+        built.post_process = Some(Box::new(move |text: &str| {
             let word = used.lock().unwrap().clone();
             Ok(text.contains("foo").then(|| text.replace("foo", &word)))
-        })),
-        ..HostHooks::default()
+        }));
+        built
     };
     let kinds = vec![zmark_core::extension::KindDecl {
         kind: "badge".to_string(),

@@ -177,6 +177,9 @@ impl Plan {
                     plan.whole_passes.push(index);
                     plan.document_passes.push(index);
                 }
+                // A class this engine does not know promises nothing
+                // it can rely on.
+                _ => return None,
             }
             if let Some(delimiter) = extension.front_matter_delimiter() {
                 plan.delimiters.push(delimiter.to_owned());
@@ -377,13 +380,13 @@ impl Editor {
     fn run_passes<'doc>(&self, document: &mut Document<'doc>, source: &'doc str, passes: &[usize]) {
         let extensions = self.options.extensions();
         for &index in passes {
-            extensions[index].post_process(&mut TreeCtx {
-                arena: &mut document.arena,
-                root: document.root,
+            extensions[index].post_process(&mut TreeCtx::new(
+                &mut document.arena,
+                document.root,
                 source,
-                options: &self.options,
-                problems: &mut document.problems,
-            });
+                &self.options,
+                &mut document.problems,
+            ));
         }
     }
 
@@ -654,15 +657,15 @@ impl Editor {
                 .to_vec();
             let mut settled = 0;
             for &index in &plan.whole_passes {
-                let mut ctx = WindowCtx {
-                    arena: &mut document.arena,
-                    root: document.root,
-                    source: new_source,
-                    options: &self.options,
-                    window: &window_ids,
+                let mut ctx = WindowCtx::new(
+                    &mut document.arena,
+                    document.root,
+                    new_source,
+                    &self.options,
+                    &window_ids,
                     previous,
                     replaced,
-                };
+                );
                 if !extensions[index].post_process_window(&mut ctx) {
                     break;
                 }
@@ -1029,13 +1032,7 @@ fn assemble<'old, 'new>(
         }
     }
 
-    Document {
-        arena,
-        root,
-        link_defs,
-        defs,
-        problems,
-    }
+    Document::from_parts(arena, root, link_defs, defs, problems)
 }
 
 /// The roots of the blocks a window replaces, in the previous document.
@@ -1065,6 +1062,7 @@ fn assemble_owned<'old, 'new>(
         link_defs,
         defs,
         problems,
+        ..
     } = previous;
     let blocks = arena.children(root).to_vec();
     let tail_from = window.tail.map_or(blocks.len(), |(from, _, _)| from);
@@ -1170,13 +1168,7 @@ fn assemble_owned<'old, 'new>(
         }
     }
     kept.extend(tail_problems);
-    Document {
-        arena,
-        root,
-        link_defs,
-        defs,
-        problems: kept,
-    }
+    Document::from_parts(arena, root, link_defs, defs, kept)
 }
 
 /// How a mounted node's spans and borrowed text move from the source
@@ -1439,6 +1431,7 @@ fn line_start(bytes: &[u8], end: usize) -> usize {
 /// Splits `src` into line-start offsets; each line includes its line
 /// ending, and the last line may lack one.
 #[must_use]
+#[doc(hidden)]
 pub fn line_starts(src: &str) -> Vec<usize> {
     let bytes = src.as_bytes();
     let mut starts = vec![0usize];
@@ -1468,6 +1461,7 @@ pub fn line_starts(src: &str) -> Vec<usize> {
 /// without a line ending). A side with no changed lines is empty, its
 /// two offsets equal.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[doc(hidden)]
 pub struct EditRegion {
     /// The region's first byte in the old source (a line start).
     pub old_start: usize,
@@ -1485,6 +1479,7 @@ pub struct EditRegion {
 /// common prefix and suffix of lines are trimmed, so a keystroke
 /// yields exactly one region.
 #[must_use]
+#[doc(hidden)]
 pub fn diff_regions(old: &str, new: &str) -> Vec<EditRegion> {
     let ob = old.as_bytes();
     let nb = new.as_bytes();
@@ -1650,6 +1645,7 @@ impl IShift for usize {
 /// here is sound to call with any input — the diff and the line
 /// splitter are total functions — but the region semantics are
 /// internal.
+#[doc(hidden)]
 pub mod test_support {
     pub use super::diff_regions;
     pub use super::line_starts;

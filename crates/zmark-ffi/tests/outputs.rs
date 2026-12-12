@@ -30,6 +30,7 @@ fn expected(source: &str, format: Format, pretty: bool) -> String {
         Format::Json => zmark_json::to_json(&document, source, pretty),
         Format::Mdast => zmark_mdast::to_json(&zmark_mdast::to_mdast(source, &document), pretty),
         Format::CommonMark => zmark_writer::to_common_mark_with(&document, source, &core),
+        other => panic!("{other:?} needs its exporter here"),
     }
 }
 
@@ -67,6 +68,7 @@ fn pretty_changes_only_the_json_formats() {
                 assert!(pretty.contains("\n  "), "{format:?} is indented");
             }
             Format::Html | Format::CommonMark => assert_eq!(compact, pretty, "{format:?}"),
+            other => panic!("{other:?} needs a case here"),
         }
     }
 }

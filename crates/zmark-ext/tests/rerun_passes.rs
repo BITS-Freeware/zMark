@@ -26,13 +26,13 @@ fn a_second_run_writes_nothing() {
         document.arena.track_changes();
         let mut problems = Vec::new();
         for extension in options.extensions() {
-            let mut ctx = TreeCtx {
-                arena: &mut document.arena,
-                root: document.root,
+            let mut ctx = TreeCtx::new(
+                &mut document.arena,
+                document.root,
                 source,
-                options: &options,
-                problems: &mut problems,
-            };
+                &options,
+                &mut problems,
+            );
             extension.post_process(&mut ctx);
         }
         let changes = document.arena.take_changes();

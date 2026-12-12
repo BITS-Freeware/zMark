@@ -224,6 +224,7 @@ pub struct KindDecl {
 /// What a line does to an open extension block, as
 /// [`Extension::try_continue`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ContinueOutcome {
     /// The block continues; the hook consumed its prefix through the
     /// context's cursor.
@@ -242,6 +243,7 @@ pub enum ContinueOutcome {
 /// node, so a hook that arranges its children (as a table groups its
 /// rows into `thead` and `tbody`) can read the structure it is
 /// arranging. Children that are plain inline nodes carry no node.
+#[non_exhaustive]
 pub struct RenderedChild<'a> {
     /// The child's node, when the child is an extension node.
     pub node: Option<&'a ExtNode>,
@@ -262,6 +264,8 @@ pub struct RenderedChild<'a> {
 /// set alongside through [`crate::arena::Arena::set_attr`]); the node then renders
 /// through the claiming extension instead of its built-in renderer,
 /// which is how task list items turn a list item into a checkbox.
+#[derive(Debug, Clone, Copy)]
+#[non_exhaustive]
 pub struct CoreNode<'a> {
     /// The node kind's name: `"item"`, `"heading"`, `"paragraph"` and
     /// so on, matching the crate's node names.
@@ -330,6 +334,7 @@ impl OverrideChildren<'_, '_> {
 /// columns, and the deepest container that still matches the line,
 /// with the arena so the hook can inspect that container's children
 /// the way its `try_start` would.
+#[non_exhaustive]
 pub struct LookCtx<'a, 'doc> {
     /// The line's bytes from the content position — after the
     /// container prefixes that matched.
@@ -358,6 +363,7 @@ pub struct LookCtx<'a, 'doc> {
 /// wrong one makes updates disagree with a full parse. When in doubt,
 /// keep the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum Incremental {
     /// Every update takes a full parse. The default, and the only safe
     /// answer for an extension whose hooks keep state from one block to
@@ -439,6 +445,7 @@ pub struct OptionDecl {
 
 /// Why [`Options::set_extension_option`] refused a value.
 #[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
 pub enum OptionError {
     /// No registered extension has this name.
     UnknownExtension {
@@ -838,6 +845,7 @@ pub trait Extension: Send + Sync {
 /// text node; the emphasis machinery later pairs runs whose openers
 /// and closers it accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Run {
     /// How many delimiter characters the run holds.
     pub length: usize,
@@ -862,6 +870,7 @@ pub struct InlineTriggerCtx<'p, 'defs, 'a, 'ext> {
 }
 
 /// The context of a post-processing pass over the document tree.
+#[non_exhaustive]
 pub struct TreeCtx<'ctx, 'doc, 'opts, 'problems> {
     /// The document's arena; hooks rewrite nodes through it.
     pub arena: &'ctx mut crate::arena::Arena<'doc>,
@@ -880,6 +889,7 @@ pub struct TreeCtx<'ctx, 'doc, 'opts, 'problems> {
 /// The context of [`Extension::post_process_window`]: an incremental
 /// update's assembled document, the blocks it reparsed, and the
 /// previous document's blocks they replace.
+#[non_exhaustive]
 pub struct WindowCtx<'ctx, 'doc, 'prev> {
     /// The assembled document's arena. A window pass writes only to
     /// the nodes of [`window`](Self::window)'s blocks.
@@ -900,10 +910,60 @@ pub struct WindowCtx<'ctx, 'doc, 'prev> {
     pub replaced: &'ctx [crate::arena::NodeId],
 }
 
+impl<'ctx, 'doc, 'opts, 'problems> TreeCtx<'ctx, 'doc, 'opts, 'problems> {
+    /// The context of a pass over the tree under `root`, for a driver
+    /// that runs passes itself (the incremental editor, or a test of
+    /// one extension's pass).
+    pub fn new(
+        arena: &'ctx mut crate::arena::Arena<'doc>,
+        root: crate::arena::NodeId,
+        source: &'doc str,
+        options: &'opts Options,
+        problems: &'problems mut Vec<crate::problems::Problem>,
+    ) -> Self {
+        TreeCtx {
+            arena,
+            root,
+            source,
+            options,
+            problems,
+        }
+    }
+}
+
+impl<'ctx, 'doc, 'prev> WindowCtx<'ctx, 'doc, 'prev> {
+    /// The context of a window pass, for a driver that runs passes
+    /// itself (the incremental editor, or a test of one extension's
+    /// window pass): the assembled document's `arena`, `root` and
+    /// `source`, the reparsed `window` blocks, and the `previous`
+    /// document's `replaced` blocks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        arena: &'ctx mut crate::arena::Arena<'doc>,
+        root: crate::arena::NodeId,
+        source: &'doc str,
+        options: &'ctx Options,
+        window: &'ctx [crate::arena::NodeId],
+        previous: &'ctx crate::arena::Arena<'prev>,
+        replaced: &'ctx [crate::arena::NodeId],
+    ) -> Self {
+        WindowCtx {
+            arena,
+            root,
+            source,
+            options,
+            window,
+            previous,
+            replaced,
+        }
+    }
+}
+
 /// What the place a new block would open in is.
 ///
 /// The block-start hook sees this as the deepest open block.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum StartContainer {
     /// A container — the document, a block quote, a list item — that
     /// new blocks open inside.
@@ -1259,6 +1319,7 @@ impl<'c, 's, 'l> BlockContinueCtx<'c, 's, 'l> {
 /// renderer or a registered extension generates is not raw HTML and
 /// renders as usual. Decision 0054 records the choice of outputs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum RawHtml {
     /// Byte-for-byte passthrough, as the CommonMark specification
     /// requires. The default.
@@ -1540,6 +1601,7 @@ impl Options {
     /// option values for an extension that declares options,
     /// [`Extension::begin_parse`] otherwise. Every parse entry point
     /// calls this once before the first line.
+    #[doc(hidden)]
     pub fn begin_parse(&self) {
         for ext in &self.extensions {
             let decls = ext.option_decls();

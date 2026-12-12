@@ -19,6 +19,11 @@ on:
       - "crates/zmark-python/README.md"
       - "crates/zmark-wasm/npm/**"
       - "scripts/pack-npm.sh"
+      - "scripts/c-library.sh"
+      - "scripts/swift-manifest.sh"
+      - "scripts/swift-xcframework.sh"
+      - "bindings/swift/make-xcframework.sh"
+      - "Package.swift"
   workflow_dispatch:
 
 # Every job only reads the repository: artifacts upload without any
@@ -166,12 +171,20 @@ jobs:
           if-no-files-found: error
 
   c-library:
-    name: C library (${{ matrix.os }})
+    name: C library (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - platform: linux-x86_64
+            os: ubuntu-latest
+          - platform: linux-aarch64
+            os: ubuntu-24.04-arm
+          - platform: macos-universal
+            os: macos-latest
+          - platform: windows-x86_64
+            os: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Rust (stable)
@@ -179,22 +192,49 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
           rustup default stable
-      - name: Build the static and dynamic libraries
-        run: cargo build --release -p zmark-ffi
-      - name: Collect the header, the libraries and the licenses
-        shell: bash
+      # The Linux libraries link through zig against glibc 2.17, as the
+      # Python wheels do, so they load on the same distributions.
+      - name: Install cargo-zigbuild (Linux)
+        if: runner.os == 'Linux'
         run: |
-          mkdir -p dist/include dist/lib
-          cp crates/zmark-ffi/include/zmark.h dist/include/
-          for lib in libzmark_ffi.a libzmark_ffi.so libzmark_ffi.dylib zmark_ffi.lib zmark_ffi.dll zmark_ffi.dll.lib; do
-            if [ -f "target/release/$lib" ]; then cp "target/release/$lib" dist/lib/; fi
-          done
-          cp LICENSE-APACHE LICENSE-MIT dist/
-          ls -R dist
+          python3 -m venv "$RUNNER_TEMP/zig-venv"
+          "$RUNNER_TEMP/zig-venv/bin/python" -m pip install --quiet ziglang
+          echo "$RUNNER_TEMP/zig-venv/bin" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild@0.24.1
+      # The header, the static and shared libraries, the pkg-config
+      # file and the licenses, archived; on Linux and macOS the script
+      # then links a program against the archive both ways and runs it.
+      - name: Build and test the archive
+        shell: bash
+        run: ZIGBUILD=1 sh scripts/c-library.sh ${{ matrix.platform }} dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: c-library-${{ runner.os }}
-          path: dist/
+          name: c-library-${{ matrix.platform }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  swift:
+    name: Swift XCFramework
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust (stable)
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      # CZMark.xcframework (macOS arm64 and x86_64, iOS, iOS simulator)
+      # zipped, with the checksum the release manifest pins; the script
+      # then builds and runs an app against the zip through the release
+      # manifest's layout. On the release pull request, this run's zip
+      # is the one the GitHub release attaches (RELEASING.md).
+      - name: Build and test the XCFramework
+        run: sh scripts/swift-xcframework.sh dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: swift-xcframework
+          path: |
+            dist/CZMark.xcframework.zip
+            dist/checksum.txt
           if-no-files-found: error
 
   # The publish jobs run only on a version tag pushed to this
@@ -206,7 +246,7 @@ jobs:
   publish-crates:
     name: Publish to crates.io
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [crates, wheels, sdist, npm, c-library]
+    needs: [crates, wheels, sdist, npm, c-library, swift]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -245,7 +285,7 @@ jobs:
   publish-pypi:
     name: Publish to PyPI
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [crates, wheels, sdist, npm, c-library]
+    needs: [crates, wheels, sdist, npm, c-library, swift]
     runs-on: ubuntu-latest
     environment: release
     permissions:
@@ -273,7 +313,7 @@ jobs:
   publish-npm:
     name: Publish to npm
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: [crates, wheels, sdist, npm, c-library]
+    needs: [crates, wheels, sdist, npm, c-library, swift]
     runs-on: ubuntu-latest
     environment: release
     permissions:

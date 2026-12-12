@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 
 use zmark_ext_loader::sandbox::{
-    BlockStart, Consume, ContinueDecision, InlineAction, RenderedBlock, SandboxExtension,
+    Consume, ContinueDecision, InlineAction, RenderedBlock, SandboxExtension,
 };
 use zmark_ext_loader::types::{KindEntry, OptionValue};
 
@@ -196,14 +196,10 @@ fn block_hooks_round_trip() {
     let start = instance
         .block_start("$$: note", false, 4, None)
         .expect("block-start call");
-    assert_eq!(
-        start,
-        Some(BlockStart {
-            kind: "note".to_owned(),
-            attrs: vec![("class".to_owned(), "note".to_owned())],
-            consume: Consume::Rest,
-        })
-    );
+    let start = start.expect("the hook opens a block");
+    assert_eq!(start.kind, "note");
+    assert_eq!(start.attrs, vec![("class".to_owned(), "note".to_owned())]);
+    assert_eq!(start.consume, Consume::Rest);
     assert_eq!(
         instance
             .block_start("plain text", false, 0, None)

@@ -39,3 +39,13 @@ cc -std=c11 -Wall -Wextra -Werror -Iinclude c-tests/test_ffi.c "$lib" \
 
 echo '== running the C contract tests =='
 ./c-tests/test_ffi
+
+# The header promises C++ use as it is (decision 0069): included twice
+# and compiled as C++, it must declare everything once, inside
+# extern "C".
+if command -v c++ >/dev/null 2>&1; then
+    echo '== compiling the header as C++ =='
+    c++ -std=c++17 -Wall -Wextra -Werror -Iinclude c-tests/header.cpp "$lib" $rpath \
+        -o c-tests/header_cpp
+    ./c-tests/header_cpp
+fi

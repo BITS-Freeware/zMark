@@ -12,7 +12,7 @@ use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
 use zmark_core::basic_html::{RAW_HTML_OMITTED, render_with};
 use zmark_core::extension::{Options, RawHtml, SAFE_MAX_NESTING};
-use zmark_core::parser::{InputTooLarge, check_input, parse_with, try_parse_with};
+use zmark_core::parser::{check_input, parse_with, try_parse_with};
 use zmark_spec_harness::{parse, run};
 
 const SPEC: &str = include_str!("../../../spec/spec.txt");
@@ -234,15 +234,15 @@ fn the_checked_parse_refuses_input_over_the_limit() {
     let mut options = Options::new();
     options.max_input_bytes(4);
     assert!(try_parse_with("abcd", &options).is_ok());
-    assert_eq!(
-        try_parse_with("abcde", &options).err(),
-        Some(InputTooLarge { len: 5, limit: 4 })
-    );
+    let Err(too_large) = try_parse_with("abcde", &options) else {
+        panic!("the parse must refuse the source");
+    };
+    assert_eq!((too_large.len, too_large.limit), (5, 4));
     assert_eq!(check_input("", &options), Ok(()));
     // The limit counts bytes, not characters.
     assert!(check_input("\u{e9}\u{e9}\u{e9}", &options).is_err());
     assert_eq!(
-        InputTooLarge { len: 5, limit: 4 }.to_string(),
+        too_large.to_string(),
         "the input is 5 bytes, over the limit of 4 bytes"
     );
 }

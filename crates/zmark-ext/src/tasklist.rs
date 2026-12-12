@@ -120,6 +120,7 @@ impl Extension for Tasklist {
 /// character — then at least one space, then the box, then at least one
 /// space. The box's letter is matched the way the reference's generated
 /// scanner does: lower and upper case `x` both count, nothing else.
+#[doc(hidden)]
 #[must_use]
 pub fn scan_tasklist(line: &[u8]) -> bool {
     let mut i = 0;

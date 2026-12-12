@@ -14,6 +14,7 @@
 mod cursor;
 pub(crate) mod gathered;
 mod leaf;
+#[doc(hidden)]
 pub mod textmap;
 
 use crate::arena::{Arena, NodeId};
@@ -105,6 +106,7 @@ enum SetextOutcome {
 
 /// A parsed document: the arena tree, the root node, and the link reference
 /// definitions the document defines.
+#[non_exhaustive]
 pub struct Document<'a> {
     /// The nodes of the document, stored in one arena.
     pub arena: Arena<'a>,
@@ -121,6 +123,29 @@ pub struct Document<'a> {
     /// output. Empty unless something was found; see
     /// [`crate::problems::Problem`].
     pub problems: Vec<crate::problems::Problem>,
+}
+
+impl<'a> Document<'a> {
+    /// A document from its parts, for the incremental editor, which
+    /// assembles one from a previous document and a reparsed window.
+    /// Not part of the stable API (decision 0069).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn from_parts(
+        arena: Arena<'a>,
+        root: NodeId,
+        link_defs: HashMap<String, LinkDef<'a>>,
+        defs: Vec<SpannedDef<'a>>,
+        problems: Vec<crate::problems::Problem>,
+    ) -> Self {
+        Document {
+            arena,
+            root,
+            link_defs,
+            defs,
+            problems,
+        }
+    }
 }
 
 /// Parses the block structure of `src` into a [`Document`].
@@ -179,6 +204,7 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
 /// A source longer than the options' input limit
 /// ([`crate::extension::Options::max_input_bytes`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct InputTooLarge {
     /// The source's length in bytes.
     pub len: usize,
@@ -233,6 +259,7 @@ pub fn try_parse_with<'a>(
 /// post-processing passes can append out of order. A plain merge sort
 /// over indices keeps the wasm module small, where the standard
 /// library's sort would add kilobytes.
+#[doc(hidden)]
 pub fn sort_problems(problems: &mut Vec<crate::problems::Problem>) {
     let key = |problem: &crate::problems::Problem| (problem.span.start, problem.span.end);
     if problems
@@ -294,6 +321,7 @@ pub fn sort_problems(problems: &mut Vec<crate::problems::Problem>) {
 /// `src` is any `&str` slice — the fragment parse borrows it the same
 /// way a full parse borrows its source, so the returned tree's
 /// `Cow::Borrowed` payloads point into `src`.
+#[doc(hidden)]
 #[must_use]
 pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> Document<'a> {
     let extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]> =
