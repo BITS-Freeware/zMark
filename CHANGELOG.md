@@ -347,6 +347,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   (RUSTSEC-2026-0633 onward), among them guest-triggered host panics,
   a fuel amplification and missing Spectre guards on bulk memory
   operations.
+- The crates require serde_json 1.0.157, which fixes RUSTSEC-2026-0649,
+  RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (reported by cargo-deny on
+  2026-12-12). zMark parses no JSON from documents, and only a test
+  uses `RawValue`; the requirement keeps every build that uses the
+  crates on a fixed version.
 
 ## [0.3.0-beta.1] - 2026-12-03
 
