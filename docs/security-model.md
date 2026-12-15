@@ -160,6 +160,14 @@ use is O(input) up to a constant factor and no input depth overflows
 the stack. The decision to keep the default unlimited is recorded in
 decision 0010.
 
+One rule keeps a construct linear that would otherwise not be: a GFM
+table pads short rows with empty cells, and a wide header over many
+one-cell rows would pad rows × columns cells. A table stops taking
+rows once its padding passes `min(524,288, max(16,384, 32 × b))` cells
+for the `b` bytes of rows it has read, so a document of n bytes pads
+fewer than 53n cells; the remaining lines become a paragraph, as in
+cmark-gfm at its own limit of 524,288 (decision 0070).
+
 Two limits are available as options (decision 0054):
 
 - **A nesting limit** caps how deep block quotes, list items and

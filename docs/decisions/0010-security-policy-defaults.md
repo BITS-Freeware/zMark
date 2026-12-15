@@ -53,3 +53,7 @@ Amended by decision 0054: the `escape` and `omit` policies, an
 optional nesting limit and an optional input size limit now exist, with
 `Options::safe()` as the preset for untrusted Markdown. Every default
 is unchanged.
+
+Amended by decision 0070: GFM tables bound the empty cells they pad
+to short rows, by a limit that grows with each table's own bytes, so
+padding stays linear in the input.

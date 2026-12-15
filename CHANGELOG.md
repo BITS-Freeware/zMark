@@ -352,6 +352,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   2026-12-12). zMark parses no JSON from documents, and only a test
   uses `RawValue`; the requirement keeps every build that uses the
   crates on a fixed version.
+- GFM tables bound the empty cells they pad to short rows (decision
+  0070). A 24 KiB table with a 3,000-column header over 3,000
+  one-cell rows rendered 90 MB of HTML with 3.6 GB of memory, under
+  `Options::safe()` as well; a table now stops taking rows once its
+  padding passes `min(524,288, max(16,384, 32 × its bytes))` cells, so
+  that table renders 4 MB with 163 MiB, and output matches cmark-gfm
+  wherever cmark-gfm's own limit applies.
 
 ## [0.3.0-beta.1] - 2026-12-03
 

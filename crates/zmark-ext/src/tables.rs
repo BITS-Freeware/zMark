@@ -11,6 +11,13 @@
 //! carries each column's alignment as an `align` attribute, which is
 //! what the GFM specification examples and the reference implementation
 //! in their default configuration emit.
+//!
+//! Padding is bounded: once a table has padded more cells than
+//! [`padding_limit`] allows for the bytes it has read, it takes no more
+//! rows, and the next line starts whatever block it would outside a
+//! table, as the reference does at its own limit (decision 0070). A
+//! wide header over many one-cell rows would otherwise render
+//! rows x columns cells from rows + columns bytes.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -70,12 +77,47 @@ impl Align {
     }
 }
 
-/// The open table's parsing state: its column count and each column's
-/// alignment, one entry per column.
+/// The most empty cells one table ever pads: cmark-gfm's
+/// `MAX_AUTOCOMPLETED_CELLS`, so a table the reference cuts short is cut
+/// at the same row.
+pub const MAX_PADDED_CELLS: usize = 0x8_0000;
+
+/// Padding any table may use, however few bytes it has: enough for every
+/// table a person writes (a 100-column header over 160 one-cell rows).
+pub const PADDING_FLOOR: usize = 0x4000;
+
+/// Empty cells a table may pad per byte of its own rows beyond the floor.
+pub const PADDING_PER_BYTE: usize = 32;
+
+/// How many empty cells a table that has read `bytes` of rows (header
+/// and delimiter rows included) may have padded and still take another
+/// row (decision 0070).
+///
+/// The limit depends on the table alone, so tables stay block-local and
+/// an incremental update stays exact, and it keeps all padding linear in
+/// the input. Every column costs a byte in the header row and two in the
+/// delimiter row, and every row at least two bytes with its line ending,
+/// so a table of `b` bytes pads at most `b² / 6` cells. Where the floor
+/// is the larger term, that caps its padding at `√(PADDING_FLOOR / 6)`,
+/// under 53 cells per byte; elsewhere `PADDING_PER_BYTE` does. A
+/// document of n bytes therefore pads fewer than 53n cells however its
+/// tables are arranged, where unbounded tables pad up to n² / 6.
+#[must_use]
+pub fn padding_limit(bytes: usize) -> usize {
+    PADDING_FLOOR
+        .max(PADDING_PER_BYTE.saturating_mul(bytes))
+        .min(MAX_PADDED_CELLS)
+}
+
+/// The open table's parsing state: its column count, each column's
+/// alignment, one entry per column, the empty cells added so far, and
+/// the bytes of its rows.
 #[derive(Debug, Default)]
 struct TableState {
     columns: usize,
     aligns: Vec<Option<Align>>,
+    padded: usize,
+    bytes: usize,
 }
 
 impl Extension for Tables {
@@ -125,8 +167,13 @@ impl Extension for Tables {
 
     fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
         // The table continues on any line that parses as a row with at
-        // least one cell; a blank line or anything else closes it.
-        if scan_row(ctx.line()).is_some() {
+        // least one cell; a blank line or anything else closes it, and
+        // so does padding past the limit, checked before the row as the
+        // reference checks it.
+        let full = ctx
+            .state::<TableState>()
+            .is_some_and(|state| state.padded > padding_limit(state.bytes));
+        if !full && scan_row(ctx.line()).is_some() {
             ContinueOutcome::Continue
         } else {
             ContinueOutcome::Close
@@ -240,6 +287,9 @@ impl Tables {
             Box::new(TableState {
                 columns: delim_cells.len(),
                 aligns: aligns.clone(),
+                padded: 0,
+                // Both rows, each with its line ending.
+                bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
             }),
         );
         // The header row and its cells join the table node.
@@ -287,7 +337,8 @@ impl Tables {
 
     /// A body row: the open table's continuation.
     fn try_row(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
-        let Some((cells, _)) = scan_row(ctx.line()) else {
+        let line = ctx.line();
+        let Some((cells, _)) = scan_row(line) else {
             return;
         };
         let Some(table) = ctx.open_node() else {
@@ -298,6 +349,8 @@ impl Tables {
         };
         let aligns = state.aligns.clone();
         let columns = aligns.len();
+        state.padded += columns.saturating_sub(cells.len());
+        state.bytes += line.len() + 1;
         // Positions in the line map to the source through the parser's
         // map: a NUL in the line was replaced with three bytes.
         let source = ctx.line_source_offsets();
