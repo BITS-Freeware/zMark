@@ -482,7 +482,7 @@ default permissions, and `cargo deny` gates every dependency.
   escapes a disallowed tag after a comment's `--!>` and inside a
   processing instruction or CDATA section, where a browser parses it
   as markup; `crates/zmark-ext/tests/cmark_gfm.rs` holds the output to
-  cmark-gfm's on 3,511 documents, every difference explained.
+  cmark-gfm's on 4,511 documents, every difference explained.
 - The fuzz crate's eleven targets, including `edit_sequence`,
   `exports`, `safe_preset`, `load_package` and `host_boundary` (M20),
   each run for three minutes on every pull request and for an hour per

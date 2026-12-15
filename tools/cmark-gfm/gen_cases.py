@@ -8,7 +8,10 @@ raw HTML allowed. A quarter of the generated cases also turn on
 footnotes. The inputs are
 
 - documents generated from a GFM vocabulary by a fixed-seed generator,
-  as the core's differential against cmark does, and
+  as the core's differential against cmark does,
+- documents built line by line from container prefixes, indentation
+  and line contents, which reach the block parser's list, quote and
+  blank-line rules that token soup rarely does (decision 0071), and
 - the fuzz seed corpora of the `to_html`, `parse_document` and
   `round_trip` targets, which hold the inputs the fuzzer found
   interesting.
@@ -66,7 +69,22 @@ TOKENS = [
     "[^1]", "[^a]", "[^1]: ", "[^a]: note\n", "[^]",
 ]
 
+# Line-structured documents: each line is an indentation or container
+# prefix, a line content and a line ending.
+PREFIXES = [
+    "", "", " ", "  ", "   ", "    ", "     ", "      ", "\t", "\t\t", " \t",
+    "  \t", "> ", ">", "> > ", "- ", "1. ", "  - ", "   1. ", "- - ", ">\t", "-\t",
+]
+CONTENTS = [
+    "- a", "1. a", "* a", "```", "```x", "~~~", "x", "x", "", "", "  ", "    ",
+    "\t", "> a", ">", "<div>", "</div>", "<!--", "-->", "# h", "---", "===",
+    "a\\", "[a]: /u", "* * *", "-", "1.", "+", "a  ", "`a", "b`", "<?", "?>",
+    "\tb", "    b", "| a | b |", "|---|---|", "- [ ] a", "~~a~~", "www.a.b",
+]
+ENDINGS = ["\n", "\n", "\n", "\r\n", "\n\n"]
+
 SEED = 0x474D46  # "GMF"
+STRUCTURED_SEED = 0x4C494E45  # "LINE"
 MASK = (1 << 64) - 1
 
 
@@ -111,6 +129,16 @@ def main():
         count = 1 + rng.below(40)
         text = "".join(TOKENS[rng.below(len(TOKENS))] for _ in range(count))
         cases.append(case(f"generated {index + 1}", text, index % 4 == 3))
+    rng = Rng(STRUCTURED_SEED)
+    for index in range(1000):
+        lines = 2 + rng.below(8)
+        text = "".join(
+            PREFIXES[rng.below(len(PREFIXES))]
+            + CONTENTS[rng.below(len(CONTENTS))]
+            + ENDINGS[rng.below(len(ENDINGS))]
+            for _ in range(lines)
+        )
+        cases.append(case(f"structured {index + 1}", text, False))
     for target in ["to_html", "parse_document", "round_trip"]:
         seeds = sorted((ROOT / "fuzz" / "seeds" / target).iterdir())
         for path in seeds:

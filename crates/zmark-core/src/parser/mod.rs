@@ -35,11 +35,17 @@ enum OpenKind<'a> {
     Document,
     /// A `>` block quote.
     BlockQuote,
-    /// A list holding the marker type of its items.
-    List(ListData),
+    /// A list holding the marker type of its items. `blank_line` is
+    /// whether the last line that reached the list was blank from there:
+    /// then every block below it matched that line, and an empty line
+    /// after it changes nothing below it either (see `walk`).
+    List { data: ListData, blank_line: bool },
     /// A list item; `content_offset` is how many columns the item's content
-    /// starts past its parent container's content column.
-    Item { content_offset: usize },
+    /// starts past its parent container's content column. `held` is
+    /// whether the item ever held a block: a paragraph of link reference
+    /// definitions leaves no child behind, yet the item did not begin
+    /// blank, so a blank line does not end it.
+    Item { content_offset: usize, held: bool },
     /// A paragraph accumulating text.
     Paragraph { text: Gathered<'a> },
     /// A paragraph that became a setext heading; the node is finished and
@@ -63,6 +69,18 @@ enum OpenKind<'a> {
         index: usize,
         state: Option<Box<dyn std::any::Any + Send>>,
     },
+}
+
+/// An open list item whose last block was a paragraph of link reference
+/// definitions, which left no node: where the item sits on the open
+/// stack, how many children it had then, and whether a blank line has
+/// landed in it since.
+#[derive(Clone, Copy)]
+struct DefinitionTail {
+    depth: usize,
+    item: NodeId,
+    children: usize,
+    blank: bool,
 }
 
 /// One entry in the stack of open blocks.
@@ -98,7 +116,7 @@ enum SetextOutcome {
     /// The paragraph became a heading.
     Converted(NodeId),
     /// The paragraph was nothing but link definitions; it stays open with
-    /// empty text and the line continues it.
+    /// empty text, and the line goes on to the other block starts.
     Dissolved,
     /// The line is not a setext underline.
     NotSetext,
@@ -436,6 +454,14 @@ struct Parser<'a, 'ext> {
     defs: Vec<SpannedDef<'a>>,
     /// Whether each node's last processed line was blank, indexed by node.
     last_line_blank: Vec<bool>,
+    /// Items that hold two blocks with a blank line between them where one
+    /// of them is a paragraph of definitions, which leaves no node behind;
+    /// indexed by node (see `definitions_closed`).
+    loose_items: Vec<bool>,
+    /// The open items whose last block was a paragraph of definitions,
+    /// followed until they gain a block or close (see
+    /// `track_definitions`).
+    definition_tails: Vec<DefinitionTail>,
     /// Whether the text being added is a lazy paragraph continuation.
     adding_lazy: bool,
     /// Whether the line being processed is a plain slice of the source.
@@ -458,6 +484,14 @@ struct Parser<'a, 'ext> {
     /// The current line's range known to hold no thematic break (see
     /// `leaf::thematic_break`); reset for every line.
     thematic_dead: std::cell::Cell<(usize, usize)>,
+    /// Stack positions of the open extension frames, in stack order. Their
+    /// hooks see every line, so the blank-line shortcut in `walk` stops
+    /// above the first of them.
+    extension_frames: Vec<usize>,
+    /// Whether the current line took the blank-line shortcut in `walk`:
+    /// it was empty below a list that the previous line also reached
+    /// blank, so nothing below the list changed.
+    blank_repeat: bool,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -795,6 +829,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             self.parser.last_line_blank.resize(index + 1, false);
         }
         self.parser.last_line_blank[index] = false;
+        self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id: frame.id,
             kind: OpenKind::Extension {
@@ -831,6 +866,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         );
         self.parser.arena.push_child(parent, id);
         self.parser.last_line_blank.push(false);
+        self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id,
             kind: OpenKind::Extension {
@@ -872,6 +908,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         );
         self.parser.arena.push_child(parent, id);
         self.parser.last_line_blank.push(false);
+        self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id,
             kind: OpenKind::Extension {
@@ -912,12 +949,16 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             link_defs: HashMap::new(),
             defs: Vec::new(),
             last_line_blank: vec![false],
+            loose_items: Vec::new(),
+            definition_tails: Vec::new(),
             adding_lazy: false,
             line_is_src: true,
             text_maps: Vec::new(),
             extensions: None,
             max_nesting: None,
             thematic_dead: std::cell::Cell::new((0, 0)),
+            extension_frames: Vec::new(),
+            blank_repeat: false,
             visited_paragraphs: Vec::new(),
             problems: Vec::new(),
             line_consumed: false,
@@ -1070,6 +1111,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let mut cursor = Cursor::new(line);
         self.extension_opens = 0;
         self.thematic_dead.set((0, 0));
+        self.blank_repeat = false;
 
         // Phase A: match the open containers. Nothing closes yet.
         match self.walk(&mut cursor, line_stop) {
@@ -1132,8 +1174,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // reference's flag pass reads that residual position as blank, so
         // extension blocks that take whole lines count as ending blank.
         let blank = cursor.blank_from_here();
-        let on_stack = self.open.iter().position(|frame| frame.id == target);
+        // The target is the deepest block or one just opened: search from
+        // the end, so a deep stack costs nothing here.
+        let on_stack = self.open.iter().rposition(|frame| frame.id == target);
         self.update_last_line_blank(target, on_stack, blank);
+        if !self.definition_tails.is_empty() {
+            self.track_definitions(target, blank);
+        }
     }
 
     /// Matches the open containers against the line, consuming their prefix
@@ -1177,11 +1224,35 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 continue;
             }
+            if let OpenKind::List { blank_line, .. } = &mut self.open[depth].kind {
+                // The reference's guard against blank lines in deeply
+                // nested lists. When the previous line also reached this
+                // list blank, every block below it matched that line, and
+                // nothing is left of this one: each matches it the same
+                // way again (an item that began blank already closed),
+                // consumes nothing and extends no span, so the walk stops
+                // here. An extension block below sees every line, so it
+                // keeps the full walk.
+                if cursor.blank_from_here() {
+                    let repeat = *blank_line && cursor.at_end();
+                    *blank_line = true;
+                    if repeat && self.extension_frames.last().is_none_or(|&at| at < depth) {
+                        self.blank_repeat = true;
+                        return WalkResult::Matched;
+                    }
+                } else {
+                    *blank_line = false;
+                }
+                continue;
+            }
             // Whether this frame's match consumed part of the line as its
             // own: if it did, the line extends the frame's span.
             let mut extends = false;
             let matched = match &self.open[depth].kind {
-                OpenKind::Document | OpenKind::List(_) | OpenKind::Heading => true,
+                OpenKind::Document | OpenKind::Heading => true,
+                // Lists were handled above, with mutable access to their
+                // blank-line mark.
+                OpenKind::List { .. } => unreachable!("handled above"),
                 OpenKind::BlockQuote => {
                     let (pos, col) = cursor.find_nonspace();
                     if col - cursor.col() > 3 {
@@ -1198,15 +1269,28 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         false
                     }
                 }
-                OpenKind::Item { content_offset } => {
+                OpenKind::Item {
+                    content_offset,
+                    held,
+                } => {
                     if cursor.blank_from_here() {
                         let id = self.open[depth].id;
-                        if self.arena.children(id).is_empty() {
+                        if !*held && self.arena.children(id).is_empty() {
                             // A list item that began blank cannot continue
                             // across a blank line.
                             false
                         } else {
-                            cursor.skip_to_content();
+                            // The item's indent comes off a whitespace-only
+                            // line as off any other, and what lies past it
+                            // stays for the block inside: a code block keeps
+                            // it, as in cmark and the specification's
+                            // list-item rule.
+                            let (_, col) = cursor.find_nonspace();
+                            if col >= cursor.col() + *content_offset {
+                                cursor.advance_cols(*content_offset);
+                            } else {
+                                cursor.skip_to_content();
+                            }
                             true
                         }
                     } else {
@@ -1484,8 +1568,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                             cursor.bump_all();
                             return Some(id);
                         }
-                        SetextOutcome::Dissolved => break,
-                        SetextOutcome::NotSetext => {}
+                        // Nothing is left to underline: the line goes on
+                        // to the other block starts, so `---` is a
+                        // thematic break and `===` paragraph text, as in
+                        // cmark and commonmark.js.
+                        SetextOutcome::Dissolved | SetextOutcome::NotSetext => {}
                     }
                 }
             }
@@ -1716,7 +1803,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             padding_span = consumed;
         }
         let same_type = match &self.open.last().unwrap().kind {
-            OpenKind::List(list) => list.ordered == marker.ordered && list.marker == marker.char,
+            OpenKind::List { data, .. } => {
+                data.ordered == marker.ordered && data.marker == marker.char
+            }
             _ => false,
         };
         if !same_type {
@@ -1735,12 +1824,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.last_line_blank.push(false);
             self.open.push(Frame {
                 id: list_id,
-                kind: OpenKind::List(ListData {
-                    ordered: marker.ordered,
-                    marker: marker.char,
-                    start: marker.start,
-                    tight: true,
-                }),
+                kind: OpenKind::List {
+                    data: ListData {
+                        ordered: marker.ordered,
+                        marker: marker.char,
+                        start: marker.start,
+                        tight: true,
+                    },
+                    blank_line: false,
+                },
                 start_line: self.line_number,
                 start_offset: line_offset,
                 end_offset: line_offset,
@@ -1764,6 +1856,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             id,
             kind: OpenKind::Item {
                 content_offset: indent + marker.width + padding,
+                held: false,
             },
             start_line: self.line_number,
             start_offset: at_marker,
@@ -2055,8 +2148,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let remainder = frame_text[consumed..].to_string();
         if remainder.is_empty() {
             // The paragraph was nothing but definitions; it stays open
-            // with empty text and the line continues it. The map stays
-            // taken: nothing holds a text child for it.
+            // with empty text, and the line goes on to the other block
+            // starts. The map stays taken: nothing holds a text child
+            // for it.
             return SetextOutcome::Dissolved;
         }
         self.arena.set_kind(
@@ -2517,6 +2611,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.last_line_blank.resize(target.index() + 1, false);
         }
         self.last_line_blank[target.index()] = flag;
+        if self.blank_repeat {
+            // The previous line cleared the same ancestors, and nothing
+            // has set their flags since.
+            return;
+        }
         // The node's ancestors are never blank.
         let limit = on_stack.unwrap_or(self.open.len());
         for frame in self.open.iter().take(limit) {
@@ -2545,6 +2644,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// covers its last consumed descendant line.
     fn close_last(&mut self, line_stop: Option<usize>) {
         let mut frame = self.open.pop().expect("the document frame stays open");
+        if matches!(frame.kind, OpenKind::Extension { .. }) {
+            self.extension_frames.pop();
+        }
         // The span an extension's close hook left on its block, joined
         // with the block's own lines below.
         let mut widened: Option<Span> = None;
@@ -2563,6 +2665,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let remainder = &text[consumed..];
                 if remainder.is_empty() {
                     self.remove_last_child_of_parent(frame.id);
+                    self.definitions_closed();
                 } else {
                     // The map shifts so it covers exactly the bytes the
                     // remaining text child holds, which is what the
@@ -2662,7 +2765,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     }),
                 );
             }
-            OpenKind::List(_) => {
+            OpenKind::List { .. } => {
                 self.finalize_list_tightness(frame.id);
             }
             OpenKind::Extension { index, state } => {
@@ -2694,6 +2797,72 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
     }
 
+    /// Records, for looseness, that a paragraph of link reference
+    /// definitions just closed directly inside a list item and left no
+    /// node. A definition is a leaf block (specification section 4.7), so
+    /// a blank line between it and another block of the item makes the
+    /// list loose, as in the specification and commonmark.js; cmark
+    /// counts it only sometimes (decision 0071). The block before it is
+    /// the item's last child now; a block after it is checked line by
+    /// line in `track_definitions`.
+    fn definitions_closed(&mut self) {
+        let depth = self.open.len() - 1;
+        let item = self.open[depth].id;
+        if !matches!(self.open[depth].kind, OpenKind::Item { .. }) {
+            return;
+        }
+        if let Some(before) = self.arena.last_child(item) {
+            if self.ends_with_blank_line(before) {
+                self.mark_item_loose(item);
+            }
+        }
+        let children = self.arena.children(item).len();
+        self.definition_tails.retain(|tail| tail.item != item);
+        self.definition_tails.push(DefinitionTail {
+            depth,
+            item,
+            children,
+            blank: false,
+        });
+    }
+
+    /// Follows the items whose last block was a paragraph of definitions
+    /// (see `definitions_closed`) after a line: a blank line that lands in
+    /// the item is the gap, and a block the item gains after a gap makes
+    /// the list loose. A block without a gap, or the item closing, ends
+    /// the watch.
+    fn track_definitions(&mut self, target: NodeId, blank: bool) {
+        let mut index = 0;
+        while index < self.definition_tails.len() {
+            let tail = self.definition_tails[index];
+            let open = self
+                .open
+                .get(tail.depth)
+                .is_some_and(|frame| frame.id == tail.item);
+            let grew = open && self.arena.children(tail.item).len() > tail.children;
+            if grew && tail.blank {
+                self.mark_item_loose(tail.item);
+            }
+            if !open || grew {
+                self.definition_tails.swap_remove(index);
+                continue;
+            }
+            if blank && target == tail.item {
+                self.definition_tails[index].blank = true;
+            }
+            index += 1;
+        }
+    }
+
+    /// Marks a list item as holding two blocks with a blank line between
+    /// them where one of them left no node, for its list's tightness.
+    fn mark_item_loose(&mut self, item: NodeId) {
+        if self.loose_items.len() <= item.index() {
+            self.loose_items.resize(item.index() + 1, false);
+        }
+        self.loose_items[item.index()] = true;
+    }
+
     /// Removes a node from its parent's children (the parent is the frame
     /// just below the closed one, or the document root).
     fn remove_last_child_of_parent(&mut self, id: NodeId) {
@@ -2705,6 +2874,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if let Some(last) = self.arena.last_child(parent) {
             if last == id {
                 self.arena.pop_child(parent);
+                // An item whose only block was a paragraph of definitions
+                // did not begin blank, though it has no child now.
+                if let Some(Frame {
+                    kind: OpenKind::Item { held, .. },
+                    ..
+                }) = self.open.last_mut()
+                {
+                    *held = true;
+                }
             }
         }
     }
@@ -2718,6 +2896,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let mut tight = true;
         'items: for (index, &item) in items.iter().enumerate() {
             let item_has_next = index + 1 < items.len();
+            if self.loose_items.get(item.index()).copied().unwrap_or(false) {
+                tight = false;
+                break;
+            }
             if item_has_next && self.is_last_line_blank(item) {
                 tight = false;
                 break;

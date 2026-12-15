@@ -186,6 +186,45 @@ fn nested_list_markers_on_one_line_scale_linearly() {
     );
 }
 
+/// Blank lines after a deeply nested list: every blank line walked every
+/// open container, so n levels and n blank lines cost n² (48 KiB took
+/// 4.75 seconds). A blank line after a blank line now stops at the list,
+/// as the reference's guard does, at every list on the stack (decision
+/// 0071). Each variant reaches the lists a different way.
+#[test]
+fn blank_lines_in_deep_lists_scale_linearly() {
+    check_family(
+        "empty lines after nested lists",
+        &|n| format!("{}x\n{}", "- ".repeat(n), "\n".repeat(n)),
+        &|out| out.matches("<ul>").count(),
+        10_000,
+    );
+    check_family(
+        "whitespace-only lines after nested lists",
+        &|n| format!("{}x\n{}", "- ".repeat(n), " \n".repeat(n)),
+        &|out| out.matches("<ul>").count(),
+        10_000,
+    );
+    check_family(
+        "empty quote lines after nested lists in a quote",
+        &|n| format!("> {}x\n{}", "- ".repeat(n), ">\n".repeat(n)),
+        &|out| out.matches("<ul>").count(),
+        10_000,
+    );
+    check_family(
+        "empty lines after nested ordered lists",
+        &|n| format!("{}x\n{}", "1. ".repeat(n), "\n".repeat(n)),
+        &|out| out.matches("<ol>").count(),
+        10_000,
+    );
+    check_family(
+        "empty lines in a fence in nested lists",
+        &|n| format!("{}```\n{}", "- ".repeat(n), "\n".repeat(n)),
+        &|out| out.matches("<ul>").count(),
+        10_000,
+    );
+}
+
 /// Deeply nested containers must render without overflowing the stack:
 /// the parser's inline post-pass and the renderer are iterative.
 /// Lines deep inside indented containers: every container on a line
@@ -240,13 +279,14 @@ fn deep_nesting_completes() {
     let out = render(&parse_document(&list_input));
     assert_eq!(out.matches("<ul>").count(), 500);
 
-    // Empty lines in deeply nested lists.
+    // Empty lines in deeply nested lists, at the reference suite's
+    // depth; `blank_lines_in_deep_lists_scale_linearly` checks the cost.
     let out = render(&parse_document(&format!(
         "{}x\n{}",
-        "- ".repeat(2_000),
-        "\n".repeat(2_000)
+        "- ".repeat(30_000),
+        "\n".repeat(30_000)
     )));
-    assert!(out.contains('x'));
+    assert_eq!(out.matches("<ul>").count(), 30_000);
 
     // Emphasis in a deep blockquote; the asterisks pair off the way the
     // reference implementation's does (every second one closes an `<em>`).

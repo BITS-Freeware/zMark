@@ -339,6 +339,16 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   a duplicate name but not when it refused invalid data, and the Swift
   binding leaked its box on a refusal. Every refusal now leaves the
   context with the host, and Swift releases it.
+- Blank lines and definitions in list items (decision 0071). A line of
+  only spaces or tabs inside a list item that holds content loses the
+  item's indent and keeps the rest, so a whitespace-only line in a
+  fenced or indented code block inside an item keeps its extra
+  whitespace, as in cmark. `---` after a paragraph of only link
+  reference definitions is a thematic break. An item that began with a
+  definition no longer ends at a second blank line. A definition counts
+  as a block when deciding whether a list is loose, as the
+  specification and commonmark.js have it; cmark 0.31.2 and cmark-gfm
+  usually leave such a list tight.
 
 ### Security
 
@@ -359,6 +369,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   padding passes `min(524,288, max(16,384, 32 × its bytes))` cells, so
   that table renders 4 MB with 163 MiB, and output matches cmark-gfm
   wherever cmark-gfm's own limit applies.
+- Blank lines after a deeply nested list cost time quadratic in the
+  depth: 48 KiB of nested list markers followed by as many blank lines
+  took 4.75 seconds, and larger inputs did not finish. A blank line
+  after a blank line now stops at the first list the previous one
+  reached, so the same input parses in milliseconds, and so do the
+  variants with whitespace-only lines, block quotes, ordered lists and
+  fences (decision 0071).
 
 ## [0.3.0-beta.1] - 2026-12-03
 
