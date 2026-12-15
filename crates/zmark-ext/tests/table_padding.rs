@@ -45,7 +45,10 @@ fn padding_stops_where_the_reference_stops() {
     let cell = "x".repeat(60);
     let html = render_with(&parse_with(&wide_with(800, 800, &cell), &gfm()), &gfm());
     assert_eq!(html.matches("<tr>").count(), 1 + 657);
-    let tail = html.split("</table>\n").nth(1).expect("text after the table");
+    let tail = html
+        .split("</table>\n")
+        .nth(1)
+        .expect("text after the table");
     let rest = format!("|{cell}\n").repeat(800 - 657);
     let expected = format!("<p>{}</p>\n<p>after</p>\n", rest.trim_end());
     assert_eq!(tail, expected);
@@ -121,8 +124,5 @@ fn padding_scales_with_the_input() {
         html.matches("<td></td>").count()
     };
     let (small, big) = (padded(300), padded(3_000));
-    assert!(
-        big <= 10 * small,
-        "{small} padded cells at n, {big} at 10n"
-    );
+    assert!(big <= 10 * small, "{small} padded cells at n, {big} at 10n");
 }
