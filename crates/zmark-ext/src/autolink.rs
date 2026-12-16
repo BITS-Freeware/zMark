@@ -307,6 +307,23 @@ fn validate_protocol(
     !prev.is_ascii_alphanumeric()
 }
 
+/// Whether `bytes` holds an `@`, read eight bytes at a time: the pass
+/// asks this of every text node, and most are short and hold none.
+fn holds_at(bytes: &[u8]) -> bool {
+    const LO: u64 = 0x0101_0101_0101_0101;
+    const HI: u64 = 0x8080_8080_8080_8080;
+    let mut words = bytes.chunks_exact(8);
+    for chunk in &mut words {
+        // The lane that holds an `@` becomes zero, and the
+        // subtraction's borrow marks it.
+        let lanes = u64::from_le_bytes(chunk.try_into().expect("eight bytes")) ^ (LO * 0x40);
+        if lanes.wrapping_sub(LO) & !lanes & HI != 0 {
+            return true;
+        }
+    }
+    words.remainder().contains(&b'@')
+}
+
 /// One found email span: where it starts and ends in the text node and
 /// the URL it links to.
 struct EmailSpan {
@@ -469,16 +486,16 @@ impl Autolink {
             let children = ctx.arena.children(id);
             let has_at = !in_link
                 && children.iter().any(|&child| {
-                    matches!(ctx.arena.kind(child), Node::Text(text) if text.contains('@'))
+                    matches!(ctx.arena.kind(child), Node::Text(text) if holds_at(text.as_bytes()))
                 });
             if !has_at {
                 let before = pending.len();
+                // A node without children has nothing to visit; inside
+                // a link nothing is split, but the walk goes on.
                 pending.extend(
                     children
                         .iter()
-                        .filter(|&&child| {
-                            in_link || !matches!(ctx.arena.kind(child), Node::Text(_))
-                        })
+                        .filter(|&&child| !ctx.arena.children(child).is_empty())
                         .map(|&child| (child, in_link)),
                 );
                 pending[before..].reverse();
