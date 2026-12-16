@@ -131,7 +131,7 @@ impl TextMap {
         let bytes = text.as_bytes();
         let mut line_start = 0usize;
         loop {
-            let line_end = crate::scan::find_any(bytes, line_start, [b'\n']);
+            let line_end = crate::scan::find_any(bytes, line_start, *b"\n");
             let src_end = if line_end < bytes.len() {
                 base + line_end + 1
             } else {

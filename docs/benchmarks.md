@@ -340,16 +340,22 @@ the same way:
 | M20 (`d52c57bc`)  | 1,033,336 | 425,719 |
 | M21               | 1,009,145 | 422,801 |
 | no C exports      |   989,809 | 413,871 |
+| decision 0076     |   994,709 | 415,364 |
+| decisions 0077–0080 | 1,008,258 | 418,805 |
 | budget            | 1,048,576 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
+| decision 0076     |   414,370 | 179,277 |
+| decisions 0077–0080 |   422,766 | 183,738 |
 | its budget        |   458,752 | 196,608 |
 
-The last two rows are the page-load module in `pkg/html/` (decision
-0075): Markdown to HTML with every built-in extension, the options and
+The rows from "HTML module" on are the page-load module in
+`pkg/html/` (decision 0075): Markdown to HTML with every built-in extension, the options and
 limits, problems and a highlighter callback, without packages, host
 extensions, incremental updates or the other output formats. The
 "no C exports" row is the full module once it stopped exporting the C
-ABI's 27 entry points, which it never called.
+ABI's 27 entry points, which it never called. The engine audit's
+short ways for common lines and nodes (decision 0077) cost 14 KiB raw
+in the full module and 9 KiB in the HTML module.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

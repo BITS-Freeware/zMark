@@ -25,8 +25,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 - A page-load WebAssembly module (decision 0075):
   `@bits-freeware/zmark/html` converts Markdown to HTML with every
   built-in extension, the options and limits, problems and a
-  highlighter callback, at 178 KiB gzipped where the full module is
-  414 KiB. Its API is a subset of the full module's, so a page moves
+  highlighter callback, at 184 KiB gzipped where the full module is
+  419 KiB. Its API is a subset of the full module's, so a page moves
   between them by changing its import. `scripts/build-wasm.sh` builds
   both.
 - `zmark_core::Session` (decision 0074), for converting many short

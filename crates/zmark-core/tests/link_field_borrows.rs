@@ -29,6 +29,8 @@ fn links<'d, 'a>(doc: &'d Document<'a>) -> Vec<&'d LinkData<'a>> {
 
 /// Where in `src` a borrowed `field` points, or `None` for a field
 /// that owns its bytes or points elsewhere.
+// Whether the field borrows is the question, so it comes as the `Cow`.
+#[allow(clippy::ptr_arg)]
 fn place(src: &str, field: &Cow<'_, str>) -> Option<usize> {
     let Cow::Borrowed(text) = field else {
         return None;

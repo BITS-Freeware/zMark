@@ -125,5 +125,9 @@ Instructions for one parse and render of the 256 KiB document:
 - The extension API loses `CloseCtx::take_text_map`,
   `CloseCtx::set_text_map`, and `TextMap`. A close hook that moves
   text nodes needs no replacement: the mapping moves with them.
+- The short ways are more code. With decisions 0078 to 0080 the full
+  WebAssembly module grows from 994,709 to 1,008,258 bytes (415,364
+  to 418,805 gzipped) and the HTML module from 414,370 to 422,766
+  (179,277 to 183,738 gzipped), both inside their budgets.
 - The instruction-count baseline in `bench/iai-baseline.txt` is
   refreshed from the pull request's CI counts.
