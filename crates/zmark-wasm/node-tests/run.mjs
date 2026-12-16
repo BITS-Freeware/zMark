@@ -9,6 +9,9 @@
 // the same entry point a wasm-only environment uses. ZMARK_PKG_DIR points
 // the harness at another glue directory (check.sh uses it to exercise the
 // freshly built glue next to the checked-in one).
+//
+// `node run.mjs html` runs the contract for the page-load HTML module
+// (decision 0075), from `pkg/html` or ZMARK_PKG_DIR's `html`.
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -17,7 +20,9 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runContract } from "../js-tests/contract.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const pkgDir = process.env.ZMARK_PKG_DIR ?? join(here, "..", "pkg");
+const module = process.argv[2] === "html" ? "html" : "full";
+const baseDir = process.env.ZMARK_PKG_DIR ?? join(here, "..", "pkg");
+const pkgDir = module === "html" ? join(baseDir, "html") : baseDir;
 const glue = await import(pathToFileURL(join(pkgDir, "zmark.js")).href);
 await glue.default({ module_or_path: readFileSync(join(pkgDir, "zmark_bg.wasm")) });
 
@@ -28,5 +33,5 @@ const files = {
     spec: readFileSync(join(packageDir, "spec.md"), "utf8"),
   },
 };
-const { failures } = runContract(glue, files, (line) => console.log(line));
+const { failures } = runContract(glue, files, (line) => console.log(line), { module });
 process.exit(failures.length);

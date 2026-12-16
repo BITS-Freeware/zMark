@@ -135,31 +135,18 @@ rustup target list --installed | grep -q wasm32-unknown-unknown || {
     echo 'the wasm32-unknown-unknown target is missing; add it with: rustup target add wasm32-unknown-unknown' >&2
     exit 1
 }
-# Built without the `highlight` feature: the syntect pack is ~1.5 MiB of
-# tables and would blow decision 0029's page-load budget fourfold
-# (decision 0044); the wasm module ships without the engine and a page
-# wanting highlighting registers a JS host hook instead. The rlib
-# host-side tests still run with default features, where the engine is.
-cargo build -p zmark-wasm --target wasm32-unknown-unknown --release --no-default-features
 command -v wasm-opt >/dev/null 2>&1 || {
     echo "wasm-opt not found; install binaryen (brew install binaryen on macOS," >&2
     echo "apt-get install binaryen on Debian/Ubuntu, or the release tarball from" >&2
     echo "https://github.com/WebAssembly/binaryen/releases on Windows) — decision 0029" >&2
     exit 1
 }
+# Both modules, the full one and the page-load HTML module in html/
+# (decision 0075), built exactly as the checked-in pkg/ is built: see
+# scripts/build-wasm.sh, which also explains the features left out.
 pkg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/zmark-pkg-XXXXXX")
 trap 'rm -rf "$pkg_tmp" "$header_tmp"' EXIT
-wasm-bindgen --target web --typescript \
-    --out-dir "$pkg_tmp" --out-name zmark \
-    target/wasm32-unknown-unknown/release/zmark_wasm.wasm >/dev/null 2>&1
-# Post-process with binaryen: -Oz optimizes, --strip-debug drops the wasm
-# name section (97 KiB of function names that only aid stack traces). This
-# is the same order wasm-pack uses: bindgen first, wasm-opt second, so the
-# shipped artifact — and the one every size number below measures — is the
-# optimized module. Regenerate the checked-in pkg/ the same way.
-wasm-opt -Oz --enable-bulk-memory --strip-debug \
-    -o "$pkg_tmp/zmark_bg.opt.wasm" "$pkg_tmp/zmark_bg.wasm"
-mv "$pkg_tmp/zmark_bg.opt.wasm" "$pkg_tmp/zmark_bg.wasm"
+sh scripts/build-wasm.sh "$pkg_tmp" >/dev/null
 # The JS glue and TypeScript types are text and identical on every machine;
 # the .wasm itself is not (rustc embeds platform-specific paths in panic
 # locations), so its behavior is pinned by running the harness against it
@@ -167,36 +154,43 @@ mv "$pkg_tmp/zmark_bg.opt.wasm" "$pkg_tmp/zmark_bg.wasm"
 # current source behaves, the checked-in glue proves the committed artifact
 # does — a stale pkg/ fails its own run the moment a fix changes behavior.
 pkg_stale=0
-for glue_file in zmark.js zmark.d.ts zmark_bg.wasm.d.ts; do
+for glue_file in zmark.js zmark.d.ts zmark_bg.wasm.d.ts html/zmark.js html/zmark.d.ts html/zmark_bg.wasm.d.ts; do
     cmp "crates/zmark-wasm/pkg/$glue_file" "$pkg_tmp/$glue_file" || pkg_stale=1
 done
 [ "$pkg_stale" -eq 0 ] || {
-    echo 'crates/zmark-wasm/pkg/ is stale; regenerate it with (the remap keeps' >&2
-    echo 'the build machine'"'"'s paths out of the committed module):' >&2
-    echo '  RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src/=/cargo/" cargo build -p zmark-wasm --target wasm32-unknown-unknown --release --no-default-features' >&2
-    echo '  wasm-bindgen --target web --typescript --out-dir crates/zmark-wasm/pkg --out-name zmark target/wasm32-unknown-unknown/release/zmark_wasm.wasm' >&2
-    echo '  wasm-opt -Oz --enable-bulk-memory --strip-debug -o crates/zmark-wasm/pkg/zmark_bg.wasm crates/zmark-wasm/pkg/zmark_bg.wasm' >&2
+    echo 'crates/zmark-wasm/pkg/ is stale; regenerate it with:' >&2
+    echo '  sh scripts/build-wasm.sh crates/zmark-wasm/pkg' >&2
     exit 1
 }
-# The size budget from decision 0029: the .wasm stays under 1 MiB raw
-# and 400 KiB gzipped (amended in m7-5 when the host-extension callback
-# surface joined the module, in 0.3.0 when the editor built-ins did,
-# in M17 when the manifest parser did, in M18 when the JSON, mdast
-# and CommonMark exporters did, and in M20 when the deep-nesting fixes
-# made them iterative; see decisions 0029, 0059 and 0060), the
-# transfer size an editor's page load pays.
-wasm_bytes=$(wc -c < "$pkg_tmp/zmark_bg.wasm" | tr -d ' ')
-gzip_bytes=$(gzip -9 -c "$pkg_tmp/zmark_bg.wasm" | wc -c | tr -d ' ')
-[ "$wasm_bytes" -le 1048576 ] || {
-    echo "the wasm is $wasm_bytes bytes; decision 0029's budget is 1048576 raw" >&2
-    exit 1
+# The size budgets, the transfer size a page load pays. The full module
+# stays under decision 0029's 1 MiB raw and 432 KiB gzipped (amended in
+# m7-5 when the host-extension callback surface joined the module, in
+# 0.3.0 when the editor built-ins did, in M17 when the manifest parser
+# did, in M18 when the JSON, mdast and CommonMark exporters did, and in
+# M20 when the deep-nesting fixes made them iterative; see decisions
+# 0029, 0059 and 0060). The HTML module stays under 448 KiB raw and
+# 192 KiB gzipped (decision 0075).
+check_budget() {
+    module=$1
+    raw_budget=$2
+    gzip_budget=$3
+    wasm_bytes=$(wc -c < "$module" | tr -d ' ')
+    gzip_bytes=$(gzip -9 -c "$module" | wc -c | tr -d ' ')
+    [ "$wasm_bytes" -le "$raw_budget" ] || {
+        echo "$module is $wasm_bytes bytes; its budget is $raw_budget raw" >&2
+        exit 1
+    }
+    [ "$gzip_bytes" -le "$gzip_budget" ] || {
+        echo "$module is $gzip_bytes bytes gzipped; its budget is $gzip_budget" >&2
+        exit 1
+    }
 }
-[ "$gzip_bytes" -le 442368 ] || {
-    echo "the gzipped wasm is $gzip_bytes bytes; decision 0029's budget is 442368" >&2
-    exit 1
-}
+check_budget "$pkg_tmp/zmark_bg.wasm" 1048576 442368
+check_budget "$pkg_tmp/html/zmark_bg.wasm" 458752 196608
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs
+ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs html
 node crates/zmark-wasm/node-tests/run.mjs
+node crates/zmark-wasm/node-tests/run.mjs html
 # The npm package is made from the checked-in glue: pack it, install the
 # tarball into an empty project, import it by name and run the contract
 # test against it (decision 0057).
@@ -254,7 +248,7 @@ echo '== cross-binding =='
 # through its own surface, and the outputs must match the core's byte
 # for byte (TESTING.md, "Cross-binding").
 "$PYTHON" tools/gen_cross_cases.py --check
-cargo build --release -p zmark-ffi --bin cross_reference
+cargo build --release -p zmark-ffi --features cross-reference --bin cross_reference
 ref_bin=target/release/cross_reference
 [ -f "$ref_bin" ] || ref_bin=target/release/cross_reference.exe
 cross_args="--reference $ref_bin --node node --python $venv_python --deno npm $browser_args"

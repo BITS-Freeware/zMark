@@ -26,7 +26,12 @@
       "types": "./zmark.d.ts",
       "default": "./zmark.js"
     },
+    "./html": {
+      "types": "./html/zmark.d.ts",
+      "default": "./html/zmark.js"
+    },
     "./zmark_bg.wasm": "./zmark_bg.wasm",
+    "./html/zmark_bg.wasm": "./html/zmark_bg.wasm",
     "./package.json": "./package.json"
   },
   "files": [
@@ -34,6 +39,10 @@
     "zmark.d.ts",
     "zmark_bg.wasm",
     "zmark_bg.wasm.d.ts",
+    "html/zmark.js",
+    "html/zmark.d.ts",
+    "html/zmark_bg.wasm",
+    "html/zmark_bg.wasm.d.ts",
     "LICENSE-APACHE",
     "LICENSE-MIT"
   ],

@@ -445,22 +445,29 @@ version-paired (decision 0029).
 ```sh
 cargo install --locked wasm-bindgen-cli@0.2.130
 rustup target add wasm32-unknown-unknown
-cargo build -p zmark-wasm --target wasm32-unknown-unknown --release
-wasm-bindgen --target web --typescript --out-dir crates/zmark-wasm/pkg \
-    --out-name zmark target/wasm32-unknown-unknown/release/zmark_wasm.wasm
+sh scripts/build-wasm.sh crates/zmark-wasm/pkg
 node crates/zmark-wasm/node-tests/run.mjs
+node crates/zmark-wasm/node-tests/run.mjs html
 ```
+
+`pkg/` holds two modules (decision 0075): the full one, and the
+page-load HTML module in `pkg/html/`. The contract runs on each:
+`run.mjs html` runs the checks the HTML surface reaches and checks that
+the full module's other entry points are absent from it. The
+cross-binding suite runs the HTML module too, comparing its HTML for
+every case that loads no package.
 
 The Node harness imports the checked-in glue, initializes the real
 WebAssembly, and asserts the same contract the C ABI pins: byte-exact
 HTML for plain and GFM rendering, one problem per author mistake,
 unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
-enforces the size budget from decision 0029: the `.wasm` stays under
-1 MiB raw and 432 KiB (442,368 bytes) gzipped (amended by decision
-0059 when the manifest parser joined the module, by decision 0060
-when the JSON, mdast and CommonMark exporters did, and in M20 when the
-deep-nesting fixes made them iterative). It then packs the npm
+enforces the size budget from decision 0029: the full `.wasm` stays
+under 1 MiB raw and 432 KiB (442,368 bytes) gzipped (amended by
+decision 0059 when the manifest parser joined the module, by decision
+0060 when the JSON, mdast and CommonMark exporters did, and in M20 when
+the deep-nesting fixes made them iterative), and the HTML module under
+448 KiB raw and 192 KiB (196,608 bytes) gzipped (decision 0075). It then packs the npm
 package from the same glue, installs the tarball into an empty project,
 imports it by name and runs the harness against the installed copy
 (`scripts/pack-npm.sh`, decision 0057). There are no Rust unit tests inside

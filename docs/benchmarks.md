@@ -290,7 +290,17 @@ the same way:
 | ----------------- | --------- | ------- |
 | M20 (`d52c57bc`)  | 1,033,336 | 425,719 |
 | M21               | 1,009,145 | 422,801 |
+| no C exports      |   989,809 | 413,871 |
 | budget            | 1,048,576 | 442,368 |
+| HTML module       |   409,469 | 177,863 |
+| its budget        |   458,752 | 196,608 |
+
+The last two rows are the page-load module in `pkg/html/` (decision
+0075): Markdown to HTML with every built-in extension, the options and
+limits, problems and a highlighter callback, without packages, host
+extensions, incremental updates or the other output formats. The
+"no C exports" row is the full module once it stopped exporting the C
+ABI's 27 entry points, which it never called.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

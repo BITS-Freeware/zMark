@@ -10,6 +10,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- A page-load WebAssembly module (decision 0075):
+  `@bits-freeware/zmark/html` converts Markdown to HTML with every
+  built-in extension, the options and limits, problems and a
+  highlighter callback, at 178 KiB gzipped where the full module is
+  414 KiB. Its API is a subset of the full module's, so a page moves
+  between them by changing its import. `scripts/build-wasm.sh` builds
+  both.
 - `zmark_core::Session` (decision 0074), for converting many short
   documents: it keeps the parser's and renderer's storage between
   documents. `parse`, `try_parse`, `recycle`, `render_html` and
@@ -139,6 +146,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- The WebAssembly and Python modules no longer export the C ABI's 27
+  entry points, which they never called; the full WebAssembly module
+  is 16 KiB smaller gzipped (decision 0075). `zmark-ffi` gains the
+  features `c-abi`, `packages`, `exporters` and `incremental`, all on
+  by default, and builds its `cross_reference` tool with the
+  `cross-reference` feature.
 - Less fixed work per parse (decision 0074): the inline parser's
   tables are built at compile time, and `process_emphasis` no longer
   clears a 6 KiB table for every paragraph and link.

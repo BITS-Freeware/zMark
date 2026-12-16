@@ -38,6 +38,10 @@ export function packagesNamed(casesText) {
  */
 export function runCross(glue, casesText, packages) {
   const { Document, Options } = glue;
+  // The page-load HTML module (decision 0075) renders HTML alone and
+  // loads no packages: it writes the HTML of every case that names no
+  // package, and marks the others skipped.
+  const full = typeof Document.prototype.json === "function";
   const optionsCache = new Map();
 
   function optionsFor(names, settings, packageNames) {
@@ -73,15 +77,20 @@ export function runCross(glue, casesText, packages) {
     const testCase = JSON.parse(line);
     // Every output, from one document (decision 0060).
     const record = { name: testCase.name, html: null, json: null, mdast: null, commonmark: null };
+    if (!full && (testCase.packages ?? []).length > 0) {
+      return JSON.stringify({ ...record, skipped: "packages" });
+    }
     try {
       const document = Document.parseWith(
         testCase.source,
         optionsFor(testCase.options ?? [], testCase.settings ?? {}, testCase.packages ?? []),
       );
       record.html = document.html();
-      record.json = document.json();
-      record.mdast = document.mdast();
-      record.commonmark = document.commonMark();
+      if (full) {
+        record.json = document.json();
+        record.mdast = document.mdast();
+        record.commonmark = document.commonMark();
+      }
       document.free();
     } catch (error) {
       failures.push(`${testCase.name}: ${error.message ?? error}`);
