@@ -90,9 +90,41 @@ pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
     }
 }
 
+/// The position of the first byte at or after `from` that HTML text
+/// must escape (`&`, `<`, `>` or `"`), or `bytes.len()` when none is.
+///
+/// `"` and `&` differ in one bit, and so do `<` and `>`; with that bit
+/// masked off, each pair is a single lane test, so a word costs two
+/// tests where four separate bytes would cost four.
+#[inline]
+pub(crate) fn find_html_special(bytes: &[u8], from: usize) -> usize {
+    let mut at = from;
+    loop {
+        while let Some(chunk) = bytes.get(at..at + 8) {
+            let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+            let quote_or_amp = lanes_equal(word & (LO * 0xFB), b'"');
+            let angle = lanes_equal(word & (LO * 0xFD), b'<');
+            if quote_or_amp | angle != 0 {
+                break;
+            }
+            at += 8;
+        }
+        let stop = (at + 8).min(bytes.len());
+        while at < stop {
+            if matches!(bytes[at], b'&' | b'<' | b'>' | b'"') {
+                return at;
+            }
+            at += 1;
+        }
+        if at >= bytes.len() {
+            return bytes.len();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{find_any, find_line_end};
+    use super::{find_any, find_html_special, find_line_end};
 
     /// The plain byte-at-a-time answer.
     fn naive(bytes: &[u8], from: usize, set: &[u8]) -> usize {
@@ -149,6 +181,30 @@ mod tests {
                     bytes[lane] = end;
                     assert_eq!(find_line_end(&bytes, 0), lane, "{fill} {end} {lane}");
                     assert_eq!(find_line_end(&bytes, lane + 1), 17);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn html_specials_are_the_four_and_no_other_byte() {
+        // Every byte value in every lane, alone among every filler: the
+        // masked tests must find the four and pass their neighbors
+        // (`#` and `'` sit a bit away from `"` and `&`, `=` and `?`
+        // from `<` and `>`).
+        for byte in 0..=255u8 {
+            let special = matches!(byte, b'&' | b'<' | b'>' | b'"');
+            for fill in [b'a', b' ', 0x00, 0x7f, 0x80, 0xff, b'#', b'=', b'\'', b'?'] {
+                for lane in 0..17 {
+                    let mut bytes = vec![fill; 17];
+                    bytes[lane] = byte;
+                    let expected = if special { lane } else { 17 };
+                    assert_eq!(
+                        find_html_special(&bytes, 0),
+                        expected,
+                        "{byte} in {fill} at {lane}"
+                    );
+                    assert_eq!(find_html_special(&bytes, lane + 1), 17);
                 }
             }
         }
