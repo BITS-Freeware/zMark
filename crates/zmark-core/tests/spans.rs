@@ -309,3 +309,118 @@ fn list_item_padding_with_a_tab_stays_inside_the_source() {
         assert_eq!(slice(src, &doc, list), src, "the list covers {src:?}");
     }
 }
+
+/// Every node under `id`, with the source its span covers, depth first.
+fn covered<'a>(src: &'a str, doc: &Document<'_>, id: NodeId, out: &mut Vec<(String, &'a str)>) {
+    for &child in doc.arena.children(id) {
+        let name = match doc.arena.kind(child) {
+            Node::Text(text) => format!("text {text:?}"),
+            Node::Emphasis => "emphasis".to_owned(),
+            Node::Strong => "strong".to_owned(),
+            Node::SoftBreak => "soft".to_owned(),
+            Node::CodeSpan(_) => "code".to_owned(),
+            Node::Link(_) => "link".to_owned(),
+            other => format!("{other:?}"),
+        };
+        out.push((name, slice(src, doc, child)));
+        covered(src, doc, child, out);
+    }
+}
+
+fn first_leaf(doc: &Document<'_>, mut id: NodeId) -> NodeId {
+    loop {
+        if matches!(doc.arena.kind(id), Node::Paragraph | Node::Heading(_)) {
+            return id;
+        }
+        id = doc.arena.children(id)[0];
+    }
+}
+
+fn pair(name: &str, source: &'static str) -> (String, &'static str) {
+    (name.to_owned(), source)
+}
+
+#[test]
+fn a_paragraph_that_is_one_stretch_of_the_source_maps_by_its_start() {
+    // Lines that follow one another in the source are the paragraph's
+    // text as it stands, and every inline span is the text offset past
+    // the paragraph's first byte. A `\r\n` ending makes the text a copy
+    // from there on, mapped line by line, and the spans are the same:
+    // an emphasis across it covers the whole ending, and the soft
+    // break is the ending's last byte.
+    let src = "intro\n\nalpha *beta\r\ngamma* `d`\nlast [e](f)\n";
+    let doc = parse_document(src);
+    let para = doc.arena.children(doc.root)[1];
+    let mut nodes = Vec::new();
+    covered(src, &doc, para, &mut nodes);
+    assert_eq!(
+        nodes,
+        [
+            pair("text \"alpha \"", "alpha "),
+            pair("emphasis", "*beta\r\ngamma*"),
+            pair("text \"beta\"", "beta"),
+            pair("soft", "\n"),
+            pair("text \"gamma\"", "gamma"),
+            pair("text \" \"", " "),
+            pair("code", "`d`"),
+            pair("soft", "\n"),
+            pair("text \"last \"", "last "),
+            pair("link", "[e](f)"),
+            pair("text \"e\"", "e"),
+        ]
+    );
+}
+
+#[test]
+fn a_paragraph_behind_container_prefixes_maps_line_by_line() {
+    // The lines of a quoted paragraph are not one stretch: each sits
+    // after its own marker, and one is lazy. An emphasis across the
+    // three covers the markers between its ends.
+    let src = "> one *two\n>   three\nfour* five\n";
+    let doc = parse_document(src);
+    let para = first_leaf(&doc, doc.root);
+    let mut nodes = Vec::new();
+    covered(src, &doc, para, &mut nodes);
+    assert_eq!(
+        nodes,
+        [
+            pair("text \"one \"", "one "),
+            pair("emphasis", "*two\n>   three\nfour*"),
+            pair("text \"two\"", "two"),
+            pair("soft", "\n"),
+            pair("text \"three\"", "three"),
+            pair("soft", "\n"),
+            pair("text \"four\"", "four"),
+            pair("text \" five\"", " five"),
+        ]
+    );
+}
+
+#[test]
+fn text_after_consumed_definitions_keeps_its_place() {
+    // The definitions leave the paragraph's front; what stays maps
+    // from where it stands, in a stretch of the source and behind a
+    // list item's indentation alike.
+    for src in [
+        "[a]: /x\n[b]: /y\nrest *of* it\nand more\n",
+        "- [a]: /x\n  [b]: /y\n  rest *of* it\n  and more\n",
+    ] {
+        let doc = parse_document(src);
+        assert_eq!(doc.defs.len(), 2, "{src:?}");
+        let para = first_leaf(&doc, doc.root);
+        let mut nodes = Vec::new();
+        covered(src, &doc, para, &mut nodes);
+        assert_eq!(
+            nodes,
+            [
+                pair("text \"rest \"", "rest "),
+                pair("emphasis", "*of*"),
+                pair("text \"of\"", "of"),
+                pair("text \" it\"", " it"),
+                pair("soft", "\n"),
+                pair("text \"and more\"", "and more"),
+            ],
+            "{src:?}"
+        );
+    }
+}
