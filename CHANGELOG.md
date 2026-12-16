@@ -10,6 +10,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `zmark_core::Session` (decision 0074), for converting many short
+  documents: it keeps the parser's and renderer's storage between
+  documents. `parse`, `try_parse`, `recycle`, `render_html` and
+  `to_html`; the HTML is borrowed from the session until its next
+  render. A 98-byte comment costs 19,000 instructions through a
+  session where a one-off call costs 28,400, and a one-word document
+  5,200 where it costs 9,200.
 - Every binding loads a declarative extension package from memory,
   from the text of its `extension.toml` and `spec.md`:
   `zmark_options_enable_package` in C,
@@ -132,6 +139,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Less fixed work per parse (decision 0074): the inline parser's
+  tables are built at compile time, and `process_emphasis` no longer
+  clears a 6 KiB table for every paragraph and link.
 - Fewer allocations per node (decision 0073): links, images, inline
   HTML, code and extension nodes render straight into the output, a
   table scans each row once, and link labels fold ASCII directly.

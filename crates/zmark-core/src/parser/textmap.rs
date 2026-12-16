@@ -108,6 +108,14 @@ impl TextMap {
         map
     }
 
+    /// The map emptied, keeping its anchor list's capacity for the
+    /// next block that takes it.
+    pub(crate) fn cleared(mut self) -> TextMap {
+        self.anchors.clear();
+        self.next = 0;
+        self
+    }
+
     /// Records one appended line of `text_len` buffer bytes at the
     /// buffer's end.
     pub(crate) fn record(&mut self, text_len: usize, anchor: LineAnchor) {

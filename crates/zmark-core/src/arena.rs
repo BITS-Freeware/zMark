@@ -199,6 +199,18 @@ pub struct Arena<'a> {
     released: usize,
 }
 
+/// An emptied arena's vectors, which a [`Session`](crate::Session)
+/// keeps between documents so the next parse reuses their capacity.
+#[derive(Default)]
+pub(crate) struct Storage {
+    nodes: Vec<Node<'static>>,
+    slots: Vec<Slot>,
+    kids: Vec<NodeId>,
+    attr_of: Vec<u32>,
+    attr_lists: Vec<Vec<(Name, AttrValue)>>,
+    ext_owner: Vec<u32>,
+}
+
 impl<'a> Arena<'a> {
     /// Creates an empty arena.
     #[must_use]
@@ -213,6 +225,40 @@ impl<'a> Arena<'a> {
             changed: None,
             released: 0,
         }
+    }
+
+    /// An arena that stores its nodes in `storage`'s vectors, which a
+    /// [`Session`](crate::Session) kept from an earlier document.
+    pub(crate) fn from_storage(storage: Storage) -> Self {
+        Arena {
+            nodes: crate::session::reuse(storage.nodes),
+            slots: storage.slots,
+            kids: storage.kids,
+            attr_of: storage.attr_of,
+            attr_lists: storage.attr_lists,
+            ext_owner: storage.ext_owner,
+            changed: None,
+            released: 0,
+        }
+    }
+
+    /// Empties the arena and keeps its vectors' capacity for the next
+    /// document a [`Session`](crate::Session) parses.
+    pub(crate) fn into_storage(self) -> Storage {
+        let mut storage = Storage {
+            nodes: crate::session::reuse(self.nodes),
+            slots: self.slots,
+            kids: self.kids,
+            attr_of: self.attr_of,
+            attr_lists: self.attr_lists,
+            ext_owner: self.ext_owner,
+        };
+        storage.slots.clear();
+        storage.kids.clear();
+        storage.attr_of.clear();
+        storage.attr_lists.clear();
+        storage.ext_owner.clear();
+        storage
     }
 
     /// Starts recording which nodes later writes change, forgetting any

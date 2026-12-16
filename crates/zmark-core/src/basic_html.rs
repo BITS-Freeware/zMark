@@ -33,6 +33,34 @@ pub fn render_with(
     document: &crate::parser::Document<'_>,
     options: &crate::extension::Options,
 ) -> String {
+    let mut out = String::new();
+    render_reusing(document, options, &mut Scratch::default(), &mut out);
+    out
+}
+
+/// The renderer's work stack between documents, emptied, so a
+/// [`Session`](crate::Session) renders each document in the capacity the
+/// ones before it grew.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    stack: Vec<Step>,
+}
+
+/// Renders the document's HTML like [`render_with`] into `out`, which
+/// must be empty and whose capacity the output reuses, with the work
+/// stack taken from `scratch` and left there afterwards.
+pub(crate) fn render_reusing(
+    document: &crate::parser::Document<'_>,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+    out: &mut String,
+) {
+    debug_assert!(out.is_empty(), "the renderer writes into an empty buffer");
+    // HTML runs about as long as its source, a little longer with tags
+    // around short blocks (READMEs need 1.16 times their source);
+    // sizing the output once up front saves the copies of growing it.
+    let source_len = document.arena.span(document.root).len();
+    out.reserve(source_len + source_len / 4 + 64);
     let mut renderer = Renderer {
         arena: &document.arena,
         extensions: options.extensions(),
@@ -56,14 +84,7 @@ pub fn render_with(
         prerendered: std::collections::HashMap::new(),
         prerendering: Vec::new(),
         empty_cr: false,
-        // HTML runs about as long as its source, a little longer with
-        // tags around short blocks (READMEs need 1.16 times their
-        // source); sizing the output once up front saves the copies of
-        // growing it.
-        out: {
-            let source_len = document.arena.span(document.root).len();
-            String::with_capacity(source_len + source_len / 4 + 64)
-        },
+        out: std::mem::take(out),
         saved: Vec::new(),
         captured: Vec::new(),
     };
@@ -71,10 +92,12 @@ pub fn render_with(
         extension.begin_render();
     }
     let roots = document.arena.children(document.root);
-    let mut stack: Vec<Step> = Vec::with_capacity(roots.len() + 64);
+    let stack = &mut scratch.stack;
+    stack.clear();
+    stack.reserve(roots.len() + 64);
     stack.extend(roots.iter().rev().map(|child| Step::Block(*child, false)));
     while let Some(step) = stack.pop() {
-        renderer.run(step, &mut stack);
+        renderer.run(step, stack);
     }
     for extension in options.extensions() {
         extension.document_suffix(&mut renderer.out);
@@ -82,7 +105,7 @@ pub fn render_with(
     // Every block's HTML ends with a newline, as the reference
     // implementations emit it; a document's output therefore ends with
     // one unless the document is empty.
-    renderer.out
+    *out = renderer.out;
 }
 
 /// The closing tags of headings, by level.

@@ -193,6 +193,18 @@ pub const MAX_INPUT_BYTES: usize = u32::MAX as usize;
 /// When `src` is longer than [`MAX_INPUT_BYTES`]; [`try_parse_with`]
 /// reports that as an error instead.
 pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Document<'a> {
+    parse_reusing(src, options, &mut Scratch::default())
+}
+
+/// Parses `src` like [`parse_with`], taking the parse's working
+/// storage from `scratch` and leaving it there afterwards, so a
+/// [`Session`](crate::Session) parses each document in the storage the
+/// ones before it grew.
+pub(crate) fn parse_reusing<'a>(
+    src: &'a str,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+) -> Document<'a> {
     assert!(
         src.len() <= MAX_INPUT_BYTES,
         "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
@@ -210,9 +222,9 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
     if extensions.is_some() {
         options.begin_parse();
     }
-    let mut parser = Parser::new(src).extensions(extensions);
+    let mut parser = Parser::new(src, scratch).extensions(extensions);
     parser.max_nesting = options.nesting_limit();
-    let (mut arena, root, link_defs, mut problems, defs) = parser.run();
+    let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
     if !options.is_empty() {
         for ext in options.extensions() {
             ext.post_process(&mut crate::extension::TreeCtx {
@@ -368,10 +380,11 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         } else {
             Some(options.extensions())
         };
-    let mut parser = Parser::new(src).extensions(extensions);
+    let mut scratch = Scratch::default();
+    let mut parser = Parser::new(src, &mut scratch).extensions(extensions);
     parser.claim_prologue = false;
     parser.max_nesting = options.nesting_limit();
-    let (arena, root, link_defs, problems, defs) = parser.run();
+    let (arena, root, link_defs, problems, defs) = parser.run(&mut scratch);
     Document {
         arena,
         root,
@@ -463,6 +476,51 @@ fn unescape_pipes_trim(raw: &str) -> (String, Vec<usize>) {
 }
 
 /// Parses the block structure of `src`.
+/// The parser's working storage between documents: every vector a
+/// parse grows, emptied, so a [`Session`](crate::Session) gives the next
+/// parse their capacity instead of allocating it again. A one-off parse
+/// starts from an empty one, which allocates nothing.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    /// Whether the storage outlives the parse: a session's does, and
+    /// collects each leaf block's emptied text map for the next
+    /// document; a one-off parse's is dropped, so it collects nothing.
+    retain: bool,
+    arena: crate::arena::Storage,
+    open: Vec<Frame<'static>>,
+    last_line_blank: Vec<bool>,
+    loose_items: Vec<bool>,
+    definition_tails: Vec<DefinitionTail>,
+    text_maps: Vec<Option<TextMap>>,
+    spare_maps: Vec<TextMap>,
+    extension_frames: Vec<usize>,
+    visited_paragraphs: Vec<NodeId>,
+    defs: Vec<SpannedDef<'static>>,
+    problems: Vec<crate::problems::Problem>,
+    inline: crate::inline::InlineSession,
+    join: String,
+    leaves: Vec<NodeId>,
+}
+
+impl Scratch {
+    /// Storage that outlives each parse, for a session.
+    pub(crate) fn retained() -> Self {
+        Scratch {
+            retain: true,
+            ..Scratch::default()
+        }
+    }
+
+    /// Keeps a finished document's storage for the next parse.
+    pub(crate) fn keep(&mut self, document: Document<'_>) {
+        self.arena = document.arena.into_storage();
+        self.defs = crate::session::reuse(document.defs);
+        let mut problems = document.problems;
+        problems.clear();
+        self.problems = problems;
+    }
+}
+
 struct Parser<'a, 'ext> {
     src: &'a str,
     arena: Arena<'a>,
@@ -495,6 +553,9 @@ struct Parser<'a, 'ext> {
     /// allocated. The slot index is dense, so a side table beats hashing
     /// on the per-line record path; only leaf blocks hold a map.
     text_maps: Vec<Option<TextMap>>,
+    /// Emptied text maps, reused by later leaf blocks so each block's
+    /// map does not allocate its own anchor list.
+    spare_maps: Vec<TextMap>,
     /// The registered extensions, or `None` on the plain path; passed
     /// through to the inline phase's hook sites.
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
@@ -946,8 +1007,8 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
 }
 
 impl<'a, 'ext> Parser<'a, 'ext> {
-    fn new(src: &'a str) -> Self {
-        let mut arena = Arena::new();
+    fn new(src: &'a str, scratch: &mut Scratch) -> Self {
+        let mut arena = Arena::from_storage(std::mem::take(&mut scratch.arena));
         // Bulk-reserve nodes by input size so the arena vector does not
         // grow (and memmove its contents) repeatedly mid-parse. READMEs
         // hold one node per 22 bytes and prose one per 38; at 60 bytes
@@ -955,32 +1016,37 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // both without a regrowth for 3 bytes per source byte.
         arena.reserve(src.len() / 20 + 64);
         let root = arena.alloc(Node::Document, Span::new(0, src.len()));
+        let mut open: Vec<Frame<'a>> = crate::session::reuse(std::mem::take(&mut scratch.open));
+        open.push(Frame {
+            id: root,
+            kind: OpenKind::Document,
+            start_line: 0,
+            start_offset: 0,
+            end_offset: 0,
+        });
+        let mut last_line_blank = std::mem::take(&mut scratch.last_line_blank);
+        last_line_blank.push(false);
         Parser {
             src,
             arena,
-            open: vec![Frame {
-                id: root,
-                kind: OpenKind::Document,
-                start_line: 0,
-                start_offset: 0,
-                end_offset: 0,
-            }],
+            open,
             line_number: 0,
             link_defs: HashMap::new(),
-            defs: Vec::new(),
-            last_line_blank: vec![false],
-            loose_items: Vec::new(),
-            definition_tails: Vec::new(),
+            defs: crate::session::reuse(std::mem::take(&mut scratch.defs)),
+            last_line_blank,
+            loose_items: std::mem::take(&mut scratch.loose_items),
+            definition_tails: std::mem::take(&mut scratch.definition_tails),
             adding_lazy: false,
             line_is_src: true,
-            text_maps: Vec::new(),
+            text_maps: std::mem::take(&mut scratch.text_maps),
+            spare_maps: std::mem::take(&mut scratch.spare_maps),
             extensions: None,
             max_nesting: None,
             thematic_dead: std::cell::Cell::new((0, 0)),
-            extension_frames: Vec::new(),
+            extension_frames: std::mem::take(&mut scratch.extension_frames),
             blank_repeat: false,
-            visited_paragraphs: Vec::new(),
-            problems: Vec::new(),
+            visited_paragraphs: std::mem::take(&mut scratch.visited_paragraphs),
+            problems: std::mem::take(&mut scratch.problems),
             line_consumed: false,
             extension_opens: 0,
             claim_prologue: true,
@@ -1038,6 +1104,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// the problems the parse noticed.
     fn run(
         mut self,
+        scratch: &mut Scratch,
     ) -> (
         Arena<'a>,
         NodeId,
@@ -1108,14 +1175,31 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.close_last(None);
         }
         let root = self.open[0].id;
-        self.parse_all_inlines(root);
-        (
-            self.arena,
-            root,
-            self.link_defs,
-            self.problems,
-            std::mem::take(&mut self.defs),
-        )
+        self.parse_all_inlines(root, scratch);
+        // The working vectors go back to the scratch storage, emptied,
+        // for the next parse; the tree's own storage leaves with the
+        // document.
+        self.open.clear();
+        scratch.open = crate::session::reuse(self.open);
+        self.last_line_blank.clear();
+        scratch.last_line_blank = self.last_line_blank;
+        self.loose_items.clear();
+        scratch.loose_items = self.loose_items;
+        self.definition_tails.clear();
+        scratch.definition_tails = self.definition_tails;
+        if scratch.retain {
+            for map in self.text_maps.iter_mut().filter_map(Option::take) {
+                self.spare_maps.push(map.cleared());
+            }
+        }
+        self.text_maps.clear();
+        scratch.text_maps = self.text_maps;
+        scratch.spare_maps = self.spare_maps;
+        self.extension_frames.clear();
+        scratch.extension_frames = self.extension_frames;
+        self.visited_paragraphs.clear();
+        scratch.visited_paragraphs = self.visited_paragraphs;
+        (self.arena, root, self.link_defs, self.problems, self.defs)
     }
 
     /// Processes one line against the open block stack. `next_line_start`
@@ -2079,10 +2163,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// definition in the document is visible to every leaf block's inline
     /// content, as in the reference parser. The walk is iterative so
     /// arbitrarily deep nesting cannot overflow the call stack.
-    fn parse_all_inlines(&mut self, root: NodeId) {
-        let mut session = crate::inline::InlineSession::new();
+    fn parse_all_inlines(&mut self, root: NodeId, scratch: &mut Scratch) {
+        let session = &mut scratch.inline;
+        // The extensions' dispatch tables belong to this parse's options.
+        session.reset_dispatch();
         // One join buffer reused across every leaf block's inline text.
-        let mut text = String::new();
+        let text = &mut scratch.join;
         // Which extension kinds hold inline text, from their
         // declarations.
         let mut inline_kinds: Vec<String> = Vec::new();
@@ -2098,7 +2184,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // Leaves are visited in document order (children pushed in
         // reverse), so the problems they record come out in document
         // order too.
-        let mut stack: Vec<NodeId> = self.arena.children(root).iter().rev().copied().collect();
+        let stack = &mut scratch.leaves;
+        stack.clear();
+        stack.extend(self.arena.children(root).iter().rev().copied());
         while let Some(id) = stack.pop() {
             let is_leaf = match self.arena.kind(id) {
                 Node::Paragraph | Node::Heading(_) => true,
@@ -2127,12 +2215,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         }
                     }
                 }
-                let input: &str = if lone.is_some() { &part } else { &text };
+                let input: &str = if lone.is_some() { &part } else { text };
                 self.arena.clear_children(id);
                 let block_span = self.arena.span(id);
                 let span_map = self.text_map_slot(id).take();
                 crate::inline::parse_inlines_into(
-                    &mut session,
+                    session,
                     input,
                     self.src,
                     &self.link_defs,
@@ -2143,6 +2231,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     self.extensions,
                     span_map.as_ref(),
                 );
+                if let Some(map) = span_map.filter(|_| scratch.retain) {
+                    self.spare_maps.push(map.cleared());
+                }
             } else {
                 stack.extend(self.arena.children(id).iter().rev().copied());
             }
@@ -2342,9 +2433,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             start_offset: content_start,
             end_offset: line_stop,
         });
-        self.text_map_slot(id)
-            .get_or_insert_with(Default::default)
-            .record(text.len(), anchor);
+        self.text_map_or_new(id).record(text.len(), anchor);
         id
     }
 
@@ -2365,12 +2454,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
             }
         }
-        let map = self.text_map_slot(id).get_or_insert_with(Default::default);
+        let map = self.text_map_or_new(id);
         if joined {
             map.record_after_join(text.len(), anchor);
         } else {
             map.record(text.len(), anchor);
         }
+    }
+
+    /// The text map of `id`, a spare one when the node has none yet.
+    fn text_map_or_new(&mut self, id: NodeId) -> &mut TextMap {
+        let index = id.index();
+        if self.text_maps.len() <= index {
+            self.text_maps.resize(index + 1, None);
+        }
+        let spare = &mut self.spare_maps;
+        self.text_maps[index].get_or_insert_with(|| spare.pop().unwrap_or_default())
     }
 
     /// The map slot for `id`, grown to cover the arena's allocations.
