@@ -87,6 +87,11 @@ impl Extension for HeadingIdentifiers {
         zmark_core::extension::Incremental::WholeTreePass
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // A tree pass only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         "heading_identifiers"
     }

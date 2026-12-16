@@ -50,6 +50,11 @@ impl Extension for Tagfilter {
         zmark_core::extension::Incremental::BlockLocal
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // A filter on rendered HTML only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         "tagfilter"
     }

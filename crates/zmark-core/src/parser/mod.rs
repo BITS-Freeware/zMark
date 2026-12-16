@@ -580,7 +580,17 @@ struct Parser<'a, 'ext> {
     /// prologue at the source's start: true for a document, false for
     /// a fragment (see [`parse_fragment`]).
     claim_prologue: bool,
+    /// For each byte, the extensions whose `try_start` may act on a
+    /// line whose content begins with it, one bit per extension in
+    /// registration order (see `Extension::block_start_bytes`); `None`
+    /// without extensions.
+    extension_start_bytes: Option<Box<[u32; 256]>>,
 }
+
+/// How many extensions have a bit of their own in the table of block
+/// start bytes; every extension registered past these shares the last
+/// bit and is asked about every line.
+const EXTENSION_START_BITS: usize = 31;
 
 /// How many extension blocks one line may open. Legitimate chains are
 /// short (`: - item` opens two); anything past the cap cannot advance
@@ -1024,6 +1034,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             line_consumed: false,
             extension_opens: 0,
             claim_prologue: true,
+            extension_start_bytes: None,
         }
     }
 
@@ -1034,6 +1045,23 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
     ) -> Self {
         self.extensions = extensions;
+        self.extension_start_bytes = extensions.map(|extensions| {
+            let mut table = Box::new([0u32; 256]);
+            for (index, extension) in extensions.iter().enumerate() {
+                // The last bit stands for every extension past the
+                // thirty-first, which are always asked.
+                let bit = 1u32 << index.min(EXTENSION_START_BITS);
+                match extension.block_start_bytes() {
+                    Some(bytes) if index < EXTENSION_START_BITS => {
+                        for &byte in bytes {
+                            table[usize::from(byte)] |= bit;
+                        }
+                    }
+                    _ => table.iter_mut().for_each(|entry| *entry |= bit),
+                }
+            }
+            table
+        });
         self
     }
 
@@ -1223,9 +1251,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             WalkResult::Matched => {
                 // Most lines are text for the paragraph that is open
                 // or for a new one, and need none of what follows.
-                if self.extensions.is_none()
-                    && self.take_text_line(&mut cursor, line_offset, line_stop, next_line_start)
-                {
+                if self.take_text_line(&mut cursor, line_offset, line_stop, next_line_start) {
                     return;
                 }
             }
@@ -1276,6 +1302,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let Some(&first) = cursor.line().get(pos) else {
             return false;
         };
+        // An extension's block start may act on the line at any
+        // indentation, so its bytes rule the short way out first.
+        if self
+            .extension_start_bytes
+            .as_ref()
+            .is_some_and(|table| table[usize::from(first)] != 0)
+        {
+            return false;
+        }
         let indent = col - cursor.col();
         match self.open.last().unwrap().kind {
             OpenKind::Paragraph { .. } => {
@@ -1786,6 +1821,20 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let line_blank = cursor.blank_from_here();
         let line = &cursor.line()[pos..];
         let extensions = self.extensions.unwrap();
+        // The hooks this line's first byte lets through, and the one
+        // extension whose own block is innermost, which is asked about
+        // every line.
+        let asked = self
+            .extension_start_bytes
+            .as_ref()
+            .map_or(u32::MAX, |table| table[usize::from(line[0])]);
+        let own = match self.open.last().unwrap().kind {
+            OpenKind::Extension { index, .. } => Some(index),
+            _ => None,
+        };
+        if asked == 0 && own.is_none() {
+            return None;
+        }
         // A paragraph that already declined a hook is not offered to
         // hooks again.
         let visited = matches!(self.open.last().unwrap().kind, OpenKind::Paragraph { .. })
@@ -1796,6 +1845,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         for (index, extension) in extensions.iter().enumerate() {
             if visited {
                 break;
+            }
+            if asked & (1u32 << index.min(EXTENSION_START_BITS)) == 0 && own != Some(index) {
+                continue;
             }
             // At the nesting limit a block-holding extension opens
             // nothing, like a block quote or list item there.

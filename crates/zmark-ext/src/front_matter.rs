@@ -56,6 +56,12 @@ impl Extension for FrontMatterWith {
         zmark_core::extension::Incremental::BlockLocal
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // The prologue is claimed before the first line, not by a
+        // block start.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         "front_matter"
     }
@@ -89,6 +95,12 @@ impl Extension for FrontMatter {
         // The prologue is claimed only at the document's start, which
         // an update reparses through a full parse (decision 0050).
         zmark_core::extension::Incremental::BlockLocal
+    }
+
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // The prologue is claimed before the first line, not by a
+        // block start.
+        Some(&[])
     }
 
     fn name(&self) -> &str {

@@ -103,6 +103,11 @@ impl Extension for SmartTypography {
         Incremental::BlockLocalPass
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // Inline replacements and a tree pass only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         Self::NAME
     }

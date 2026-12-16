@@ -105,6 +105,11 @@ impl Extension for DescriptionLists {
         true
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // The two definition markers `scan_marker` takes.
+        Some(b":~")
+    }
+
     fn name(&self) -> &str {
         EXT_NAME
     }

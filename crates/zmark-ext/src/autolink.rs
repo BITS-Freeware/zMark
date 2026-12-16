@@ -722,6 +722,11 @@ impl Extension for Autolink {
         zmark_core::extension::Incremental::BlockLocalPass
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // Inline matches and a tree pass only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         NAME
     }

@@ -929,9 +929,25 @@ pub trait Extension: Send + Sync {
         false
     }
 
+    /// The bytes one of which must begin a line's content for
+    /// [`try_start`](Extension::try_start) to open or convert a block
+    /// on it: the first byte of the context's
+    /// [`line`](BlockStartCtx::line). The parser does not call
+    /// `try_start` on a line that begins with any other byte, except
+    /// while the innermost open block is one of this extension's own
+    /// (a table taking its next row), where every line still reaches
+    /// the hook. An extension that starts no blocks returns
+    /// `Some(&[])`. The default, `None`, says nothing about the line,
+    /// so the hook is called on every one; an extension that declares
+    /// its bytes lets a line of plain text skip the hooks altogether.
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        None
+    }
+
     /// Runs where a new block could start, after the built-in block
     /// starts have all declined, once per line per extension in
-    /// registration order. The hook opens one of its blocks with
+    /// registration order, on the lines
+    /// [`block_start_bytes`](Extension::block_start_bytes) lets through. The hook opens one of its blocks with
     /// [`open_extension`](BlockStartCtx::open_extension), converts an
     /// open paragraph into one with
     /// [`convert_paragraph`](BlockStartCtx::convert_paragraph), or

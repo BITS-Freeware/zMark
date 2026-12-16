@@ -50,6 +50,15 @@ impl Extension for Tasklist {
         zmark_core::extension::Incremental::BlockLocal
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // The box is looked for from the raw line's first byte, which
+        // must start a list marker there. The hook is reached either
+        // right after that marker, at the box's `[`, or at the marker
+        // itself on a later line of an item whose content begins like
+        // one without being one.
+        Some(b"[-+*0123456789")
+    }
+
     fn name(&self) -> &str {
         "tasklist"
     }
