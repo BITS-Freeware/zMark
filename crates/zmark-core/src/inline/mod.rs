@@ -274,6 +274,68 @@ impl InlineSession {
     }
 }
 
+/// The length of `text` without the trailing whitespace a leaf
+/// block's inline text loses, as the reference's `cmark_isspace` rtrim
+/// does; the spec's whitespace definition includes vertical tab and
+/// form feed.
+fn rtrimmed_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut len = bytes.len();
+    while len > 0
+        && matches!(
+            bytes[len - 1],
+            b' ' | b'\t' | b'\x0B' | b'\x0C' | b'\r' | b'\n'
+        )
+    {
+        len -= 1;
+    }
+    len
+}
+
+/// The position of the first byte at or after `from` that `stops`
+/// marks, or `bytes.len()` when none is. Eight bytes are looked up
+/// together, without a branch between them, while none stops.
+#[inline]
+fn find_stop(bytes: &[u8], from: usize, stops: &[bool; 256]) -> usize {
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        if chunk
+            .iter()
+            .fold(false, |hit, &byte| hit | stops[usize::from(byte)])
+        {
+            break;
+        }
+        at += 8;
+    }
+    while at < bytes.len() && !stops[usize::from(bytes[at])] {
+        at += 1;
+    }
+    at
+}
+
+/// When a leaf block's inline `text` is one run of plain text (no
+/// byte in it can start an inline construct or call an extension, and
+/// something is left after the trailing whitespace goes), the length
+/// of that run. Such a text is its own and only inline node, so the
+/// caller keeps the text node it has and skips the inline parse.
+pub(crate) fn plain_run(
+    session: &mut InlineSession,
+    text: &str,
+    extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
+) -> Option<usize> {
+    let len = rtrimmed_len(text);
+    if len == 0 {
+        return None;
+    }
+    let dispatch = match extensions {
+        None => &PLAIN_DISPATCH,
+        Some(_) => &*session
+            .dispatch
+            .get_or_insert_with(|| Dispatch::new(extensions)),
+    };
+    (find_stop(&text.as_bytes()[..len], 0, &dispatch.stops) == len).then_some(len)
+}
+
 // The parse-scoped arguments are all needed and read in one place;
 // bundling them would trade a clear call for an args struct.
 #[allow(clippy::too_many_arguments)]
@@ -289,10 +351,8 @@ pub(crate) fn parse_inlines_into<'a>(
     extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
     span_map: crate::parser::SpanMap<'_>,
 ) {
-    // The paragraph's text loses trailing whitespace, as the reference's
-    // `cmark_isspace` rtrim does; the spec's whitespace definition
-    // includes vertical tab and form feed.
-    let text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C', '\r', '\n']);
+    // The paragraph's text loses trailing whitespace.
+    let text = &text[..rtrimmed_len(text)];
     let dispatch = match extensions {
         None => &PLAIN_DISPATCH,
         Some(_) => &*session
@@ -1377,11 +1437,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans plain text up to the next special character.
     fn handle_text(&mut self) {
         let start = self.pos;
-        let (bytes, stops) = (self.bytes, &self.dispatch.stops);
-        let end = bytes[start + 1..]
-            .iter()
-            .position(|&byte| stops[usize::from(byte)])
-            .map_or(bytes.len(), |at| start + 1 + at);
+        let end = find_stop(self.bytes, start + 1, &self.dispatch.stops);
         let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace

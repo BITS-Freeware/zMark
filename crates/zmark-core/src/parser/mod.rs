@@ -1590,12 +1590,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
 
                 // ATX heading.
                 if indent < 4 {
-                    if let Some((level, text, content_pos)) = leaf::atx_heading(&at) {
+                    if let Some((level, content_pos, content_len)) = leaf::atx_heading(&at) {
                         self.interrupt_paragraph();
                         self.close_until_can_contain();
                         let id = self.open_atx_heading(
                             level,
-                            text,
+                            &cursor.line()[content_pos..content_pos + content_len],
                             content_pos,
                             line_offset,
                             line_offset + pos,
@@ -2064,13 +2064,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         id
     }
 
-    /// Opens an ATX heading with its text, closed at once. `content_pos`
-    /// is the text's absolute start in the line, so the text child's
-    /// buffer maps linearly onto that source region.
+    /// Opens an ATX heading with its text, closed at once. `content` is
+    /// the text's bytes in the line and `content_pos` their start there,
+    /// so on a line taken from the source as it is, the text is the
+    /// source's own bytes and maps onto them by its start.
     fn open_atx_heading(
         &mut self,
         level: u8,
-        text: String,
+        content: &[u8],
         content_pos: usize,
         line_offset: usize,
         at_hash: usize,
@@ -2087,7 +2088,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::new(at_hash, line_stop),
         );
         let content_start = line_offset + content_pos;
-        let content_end = content_start + text.len();
+        let content_end = content_start + content.len();
+        let source = self.src;
+        let text: Cow<'a, str> = match source.get(content_start..content_end) {
+            Some(text) if self.line_is_src => Cow::Borrowed(text),
+            _ => Cow::Owned(String::from_utf8_lossy(content).into_owned()),
+        };
         // A heading's text on a line taken from the source as it is
         // maps by its start, which is its text child's span start.
         let (text_span, anchor) = if self.line_is_src {
@@ -2113,7 +2119,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             )
         };
         let text_len = text.len();
-        let text_id = self.arena.alloc(Node::Text(Cow::Owned(text)), text_span);
+        let text_id = self.arena.alloc(Node::Text(text), text_span);
         if let Some(anchor) = anchor {
             let map = self.text_maps.fresh();
             self.text_maps.get_mut(map).record(text_len, anchor);
@@ -2194,6 +2200,39 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         SpanMap::Parts(&parts)
                     }
                 };
+                // A text that is one plain run is its own inline node:
+                // the text node stays, less its trailing whitespace.
+                if let Some(only) = lone {
+                    let plain = match self.arena.kind(only) {
+                        Node::Text(text) => {
+                            crate::inline::plain_run(session, text, self.extensions)
+                        }
+                        _ => None,
+                    };
+                    if let Some(len) = plain {
+                        let span = span_map.map_span(0, len);
+                        let source = self.src;
+                        if let Node::Text(text) = self.arena.kind_mut(only) {
+                            match text {
+                                Cow::Borrowed(text) => *text = &text[..len],
+                                Cow::Owned(owned) => {
+                                    // A copy that reads as the source
+                                    // bytes its span covers borrows them
+                                    // (decision 0068).
+                                    owned.truncate(len);
+                                    if let Some(bytes) = source
+                                        .get(span.start..span.end)
+                                        .filter(|bytes| *bytes == owned.as_str())
+                                    {
+                                        *text = Cow::Borrowed(bytes);
+                                    }
+                                }
+                            }
+                        }
+                        self.arena.set_span(only, span);
+                        continue;
+                    }
+                }
                 let mut part: Cow<'_, str> = Cow::Borrowed("");
                 if let Some(only) = lone {
                     if let Node::Text(only) = self.arena.kind_mut(only) {
@@ -2242,7 +2281,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             None => SpanMap::Linear(base),
         };
         let consumed = self.extract_link_defs(&frame_text, span_map);
-        let remainder = frame_text[consumed..].to_string();
+        let mut frame_text = frame_text;
+        let mut remainder = frame_text.take();
+        gathered::drop_front(&mut remainder, consumed);
         if remainder.is_empty() {
             // The paragraph was nothing but definitions; it stays open
             // with empty text, and the line goes on to the other block
@@ -2270,9 +2311,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             None => Span::new(base + consumed, base + consumed + remainder.len()),
         };
-        let text_id = self
-            .arena
-            .alloc(Node::Text(Cow::Owned(remainder)), text_span);
+        let text_id = self.arena.alloc(Node::Text(remainder), text_span);
         if let (Some(map_id), Some(map)) = (map_id, map) {
             *self.text_maps.get_mut(map_id) = map;
             self.text_maps.assign(text_id, map_id);
