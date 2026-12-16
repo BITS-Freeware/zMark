@@ -455,9 +455,9 @@ fn walk_for_text(
 
 #[test]
 fn definition_term_text_keeps_its_source_span() {
-    // kills: crates/zmark-core/src/extension.rs:494:9 (take_text_map -> None),
-    // :494:9 (take_text_map -> Some(Default::default())), :498:46 (<= with >),
-    // :503:9 (set_text_map with ()) in CloseCtx
+    // The close hook moves the paragraph's text node under the term;
+    // the text's source mapping is filed under that node, so it moves
+    // with it.
     let mut options = Options::new();
     options.extension(deflists());
     let src = "Term\n: def\n";

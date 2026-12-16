@@ -26,8 +26,8 @@ pub(crate) use cursor::Cursor;
 use gathered::Gathered;
 use std::borrow::Cow;
 use std::collections::HashMap;
-use textmap::LineAnchor;
-pub use textmap::TextMap;
+pub(crate) use textmap::SpanMap;
+use textmap::{LineAnchor, MapId, TextMap, TextMaps};
 
 /// The mutable state of one open block while parsing.
 enum OpenKind<'a> {
@@ -47,7 +47,13 @@ enum OpenKind<'a> {
     /// blank, so a blank line does not end it.
     Item { content_offset: usize, held: bool },
     /// A paragraph accumulating text.
-    Paragraph { text: Gathered<'a> },
+    Paragraph {
+        text: Gathered<'a>,
+        /// The text's line anchors, once a line did not follow on from
+        /// the one before in the source; until then the text is a
+        /// stretch of the source and maps by its start.
+        map: Option<MapId>,
+    },
     /// A paragraph that became a setext heading; the node is finished and
     /// the frame only carries its span.
     Heading,
@@ -482,17 +488,12 @@ fn unescape_pipes_trim(raw: &str) -> (String, Vec<usize>) {
 /// starts from an empty one, which allocates nothing.
 #[derive(Default)]
 pub(crate) struct Scratch {
-    /// Whether the storage outlives the parse: a session's does, and
-    /// collects each leaf block's emptied text map for the next
-    /// document; a one-off parse's is dropped, so it collects nothing.
-    retain: bool,
     arena: crate::arena::Storage,
     open: Vec<Frame<'static>>,
     last_line_blank: Vec<bool>,
     loose_items: Vec<bool>,
     definition_tails: Vec<DefinitionTail>,
-    text_maps: Vec<Option<TextMap>>,
-    spare_maps: Vec<TextMap>,
+    text_maps: TextMaps,
     extension_frames: Vec<usize>,
     visited_paragraphs: Vec<NodeId>,
     defs: Vec<SpannedDef<'static>>,
@@ -503,14 +504,6 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
-    /// Storage that outlives each parse, for a session.
-    pub(crate) fn retained() -> Self {
-        Scratch {
-            retain: true,
-            ..Scratch::default()
-        }
-    }
-
     /// Keeps a finished document's storage for the next parse.
     pub(crate) fn keep(&mut self, document: Document<'_>) {
         self.arena = document.arena.into_storage();
@@ -540,22 +533,15 @@ struct Parser<'a, 'ext> {
     /// followed until they gain a block or close (see
     /// `track_definitions`).
     definition_tails: Vec<DefinitionTail>,
-    /// Whether the text being added is a lazy paragraph continuation.
-    adding_lazy: bool,
     /// Whether the line being processed is a plain slice of the source.
     /// A line containing NUL bytes is rebuilt with U+FFFD replacements
     /// and is not, so its content must not be borrowed from the source.
     line_is_src: bool,
-    /// Per-leaf-block maps from text-buffer offsets back to source
-    /// offsets, keyed by the paragraph or heading node. The inline phase
-    /// consumes them to place inline nodes' spans in the source.
-    /// Per-leaf-block buffer maps, indexed by the arena slot the block
-    /// allocated. The slot index is dense, so a side table beats hashing
-    /// on the per-line record path; only leaf blocks hold a map.
-    text_maps: Vec<Option<TextMap>>,
-    /// Emptied text maps, reused by later leaf blocks so each block's
-    /// map does not allocate its own anchor list.
-    spare_maps: Vec<TextMap>,
+    /// The maps from text-buffer offsets back to source offsets, for
+    /// the inline texts that are not a stretch of the source, filed
+    /// under their text nodes. The inline phase reads them to place
+    /// inline nodes' spans in the source.
+    text_maps: TextMaps,
     /// The registered extensions, or `None` on the plain path; passed
     /// through to the inline phase's hook sites.
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
@@ -771,8 +757,20 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             return;
         };
         let src_end = offsets.last().map_or(src_start, |last| last + 1);
-        let mut map = TextMap::default();
-        map.record(
+        // The map belongs to the text, so it is filed under the text
+        // node and follows it wherever a hook moves it.
+        let Some(&text) = self
+            .parser
+            .arena
+            .children(node)
+            .iter()
+            .rev()
+            .find(|&&child| matches!(self.parser.arena.kind(child), Node::Text(_)))
+        else {
+            return;
+        };
+        let id = self.parser.text_maps.fresh();
+        self.parser.text_maps.get_mut(id).record(
             offsets.len(),
             LineAnchor {
                 buf_start: 0,
@@ -783,7 +781,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 nul_map: Some(offsets.into()),
             },
         );
-        *self.parser.text_map_slot(node) = Some(map);
+        self.parser.text_maps.assign(text, id);
     }
 
     pub(crate) fn paragraph_span(&self, start: usize, end: usize) -> Option<Span> {
@@ -791,24 +789,13 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         if !matches!(frame.kind, OpenKind::Paragraph { .. }) {
             return None;
         }
-        let fallback = frame.start_offset;
-        Some(
-            match self
-                .parser
-                .text_maps
-                .get(frame.id.index())
-                .and_then(Option::as_ref)
-            {
-                Some(map) => map.map_span(start, end, fallback),
-                None => Span::new(fallback + start, fallback + end),
-            },
-        )
+        Some(self.parser.frame_span_map(frame).map_span(start, end))
     }
 
     /// The open paragraph's accumulated text, if any.
     pub(crate) fn paragraph_text(&self) -> Option<&str> {
         match &self.parser.open.last().unwrap().kind {
-            OpenKind::Paragraph { text } => Some(text),
+            OpenKind::Paragraph { text, .. } => Some(text),
             _ => None,
         }
     }
@@ -835,8 +822,16 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
         let frame = self.parser.open.pop().expect("a paragraph frame is open");
-        let OpenKind::Paragraph { text } = frame.kind else {
+        let OpenKind::Paragraph { text, map } = &frame.kind else {
             unreachable!("convert_paragraph runs on a paragraph frame");
+        };
+        // The paragraph's map leaves the pool for good: the kept text's
+        // map is built from it below, and nothing holds the paragraph's
+        // own text after this.
+        let taken = map.map(|id| std::mem::take(self.parser.text_maps.get_mut(id)));
+        let span_map = match &taken {
+            Some(map) => SpanMap::Anchors(map),
+            None => SpanMap::Linear(text.source_start().unwrap_or(frame.start_offset)),
         };
         self.parser.arena.set_kind(
             frame.id,
@@ -848,15 +843,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         // Source offsets through the paragraph's line anchors: the new
         // block starts at its first line, after the text kept in front
         // of it, so the two never overlap.
-        let map = self
-            .parser
-            .text_maps
-            .get(frame.id.index())
-            .and_then(Option::as_ref);
-        let map_range = |start: usize, end: usize| match map {
-            Some(map) => map.map_span(start, end, frame.start_offset),
-            None => Span::new(frame.start_offset + start, frame.start_offset + end),
-        };
+        let map_range = |start: usize, end: usize| span_map.map_span(start, end);
         let block_start = if pre_len > 0 && pre_len < text.len() {
             map_range(pre_len, text.len()).start
         } else {
@@ -878,15 +865,10 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 // and the unescaping moved its bytes. Each byte keeps
                 // the source offset of the paragraph byte it came from,
                 // so the inline phase maps its spans to the source.
-                let sources: Vec<usize> = offsets
-                    .iter()
-                    .map(|&at| match map {
-                        Some(map) => map.map_byte(at),
-                        None => frame.start_offset + at,
-                    })
-                    .collect();
+                let sources: Vec<usize> =
+                    offsets.iter().map(|&at| span_map.map_byte(at)).collect();
                 let pre_map = TextMap::from_offsets(&pre, &sources);
-                let text_span = pre_map.map_span(0, pre.len(), frame.start_offset);
+                let text_span = pre_map.map_span(0, pre.len());
                 let text_id = self
                     .parser
                     .arena
@@ -896,7 +878,9 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 if self.parser.last_line_blank.len() <= pre_index {
                     self.parser.last_line_blank.resize(pre_index + 1, false);
                 }
-                *self.parser.text_map_slot(pre_id) = Some(pre_map);
+                let pre_map_id = self.parser.text_maps.fresh();
+                *self.parser.text_maps.get_mut(pre_map_id) = pre_map;
+                self.parser.text_maps.assign(text_id, pre_map_id);
                 // The former paragraph node was the parent's last
                 // child; put the new paragraph in front of it.
                 let last = self.parser.arena.pop_child(parent);
@@ -1036,10 +1020,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             last_line_blank,
             loose_items: std::mem::take(&mut scratch.loose_items),
             definition_tails: std::mem::take(&mut scratch.definition_tails),
-            adding_lazy: false,
             line_is_src: true,
             text_maps: std::mem::take(&mut scratch.text_maps),
-            spare_maps: std::mem::take(&mut scratch.spare_maps),
             extensions: None,
             max_nesting: None,
             thematic_dead: std::cell::Cell::new((0, 0)),
@@ -1187,14 +1169,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.loose_items = self.loose_items;
         self.definition_tails.clear();
         scratch.definition_tails = self.definition_tails;
-        if scratch.retain {
-            for map in self.text_maps.iter_mut().filter_map(Option::take) {
-                self.spare_maps.push(map.cleared());
-            }
-        }
-        self.text_maps.clear();
+        self.text_maps.reset();
         scratch.text_maps = self.text_maps;
-        scratch.spare_maps = self.spare_maps;
         self.extension_frames.clear();
         scratch.extension_frames = self.extension_frames;
         self.visited_paragraphs.clear();
@@ -1245,9 +1221,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     // leading whitespace goes as any continuation line's
                     // does (decision 0066; cmark 0.31.2 keeps it).
                     cursor.skip_to_content();
-                    let id = self.open.last().unwrap().id;
                     self.append_paragraph_rest(
-                        id,
                         &cursor,
                         line_offset,
                         line_stop,
@@ -2123,11 +2097,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         );
         let content_start = line_offset + content_pos;
         let content_end = content_start + text.len();
+        // A heading's text on a line taken from the source as it is
+        // maps by its start, which is its text child's span start.
         let (text_span, anchor) = if self.line_is_src {
-            (
-                Span::new(content_start, content_end),
-                LineAnchor::whole_line(0, content_start, content_end),
-            )
+            (Span::new(content_start, content_end), None)
         } else {
             // The line was rebuilt with U+FFFD replacements, so the text's
             // source offsets come from a per-byte walk of the original
@@ -2138,20 +2111,23 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             let end = entries.last().copied().unwrap_or(content_start) + 1;
             (
                 Span::new(start, end),
-                LineAnchor {
+                Some(LineAnchor {
                     buf_start: 0,
                     src_start: start,
                     lin_start: start,
                     tab_span: 0,
                     src_end: end,
                     nul_map: Some(entries),
-                },
+                }),
             )
         };
-        self.text_map_slot(id)
-            .get_or_insert_with(Default::default)
-            .record(text.len(), anchor);
+        let text_len = text.len();
         let text_id = self.arena.alloc(Node::Text(Cow::Owned(text)), text_span);
+        if let Some(anchor) = anchor {
+            let map = self.text_maps.fresh();
+            self.text_maps.get_mut(map).record(text_len, anchor);
+            self.text_maps.assign(text_id, map);
+        }
         self.arena.push_child(id, text_id);
         self.arena.push_child(parent, id);
         id
@@ -2202,23 +2178,39 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     [only] if matches!(self.arena.kind(*only), Node::Text(_)) => Some(*only),
                     _ => None,
                 };
+                let block_span = self.arena.span(id);
+                // A text maps through the map filed under its node, or
+                // by its own start when it is a stretch of the source.
+                // Several texts under one leaf (a hook built them) map
+                // each through its own, from where the join put it.
+                let text_maps = &self.text_maps;
+                let arena = &self.arena;
+                let map_of = |text: NodeId| match text_maps.of(text) {
+                    Some(map) => SpanMap::Anchors(map),
+                    None => SpanMap::Linear(arena.span(text).start),
+                };
+                let mut parts: Vec<(usize, SpanMap<'_>)> = Vec::new();
+                let span_map = match lone {
+                    Some(only) => map_of(only),
+                    None => {
+                        text.clear();
+                        for child in kids {
+                            if let Node::Text(part) = arena.kind(*child) {
+                                parts.push((text.len(), map_of(*child)));
+                                text.push_str(part);
+                            }
+                        }
+                        SpanMap::Parts(&parts)
+                    }
+                };
                 let mut part: Cow<'_, str> = Cow::Borrowed("");
                 if let Some(only) = lone {
                     if let Node::Text(only) = self.arena.kind_mut(only) {
                         part = std::mem::take(only);
                     }
-                } else {
-                    text.clear();
-                    for child in kids {
-                        if let Node::Text(part) = self.arena.kind(*child) {
-                            text.push_str(part);
-                        }
-                    }
                 }
                 let input: &str = if lone.is_some() { &part } else { text };
                 self.arena.clear_children(id);
-                let block_span = self.arena.span(id);
-                let span_map = self.text_map_slot(id).take();
                 crate::inline::parse_inlines_into(
                     session,
                     input,
@@ -2229,11 +2221,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     block_span,
                     &mut self.problems,
                     self.extensions,
-                    span_map.as_ref(),
+                    span_map,
                 );
-                if let Some(map) = span_map.filter(|_| scratch.retain) {
-                    self.spare_maps.push(map.cleared());
-                }
             } else {
                 stack.extend(self.arena.children(id).iter().rev().copied());
             }
@@ -2243,25 +2232,34 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Converts the open paragraph into a setext heading of `level`, first
     /// extracting leading link reference definitions.
     fn setext_heading_or_defs(&mut self, level: u8, line_stop: usize) -> SetextOutcome {
-        let (frame_text, id, frame_start) = match self.open.last_mut() {
+        let (frame_text, map_id, id, frame_start) = match self.open.last_mut() {
             Some(Frame {
-                kind: OpenKind::Paragraph { text },
+                kind: OpenKind::Paragraph { text, map },
                 id,
                 start_offset,
                 ..
-            }) => (std::mem::take(text), *id, *start_offset),
+            }) => (std::mem::take(text), map.take(), *id, *start_offset),
             _ => return SetextOutcome::NotSetext,
         };
-        // The map leaves its slot for the extraction (the call needs
-        // `&mut self`) and returns below: the heading keeps it.
-        let mut map = self.text_map_slot(id).take();
-        let consumed = self.extract_link_defs(&frame_text, map.as_ref(), frame_start);
+        // A text that is a stretch of the source maps by its start.
+        let base = frame_text.source_start().unwrap_or(frame_start);
+        // The map leaves the pool for the extraction (the call needs
+        // `&mut self`) and returns below: the heading's text keeps it.
+        let mut map = map_id.map(|id| std::mem::take(self.text_maps.get_mut(id)));
+        let span_map = match &map {
+            Some(map) => SpanMap::Anchors(map),
+            None => SpanMap::Linear(base),
+        };
+        let consumed = self.extract_link_defs(&frame_text, span_map);
         let remainder = frame_text[consumed..].to_string();
         if remainder.is_empty() {
             // The paragraph was nothing but definitions; it stays open
             // with empty text, and the line goes on to the other block
-            // starts. The map stays taken: nothing holds a text child
-            // for it.
+            // starts. Its map goes back to the pool: nothing holds a
+            // text child for it.
+            if let Some(id) = map_id {
+                self.text_maps.release(id);
+            }
             return SetextOutcome::Dissolved;
         }
         self.arena.set_kind(
@@ -2274,19 +2272,20 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // The map shifts so it covers exactly the bytes the remaining
         // text child holds, which is what the inline phase's cell
         // offsets index into.
-        let text_span = map.as_mut().map_or_else(
-            || Span::empty(frame_start),
-            |map| {
+        let text_span = match &mut map {
+            Some(map) => {
                 map.shift(consumed);
-                map.map_span(0, remainder.len(), frame_start)
-            },
-        );
-        if let Some(map) = map {
-            *self.text_map_slot(id) = Some(map);
-        }
+                map.map_span(0, remainder.len())
+            }
+            None => Span::new(base + consumed, base + consumed + remainder.len()),
+        };
         let text_id = self
             .arena
             .alloc(Node::Text(Cow::Owned(remainder)), text_span);
+        if let (Some(map_id), Some(map)) = (map_id, map) {
+            *self.text_maps.get_mut(map_id) = map;
+            self.text_maps.assign(text_id, map_id);
+        }
         self.arena.push_child(id, text_id);
         // The frame now only carries the span; the node itself is
         // finished, so the closing step must not treat it as an empty
@@ -2318,7 +2317,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // consumed here, as the reference parser does. Lazy lines
                 // (handled in the walk) lose theirs there.
                 cursor.skip_to_content();
-                self.append_paragraph_rest(id, cursor, line_offset, line_stop, next_line_start);
+                self.append_paragraph_rest(cursor, line_offset, line_stop, next_line_start);
                 Some(id)
             }
             OpenKind::Extension { index, .. } => {
@@ -2336,9 +2335,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         None
                     } else {
                         cursor.skip_to_content();
-                        let (text, anchor) =
-                            self.anchored_rest(cursor, line_offset, line_stop, next_line_start);
-                        Some(self.open_paragraph(&text, line_offset, line_stop, anchor))
+                        Some(self.open_paragraph(cursor, line_offset, line_stop, next_line_start))
                     }
                 } else {
                     if cursor.rest_len() > 0 {
@@ -2373,50 +2370,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     None
                 } else {
                     cursor.skip_to_content();
-                    let (text, anchor) =
-                        self.anchored_rest(cursor, line_offset, line_stop, next_line_start);
                     self.close_until_can_contain();
-                    Some(self.open_paragraph(&text, line_offset, line_stop, anchor))
+                    Some(self.open_paragraph(cursor, line_offset, line_stop, next_line_start))
                 }
             }
         }
     }
 
-    /// Opens a paragraph whose first line may be a lazy continuation.
-    ///
-    /// A lazily added line means the line was paragraph text of an
-    /// enclosing container's existing paragraph child, so that child
-    /// continues here instead of a new paragraph starting.
+    /// Opens a paragraph under the deepest container, with the cursor's
+    /// remaining line as its first line.
     fn open_paragraph(
         &mut self,
-        text: &str,
+        cursor: &Cursor<'_>,
         line_offset: usize,
         line_stop: usize,
-        anchor: LineAnchor,
+        next_line_start: usize,
     ) -> NodeId {
-        // The paragraph's span starts at its own first byte: the anchor's
-        // source start, which maps the content exactly (tabs and NUL
-        // replacements included).
-        let content_start = anchor.src_start;
-        if self.adding_lazy {
-            self.adding_lazy = false;
-            let parent = self.open.last().unwrap().id;
-            if let Some(&last) = self.arena.children(parent).last() {
-                if *self.arena.kind(last) == Node::Paragraph {
-                    self.append_paragraph_text(last, text, anchor);
-                    self.open.push(Frame {
-                        id: last,
-                        kind: OpenKind::Paragraph {
-                            text: Gathered::default(),
-                        },
-                        start_line: self.line_number,
-                        start_offset: content_start,
-                        end_offset: line_stop,
-                    });
-                    return last;
-                }
-            }
-        }
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(Node::Paragraph, Span::empty(line_offset));
         self.arena.push_child(parent, id);
@@ -2424,82 +2393,108 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.open.push(Frame {
             id,
             kind: OpenKind::Paragraph {
-                text: Gathered::from_piece(self.src, text),
+                text: Gathered::default(),
+                map: None,
             },
             start_line: self.line_number,
-            // The paragraph's span starts at its own first byte: its
-            // content, which the anchor maps exactly (tabs and NUL
-            // replacements included), not at the line's container prefixes.
-            start_offset: content_start,
+            start_offset: line_offset,
             end_offset: line_stop,
         });
-        self.text_map_or_new(id).record(text.len(), anchor);
+        // The paragraph's span starts at its own first byte: its
+        // content, mapped exactly (tabs and NUL replacements included),
+        // not at the line's container prefixes.
+        let content_start =
+            self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
+        self.open.last_mut().unwrap().start_offset = content_start;
         id
     }
 
-    /// Appends one line of text to a paragraph's buffer, recording the
-    /// line's anchor after any joining newline.
-    fn append_paragraph_text(&mut self, id: NodeId, text: &str, anchor: LineAnchor) {
-        let mut joined = false;
+    /// Appends the cursor's remaining line to the text of the deepest
+    /// open block, a paragraph, after a joining newline when the text
+    /// has a line already. Returns the source offset of the line's
+    /// first byte.
+    ///
+    /// While each line follows on from the one before in the source,
+    /// the text stays a stretch of the source and nothing else is
+    /// recorded. The first line that does not (a stripped prefix or
+    /// indentation, a `\r\n` ending before it, a tab or NUL rebuilt)
+    /// gives the paragraph a text map: the stretch's lines go in first,
+    /// then every line records its anchor.
+    fn append_paragraph_line(
+        &mut self,
+        cursor: &Cursor<'_>,
+        line_offset: usize,
+        line_stop: usize,
+        next_line_start: usize,
+    ) -> usize {
         let source = self.src;
-        for frame in self.open.iter_mut().rev() {
-            if frame.id == id {
-                if let OpenKind::Paragraph { text: buf } = &mut frame.kind {
-                    if !buf.is_empty() {
-                        buf.push(source, '\n');
-                        joined = true;
-                    }
-                    buf.push_str(source, text);
-                    break;
-                }
-            }
-        }
-        let map = self.text_map_or_new(id);
+        let from = line_offset + cursor.pos();
+        // A line rebuilt around a tab or a NUL comes with its own
+        // bytes and anchor; any other is the source's bytes in place.
+        let rebuilt = if self.line_is_src && cursor.rest_is_slice() {
+            None
+        } else {
+            Some(self.anchored_rest(cursor, line_offset, line_stop, next_line_start))
+        };
+        let Some(Frame {
+            kind: OpenKind::Paragraph { text, map },
+            ..
+        }) = self.open.last_mut()
+        else {
+            unreachable!("the deepest open block is a paragraph");
+        };
+        let before = text.len();
+        let stretch = text.source_start();
+        let joined = before > 0;
         if joined {
-            map.record_after_join(text.len(), anchor);
+            text.push_join(source);
+        }
+        let (len, anchor) = match rebuilt {
+            None => {
+                let to = from + cursor.rest_len();
+                if text.push_source(source, from, to) && map.is_none() {
+                    return from;
+                }
+                (to - from, LineAnchor::whole_line(0, from, next_line_start))
+            }
+            Some((piece, anchor)) => {
+                text.push_copied(&piece);
+                (piece.len(), anchor)
+            }
+        };
+        let id = match *map {
+            Some(id) => id,
+            None => {
+                let id = self.text_maps.fresh();
+                if let Some(base) = stretch {
+                    self.text_maps
+                        .get_mut(id)
+                        .record_stretch(&text[..before], base, source);
+                }
+                *map = Some(id);
+                id
+            }
+        };
+        let content_start = anchor.src_start;
+        let lines = self.text_maps.get_mut(id);
+        if joined {
+            lines.record_after_join(len, anchor);
         } else {
-            map.record(text.len(), anchor);
+            lines.record(len, anchor);
         }
+        content_start
     }
 
-    /// The text map of `id`, a spare one when the node has none yet.
-    fn text_map_or_new(&mut self, id: NodeId) -> &mut TextMap {
-        let index = id.index();
-        if self.text_maps.len() <= index {
-            self.text_maps.resize(index + 1, None);
-        }
-        let spare = &mut self.spare_maps;
-        self.text_maps[index].get_or_insert_with(|| spare.pop().unwrap_or_default())
-    }
-
-    /// The map slot for `id`, grown to cover the arena's allocations.
-    fn text_map_slot(&mut self, id: NodeId) -> &mut Option<TextMap> {
-        let index = id.index();
-        if self.text_maps.len() <= index {
-            self.text_maps.resize(index + 1, None);
-        }
-        &mut self.text_maps[index]
-    }
-
-    /// The `len` source bytes at `offset` as a `&str`, borrowed when the
-    /// range sits on char boundaries (every scanner stops at an ASCII
-    /// byte, which is always one) and lossy-converted otherwise, matching
-    /// what the byte-oriented call sites produced before.
-    fn src_from(&self, offset: usize, len: usize) -> std::borrow::Cow<'a, str> {
-        match self.src.get(offset..offset + len) {
-            Some(text) => std::borrow::Cow::Borrowed(text),
-            None => String::from_utf8_lossy(&self.src.as_bytes()[offset..offset + len]),
-        }
-    }
-
-    /// The cursor's remaining line as a `&str`: borrowed from the source
-    /// when the rest is a plain slice (no partially consumed tab) and the
-    /// tab-expanded bytes converted otherwise.
-    fn line_rest(&self, cursor: &Cursor<'_>, line_offset: usize) -> std::borrow::Cow<'a, str> {
-        if self.line_is_src && cursor.rest_is_slice() {
-            self.src_from(line_offset + cursor.pos(), cursor.rest_len())
-        } else {
-            std::borrow::Cow::Owned(String::from_utf8_lossy(&cursor.rest()).into_owned())
+    /// How the open block `frame`'s text maps back to the source.
+    fn frame_span_map(&self, frame: &Frame<'_>) -> SpanMap<'_> {
+        match &frame.kind {
+            OpenKind::Paragraph {
+                map: Some(id), ..
+            } => SpanMap::Anchors(self.text_maps.get(*id)),
+            OpenKind::Paragraph { text, map: None } => {
+                SpanMap::Linear(text.source_start().unwrap_or(frame.start_offset))
+            }
+            _ => SpanMap::Linear(frame.start_offset),
         }
     }
 
@@ -2508,8 +2503,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         cursor.rest()
     }
 
-    /// The cursor's remaining line with the anchor that maps its buffer
-    /// bytes back to the source. `line_stop` is the line's own end and
+    /// The cursor's remaining line, rebuilt around a partially consumed
+    /// tab or replaced NULs, with the anchor that maps its bytes back to
+    /// the source. `line_stop` is the line's own end and
     /// `next_line_start` the offset just past its ending.
     fn anchored_rest(
         &self,
@@ -2517,11 +2513,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         line_offset: usize,
         line_stop: usize,
         next_line_start: usize,
-    ) -> (std::borrow::Cow<'a, str>, LineAnchor) {
-        let text = self.line_rest(cursor, line_offset);
-        let anchor = if self.line_is_src && cursor.rest_is_slice() {
-            LineAnchor::whole_line(0, line_offset + cursor.pos(), next_line_start)
-        } else if self.line_is_src {
+    ) -> (String, LineAnchor) {
+        let text = String::from_utf8_lossy(&cursor.rest()).into_owned();
+        let anchor = if self.line_is_src {
             // A partially consumed tab: the rest starts with synthetic
             // spaces standing for the tab's remaining columns, then the
             // bytes after the tab byte itself.
@@ -2620,14 +2614,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Appends the cursor's remaining line to the open paragraph's text.
     fn append_paragraph_rest(
         &mut self,
-        id: NodeId,
         cursor: &Cursor<'_>,
         line_offset: usize,
         line_stop: usize,
         next_line_start: usize,
     ) {
-        let (text, anchor) = self.anchored_rest(cursor, line_offset, line_stop, next_line_start);
-        self.append_paragraph_text(id, &text, anchor);
+        self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
         // The paragraph's span ends at its last content line's char end,
         // trailing whitespace included; the text child's own span covers
         // the trimmed content.
@@ -2643,16 +2635,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         line_stop: usize,
         next_line_start: usize,
     ) {
-        let text = self.line_rest(cursor, line_offset);
         let source = self.src;
+        let from = line_offset + cursor.pos();
+        let slice = self.line_is_src && cursor.rest_is_slice();
+        let rebuilt = (!slice).then(|| String::from_utf8_lossy(&cursor.rest()).into_owned());
+        let empty = cursor.rest_len() == 0 && cursor.partial_tab() == 0;
         for frame in self.open.iter_mut().rev() {
             if frame.id == id {
                 if let OpenKind::CodeBlock {
                     literal, fenced, ..
                 } = &mut frame.kind
                 {
-                    literal.push_str(source, &text);
-                    literal.push(source, '\n');
+                    literal.push_line(source, from, cursor.rest_len(), rebuilt.as_deref());
                     // A fenced block's span covers its literal's line ends,
                     // but only at the document's end, where the flow's
                     // final newline belongs to the unclosed fence; a fence
@@ -2665,7 +2659,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         } else {
                             line_stop
                         };
-                    } else if !text.is_empty() {
+                    } else if !empty {
                         frame.end_offset = line_stop;
                     }
                     return;
@@ -2676,13 +2670,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
 
     /// Appends the cursor's remaining line to an HTML block's literal.
     fn append_html_rest(&mut self, id: NodeId, cursor: &Cursor<'_>, line_offset: usize) {
-        let text = self.line_rest(cursor, line_offset);
         let source = self.src;
+        let from = line_offset + cursor.pos();
+        let slice = self.line_is_src && cursor.rest_is_slice();
+        let rebuilt = (!slice).then(|| String::from_utf8_lossy(&cursor.rest()).into_owned());
         for frame in self.open.iter_mut().rev() {
             if frame.id == id {
                 if let OpenKind::HtmlBlock { literal, .. } = &mut frame.kind {
-                    literal.push_str(source, &text);
-                    literal.push(source, '\n');
+                    literal.push_line(source, from, cursor.rest_len(), rebuilt.as_deref());
                     return;
                 }
             }
@@ -2774,33 +2769,51 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         let end = frame.end_offset;
         match &mut frame.kind {
-            OpenKind::Paragraph { text } => {
-                let mut text = text.take();
-                // The map leaves its slot for the extraction (the call
-                // needs `&mut self`) and returns only when a text child
-                // keeps needing it.
-                let mut map = self.text_map_slot(frame.id).take();
-                let consumed = self.extract_link_defs(&text, map.as_ref(), frame.start_offset);
-                let remainder = &text[consumed..];
-                if remainder.is_empty() {
+            OpenKind::Paragraph { text, map } => {
+                // A text that is a stretch of the source maps by its
+                // start; any other maps through its line anchors.
+                let base = text.source_start().unwrap_or(frame.start_offset);
+                let (mut text, map_id) = (text.take(), map.take());
+                // Only a text that starts like a definition goes to the
+                // scanner, and only then does a map leave the pool (the
+                // extraction needs `&mut self`).
+                let consumed = if may_start_link_def(&text) {
+                    let map = map_id.map(|id| std::mem::take(self.text_maps.get_mut(id)));
+                    let span_map = match &map {
+                        Some(map) => SpanMap::Anchors(map),
+                        None => SpanMap::Linear(base),
+                    };
+                    let consumed = self.extract_link_defs(&text, span_map);
+                    if let (Some(id), Some(map)) = (map_id, map) {
+                        *self.text_maps.get_mut(id) = map;
+                    }
+                    consumed
+                } else {
+                    0
+                };
+                if consumed == text.len() {
+                    if let Some(id) = map_id {
+                        self.text_maps.release(id);
+                    }
                     self.remove_last_child_of_parent(frame.id);
                     self.definitions_closed();
                 } else {
                     // The map shifts so it covers exactly the bytes the
                     // remaining text child holds, which is what the
                     // inline phase's cell offsets index into.
-                    let text_span = map.as_mut().map_or_else(
-                        || Span::empty(frame.start_offset),
-                        |map| {
+                    let text_span = match map_id {
+                        Some(id) => {
+                            let map = self.text_maps.get_mut(id);
                             map.shift(consumed);
-                            map.map_span(0, remainder.len(), frame.start_offset)
-                        },
-                    );
-                    if let Some(map) = map {
-                        *self.text_map_slot(frame.id) = Some(map);
-                    }
+                            map.map_span(0, text.len() - consumed)
+                        }
+                        None => Span::new(base + consumed, base + text.len()),
+                    };
                     gathered::drop_front(&mut text, consumed);
                     let text_id = self.arena.alloc(Node::Text(text), text_span);
+                    if let Some(id) = map_id {
+                        self.text_maps.assign(text_id, id);
+                    }
                     self.arena.push_child(frame.id, text_id);
                 }
             }
@@ -2892,7 +2905,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let extensions = self.extensions.unwrap();
                 let mut ctx = crate::extension::CloseCtx {
                     arena: &mut self.arena,
-                    text_maps: &mut self.text_maps,
                     node: frame.id,
                     start_offset: frame.start_offset,
                     end_offset: end,
@@ -3085,22 +3097,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// paragraph's text, recording them and returning the consumed byte
     /// count. Only whitespace may separate consecutive definitions; the
     /// first non-definition text stops the scan.
-    fn extract_link_defs(
-        &mut self,
-        text: &str,
-        map: Option<&TextMap>,
-        fallback_start: usize,
-    ) -> usize {
-        // Definitions start with `[` after leading whitespace, and the
-        // scan only continues after a successful definition, so when the
-        // first non-whitespace byte is not `[` nothing can be consumed.
-        // The pre-check skips the scanner for those paragraphs.
-        let bytes = text.as_bytes();
-        let mut probe = 0usize;
-        while matches!(bytes.get(probe), Some(b' ') | Some(b'\t') | Some(b'\n')) {
-            probe += 1;
-        }
-        if bytes.get(probe) != Some(&b'[') {
+    fn extract_link_defs(&mut self, text: &str, map: SpanMap<'_>) -> usize {
+        if !may_start_link_def(text) {
             return 0;
         }
         let mut consumed = 0usize;
@@ -3133,10 +3131,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // The definition's span: the scanned buffer bytes mapped back
             // to the source, then trimmed of the line ending the scan
             // consumed so the span stops at the line's last byte.
-            let mut span = match map {
-                Some(map) => map.map_span(buf_start, buf_end, fallback_start),
-                None => Span::new(fallback_start + buf_start, fallback_start + buf_end),
-            };
+            let mut span = map.map_span(buf_start, buf_end);
             while span.end > span.start
                 && matches!(
                     self.src.as_bytes().get(span.end - 1),
@@ -3158,6 +3153,19 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         consumed
     }
+}
+
+/// Whether a paragraph's text could start with a link reference
+/// definition: its first byte past leading whitespace is `[`. The
+/// scan for definitions only goes on after one was found, so a text
+/// that fails this holds none to extract.
+fn may_start_link_def(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut probe = 0usize;
+    while matches!(bytes.get(probe), Some(b' ' | b'\t' | b'\n')) {
+        probe += 1;
+    }
+    bytes.get(probe) == Some(&b'[')
 }
 
 /// Decodes a fenced code block's info string: HTML entities, then trimming,

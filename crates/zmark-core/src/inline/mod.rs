@@ -287,7 +287,7 @@ pub(crate) fn parse_inlines_into<'a>(
     block_span: crate::span::Span,
     problems: &mut Vec<crate::problems::Problem>,
     extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
-    span_map: Option<&crate::parser::TextMap>,
+    span_map: crate::parser::SpanMap<'_>,
 ) {
     // The paragraph's text loses trailing whitespace, as the reference's
     // `cmark_isspace` rtrim does; the spec's whitespace definition
@@ -334,8 +334,7 @@ pub(crate) fn parse_inlines_into<'a>(
     widen_container_spans(&mut parser.pool, &mut session.visits);
     // Move the surviving cells straight into the arena: no intermediate
     // node tree, no second copy of the text. Cells' byte ranges map back
-    // to source offsets through the block's text map, falling back to the
-    // block's own span when no map covers this text.
+    // to source offsets through the text's span map.
     attach_pool(
         &mut parser.pool,
         parser.head,
@@ -343,7 +342,6 @@ pub(crate) fn parse_inlines_into<'a>(
         arena,
         parent,
         span_map,
-        block_span.start,
         (&mut session.work, &mut session.kids),
     );
     // Give the grown buffers back to the session so the next leaf block
@@ -488,8 +486,7 @@ fn attach_pool<'a>(
     source: &'a str,
     arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
-    span_map: Option<&crate::parser::TextMap>,
-    fallback_start: usize,
+    span_map: crate::parser::SpanMap<'_>,
     (work, kids): (&mut Vec<(crate::arena::NodeId, u32)>, &mut Vec<u32>),
 ) {
     work.clear();
@@ -523,18 +520,9 @@ fn attach_pool<'a>(
             work.extend(kids.drain(..).map(|child| (arena_parent, child)));
             continue;
         }
-        let span = match span_map {
-            Some(map) => {
-                let cell = &pool[cell_id as usize];
-                map.map_span(cell.start as usize, cell.end as usize, fallback_start)
-            }
-            None => {
-                let cell = &pool[cell_id as usize];
-                crate::span::Span::new(
-                    fallback_start + cell.start as usize,
-                    fallback_start + cell.end as usize,
-                )
-            }
+        let span = {
+            let cell = &pool[cell_id as usize];
+            span_map.map_span(cell.start as usize, cell.end as usize)
         };
         let node = node_from_kind(kind, source.get(span.start..span.end), source);
         let id = arena.alloc(node, span);
