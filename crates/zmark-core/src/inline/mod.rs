@@ -808,7 +808,7 @@ fn attach_pool<'a, 'i>(
             continue;
         }
         let span = span_map.map_span(start, end);
-        let node = node_from_kind(kind, links, span, source);
+        let node = node_from_kind(kind, links, span, source, input, &span_map);
         let id = match spare.take() {
             Some(id) => {
                 arena.remake(id, node, span);
@@ -841,12 +841,15 @@ fn attach_pool<'a, 'i>(
 /// source already, or equal the bytes their span covers; a code span's
 /// content likewise, or when it sits centered between the span's
 /// backtick runs; a link's fields when they came from a definition
-/// that borrows the source, or appear in the link's span.
+/// that borrows the source, or read as the source's bytes where the
+/// leaf's text places them, or as the whole of the link's span.
 fn node_from_kind<'a>(
     kind: Kind<'_>,
     links: &mut [crate::node::LinkData<'_>],
     span: crate::span::Span,
     source: &'a str,
+    input: &str,
+    span_map: &crate::parser::SpanMap<'_>,
 ) -> Node<'a> {
     // Most strings are slices of the leaf's text, which is itself a
     // slice of the source: where they point says so, without a look at
@@ -862,6 +865,11 @@ fn node_from_kind<'a>(
             _ => Cow::Owned(text.into_owned()),
         }
     };
+    // A link's field is a slice of the source when the leaf's text is,
+    // and otherwise most often a slice of the leaf's own copy of its
+    // lines: where it sits in that copy says where to look for it in
+    // the source, so finding it is one comparison and never a search.
+    // A field an extension made is looked for only as the whole span.
     let found = |text: Cow<'_, str>| -> Cow<'a, str> {
         if text.is_empty() {
             return Cow::Borrowed("");
@@ -869,10 +877,18 @@ fn node_from_kind<'a>(
         if let Some(bytes) = within(&text, source) {
             return Cow::Borrowed(bytes);
         }
-        let spanned = source.get(span.start..span.end);
-        match spanned.and_then(|bytes| bytes.find(&*text).map(|at| &bytes[at..at + text.len()])) {
-            Some(bytes) => Cow::Borrowed(bytes),
-            None => Cow::Owned(text.into_owned()),
+        let placed = match within(&text, input) {
+            Some(slice) => {
+                let at = slice.as_ptr() as usize - input.as_ptr() as usize;
+                let from = span_map.map_byte(at);
+                from.checked_add(text.len())
+                    .and_then(|to| source.get(from..to))
+            }
+            None => source.get(span.start..span.end),
+        };
+        match placed {
+            Some(bytes) if bytes == text => Cow::Borrowed(bytes),
+            _ => Cow::Owned(text.into_owned()),
         }
     };
     match kind {
