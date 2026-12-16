@@ -333,7 +333,7 @@ pub(crate) fn plain_run(
             .dispatch
             .get_or_insert_with(|| Dispatch::new(extensions)),
     };
-    (find_stop(&text.as_bytes()[..len], 0, &dispatch.stops) == len).then_some(len)
+    (dispatch.next_stop(&text.as_bytes()[..len], 0) == len).then_some(len)
 }
 
 // The parse-scoped arguments are all needed and read in one place;
@@ -429,7 +429,9 @@ pub(crate) fn parse_inlines_into<'a>(
 /// compile time.
 static PLAIN_DISPATCH: Dispatch = Dispatch {
     triggers: Vec::new(),
+    follows: Vec::new(),
     stops: SPECIAL_CHARS,
+    guarded: [false; 256],
     walk_through: CONTINUATION_BYTES,
 };
 
@@ -441,9 +443,19 @@ pub(crate) struct Dispatch {
     /// multi-byte character is not a character of its own, and a
     /// delimiter run scanned from one would end inside the character.
     triggers: Vec<(u8, usize)>,
+    /// For each entry of `triggers`, the bytes that must follow the
+    /// trigger byte for the hook to be called (see
+    /// `Extension::inline_trigger_follow`); empty for a trigger that
+    /// fires at every occurrence.
+    follows: Vec<Box<[u8]>>,
     /// The bytes a text run stops at: the core's special characters
     /// and every trigger byte, so the triggers' hooks can fire.
     stops: [bool; 256],
+    /// The stop bytes that stop a text run only where one of their
+    /// triggers' follow bytes come next: a trigger byte that is not one
+    /// of the core's special characters and whose every hook declared
+    /// follow bytes.
+    guarded: [bool; 256],
     /// The bytes the flanking walk steps over: UTF-8 continuation bytes
     /// and the extensions' skip bytes (see
     /// `Extension::inline_skip_bytes`).
@@ -453,13 +465,24 @@ pub(crate) struct Dispatch {
 impl Dispatch {
     fn new(extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>) -> Self {
         let mut triggers = Vec::new();
+        let mut follows: Vec<Box<[u8]>> = Vec::new();
         let mut stops = SPECIAL_CHARS;
+        let mut guarded = [false; 256];
         let mut walk_through = CONTINUATION_BYTES;
         for (index, ext) in extensions.unwrap_or_default().iter().enumerate() {
             // The same byte from several extensions calls each hook in
             // registration order.
             for &byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
+                let follow = ext.inline_trigger_follow(byte);
+                // A byte stays guarded while every hook on it declared
+                // follow bytes; one that fires everywhere, on a byte
+                // seen before or now, makes the byte a plain stop.
+                let seen = stops[usize::from(byte)];
+                guarded[usize::from(byte)] = !follow.is_empty()
+                    && !SPECIAL_CHARS[usize::from(byte)]
+                    && (!seen || guarded[usize::from(byte)]);
                 triggers.push((byte, index));
+                follows.push(follow.into());
                 stops[usize::from(byte)] = true;
             }
             for &byte in ext
@@ -472,9 +495,43 @@ impl Dispatch {
         }
         Dispatch {
             triggers,
+            follows,
             stops,
+            guarded,
             walk_through,
         }
+    }
+
+    /// Whether the trigger in `slot` may fire at `at`: its follow
+    /// bytes, when it declared any, come right after the trigger byte.
+    #[inline]
+    fn follows_at(&self, slot: usize, bytes: &[u8], at: usize) -> bool {
+        let follow = &self.follows[slot];
+        follow.is_empty() || bytes[at + 1..].starts_with(follow)
+    }
+
+    /// The position of the first byte at or after `from` that ends a
+    /// text run: a stop byte, read past where it is guarded and none of
+    /// its triggers' follow bytes come next. `bytes.len()` when the
+    /// text runs to the end.
+    #[inline]
+    fn next_stop(&self, bytes: &[u8], from: usize) -> usize {
+        let mut at = find_stop(bytes, from, &self.stops);
+        while at < bytes.len() && self.guarded[usize::from(bytes[at])] && !self.fires_at(bytes, at)
+        {
+            at = find_stop(bytes, at + 1, &self.stops);
+        }
+        at
+    }
+
+    /// Whether any trigger on the guarded byte at `at` may fire there.
+    #[inline(never)]
+    fn fires_at(&self, bytes: &[u8], at: usize) -> bool {
+        let byte = bytes[at];
+        self.triggers
+            .iter()
+            .enumerate()
+            .any(|(slot, &(trigger, _))| trigger == byte && self.follows_at(slot, bytes, at))
     }
 }
 
@@ -1355,7 +1412,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let mut fired = false;
         for slot in 0..self.dispatch.triggers.len() {
             let (trigger, index) = self.dispatch.triggers[slot];
-            if trigger != byte {
+            // A trigger whose follow bytes are not here has nothing to
+            // match: its hook would leave the cursor where it is.
+            if trigger != byte || !self.dispatch.follows_at(slot, self.bytes, self.pos) {
                 continue;
             }
             fired = true;
@@ -1540,7 +1599,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans plain text up to the next special character.
     fn handle_text(&mut self) {
         let start = self.pos;
-        let end = find_stop(self.bytes, start + 1, &self.dispatch.stops);
+        let end = self.dispatch.next_stop(self.bytes, start + 1);
         let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace

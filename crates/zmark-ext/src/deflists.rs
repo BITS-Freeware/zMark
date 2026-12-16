@@ -20,7 +20,6 @@
 //! `dl` when the item starts a list.
 
 use std::any::Any;
-use zmark_core::arena::NodeId;
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, KindDecl,
     LookCtx, Name, RenderedChild, StartContainer, StreamNode,

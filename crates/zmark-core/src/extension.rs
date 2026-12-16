@@ -624,6 +624,21 @@ pub trait Extension: Send + Sync {
         &[]
     }
 
+    /// The bytes that must come right after the trigger `byte` for
+    /// [`inline_trigger`](Extension::inline_trigger) to act on it, for
+    /// a trigger that always starts the same way: `ww.` after the `w`
+    /// of a `www.` autolink, say. Where the text does not go on with
+    /// these bytes the parser does not call the hook, and the byte is
+    /// literal text, exactly as if the hook had run and left the cursor
+    /// in place. The parser then reads past such a byte without ending
+    /// the text run it is in, so an extension whose trigger is a common
+    /// letter or mark costs a document nothing where it cannot match.
+    /// The default, no bytes, calls the hook at every occurrence.
+    fn inline_trigger_follow(&self, byte: u8) -> &[u8] {
+        let _ = byte;
+        &[]
+    }
+
     /// The bytes the emphasis flanking rules step over when they look
     /// at the characters around a delimiter run, as the reference
     /// steps over the special characters of an emphasis-like

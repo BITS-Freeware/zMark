@@ -634,18 +634,45 @@ impl Autolink {
             _ => return Vec::new(),
         };
         let span = ctx.arena.span(id);
-        // Each piece gets its own source span when the text is the
-        // source byte for byte; text that escapes, character references
-        // or NUL replacements changed keeps the whole node's span on
-        // every piece. Equal lengths are not enough: changes that grow
-        // and shrink the text can cancel out.
-        let exact = ctx.source.get(span.start..span.end) == Some(content.as_str());
-        let piece = |start: usize, end: usize| {
-            if exact {
-                Span::new(span.start + start, span.start + end)
+        // Each piece gets its own source span where its two ends can be
+        // placed in the source. The text is the source byte for byte
+        // up to the first thing that changed it (an escape, a character
+        // reference, a replaced NUL) and again after the last, so an
+        // end inside the stretch the two share at the front counts from
+        // the span's start and one inside the stretch they share at the
+        // back counts from its end. A piece with an end in between
+        // keeps the whole node's span. Equal lengths are not enough to
+        // call the whole text exact: changes that grow and shrink it
+        // can cancel out.
+        let original = ctx
+            .source
+            .get(span.start..span.end)
+            .unwrap_or("")
+            .as_bytes();
+        let text = content.as_bytes();
+        let front = text
+            .iter()
+            .zip(original)
+            .take_while(|(ours, theirs)| ours == theirs)
+            .count();
+        let back = text
+            .iter()
+            .rev()
+            .zip(original.iter().rev())
+            .take_while(|(ours, theirs)| ours == theirs)
+            .count();
+        let place = |at: usize| {
+            if at <= front {
+                Some(span.start + at)
+            } else if text.len() - at <= back {
+                Some(span.end - (text.len() - at))
             } else {
-                span
+                None
             }
+        };
+        let piece = |start: usize, end: usize| match (place(start), place(end)) {
+            (Some(from), Some(to)) if from <= to => Span::new(from, to),
+            _ => span,
         };
         let first_start = emails[0].start - offset;
         let mut pieces = Vec::with_capacity(2 * emails.len() + 1);
@@ -703,6 +730,17 @@ impl Extension for Autolink {
         // `w` starts a www domain; `:` starts a scheme URL. Email
         // addresses need no trigger: the post-process pass finds them.
         b"w:"
+    }
+
+    fn inline_trigger_follow(&self, byte: u8) -> &[u8] {
+        // What each matcher reads first: `www.` from the `w`, `://`
+        // from the colon. A `w` or a colon anywhere else is plain text
+        // and need not end the text run it is in.
+        match byte {
+            b'w' => b"ww.",
+            b':' => b"//",
+            _ => &[],
+        }
     }
 
     fn inline_skip_bytes(&self) -> &[u8] {

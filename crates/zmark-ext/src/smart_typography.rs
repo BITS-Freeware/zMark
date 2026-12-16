@@ -111,6 +111,16 @@ impl Extension for SmartTypography {
         b"\"'-."
     }
 
+    fn inline_trigger_follow(&self, byte: u8) -> &[u8] {
+        // A dash needs a second hyphen and an ellipsis two more
+        // periods; a quote is replaced wherever it stands.
+        match byte {
+            b'-' => b"-",
+            b'.' => b"..",
+            _ => &[],
+        }
+    }
+
     fn inline_skip_bytes(&self) -> &[u8] {
         // Quotes, hyphens and periods are ordinary punctuation to the
         // emphasis flanking rules, as in the reference.
