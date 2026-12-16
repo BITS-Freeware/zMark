@@ -131,4 +131,6 @@ Instructions for one parse and render of the 256 KiB document:
   to 418,805 gzipped) and the HTML module from 414,370 to 422,766
   (179,277 to 183,738 gzipped), both inside their budgets.
 - The instruction-count baseline in `bench/iai-baseline.txt` is
-  refreshed from the pull request's CI counts.
+  refreshed from the pull request's CI counts: the specification goes
+  from 20,643,244 to 14,300,103 instructions and the corpus from
+  9,515,948 to 5,840,153, decisions 0072 to 0076 included.
