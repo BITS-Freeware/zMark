@@ -409,6 +409,21 @@ impl<'a> Arena<'a> {
         self.set_parent(child, parent);
     }
 
+    /// Appends `child` to a `parent` that will hold just this child,
+    /// or just one more: a first child gets room for itself alone,
+    /// where [`push_child`](Self::push_child) leaves room for a few. A
+    /// leaf block's text is such a child.
+    pub(crate) fn push_only_child(&mut self, parent: NodeId, child: NodeId) {
+        if self.slots[parent.index()].kids.cap() > 0 {
+            return self.push_child(parent, child);
+        }
+        self.changed(parent);
+        let start = self.kids.len();
+        self.kids.push(child);
+        self.slots[parent.index()].kids = Kids::new(start, 1, 1);
+        self.set_parent(child, parent);
+    }
+
     /// Removes and returns the last child of `parent`, if any.
     pub fn pop_child(&mut self, parent: NodeId) -> Option<NodeId> {
         if self.slots[parent.index()].kids.len == 0 {
@@ -644,7 +659,10 @@ impl<'a> Arena<'a> {
             return range;
         }
         let cap = needed.max(range.cap() * 2).max(4);
-        let start = if range.start() + range.cap() == self.kids.len() {
+        let start = if range.cap() == 0 {
+            // A first child: nothing to move, the room opens at the end.
+            self.kids.len()
+        } else if range.start() + range.cap() == self.kids.len() {
             range.start()
         } else {
             let start = self.kids.len();

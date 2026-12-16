@@ -525,6 +525,9 @@ struct Parser<'a, 'ext> {
     defs: Vec<SpannedDef<'a>>,
     /// Whether each node's last processed line was blank, indexed by node.
     last_line_blank: Vec<bool>,
+    /// One past the deepest place on the open stack whose block may
+    /// hold a set last-line-blank flag; zero when no open block does.
+    blank_reach: usize,
     /// Items that hold two blocks with a blank line between them where one
     /// of them is a paragraph of definitions, which leaves no node behind;
     /// indexed by node (see `definitions_closed`).
@@ -865,8 +868,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 // and the unescaping moved its bytes. Each byte keeps
                 // the source offset of the paragraph byte it came from,
                 // so the inline phase maps its spans to the source.
-                let sources: Vec<usize> =
-                    offsets.iter().map(|&at| span_map.map_byte(at)).collect();
+                let sources: Vec<usize> = offsets.iter().map(|&at| span_map.map_byte(at)).collect();
                 let pre_map = TextMap::from_offsets(&pre, &sources);
                 let text_span = pre_map.map_span(0, pre.len());
                 let text_id = self
@@ -874,10 +876,6 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                     .arena
                     .alloc(Node::Text(Cow::Owned(pre)), text_span);
                 self.parser.arena.push_child(pre_id, text_id);
-                let pre_index = pre_id.index();
-                if self.parser.last_line_blank.len() <= pre_index {
-                    self.parser.last_line_blank.resize(pre_index + 1, false);
-                }
                 let pre_map_id = self.parser.text_maps.fresh();
                 *self.parser.text_maps.get_mut(pre_map_id) = pre_map;
                 self.parser.text_maps.assign(text_id, pre_map_id);
@@ -889,11 +887,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 self.parser.arena.push_child(parent, frame.id);
             }
         }
-        let index = frame.id.index();
-        if self.parser.last_line_blank.len() <= index {
-            self.parser.last_line_blank.resize(index + 1, false);
-        }
-        self.parser.last_line_blank[index] = false;
+        self.parser.set_last_line_blank(frame.id, false);
         self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id: frame.id,
@@ -930,7 +924,6 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             Span::empty(self.line_offset),
         );
         self.parser.arena.push_child(parent, id);
-        self.parser.last_line_blank.push(false);
         self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id,
@@ -972,7 +965,6 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             Span::empty(self.line_offset),
         );
         self.parser.arena.push_child(parent, id);
-        self.parser.last_line_blank.push(false);
         self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id,
@@ -1008,8 +1000,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             start_offset: 0,
             end_offset: 0,
         });
-        let mut last_line_blank = std::mem::take(&mut scratch.last_line_blank);
-        last_line_blank.push(false);
+        let last_line_blank = std::mem::take(&mut scratch.last_line_blank);
         Parser {
             src,
             arena,
@@ -1018,6 +1009,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             link_defs: HashMap::new(),
             defs: crate::session::reuse(std::mem::take(&mut scratch.defs)),
             last_line_blank,
+            blank_reach: 0,
             loose_items: std::mem::take(&mut scratch.loose_items),
             definition_tails: std::mem::take(&mut scratch.definition_tails),
             line_is_src: true,
@@ -1112,7 +1104,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // never part of the line's content.
             // One search finds the line's end and any NUL before it.
             let mut has_nul = false;
-            let mut line_end = crate::scan::find_any(bytes, line_start, [b'\n', b'\r', 0]);
+            let mut line_end = crate::scan::find_line_end(bytes, line_start);
             while bytes.get(line_end) == Some(&0) {
                 has_nul = true;
                 line_end = crate::scan::find_any(bytes, line_end + 1, *b"\n\r");
@@ -1221,12 +1213,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     // leading whitespace goes as any continuation line's
                     // does (decision 0066; cmark 0.31.2 keeps it).
                     cursor.skip_to_content();
-                    self.append_paragraph_rest(
-                        &cursor,
-                        line_offset,
-                        line_stop,
-                        next_line_start,
-                    );
+                    self.append_paragraph_rest(&cursor, line_offset, line_stop, next_line_start);
                     self.set_frame_end(line_stop);
                     self.update_last_line_blank(self.open[depth - 1].id, Some(depth - 1), false);
                     return;
@@ -1507,14 +1494,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// excluded because they cannot break a lazy continuation, and HTML kind
     /// 7 is excluded because it cannot interrupt a paragraph.
     fn block_start_matches(&self, cursor: &Cursor<'_>, frames: usize) -> bool {
-        let container_fits = self.may_open_container(frames);
         let (pos, col) = cursor.find_nonspace();
         if pos >= cursor.line().len() {
             return false;
         }
-        if col - cursor.col() >= 4 {
+        if col - cursor.col() >= 4 || !may_start_block(cursor.line()[pos]) {
             return false;
         }
+        let container_fits = self.may_open_container(frames);
         let mut at = cursor.clone();
         at.set_pos_col(pos, col);
         (container_fits && at.peek() == Some(b'>'))
@@ -1560,7 +1547,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // A line can continue an open paragraph lazily until something new
         // opens.
         let mut maybe_lazy = self.deepest_is_paragraph();
-        loop {
+        'line: loop {
             if self.deepest_is_code_or_html() {
                 break;
             }
@@ -1572,109 +1559,119 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 break;
             }
             let indent = col - cursor.col();
-            let scan_is_para = self.deepest_is_paragraph();
-            let mut at = cursor.clone();
-            at.set_pos_col(pos, col);
-
-            // Block quote. Four or more spaces of indentation form an
-            // indented code block instead.
-            if indent < 4 && at.peek() == Some(b'>') && self.may_open_container(self.open.len()) {
-                self.interrupt_paragraph();
-                self.close_until_can_contain();
-                let id = self.open_block_quote(line_offset + pos, line_stop);
-                cursor.set_pos_col(pos, col);
-                cursor.bump();
-                if matches!(cursor.peek(), Some(b' ') | Some(b'\t')) {
-                    cursor.advance_cols(1);
+            // Most lines are text. Every built-in block start but
+            // indented code begins with one of a few bytes, so one
+            // look at the line's first byte sends a text line past all
+            // of the scanners below.
+            'starts: {
+                if indent >= 4 || !may_start_block(cursor.line()[pos]) {
+                    break 'starts;
                 }
-                opened = Some(id);
-                maybe_lazy = false;
-                continue;
-            }
+                let scan_is_para = self.deepest_is_paragraph();
+                let mut at = cursor.clone();
+                at.set_pos_col(pos, col);
 
-            // ATX heading.
-            if indent < 4 {
-                if let Some((level, text, content_pos)) = leaf::atx_heading(&at) {
+                // Block quote. Four or more spaces of indentation form an
+                // indented code block instead.
+                if indent < 4 && at.peek() == Some(b'>') && self.may_open_container(self.open.len())
+                {
                     self.interrupt_paragraph();
                     self.close_until_can_contain();
-                    let id = self.open_atx_heading(
-                        level,
-                        text,
-                        content_pos,
-                        line_offset,
-                        line_offset + pos,
-                        line_stop,
-                    );
+                    let id = self.open_block_quote(line_offset + pos, line_stop);
+                    cursor.set_pos_col(pos, col);
+                    cursor.bump();
+                    if matches!(cursor.peek(), Some(b' ') | Some(b'\t')) {
+                        cursor.advance_cols(1);
+                    }
+                    opened = Some(id);
+                    maybe_lazy = false;
+                    continue 'line;
+                }
+
+                // ATX heading.
+                if indent < 4 {
+                    if let Some((level, text, content_pos)) = leaf::atx_heading(&at) {
+                        self.interrupt_paragraph();
+                        self.close_until_can_contain();
+                        let id = self.open_atx_heading(
+                            level,
+                            text,
+                            content_pos,
+                            line_offset,
+                            line_offset + pos,
+                            line_stop,
+                        );
+                        self.raise_ancestor_ends(line_stop);
+                        cursor.bump_all();
+                        return Some(id);
+                    }
+                }
+
+                // Fenced code. The info string stays on the line; it becomes the
+                // literal's first line and is extracted when the block closes.
+                if indent < 4 {
+                    if let Some(fence) = leaf::fence_start(&at) {
+                        self.interrupt_paragraph();
+                        self.close_until_can_contain();
+                        let id = self.open_fenced_code(&fence, indent, line_offset + pos);
+                        cursor.set_pos_col(pos, col);
+                        cursor.bump_n(fence.len);
+                        return Some(id);
+                    }
+                }
+
+                // HTML block. Kind 7 needs an open container chain that is not a
+                // paragraph and not a possible lazy continuation. The tag is
+                // part of the text, so the cursor stays where it is.
+                if indent < 4 {
+                    if let Some(start) = leaf::html_block_start(&at, !maybe_lazy && !scan_is_para) {
+                        self.interrupt_paragraph();
+                        self.close_until_can_contain();
+                        let id = self.open_html_block(start.kind, line_offset + cursor.pos());
+                        return Some(id);
+                    }
+                }
+
+                // Setext heading, which needs the open paragraph of the matched
+                // chain. An underline indented four or more columns does not
+                // interrupt.
+                if scan_is_para && indent < 4 {
+                    if let Some(level) = leaf::setext_underline(&at) {
+                        match self.setext_heading_or_defs(level, line_stop) {
+                            SetextOutcome::Converted(id) => {
+                                cursor.bump_all();
+                                return Some(id);
+                            }
+                            // Nothing is left to underline: the line goes on
+                            // to the other block starts, so `---` is a
+                            // thematic break and `===` paragraph text, as in
+                            // cmark and commonmark.js.
+                            SetextOutcome::Dissolved | SetextOutcome::NotSetext => {}
+                        }
+                    }
+                }
+
+                // Thematic break. It cannot appear where a paragraph failed to
+                // match a container prefix, which cannot happen here: a scanned
+                // paragraph always matched.
+                if indent < 4 && leaf::thematic_break(&at, &self.thematic_dead) {
+                    self.interrupt_paragraph();
+                    self.close_until_can_contain();
+                    let id = self.open_thematic_break(line_offset + pos, line_stop);
                     self.raise_ancestor_ends(line_stop);
                     cursor.bump_all();
                     return Some(id);
                 }
-            }
 
-            // Fenced code. The info string stays on the line; it becomes the
-            // literal's first line and is extracted when the block closes.
-            if indent < 4 {
-                if let Some(fence) = leaf::fence_start(&at) {
-                    self.interrupt_paragraph();
-                    self.close_until_can_contain();
-                    let id = self.open_fenced_code(&fence, indent, line_offset + pos);
-                    cursor.set_pos_col(pos, col);
-                    cursor.bump_n(fence.len);
-                    return Some(id);
-                }
-            }
-
-            // HTML block. Kind 7 needs an open container chain that is not a
-            // paragraph and not a possible lazy continuation. The tag is
-            // part of the text, so the cursor stays where it is.
-            if indent < 4 {
-                if let Some(start) = leaf::html_block_start(&at, !maybe_lazy && !scan_is_para) {
-                    self.interrupt_paragraph();
-                    self.close_until_can_contain();
-                    let id = self.open_html_block(start.kind, line_offset + cursor.pos());
-                    return Some(id);
-                }
-            }
-
-            // Setext heading, which needs the open paragraph of the matched
-            // chain. An underline indented four or more columns does not
-            // interrupt.
-            if scan_is_para && indent < 4 {
-                if let Some(level) = leaf::setext_underline(&at) {
-                    match self.setext_heading_or_defs(level, line_stop) {
-                        SetextOutcome::Converted(id) => {
-                            cursor.bump_all();
-                            return Some(id);
-                        }
-                        // Nothing is left to underline: the line goes on
-                        // to the other block starts, so `---` is a
-                        // thematic break and `===` paragraph text, as in
-                        // cmark and commonmark.js.
-                        SetextOutcome::Dissolved | SetextOutcome::NotSetext => {}
+                // List item.
+                if indent < 4 && self.may_open_container(self.open.len()) {
+                    if let Some(marker) = self.item_start(&at, scan_is_para) {
+                        cursor.set_pos_col(pos, col);
+                        self.open_list_item(&marker, cursor, indent, line_offset);
+                        opened = Some(self.open.last().unwrap().id);
+                        maybe_lazy = false;
+                        continue 'line;
                     }
-                }
-            }
-
-            // Thematic break. It cannot appear where a paragraph failed to
-            // match a container prefix, which cannot happen here: a scanned
-            // paragraph always matched.
-            if indent < 4 && leaf::thematic_break(&at, &self.thematic_dead) {
-                self.interrupt_paragraph();
-                self.close_until_can_contain();
-                let id = self.open_thematic_break(line_offset + pos, line_stop);
-                self.raise_ancestor_ends(line_stop);
-                cursor.bump_all();
-                return Some(id);
-            }
-
-            // List item.
-            if indent < 4 && self.may_open_container(self.open.len()) {
-                if let Some(marker) = self.item_start(&at, scan_is_para) {
-                    cursor.set_pos_col(pos, col);
-                    self.open_list_item(&marker, cursor, indent, line_offset);
-                    opened = Some(self.open.last().unwrap().id);
-                    maybe_lazy = false;
-                    continue;
                 }
             }
 
@@ -1899,7 +1896,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 Span::empty(line_offset),
             );
             self.arena.push_child(parent, list_id);
-            self.last_line_blank.push(false);
             self.open.push(Frame {
                 id: list_id,
                 kind: OpenKind::List {
@@ -1929,7 +1925,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             .arena
             .alloc(Node::Item(ItemData { padding: 0 }), Span::empty(at_marker));
         self.arena.push_child(list_id, id);
-        self.last_line_blank.push(false);
         self.open.push(Frame {
             id,
             kind: OpenKind::Item {
@@ -1960,7 +1955,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::empty(at_indent),
         );
         self.arena.push_child(parent, id);
-        self.last_line_blank.push(false);
         self.open.push(Frame {
             id,
             kind: OpenKind::CodeBlock {
@@ -1998,7 +1992,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::empty(at_fence),
         );
         self.arena.push_child(parent, id);
-        self.last_line_blank.push(false);
         self.open.push(Frame {
             id,
             kind: OpenKind::CodeBlock {
@@ -2029,7 +2022,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::empty(at_start),
         );
         self.arena.push_child(parent, id);
-        self.last_line_blank.push(false);
         self.open.push(Frame {
             id,
             kind: OpenKind::HtmlBlock {
@@ -2062,7 +2054,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(Node::BlockQuote, Span::empty(at_marker));
         self.arena.push_child(parent, id);
-        self.last_line_blank.push(false);
         self.open.push(Frame {
             id,
             kind: OpenKind::BlockQuote,
@@ -2128,7 +2119,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.text_maps.get_mut(map).record(text_len, anchor);
             self.text_maps.assign(text_id, map);
         }
-        self.arena.push_child(id, text_id);
+        self.arena.push_only_child(id, text_id);
         self.arena.push_child(parent, id);
         id
     }
@@ -2286,7 +2277,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             *self.text_maps.get_mut(map_id) = map;
             self.text_maps.assign(text_id, map_id);
         }
-        self.arena.push_child(id, text_id);
+        self.arena.push_only_child(id, text_id);
         // The frame now only carries the span; the node itself is
         // finished, so the closing step must not treat it as an empty
         // paragraph.
@@ -2389,7 +2380,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(Node::Paragraph, Span::empty(line_offset));
         self.arena.push_child(parent, id);
-        self.last_line_blank.push(false);
         self.open.push(Frame {
             id,
             kind: OpenKind::Paragraph {
@@ -2488,9 +2478,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// How the open block `frame`'s text maps back to the source.
     fn frame_span_map(&self, frame: &Frame<'_>) -> SpanMap<'_> {
         match &frame.kind {
-            OpenKind::Paragraph {
-                map: Some(id), ..
-            } => SpanMap::Anchors(self.text_maps.get(*id)),
+            OpenKind::Paragraph { map: Some(id), .. } => SpanMap::Anchors(self.text_maps.get(*id)),
             OpenKind::Paragraph { text, map: None } => {
                 SpanMap::Linear(text.source_start().unwrap_or(frame.start_offset))
             }
@@ -2689,6 +2677,20 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.open.last_mut().unwrap().end_offset = end;
     }
 
+    /// Writes one node's last-line-blank flag. The table reads as
+    /// unset past its end, so only a set flag makes it grow.
+    fn set_last_line_blank(&mut self, id: NodeId, blank: bool) {
+        let index = id.index();
+        match self.last_line_blank.get_mut(index) {
+            Some(flag) => *flag = blank,
+            None if blank => {
+                self.last_line_blank.resize(index + 1, false);
+                self.last_line_blank[index] = true;
+            }
+            None => {}
+        }
+    }
+
     /// Records whether a node's last processed line was blank, clearing the
     /// flags of its ancestors. A blank line also marks the container's last
     /// child blank, which is how tight-versus-loose decisions see blank
@@ -2698,10 +2700,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn update_last_line_blank(&mut self, target: NodeId, on_stack: Option<usize>, blank: bool) {
         if blank {
             if let Some(&last) = self.arena.children(target).last() {
-                if self.last_line_blank.len() <= last.index() {
-                    self.last_line_blank.resize(last.index() + 1, false);
-                }
-                self.last_line_blank[last.index()] = true;
+                self.set_last_line_blank(last, true);
             }
         }
         let flag = blank
@@ -2721,23 +2720,33 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 _ => true,
             };
-        if self.last_line_blank.len() <= target.index() {
-            self.last_line_blank.resize(target.index() + 1, false);
-        }
-        self.last_line_blank[target.index()] = flag;
+        self.set_last_line_blank(target, flag);
+        // How far up the stack a set flag now reaches because of this
+        // line: past the target, when it is open and was flagged.
+        let flagged = match on_stack {
+            Some(at) if flag => at + 1,
+            _ => 0,
+        };
         if self.blank_repeat {
             // The previous line cleared the same ancestors, and nothing
             // has set their flags since.
+            self.blank_reach = self.blank_reach.max(flagged);
             return;
         }
-        // The node's ancestors are never blank.
+        // The node's ancestors are never blank. Only an open block this
+        // function flagged can hold a set flag, and `blank_reach` is one
+        // past the deepest such block's place on the stack, so the
+        // clearing stops there: on most lines, before it starts.
         let limit = on_stack.unwrap_or(self.open.len());
-        for frame in self.open.iter().take(limit) {
-            if self.last_line_blank.len() <= frame.id.index() {
-                self.last_line_blank.resize(frame.id.index() + 1, false);
-            }
-            self.last_line_blank[frame.id.index()] = false;
+        let reach = self.blank_reach.min(limit);
+        for at in 0..reach {
+            let id = self.open[at].id;
+            self.set_last_line_blank(id, false);
         }
+        if limit >= self.blank_reach {
+            self.blank_reach = 0;
+        }
+        self.blank_reach = self.blank_reach.max(flagged);
     }
 
     /// Closes frames from `depth` to the end of the open stack, each at its
@@ -2814,7 +2823,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     if let Some(id) = map_id {
                         self.text_maps.assign(text_id, id);
                     }
-                    self.arena.push_child(frame.id, text_id);
+                    self.arena.push_only_child(frame.id, text_id);
                 }
             }
             OpenKind::CodeBlock {
@@ -3153,6 +3162,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         consumed
     }
+}
+
+/// Whether a line whose first byte past its indentation is `first` can
+/// start a block quote, a heading of either kind, a fenced code block,
+/// an HTML block, a thematic break or a list item. Each of their
+/// scanners turns down every other byte at once; asking here first
+/// spares a line of text all of them.
+fn may_start_block(first: u8) -> bool {
+    matches!(
+        first,
+        b'>' | b'#' | b'`' | b'~' | b'<' | b'=' | b'-' | b'*' | b'_' | b'+' | b'0'..=b'9'
+    )
 }
 
 /// Whether a paragraph's text could start with a link reference

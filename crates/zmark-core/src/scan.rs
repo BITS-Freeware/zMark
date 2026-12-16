@@ -53,9 +53,46 @@ pub(crate) fn find_any<const N: usize>(bytes: &[u8], from: usize, set: [u8; N]) 
     }
 }
 
+/// Nonzero when some byte of `word` is below `limit`, which is at
+/// most 128. Exact as a yes or no, like [`lanes_equal`].
+#[inline]
+fn lanes_below(word: u64, limit: u8) -> u64 {
+    word.wrapping_sub(LO * u64::from(limit)) & !word & HI
+}
+
+/// The position of the first line ending or NUL at or after `from`:
+/// the first `\n`, `\r` or zero byte, or `bytes.len()` when none is.
+///
+/// All three sit below every byte of ordinary text, so one test a word
+/// (is any lane below `0x0E`?) passes the runs that hold none; a tab or
+/// another control byte only sends its word to the byte loop.
+#[inline]
+pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
+    let mut at = from;
+    loop {
+        while let Some(chunk) = bytes.get(at..at + 8) {
+            let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
+            if lanes_below(word, 0x0E) != 0 {
+                break;
+            }
+            at += 8;
+        }
+        let stop = (at + 8).min(bytes.len());
+        while at < stop {
+            if matches!(bytes[at], b'\n' | b'\r' | 0) {
+                return at;
+            }
+            at += 1;
+        }
+        if at >= bytes.len() {
+            return bytes.len();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::find_any;
+    use super::{find_any, find_line_end};
 
     /// The plain byte-at-a-time answer.
     fn naive(bytes: &[u8], from: usize, set: &[u8]) -> usize {
@@ -88,8 +125,30 @@ mod tests {
                                 "{bytes:?} from {from}"
                             );
                             assert_eq!(find_any(&bytes, from, *b"\n"), naive(&bytes, from, b"\n"),);
+                            assert_eq!(
+                                find_line_end(&bytes, from),
+                                naive(&bytes, from, &[b'\n', b'\r', 0]),
+                                "{bytes:?} from {from}"
+                            );
                         }
                     }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_line_end_is_found_among_every_other_byte() {
+        // Each byte value as filler, with a line ending in each lane:
+        // the bytes just under the limit must not hide one, nor stop
+        // the search early.
+        for fill in (1..=255u8).filter(|fill| !matches!(fill, b'\n' | b'\r')) {
+            for end in [b'\n', b'\r', 0] {
+                for lane in 0..17 {
+                    let mut bytes = vec![fill; 17];
+                    bytes[lane] = end;
+                    assert_eq!(find_line_end(&bytes, 0), lane, "{fill} {end} {lane}");
+                    assert_eq!(find_line_end(&bytes, lane + 1), 17);
                 }
             }
         }
