@@ -241,3 +241,42 @@ fn a_deeply_nested_block_before_the_edit_is_copied_without_recursion() {
         "only the edited paragraph changes, so the quote was copied"
     );
 }
+
+/// A document's reference links share a budget of expanded bytes, and
+/// the links past it stay text. An update that kept the blocks resolved
+/// under the previous budget would disagree with a full parse wherever
+/// the budget decides differently: here deleting a paragraph shrinks
+/// the document, and with it the budget, so a link the previous parse
+/// resolved is text in the new one. The update takes the full parse
+/// whenever the kept links might not fit, or the previous parse already
+/// passed one over.
+#[test]
+fn an_update_agrees_with_a_full_parse_at_the_reference_expansion_limit() {
+    let definition = format!("[a]: /{}\n\n", "u".repeat(1_023));
+    let references = "[a]\n\n".repeat(110);
+    let filler = format!("{}\n\n", "filler ".repeat(17_000));
+    let editor = Editor::new(Default::default());
+    let same_tree = |old: &str, new: &str| {
+        let previous = parse_document(old);
+        let (document, _) = editor.update(&previous, old, new);
+        let full = parse_document(new);
+        assert_eq!(
+            zmark_core::debug::print(&document.arena, document.root),
+            zmark_core::debug::print(&full.arena, full.root),
+            "tree must match a full parse"
+        );
+        assert_eq!(document.problems, full.problems);
+    };
+    // The larger document resolves all 110 references; without the
+    // filler only 97 fit the floor.
+    let old = format!("{definition}{filler}{references}tail\n");
+    let new = format!("{definition}{references}tail\n");
+    assert!(old.len() > 110 * 1_024 && new.len() < 100_000);
+    same_tree(&old, &new);
+    // The previous parse passed references over; an edit that leaves
+    // them alone still takes the full parse.
+    let edited = format!("{definition}{references}tail end\n");
+    same_tree(&new, &edited);
+    // And back up: the budget grows, and the links resolve again.
+    same_tree(&new, &old);
+}

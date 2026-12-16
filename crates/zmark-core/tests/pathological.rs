@@ -151,6 +151,69 @@ fn emphasis_families_scale_linearly() {
 /// quadratic here (the regression behind the corpus instruction-count
 /// jump); the anchor lookup is binary now, so this scales linearly.
 #[test]
+fn unclosed_inline_html_openers_scale_linearly() {
+    // An opener whose closer never comes is scanned to the end of the
+    // text once; the openers after it must not each scan there again.
+    // The CDATA family is the reference suite's "CDATA openers" case,
+    // which took time quadratic in the count before the failed scan was
+    // remembered.
+    for (name, opener) in [
+        ("CDATA openers", "<![CDATA["),
+        ("comment openers", "<!-- "),
+        ("declaration openers", "<!A "),
+        ("processing instruction openers", "<? "),
+    ] {
+        check_family(
+            name,
+            &|n| format!("x{}", opener.repeat(n)),
+            &|out| out.matches("&lt;").count(),
+            10_000,
+        );
+    }
+}
+
+/// One long definition and many short references to it would write the
+/// destination out once per reference, an output quadratic in the
+/// input. The reference implementation gives the references of a
+/// document a budget of expanded bytes, its own size or 100,000 when it
+/// is smaller, and leaves a reference that would pass it as text.
+#[test]
+fn reference_expansion_is_bounded_by_the_document_size() {
+    let destination = "u".repeat(1_024);
+    let small = format!("[a]: /{destination}\n\n{}\n", "[a] ".repeat(16_000));
+    assert!(small.len() < 100_000);
+    let out = render(&parse_document(&small));
+    // Each reference spends the destination's 1,025 bytes; 97 fit.
+    assert_eq!(out.matches("<a href=").count(), 97);
+    assert_eq!(out.matches("[a]").count(), 16_000 - 97);
+
+    // A larger document's budget is its size.
+    let big = format!("[a]: /{destination}\n\n{}\n", "[a] ".repeat(64_000));
+    let fit = big.len() / 1_025;
+    let out = render(&parse_document(&big));
+    assert_eq!(out.matches("<a href=").count(), fit);
+
+    // The title counts with the destination, and the budget is the
+    // document's, not the paragraph's.
+    let titled = format!(
+        "[a]: /{destination} \"{}\"\n\n{}",
+        "t".repeat(975),
+        "[a]\n\n".repeat(200)
+    );
+    let out = render(&parse_document(&titled));
+    assert_eq!(out.matches("<a href=").count(), 50);
+
+    // A reference passed over is reported, with the reason.
+    let document = parse_document(&small);
+    assert!(
+        document
+            .problems
+            .iter()
+            .any(|problem| problem.message.contains("expansion limit"))
+    );
+}
+
+#[test]
 fn multiline_paragraph_span_mapping_scales_linearly() {
     check_family(
         "multiline paragraph spans",

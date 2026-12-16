@@ -203,6 +203,11 @@ struct Parser<'defs, 'a, 'ext> {
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
+    /// What is left of the parse's reference expansion budget; taken
+    /// from the session and given back, so the leaf blocks share it.
+    reference_budget: usize,
+    /// Whether this text passed a reference over at the limit.
+    reference_capped: bool,
     /// Reusable buffer for normalized link-label lookups; taken from the
     /// session so one document's lookups share its capacity.
     label_scratch: String,
@@ -263,14 +268,40 @@ pub(crate) struct InlineSession {
     /// The extensions' dispatch tables, built on the first leaf block
     /// of a parse that has extensions.
     dispatch: Option<Dispatch>,
+    /// How many bytes of link destinations and titles the parse's
+    /// reference links may still take from their definitions (see
+    /// [`REFERENCE_EXPANSION_FLOOR`]).
+    reference_budget: usize,
+    /// The budget the parse began with.
+    reference_limit: usize,
+    /// Whether the parse passed a reference over at the limit.
+    reference_capped: bool,
 }
 
+/// The least a document's reference links may expand to, in bytes of
+/// destination and title; a document larger than this may expand to
+/// its own size. One long definition and many short references to it
+/// would otherwise write an output quadratic in the input. The limit
+/// and its floor are the reference implementation's.
+pub(crate) const REFERENCE_EXPANSION_FLOOR: usize = 100_000;
+
 impl InlineSession {
-    /// Forgets the dispatch tables, which belong to one parse's
-    /// options; the next leaf block builds them again. The buffers
-    /// keep their capacity.
-    pub(crate) fn reset_dispatch(&mut self) {
+    /// Readies the session for the inline phase of a parse of
+    /// `source_len` bytes: forgets the dispatch tables, which belong to
+    /// one parse's options (the next leaf block builds them again), and
+    /// sets the budget its reference links share. The buffers keep
+    /// their capacity.
+    pub(crate) fn begin_parse(&mut self, source_len: usize) {
         self.dispatch = None;
+        self.reference_limit = source_len.max(REFERENCE_EXPANSION_FLOOR);
+        self.reference_budget = self.reference_limit;
+        self.reference_capped = false;
+    }
+
+    /// How many bytes the parse's reference links took from the budget,
+    /// or `None` when one was passed over at the limit.
+    pub(crate) fn reference_expansion(&self) -> Option<usize> {
+        (!self.reference_capped).then(|| self.reference_limit - self.reference_budget)
     }
 }
 
@@ -382,6 +413,8 @@ pub(crate) fn parse_inlines_into<'a>(
         memo_gen: session.memo_gen.wrapping_add(1),
         scanned_for_backticks: false,
         link_defs,
+        reference_budget: session.reference_budget,
+        reference_capped: false,
         label_scratch: std::mem::take(&mut session.label_scratch),
         block_span,
         problems: Vec::new(),
@@ -421,6 +454,8 @@ pub(crate) fn parse_inlines_into<'a>(
     parser.brackets.clear();
     session.brackets = parser.brackets;
     session.backticks_memo = parser.backticks_memo;
+    session.reference_budget = parser.reference_budget;
+    session.reference_capped |= parser.reference_capped;
     session.label_scratch = parser.label_scratch;
 }
 
@@ -2010,7 +2045,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // The reference-style label, when the inline form failed and a
         // lookup was attempted; kept for the problem message when
         // nothing matched.
-        let mut broken_label: Option<String> = None;
+        let mut broken_label: Option<&str> = None;
+        // Whether a definition was found for the label and passed over
+        // because the parse's reference links have expanded as far as
+        // they may.
+        let mut over_budget = false;
         // The reference provenance, when the link resolved through a
         // definition: the exported trees show `linkReference` nodes for
         // these, with the label as written and the reference form the
@@ -2037,7 +2076,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             if let Some(label) = raw_label {
                 self.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.label_scratch);
-                if let Some(def) = self.link_defs.get(self.label_scratch.as_str()) {
+                let found = self.link_defs.get(self.label_scratch.as_str());
+                // A reference spends its definition's destination and
+                // title from the budget; one the budget cannot pay for
+                // is no reference, and its brackets stay text.
+                let cost = found.map_or(0, |def| {
+                    def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
+                });
+                over_budget = cost > self.reference_budget;
+                self.reference_capped |= over_budget;
+                if let Some(def) = found.filter(|_| !over_budget) {
+                    self.reference_budget -= cost;
                     matched = Some((def.destination.clone(), def.title.clone()));
                     // The scanned label decides the form: a non-empty
                     // one is a full reference, an empty one a collapsed
@@ -2053,7 +2102,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     });
                 }
             }
-            broken_label = raw_label.map(str::to_owned);
+            broken_label = raw_label;
         }
 
         match matched {
@@ -2345,6 +2394,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // reported as the fresh mistake it is.
                         self.rescue_position = Some(initial_pos);
                         let message = match broken_label.filter(|label| !label.is_empty()) {
+                            Some(label) if over_budget => format!(
+                                "the link reference '{label}' is left as text: the \
+                                 document's references passed the expansion limit"
+                            ),
                             Some(label) => {
                                 format!("no link reference definition for '{label}'")
                             }
@@ -2816,6 +2869,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         if fits(total) {
                             return Some(total);
                         }
+                        // The body ran to the end of the text with no
+                        // `]]>`: an opener after this one would run
+                        // there too, so none is scanned again.
                         self.skip_cdata = true;
                     }
                 }
@@ -3363,8 +3419,13 @@ fn scan_html_declaration(bytes: &[u8], start: usize) -> Option<usize> {
     Some(i - start)
 }
 
-/// Scans a CDATA body (after `<![`). Returns the body's length, excluding
-/// the `]]>` suffix.
+/// Scans a CDATA body (after `<![`). Returns the length of the body the
+/// reference's scanner takes, `None` when the text does not go on with
+/// `CDATA[`. The body stops at the closing `]]>`, which the scan does
+/// not check for: it stops as well where the text ends first, so the
+/// caller's fit check is what tells a closed section from an unclosed
+/// one, and an unclosed one says that every later opener is unclosed
+/// too.
 fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
     const PREFIX: &[u8] = b"CDATA[";
     if bytes.len() < start + PREFIX.len() || &bytes[start..start + PREFIX.len()] != PREFIX {
@@ -3372,9 +3433,14 @@ fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
     }
     let mut i = start + PREFIX.len();
     let len = bytes.len();
+    // Runs of bytes that are no `]`, a `]` before a byte that is no
+    // `]`, and `]]` before a byte that is no `>`. A NUL byte is not
+    // section content in the reference scanner; it ends the body like
+    // the end of the text does, so the body is measured as if the text
+    // ended there.
     while i < len {
         if bytes[i] == 0 {
-            return None;
+            return Some(len - start);
         }
         if bytes[i] != b']' {
             while i < len && bytes[i] != b']' && bytes[i] != 0 {
@@ -3384,15 +3450,15 @@ fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
             match bytes.get(i + 2) {
                 Some(&b'>') => return Some(i - start),
                 Some(&b) if b != 0 => i += 3,
-                _ => return None,
+                _ => return Some(len - start),
             }
         } else if bytes.get(i + 1).is_some_and(|&b| b != b']' && b != 0) {
             i += 2;
         } else {
-            return None;
+            return Some(len - start);
         }
     }
-    None
+    Some(len - start)
 }
 
 /// Scans an HTML open or close tag, inline or at the start of an HTML

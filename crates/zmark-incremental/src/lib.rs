@@ -282,6 +282,21 @@ impl Editor {
         let Some(plan) = Plan::of(&self.options) else {
             return full();
         };
+        // Guard: a document's reference links share a budget of
+        // expanded bytes, its size or the floor when it is smaller, and
+        // a reference past it stays text. The blocks an update keeps
+        // were resolved under the previous budget; they read the same
+        // under the new one only when nothing was passed over before
+        // and all that the kept links took still fits.
+        let fits = previous.get().reference_expansion.is_some_and(|taken| {
+            taken
+                <= new_source
+                    .len()
+                    .max(zmark_core::parser::REFERENCE_EXPANSION_FLOOR)
+        });
+        if !fits {
+            return full();
+        }
         let checkpoint = checkpoint_from(previous.get());
         let window = match diff_regions(old_source, new_source).as_slice() {
             // Identical sources: every block is kept at shift zero. The
@@ -1032,7 +1047,11 @@ fn assemble<'old, 'new>(
         }
     }
 
+    // The kept links took what they took before; the bytes of the
+    // links in the blocks the window replaced stay counted, which only
+    // sends a later update to the full parse sooner.
     Document::from_parts(arena, root, link_defs, defs, problems)
+        .with_reference_expansion(previous.reference_expansion)
 }
 
 /// The roots of the blocks a window replaces, in the previous document.
@@ -1062,6 +1081,7 @@ fn assemble_owned<'old, 'new>(
         link_defs,
         defs,
         problems,
+        reference_expansion,
         ..
     } = previous;
     let blocks = arena.children(root).to_vec();
@@ -1169,6 +1189,7 @@ fn assemble_owned<'old, 'new>(
     }
     kept.extend(tail_problems);
     Document::from_parts(arena, root, link_defs, defs, kept)
+        .with_reference_expansion(reference_expansion)
 }
 
 /// How a mounted node's spans and borrowed text move from the source

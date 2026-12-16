@@ -147,7 +147,20 @@ pub struct Document<'a> {
     /// output. Empty unless something was found; see
     /// [`crate::problems::Problem`].
     pub problems: Vec<crate::problems::Problem>,
+    /// How many bytes of destinations and titles the document's
+    /// reference links took from their definitions, at most; `None`
+    /// when the parse left a reference as text at the expansion limit.
+    /// The incremental editor reads it to tell whether an update could
+    /// meet that limit. Not part of the stable API (decision 0069).
+    #[doc(hidden)]
+    pub reference_expansion: Option<usize>,
 }
+
+/// The least a document's reference links may expand to, in bytes; a
+/// larger document's limit is its size. Not part of the stable API
+/// (decision 0069).
+#[doc(hidden)]
+pub const REFERENCE_EXPANSION_FLOOR: usize = crate::inline::REFERENCE_EXPANSION_FLOOR;
 
 impl<'a> Document<'a> {
     /// A document from its parts, for the incremental editor, which
@@ -168,7 +181,18 @@ impl<'a> Document<'a> {
             link_defs,
             defs,
             problems,
+            reference_expansion: Some(0),
         }
+    }
+
+    /// The document with its reference expansion set, for the
+    /// incremental editor, whose assembled document carries the
+    /// previous one's. Not part of the stable API (decision 0069).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn with_reference_expansion(mut self, expansion: Option<usize>) -> Self {
+        self.reference_expansion = expansion;
+        self
     }
 }
 
@@ -249,6 +273,7 @@ pub(crate) fn parse_reusing<'a>(
         link_defs,
         problems,
         defs,
+        reference_expansion: scratch.inline.reference_expansion(),
     }
 }
 
@@ -397,6 +422,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         link_defs,
         problems,
         defs,
+        reference_expansion: scratch.inline.reference_expansion(),
     }
 }
 
@@ -2250,7 +2276,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn parse_all_inlines(&mut self, root: NodeId, scratch: &mut Scratch) {
         let session = &mut scratch.inline;
         // The extensions' dispatch tables belong to this parse's options.
-        session.reset_dispatch();
+        session.begin_parse(self.src.len());
         // One join buffer reused across every leaf block's inline text.
         let text = &mut scratch.join;
         // Which extension kinds hold inline text, from their
