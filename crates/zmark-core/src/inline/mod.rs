@@ -2048,6 +2048,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         if self.is_walk_through(bytes[start]) {
             return Some('\n');
         }
+        if bytes[start].is_ascii() {
+            return Some(char::from(bytes[start]));
+        }
         std::str::from_utf8(&bytes[start..])
             .ok()
             .and_then(|s| s.chars().next())
@@ -2066,6 +2069,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             return Some('\n');
         }
         let bytes = &self.bytes[pos..];
+        if bytes[0].is_ascii() {
+            return Some(char::from(bytes[0]));
+        }
         let len = utf8_len(bytes[0]);
         std::str::from_utf8(&bytes[..len.min(bytes.len())])
             .ok()

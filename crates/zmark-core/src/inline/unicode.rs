@@ -24,12 +24,21 @@ fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
 /// Whether the character counts as whitespace for emphasis flanking:
 /// Unicode Zs, Zl and Zp plus tab, newline, form feed and carriage return.
 pub fn is_space(c: char) -> bool {
+    // An ASCII character, which most are, needs no search.
+    if c.is_ascii() {
+        return matches!(c, '\t' | '\n' | '\x0c' | '\r' | ' ');
+    }
     in_ranges(&SPACE_RANGES, c as u32)
 }
 
 /// Whether the character is Unicode punctuation (P*) or a symbol (S*),
 /// the classes that count as punctuation for emphasis flanking.
 pub fn is_punct_or_symbol(c: char) -> bool {
+    // Every ASCII punctuation character is in P* or S*, and no other
+    // ASCII character is.
+    if c.is_ascii() {
+        return is_ascii_punct_byte(c as u8);
+    }
     in_ranges(&PUNCT_OR_SYMBOL_RANGES, c as u32)
 }
 
@@ -423,3 +432,33 @@ const SPACE_RANGES: [(u32, u32); 10] = [
     (0x205F, 0x205F),
     (0x3000, 0x3000),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ascii_answers_match_the_tables() {
+        for byte in 0..=0x7Fu8 {
+            let c = char::from(byte);
+            assert_eq!(
+                is_space(c),
+                in_ranges(&SPACE_RANGES, u32::from(byte)),
+                "{c:?}"
+            );
+            assert_eq!(
+                is_punct_or_symbol(c),
+                in_ranges(&PUNCT_OR_SYMBOL_RANGES, u32::from(byte)),
+                "{c:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn characters_past_ascii_come_from_the_tables() {
+        assert!(is_space('\u{A0}') && is_space('\u{3000}'));
+        assert!(!is_space('\u{E9}'));
+        assert!(is_punct_or_symbol('\u{2014}') && is_punct_or_symbol('\u{20AC}'));
+        assert!(!is_punct_or_symbol('\u{E9}'));
+    }
+}
