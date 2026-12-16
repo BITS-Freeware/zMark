@@ -2815,6 +2815,24 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             if self.ends_with_blank_line(before) {
                 self.mark_item_loose(item);
             }
+            // The definitions are the item's last block now, and they
+            // did not end with a blank line: a blank line before them
+            // is inside the item, not at its end, so it loosens no list
+            // around this one. A blank line after them sets the flags
+            // again when it lands.
+            let mut id = before;
+            loop {
+                if let Some(flag) = self.last_line_blank.get_mut(id.index()) {
+                    *flag = false;
+                }
+                match self.arena.kind(id) {
+                    Node::List(_) | Node::Item(_) => match self.arena.last_child(id) {
+                        Some(child) => id = child,
+                        None => break,
+                    },
+                    _ => break,
+                }
+            }
         }
         let children = self.arena.children(item).len();
         self.definition_tails.retain(|tail| tail.item != item);

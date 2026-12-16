@@ -348,7 +348,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   definition no longer ends at a second blank line. A definition counts
   as a block when deciding whether a list is loose, as the
   specification and commonmark.js have it; cmark 0.31.2 and cmark-gfm
-  usually leave such a list tight.
+  usually leave such a list tight. A blank line before definitions at
+  the end of a nested item no longer loosens the list around it. The
+  CommonMark writer keeps a definition that stands directly in a list
+  item in that item, so a list it loosens reads back loose.
 
 ### Security
 

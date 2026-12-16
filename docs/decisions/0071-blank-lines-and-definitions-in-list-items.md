@@ -76,9 +76,17 @@ where another block follows the list, where it is loose.
   definitions closes directly inside an item and leaves no node, the
   parser checks whether the item's previous block ended with a blank
   line, and follows the item until it gains another block or closes,
-  marking it loose if a blank line came first. This follows decision
-  0066: cmark breaks the specification's text here and commonmark.js
-  follows it.
+  marking it loose if a blank line came first. The definitions are
+  then the item's last block, so a blank line before them is inside
+  the item and does not make it end with one: `- a`, `  - b`, blank,
+  `    [r]: /u`, `- c` loosens the nested list and leaves the outer one
+  tight. This follows decision 0066: cmark breaks the specification's
+  text here, in both places, and commonmark.js follows it.
+- **The writer keeps a definition that stands directly in a list item
+  in that item**, in source order among the item's blocks, instead of
+  moving it to the document's end with the others: it now decides
+  whether the list is loose, and moved out, a one-item list loosened
+  only by it read back tight.
 
 ## Consequences
 
@@ -91,7 +99,8 @@ where another block follows the list, where it is loose.
   byte-based fence offset after a partly consumed tab, where nine other
   engines agree with zMark.
 - Looseness after a definition now differs from cmark 0.31.2 and
-  cmark-gfm. The cmark-gfm differential lists it under
+  cmark-gfm, and so does the looseness of a list around an item that
+  ends with one. The cmark-gfm differential lists it under
   `definition-looseness` with the label `reference-bug`, and the
   regression corpus holds the cases with commonmark.js's output.
 - Each fix has a regression file, and the line-structured generator

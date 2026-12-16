@@ -247,3 +247,39 @@ fn a_nested_list_does_not_hide_its_parents_marker() {
         assert_eq!(render(&doc2), render(&doc1), "for {source:?}");
     }
 }
+
+/// A link reference definition in a list item counts as a block when
+/// deciding whether the list is loose (decision 0071), so the writer
+/// keeps it in the item, where it stands; moved to the end, it left a
+/// one-item loose list tight.
+#[test]
+fn definitions_in_list_items_stay_in_place() {
+    assert_eq!(
+        written("- item\n\n  [r]: /u\n\nx [r]\n"),
+        "- item\n  \n  [r]: /u\n\nx [r](/u)\n"
+    );
+    assert_eq!(written("- [r]: /u\n\n  item\n"), "- [r]: /u\n  \n  item\n");
+    assert_eq!(
+        written("- a\n  - b\n\n    [r]: /u\n- c\n"),
+        "- a\n  - b\n    \n    [r]: /u\n- c\n"
+    );
+    for source in [
+        "- item\n\n  [r]: /u\n\nx [r]\n",
+        "- [r]: /u\n\n  item\n",
+        "- a\n  - b\n\n    [r]: /u\n- c\n",
+        "- # h\n  [r]: /u\n- c\n",
+        "> - a\n>\n>   [r]: /u\n",
+        "- [r]: /u\n\n  [s]: /v\n",
+        "- [r]: /u\n  item\n\n[s]: /v\n",
+    ] {
+        let doc1 = parse_document(source);
+        let once = to_common_mark(&doc1);
+        let doc2 = parse_document(&once);
+        assert_eq!(
+            render(&doc2),
+            render(&doc1),
+            "for {source:?} (written {once:?})"
+        );
+        assert_eq!(to_common_mark(&doc2), once, "idempotence for {source:?}");
+    }
+}
