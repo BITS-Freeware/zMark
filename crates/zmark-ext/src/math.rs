@@ -19,9 +19,7 @@
 //! breaks inside one paragraph (the `multiline` default), which is
 //! what lets display math hold a multi-line body.
 
-use zmark_core::extension::{
-    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, RenderedChild, Run,
-};
+use zmark_core::extension::{Extension, InlineTriggerCtx, KindDecl, Name, Run, StreamNode};
 
 /// The built-in math extension.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -99,23 +97,21 @@ impl Extension for Math {
         }
     }
 
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        match node.kind.as_str() {
-            Self::INLINE => {
-                out.push_str("<span data-math-style=\"inline\">");
-                for child in children {
-                    out.push_str(&child.html);
-                }
-                out.push_str("</span>");
-            }
-            Self::DISPLAY => {
-                out.push_str("<span data-math-style=\"display\">");
-                for child in children {
-                    out.push_str(&child.html);
-                }
-                out.push_str("</span>");
-            }
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![Self::INLINE.to_owned(), Self::DISPLAY.to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            Self::INLINE => out.push_str("<span data-math-style=\"inline\">"),
+            Self::DISPLAY => out.push_str("<span data-math-style=\"display\">"),
             _ => {}
+        }
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        if matches!(node.node().kind.as_str(), Self::INLINE | Self::DISPLAY) {
+            out.push_str("</span>");
         }
     }
 }

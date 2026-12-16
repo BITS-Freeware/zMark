@@ -23,7 +23,7 @@ use std::any::Any;
 use zmark_core::arena::NodeId;
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, KindDecl,
-    LookCtx, Name, RenderedChild, StartContainer,
+    LookCtx, Name, RenderedChild, StartContainer, StreamNode,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -405,29 +405,37 @@ impl Extension for DescriptionLists {
         }
     }
 
+    // The list, its items and its terms only wrap their children, so they
+    // stream (decision 0076). The term child carries its own `<dt>` and
+    // the definition children their own `<dd>`, so an item writes
+    // nothing itself. Definitions read their children's HTML (a tight
+    // one unwraps its paragraphs) and render whole.
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![
+            KIND_LIST.to_owned(),
+            KIND_ITEM.to_owned(),
+            KIND_TERM.to_owned(),
+        ]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            KIND_LIST => out.push_str("<dl>\n"),
+            KIND_TERM => out.push_str("<dt>"),
+            _ => {}
+        }
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            KIND_LIST => out.push_str("</dl>\n"),
+            KIND_TERM => out.push_str("</dt>\n"),
+            _ => {}
+        }
+    }
+
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
         match node.kind.as_str() {
-            KIND_LIST => {
-                out.push_str("<dl>\n");
-                for child in children {
-                    out.push_str(&child.html);
-                }
-                out.push_str("</dl>\n");
-            }
-            // The term child carries its own `<dt>` and the definition
-            // children their own `<dd>`, so the item only orders them.
-            KIND_ITEM => {
-                for child in children {
-                    out.push_str(&child.html);
-                }
-            }
-            KIND_TERM => {
-                out.push_str("<dt>");
-                for child in children {
-                    out.push_str(&child.html);
-                }
-                out.push_str("</dt>\n");
-            }
             KIND_DETAILS | KIND_DETAILS_LOOSE => {
                 let tight = node.kind == KIND_DETAILS;
                 out.push_str("<dd>");

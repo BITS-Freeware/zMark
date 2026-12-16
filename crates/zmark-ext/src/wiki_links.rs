@@ -15,7 +15,7 @@
 
 use zmark_core::basic_html::{escape_href, escape_html, is_dangerous_url};
 use zmark_core::extension::{
-    AttrValue, ExtNode, Extension, InlineBracketCtx, KindDecl, Name, RenderedChild,
+    AttrValue, ExtNode, Extension, InlineBracketCtx, KindDecl, Name, StreamNode,
 };
 
 /// The built-in wiki links extension.
@@ -88,7 +88,12 @@ impl Extension for WikiLinks {
         );
     }
 
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![Self::KIND.to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        let node = node.node();
         if node.kind != Self::KIND {
             return;
         }
@@ -100,10 +105,12 @@ impl Extension for WikiLinks {
         // carried rides in the `children` attribute, escaped like
         // inline text.
         out.push_str(&escape_html(attr_str(node, "children")));
-        for child in children {
-            out.push_str(&child.html);
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        if node.node().kind == Self::KIND {
+            out.push_str("</a>");
         }
-        out.push_str("</a>");
     }
 }
 

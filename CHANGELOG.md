@@ -10,6 +10,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- Streamed extension rendering (decision 0076): an extension lists
+  kinds in `Extension::stream_kinds` and writes their opening and
+  closing through `render_open` and `render_close`, with the children
+  rendered straight into the output in between, instead of collecting
+  each child's HTML first. The hooks get a `StreamNode` (the node, its
+  id, its position, and the arena).
 - A page-load WebAssembly module (decision 0075):
   `@bits-freeware/zmark/html` converts Markdown to HTML with every
   built-in extension, the options and limits, problems and a
@@ -146,6 +152,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Tables, strikethrough, highlight, math, wiki links, and description
+  lists, terms, and items stream their HTML (decision 0076). Output is
+  unchanged; a table-heavy README takes 29% fewer instructions, and
+  table parsing builds per-byte offsets only for cells with escaped
+  pipes.
 - The WebAssembly and Python modules no longer export the C ABI's 27
   entry points, which they never called; the full WebAssembly module
   is 16 KiB smaller gzipped (decision 0075). `zmark-ffi` gains the

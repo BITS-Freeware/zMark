@@ -215,6 +215,29 @@ offered the node, and after the last the node renders as usual.
 With no extension listing a kind, the renderer takes its usual path
 and pays nothing.
 
+## Streaming an extension's own kinds
+
+`render` hands an extension each child's HTML in a buffer of its own,
+so a hook can arrange its children (a table groups its rows into
+`thead` and `tbody`). That costs a copy of every byte per level. A
+kind whose markup around its children does not depend on what they
+render to can stream instead (decision 0076): list it in
+`stream_kinds`, and implement `render_open`, which writes the node's
+opening before its children, and `render_close`, which writes its
+closing after them. The children render straight into the output in
+between, as inline content for an `inline_text` kind and as blocks
+otherwise, each as if it began the output: a block child adds no line
+break of its own before it, as in its own buffer under `render`.
+
+The hooks get a `StreamNode`: the node, its id, and the arena, so a
+hook can read its surroundings (`previous` and `last_child` are there
+for the common cases; `Arena::parent` and `Arena::children` for the
+rest). A streamed kind never reaches `render`. The built-in tables,
+strikethrough, highlight, math, wiki links, and description lists
+stream (a description's definition, which unwraps a tight paragraph,
+does not); `crates/zmark-ext/tests/table_stream.rs` holds the tables to
+the HTML their collected rendering writes.
+
 ## Claiming a whole span
 
 A trigger hook either tags a delimiter run (emphasis-style pairing)

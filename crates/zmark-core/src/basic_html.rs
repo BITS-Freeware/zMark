@@ -81,6 +81,9 @@ pub(crate) fn render_reusing(
             .filter(|decl| decl.inline_text)
             .map(|decl| decl.kind)
             .collect(),
+        stream_kinds: listed_kinds(options.extensions(), |extension| extension.stream_kinds()),
+        fresh: None,
+        stream_at: None,
         prerendered: std::collections::HashMap::new(),
         prerendering: Vec::new(),
         empty_cr: false,
@@ -149,6 +152,14 @@ enum Step {
     /// Ends the innermost capture: its buffer joins the captured
     /// children and the set-aside output is restored.
     EndCapture,
+    /// Renders one child of a streamed extension node straight into
+    /// the output, as inline content or as a block, as if it began the
+    /// output (see [`Renderer::fresh`]). The last field is the child's
+    /// position among its siblings.
+    Stream(NodeId, bool, u32),
+    /// Writes a streamed extension node's closing through the close
+    /// hooks. `wrapper` is as for [`Step::FinishExtension`].
+    StreamClose(NodeId, Option<(usize, usize)>),
     /// Offers an inline node to the extensions that render its kind,
     /// in document order, and expands it as usual when they decline.
     InlineKind(NodeId),
@@ -204,6 +215,20 @@ pub(crate) struct Renderer<'a> {
     /// The extension kinds declared as inline text, read once per
     /// render: an extension builds its declarations on every call.
     pub(crate) inline_text_kinds: Vec<String>,
+    /// The extension kinds that render as a stream, each with the
+    /// indices of the listing extensions in registration order; read
+    /// once per render (decision 0076).
+    pub(crate) stream_kinds: Vec<(String, Vec<usize>)>,
+    /// Where a streamed node's child began: the output's length and
+    /// the depth of set-aside outputs then. A conditional newline that
+    /// meets the output at exactly this place writes nothing, as it
+    /// would at the start of the buffer of its own the child renders
+    /// into under `render`; any write moves the output past it.
+    pub(crate) fresh: Option<(usize, usize)>,
+    /// The streamed node's child that started last, with its position
+    /// among its siblings, so a streamed child's hooks find their
+    /// neighbors without searching the parent's children.
+    pub(crate) stream_at: Option<(NodeId, usize)>,
     /// Children a hook already pulled through the override children,
     /// kept so a node renders once even when the hook that pulled it
     /// declines and the parent falls back to its usual rendering, or
@@ -252,9 +277,20 @@ pub(crate) enum ChildMode {
 fn kind_hooks(
     extensions: &[std::sync::Arc<dyn crate::extension::Extension>],
 ) -> Vec<(String, Vec<usize>)> {
+    listed_kinds(extensions, |extension| extension.render_kinds())
+}
+
+/// Collects the kinds the registered extensions list through `list`,
+/// in first-listed order, each with its listing extensions in
+/// registration order. `"document"` is never rendered as a node and is
+/// left out.
+fn listed_kinds(
+    extensions: &[std::sync::Arc<dyn crate::extension::Extension>],
+    list: impl Fn(&dyn crate::extension::Extension) -> Vec<String>,
+) -> Vec<(String, Vec<usize>)> {
     let mut hooks: Vec<(String, Vec<usize>)> = Vec::new();
     for (index, extension) in extensions.iter().enumerate() {
-        for kind in extension.render_kinds() {
+        for kind in list(extension.as_ref()) {
             if kind == "document" {
                 continue;
             }
@@ -333,15 +369,28 @@ impl Renderer<'_> {
     /// nodes nest as deep as the input does without growing the call
     /// stack.
     fn schedule_extension(
-        &self,
+        &mut self,
         id: NodeId,
         wrapper: Option<(usize, usize)>,
         stack: &mut Vec<Step>,
     ) {
-        let inline = match self.arena.kind(id) {
-            Node::Extension(ext) => self.kind_is_inline_text(&ext.kind),
-            _ => false,
+        let (inline, streamed) = match self.arena.kind(id) {
+            Node::Extension(ext) => (
+                self.kind_is_inline_text(&ext.kind),
+                self.stream_entry(&ext.kind),
+            ),
+            _ => (false, None),
         };
+        if let Some(entry) = streamed {
+            stack.push(Step::StreamClose(id, wrapper));
+            for (index, child) in self.arena.children(id).iter().enumerate().rev() {
+                // Positions fit: a node id, and so a child count, is 32 bits.
+                let index = u32::try_from(index).unwrap_or(u32::MAX);
+                stack.push(Step::Stream(*child, inline, index));
+            }
+            self.stream_hooks(id, entry, true);
+            return;
+        }
         stack.push(Step::FinishExtension(Box::new(FinishExtension {
             id,
             wrapper,
@@ -349,6 +398,73 @@ impl Renderer<'_> {
         for child in self.arena.children(id).iter().rev() {
             stack.push(Step::Capture(*child, inline));
         }
+    }
+
+    /// The position of `kind` among the streamed kinds, if any
+    /// extension streams it.
+    fn stream_entry(&self, kind: &str) -> Option<usize> {
+        if self.stream_kinds.is_empty() {
+            return None;
+        }
+        self.stream_kinds
+            .iter()
+            .position(|(listed, _)| listed == kind)
+    }
+
+    /// Runs a streamed node's open or close hooks, in registration
+    /// order, straight into the output.
+    fn stream_hooks(&mut self, id: NodeId, entry: usize, open: bool) {
+        let arena = self.arena;
+        let Node::Extension(ext) = arena.kind(id) else {
+            return;
+        };
+        let index = self
+            .stream_at
+            .filter(|&(child, _)| child == id)
+            .map(|(_, index)| index);
+        let node = crate::extension::StreamNode::new(arena, id, ext, index);
+        for &index in &self.stream_kinds[entry].1 {
+            let extension = &self.extensions[index];
+            if open {
+                extension.render_open(node, &mut self.out);
+            } else {
+                extension.render_close(node, &mut self.out);
+            }
+        }
+    }
+
+    /// Starts a streamed node's child (see [`Step::Stream`]).
+    fn stream_child(&mut self, child: NodeId, inline: bool, index: u32, stack: &mut Vec<Step>) {
+        self.fresh = Some((self.out.len(), self.depth()));
+        self.stream_at = Some((child, index as usize));
+        if inline {
+            self.inline_child(child, stack);
+        } else {
+            stack.push(Step::Block(child, false));
+        }
+    }
+
+    /// Ends a streamed node (see [`Step::StreamClose`]).
+    fn stream_close(&mut self, id: NodeId, wrapper: Option<(usize, usize)>) {
+        let entry = match self.arena.kind(id) {
+            Node::Extension(ext) => self.stream_entry(&ext.kind),
+            _ => None,
+        };
+        if let Some(entry) = entry {
+            self.stream_hooks(id, entry, false);
+        }
+        self.fresh = None;
+        if let Some((before, opened)) = wrapper {
+            if self.out.len() == opened {
+                self.out.truncate(before);
+            }
+        }
+    }
+
+    /// How many outputs are set aside: captures and prerenders render
+    /// into buffers of their own.
+    fn depth(&self) -> usize {
+        self.saved.len() + self.prerendering.len()
     }
 
     /// Starts a child's capture (see [`Step::Capture`]).
@@ -705,6 +821,8 @@ impl Renderer<'_> {
             Step::Extension(id) => self.schedule_extension(id, None, stack),
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
+            Step::Stream(child, inline, index) => self.stream_child(child, inline, index, stack),
+            Step::StreamClose(id, wrapper) => self.stream_close(id, wrapper),
             Step::FinishExtension(finish) => self.finish_extension(&finish),
             Step::InlineKind(id) => {
                 if self.replay(id) {
@@ -782,9 +900,11 @@ impl Renderer<'_> {
         }
     }
 
-    /// Writes a newline unless the output is empty or already ends with one.
+    /// Writes a newline unless the output is empty, a streamed node's
+    /// child starts here (see [`Renderer::fresh`]), or the output
+    /// already ends with one.
     fn cr(&mut self) {
-        if self.out.is_empty() {
+        if self.out.is_empty() || self.fresh == Some((self.out.len(), self.depth())) {
             self.empty_cr = true;
         } else if !self.out.ends_with('\n') {
             self.out.push('\n');

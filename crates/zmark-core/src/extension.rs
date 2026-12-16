@@ -257,6 +257,81 @@ pub struct RenderedChild<'a> {
     pub html: String,
 }
 
+/// One of an extension's nodes, handed to its streaming hooks
+/// [`Extension::render_open`] and [`Extension::render_close`] (decision
+/// 0076). The arena gives the hooks what they need to place the node:
+/// its parent, its siblings and its children, through
+/// [`Arena::parent`] and [`Arena::children`].
+#[derive(Debug, Clone, Copy)]
+pub struct StreamNode<'a> {
+    arena: &'a Arena<'a>,
+    id: NodeId,
+    node: &'a ExtNode,
+    /// The node's position among its siblings, when the renderer knows
+    /// it: for a child of a streamed node.
+    index: Option<usize>,
+}
+
+impl<'a> StreamNode<'a> {
+    pub(crate) fn new(
+        arena: &'a Arena<'a>,
+        id: NodeId,
+        node: &'a ExtNode,
+        index: Option<usize>,
+    ) -> Self {
+        StreamNode {
+            arena,
+            id,
+            node,
+            index,
+        }
+    }
+
+    /// The node itself.
+    #[must_use]
+    pub fn node(&self) -> &'a ExtNode {
+        self.node
+    }
+
+    /// The node's id in the arena.
+    #[must_use]
+    pub fn id(&self) -> NodeId {
+        self.id
+    }
+
+    /// The document's arena, to read the node's surroundings.
+    #[must_use]
+    pub fn arena(&self) -> &'a Arena<'a> {
+        self.arena
+    }
+
+    /// The node's position among its parent's children. Constant time
+    /// for a child of a streamed node, as a table's rows and cells are;
+    /// elsewhere a search of the parent's children.
+    #[must_use]
+    pub fn index(&self) -> Option<usize> {
+        self.index.or_else(|| {
+            let siblings = self.arena.children(self.arena.parent(self.id)?);
+            siblings.iter().position(|&id| id == self.id)
+        })
+    }
+
+    /// The sibling just before the node in its parent, if any, found
+    /// as [`index`](Self::index) finds the node's position.
+    #[must_use]
+    pub fn previous(&self) -> Option<NodeId> {
+        let before = self.index()?.checked_sub(1)?;
+        let parent = self.arena.parent(self.id)?;
+        self.arena.children(parent).get(before).copied()
+    }
+
+    /// The node's last child, if any.
+    #[must_use]
+    pub fn last_child(&self) -> Option<NodeId> {
+        self.arena.children(self.id).last().copied()
+    }
+}
+
 /// A core node an extension claimed during parsing, handed to
 /// [`Extension::render_override`](crate::extension::Extension::render_override()).
 ///
@@ -748,6 +823,39 @@ pub trait Extension: Send + Sync {
     /// output and are reported by `check`.
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
         let _ = (node, children, out);
+    }
+
+    /// The kinds of this extension's nodes that render as a stream:
+    /// [`render_open`](Self::render_open) writes the node's opening,
+    /// the node's children render straight into the output after it,
+    /// and [`render_close`](Self::render_close) writes its closing.
+    /// Nodes of these kinds never reach [`render`](Self::render). Read
+    /// once per render. A kind renders as a stream when any registered
+    /// extension lists it, through the hooks of every extension that
+    /// lists it, in registration order (decision 0076).
+    ///
+    /// Streaming writes each byte once, where `render` collects every
+    /// child's HTML in a buffer of its own first; it suits nodes whose
+    /// markup around their children does not depend on what the
+    /// children render to. The children render as `render`'s would:
+    /// as inline content for a kind that declared
+    /// [`inline_text`](KindDecl::inline_text), as blocks otherwise, and
+    /// each as if it began the output, so a block child adds no line
+    /// break of its own before it.
+    fn stream_kinds(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Writes the opening of a node of a kind listed in
+    /// [`stream_kinds`](Self::stream_kinds), before its children.
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        let _ = (node, out);
+    }
+
+    /// Writes the closing of a node of a kind listed in
+    /// [`stream_kinds`](Self::stream_kinds), after its children.
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        let _ = (node, out);
     }
 
     /// Renders a core node this extension claimed during parsing with

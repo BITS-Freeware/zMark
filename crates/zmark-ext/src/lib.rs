@@ -8,9 +8,7 @@
 //! like loaded extensions, so the API stays honest. See the repository
 //! roadmap.
 
-use zmark_core::extension::{
-    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, RenderedChild, Run,
-};
+use zmark_core::extension::{Extension, InlineTriggerCtx, KindDecl, Name, Run, StreamNode};
 
 /// GFM strikethrough: text wrapped in a matching pair of one or two tildes
 /// becomes a `strikethrough` node, rendered as `<del>`.
@@ -61,15 +59,20 @@ impl Extension for Strikethrough {
         }
     }
 
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        if node.kind != Self::KIND {
-            return;
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![Self::KIND.to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        if node.node().kind == Self::KIND {
+            out.push_str("<del>");
         }
-        out.push_str("<del>");
-        for child in children {
-            out.push_str(&child.html);
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        if node.node().kind == Self::KIND {
+            out.push_str("</del>");
         }
-        out.push_str("</del>");
     }
 }
 
