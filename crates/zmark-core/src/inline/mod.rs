@@ -2993,7 +2993,17 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
                     i += 1;
                     break;
                 }
-                b'\\' => i += 2,
+                // A backslash escapes ASCII punctuation only. Before any
+                // other byte it is a backslash, and the byte is read on
+                // its own: a line ending there ends the scan like any
+                // other, where the reference as released steps over it.
+                b'\\'
+                    if bytes
+                        .get(i + 1)
+                        .is_some_and(|&next| is_ascii_punct_byte(next)) =>
+                {
+                    i += 2;
+                }
                 b'\n' | b'<' => return None,
                 _ => i += 1,
             }

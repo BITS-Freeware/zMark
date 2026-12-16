@@ -257,7 +257,7 @@ fn without_lazy_whitespace(html: &str) -> String {
 }
 
 /// Whether zMark's output for `input` is right where it differs from
-/// the reference's in one of the three known, explained ways:
+/// the reference's in one of the four known, explained ways:
 ///
 /// - The source links to a dangerous URL. zMark's renderer writes an
 ///   empty destination (decision 0010) where `cmark --unsafe` writes
@@ -275,7 +275,20 @@ fn without_lazy_whitespace(html: &str) -> String {
 ///   specification and commonmark.js agree; cmark 0.31.2 keeps them
 ///   (decision 0066). zMark's output must then be shorter, and the two
 ///   must agree once that whitespace is taken out of both.
+/// - An angle-bracket link destination holds a backslash before a line
+///   ending. The backslash escapes nothing there and a destination
+///   holds no line ending, so the group is no link, as the
+///   specification, commonmark.js and cmark after 0.31.2 agree; cmark
+///   0.31.2 steps over the line ending and writes it into the link. Its
+///   output then has a destination with an escaped backslash and line
+///   ending that zMark's has not.
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
+    if input.contains("\\\n")
+        && url_attributes(theirs).any(|url| url.contains("%5C%0A"))
+        && !url_attributes(ours).any(|url| url.contains("%5C%0A"))
+    {
+        return true;
+    }
     if url_attributes(theirs).any(zmark_core::basic_html::is_dangerous_url) {
         let mut options = zmark_core::extension::Options::new();
         options.raw_html(zmark_core::extension::RawHtml::Omit);
