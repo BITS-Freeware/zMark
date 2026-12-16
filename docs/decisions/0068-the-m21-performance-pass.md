@@ -122,3 +122,17 @@ The WebAssembly module:
   never reported with a later document.
 - After an in-place update, node ids are no longer in document order.
   Nothing in zMark relies on that order.
+
+## Amendment (2026-12-16): pulldown-cmark builds a tree
+
+The premise above, that pulldown-cmark streams events without building
+a tree, is wrong. pulldown-cmark's first pass builds a `Tree<Item>` of
+the whole document's blocks and inline items (about 12 MiB for a 4 MiB
+document), and its events walk that tree. The cross-engine benchmark
+battery's assessment (2026-12-15) measured where zMark's gap really
+was: allocator traffic, node size and repeated scans, not the tree
+itself; comrak, also a tree engine, ran at 105 instructions a byte
+against zMark's 120 and pulldown-cmark's 59. Decisions 0072 (compact
+node storage), 0073 (fewer allocations per node) and 0074 (less fixed
+work per parse) act on those causes, and `docs/benchmarks.md` records
+the comparison at equal options.
