@@ -654,8 +654,10 @@ pub trait Extension: Send + Sync {
     /// trigger bytes. The hook may scan a delimiter run — which the
     /// emphasis machinery then pairs with a matching run — or emit
     /// nodes directly. The cursor must end past the bytes the hook
-    /// consumed; a hook that leaves it at the trigger byte makes that
-    /// byte literal text.
+    /// consumed; a hook that leaves it at the trigger byte took
+    /// nothing. The byte then goes to the next extension that triggers
+    /// on it, in registration order, and is literal text when none
+    /// takes it.
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let _ = ctx;
     }

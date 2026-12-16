@@ -506,8 +506,8 @@ impl Dispatch {
         let mut guarded = [false; 256];
         let mut walk_through = CONTINUATION_BYTES;
         for (index, ext) in extensions.unwrap_or_default().iter().enumerate() {
-            // The same byte from several extensions calls each hook in
-            // registration order.
+            // The same byte from several extensions asks each hook in
+            // registration order until one takes it.
             for &byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
                 let follow = ext.inline_trigger_follow(byte);
                 // A byte stays guarded while every hook on it declared
@@ -1514,21 +1514,22 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     }
 
     /// Either hands the cursor to the extensions whose trigger byte is
-    /// here, or takes the byte as literal text.
+    /// here, or takes the byte as literal text. The hooks on the byte
+    /// are asked in registration order until one takes it; a hook that
+    /// leaves the cursor where it is took nothing, and the next is
+    /// asked. The byte is literal text when none took it.
     fn handle_text_or_trigger(&mut self) {
         let byte = self.bytes[self.pos];
-        let mut fired = false;
-        for slot in 0..self.dispatch.triggers.len() {
-            let (trigger, index) = self.dispatch.triggers[slot];
+        let before = self.pos;
+        let dispatch = self.dispatch;
+        for slot in 0..dispatch.triggers.len() {
+            let (trigger, index) = dispatch.triggers[slot];
             // A trigger whose follow bytes are not here has nothing to
             // match: its hook would leave the cursor where it is.
-            if trigger != byte || !self.dispatch.follows_at(slot, self.bytes, self.pos) {
+            if trigger != byte || !dispatch.follows_at(slot, self.bytes, before) {
                 continue;
             }
-            fired = true;
-            let before = self.pos;
-            let ext =
-                std::sync::Arc::clone(&self.extensions.expect("triggers imply extensions")[index]);
+            let extensions = self.extensions.expect("triggers imply extensions");
             let mut ctx = crate::extension::InlineTriggerCtx {
                 inner: TriggerInner {
                     byte,
@@ -1536,17 +1537,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     parser: self,
                 },
             };
-            ext.inline_trigger(&mut ctx);
-            // A hook that leaves the cursor at the trigger byte took
-            // nothing; the byte is literal text.
-            if self.pos == before {
-                self.handle_text();
+            extensions[index].inline_trigger(&mut ctx);
+            if self.pos != before {
                 return;
             }
         }
-        if !fired {
-            self.handle_text();
-        }
+        self.handle_text();
     }
 
     /// The kind of a link cell with these fields, which go to `links`.
