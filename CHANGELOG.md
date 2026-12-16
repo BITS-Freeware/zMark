@@ -132,6 +132,22 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Compact node storage (decision 0072), the last breaking change before
+  1.0. A node takes 60 bytes where it took 152 to 184, so a 4 MiB set
+  of READMEs parses and renders in 32 MB at peak instead of 46 MB
+  (41 MB instead of 59 MB with GFM). In the Rust API:
+  - `Node::Link`, `Node::CodeBlock`, `Node::HtmlBlock` and
+    `Node::Extension` hold their payload in a `Box`. Matching reads the
+    same; building one takes `Box::new`.
+  - `NodeId` and `Option<NodeId>` take 4 bytes; `NodeId::index` still
+    returns a `usize`.
+  - `NodeEntry`, `Arena::entry` and `Arena::entry_mut` are gone; use
+    `Arena::kind`, `Arena::kind_mut` and `Arena::span`.
+  - A source is at most `parser::MAX_INPUT_BYTES` (4 GiB less one
+    byte): `check_input` and `try_parse_with` refuse a longer one with
+    `InputTooLarge` whatever the options' limit, and `parse_with`
+    panics on one. The bindings and the CLI report it as an input too
+    large.
 - The 1.0 API review (decision 0069). These are the last breaking
   changes before the freeze:
   - Types a later minor release may extend are `#[non_exhaustive]`:

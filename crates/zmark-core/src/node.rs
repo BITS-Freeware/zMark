@@ -20,6 +20,10 @@ pub struct LinkDef<'a> {
 /// Block nodes form the tree's structure; leaf blocks hold inline nodes as
 /// children. Inline nodes carry the content inside paragraphs, headings and
 /// list items.
+///
+/// A node takes 32 bytes: the payloads larger than a string (links, code
+/// and HTML blocks, extension nodes) are boxed, so the common nodes (text,
+/// paragraphs, emphasis) do not pay for them (decision 0072).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Node<'a> {
     /// The document root.
@@ -37,9 +41,9 @@ pub enum Node<'a> {
     /// A paragraph; children are its inline content.
     Paragraph,
     /// An indented or fenced code block.
-    CodeBlock(CodeBlockData<'a>),
+    CodeBlock(Box<CodeBlockData<'a>>),
     /// A raw HTML block (one of the seven kinds).
-    HtmlBlock(HtmlBlockData<'a>),
+    HtmlBlock(Box<HtmlBlockData<'a>>),
     /// Inline text, the default inline content.
     Text(Cow<'a, str>),
     /// An inline code span.
@@ -55,11 +59,11 @@ pub enum Node<'a> {
     /// Strong emphasis (`**foo**`).
     Strong,
     /// A link or image; children are the link text.
-    Link(LinkData<'a>),
+    Link(Box<LinkData<'a>>),
     /// An extension node: a kind an extension declared, with its
     /// attributes and children. Unrendered kinds produce no output and
     /// are reported by `check`.
-    Extension(crate::extension::ExtNode),
+    Extension(Box<crate::extension::ExtNode>),
 }
 
 /// The data of a [`Node::List`].

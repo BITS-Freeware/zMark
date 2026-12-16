@@ -434,10 +434,10 @@ impl zmark_core::extension::Extension for WasmExtension {
         }
         ctx.arena.set_kind(
             ctx.node,
-            Node::HtmlBlock(zmark_core::node::HtmlBlockData {
+            Node::HtmlBlock(Box::new(zmark_core::node::HtmlBlockData {
                 kind: 7,
                 literal: Cow::Owned(literal),
-            }),
+            })),
         );
     }
 

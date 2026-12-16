@@ -198,14 +198,14 @@ impl Extension for Marker {
             let span = ctx.arena.span(id);
             let children = ctx.arena.take_children(id);
             let marked = ctx.arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: "marked".into(),
                     attrs: vec![
                         ("label".into(), AttrValue::Str("alice".to_owned())),
                         ("level".into(), AttrValue::Int(2)),
                         ("seen".into(), AttrValue::Bool(true)),
                     ],
-                }),
+                })),
                 span,
             );
             for child in children {

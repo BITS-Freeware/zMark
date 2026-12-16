@@ -60,12 +60,12 @@ fn an_info_string_with_an_empty_first_word_offers_no_language() {
     let block = document.arena.children(document.root)[0];
     document.arena.set_kind(
         block,
-        Node::CodeBlock(CodeBlockData {
+        Node::CodeBlock(Box::new(CodeBlockData {
             fenced: true,
             fence_char: b'`',
             info: Some(" rust".into()),
             literal: "x\n".into(),
-        }),
+        })),
     );
     assert_eq!(
         render_with(&document, &options),

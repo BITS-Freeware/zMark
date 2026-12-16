@@ -179,6 +179,9 @@ Two limits are available as options (decision 0054):
   Rust, `ZMARK_ERR_TOO_LARGE` or a null handle in C, and an error in
   every binding and the CLI. `parse_with` cannot fail and ignores it.
   The safe preset sets none, because only the host knows its budget.
+  Whatever the option, those entry points refuse a source longer than
+  `MAX_INPUT_BYTES` (4 GiB less one byte), because the tree stores
+  offsets in 32 bits (decision 0072); `parse_with` panics on one.
 
 Two places do carry hard caps because they bound *engine-internal
 work*, not the host's document:

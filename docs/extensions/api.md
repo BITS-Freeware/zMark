@@ -38,7 +38,7 @@ what it needs:
 
 ## Node kinds are data
 
-An extension node is `Node::Extension(ExtNode)`: the kind name, an
+An extension node is `Node::Extension(Box<ExtNode>)`: the kind name, an
 ordered list of `(name, value)` attributes, and children. Kind and
 attribute names are `Name`s, a static or shared string that copies
 without allocating; hooks that take one accept any `&str` or

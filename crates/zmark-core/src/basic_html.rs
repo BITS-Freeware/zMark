@@ -348,7 +348,7 @@ impl Renderer<'_> {
             .zip(htmls)
             .map(|(child, html)| {
                 let node = match arena.kind(*child) {
-                    crate::node::Node::Extension(ext) => Some(ext),
+                    crate::node::Node::Extension(ext) => Some(&**ext),
                     _ => None,
                 };
                 let core_kind = match arena.kind(*child) {
@@ -830,7 +830,7 @@ impl Renderer<'_> {
                 let before = self.out.len();
                 self.cr();
                 let opened = self.out.len();
-                self.schedule_extension(ext.clone(), id, Some((before, opened)), stack);
+                self.schedule_extension((**ext).clone(), id, Some((before, opened)), stack);
             }
             Node::CodeBlock(data) => {
                 self.cr();
@@ -1072,7 +1072,7 @@ impl Renderer<'_> {
                     stack.push(Step::Text(tag));
                 }
                 Node::Extension(ext) => {
-                    stack.push(Step::Extension(ext.clone(), child));
+                    stack.push(Step::Extension((**ext).clone(), child));
                 }
                 Node::Document
                 | Node::BlockQuote

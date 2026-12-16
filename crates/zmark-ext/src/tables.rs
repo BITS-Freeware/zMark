@@ -206,10 +206,10 @@ impl Extension for Tables {
             ));
             ctx.arena.set_kind(
                 ctx.node,
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: ext.kind.clone(),
                     attrs,
-                }),
+                })),
             );
         }
     }
@@ -296,10 +296,10 @@ impl Tables {
         let mut cell_ids = Vec::with_capacity(header_cells.len());
         let arena = ctx.arena();
         let row = arena.alloc(
-            Node::Extension(ExtNode {
+            Node::Extension(Box::new(ExtNode {
                 kind: Name::from_static(Self::KIND_ROW),
                 attrs: vec![(Name::from_static("head"), AttrValue::Str("true".to_owned()))],
-            }),
+            })),
             row_span,
         );
         arena.push_child(table, row);
@@ -313,10 +313,10 @@ impl Tables {
                 ));
             }
             let cell_id = arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: Name::from_static(Self::KIND_CELL),
                     attrs,
-                }),
+                })),
                 span,
             );
             arena.push_child(row, cell_id);
@@ -357,10 +357,10 @@ impl Tables {
         let row_span = Span::new(source[0], source[source.len() - 1]);
         let arena = ctx.arena();
         let row = arena.alloc(
-            Node::Extension(ExtNode {
+            Node::Extension(Box::new(ExtNode {
                 kind: Name::from_static(Self::KIND_ROW),
                 attrs: Vec::new(),
-            }),
+            })),
             row_span,
         );
         arena.push_child(table, row);
@@ -383,10 +383,10 @@ impl Tables {
                 ));
             }
             let cell_id = arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: Name::from_static(Self::KIND_CELL),
                     attrs,
-                }),
+                })),
                 span,
             );
             arena.push_child(row, cell_id);

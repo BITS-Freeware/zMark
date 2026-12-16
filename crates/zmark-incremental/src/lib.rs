@@ -1256,16 +1256,16 @@ impl<'new> Moved<'_, 'new> {
             Node::Heading(data) => Node::Heading(data),
             Node::ThematicBreak => Node::ThematicBreak,
             Node::Paragraph => Node::Paragraph,
-            Node::CodeBlock(data) => Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(data) => Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: data.fenced,
                 fence_char: data.fence_char,
                 info: self.maybe_owned(data.info),
                 literal: self.text_owned(data.literal),
-            }),
-            Node::HtmlBlock(data) => Node::HtmlBlock(HtmlBlockData {
+            })),
+            Node::HtmlBlock(data) => Node::HtmlBlock(Box::new(HtmlBlockData {
                 kind: data.kind,
                 literal: self.text_owned(data.literal),
-            }),
+            })),
             Node::Text(text) => Node::Text(self.text_owned(text)),
             Node::CodeSpan(text) => Node::CodeSpan(self.text_owned(text)),
             Node::InlineHtml(text) => Node::InlineHtml(self.text_owned(text)),
@@ -1273,7 +1273,7 @@ impl<'new> Moved<'_, 'new> {
             Node::HardBreak => Node::HardBreak,
             Node::Emphasis => Node::Emphasis,
             Node::Strong => Node::Strong,
-            Node::Link(data) => Node::Link(LinkData {
+            Node::Link(data) => Node::Link(Box::new(LinkData {
                 url: self.text_owned(data.url),
                 title: self.maybe_owned(data.title),
                 image: data.image,
@@ -1281,7 +1281,7 @@ impl<'new> Moved<'_, 'new> {
                     label: self.text_owned(reference.label),
                     kind: reference.kind,
                 }),
-            }),
+            })),
             Node::Extension(data) => Node::Extension(data),
         }
     }
@@ -1296,16 +1296,16 @@ impl<'new> Moved<'_, 'new> {
             Node::Heading(data) => Node::Heading(data.clone()),
             Node::ThematicBreak => Node::ThematicBreak,
             Node::Paragraph => Node::Paragraph,
-            Node::CodeBlock(data) => Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(data) => Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: data.fenced,
                 fence_char: data.fence_char,
                 info: self.maybe(data.info.as_ref()),
                 literal: self.text(&data.literal),
-            }),
-            Node::HtmlBlock(data) => Node::HtmlBlock(HtmlBlockData {
+            })),
+            Node::HtmlBlock(data) => Node::HtmlBlock(Box::new(HtmlBlockData {
                 kind: data.kind,
                 literal: self.text(&data.literal),
-            }),
+            })),
             Node::Text(text) => Node::Text(self.text(text)),
             Node::CodeSpan(text) => Node::CodeSpan(self.text(text)),
             Node::InlineHtml(text) => Node::InlineHtml(self.text(text)),
@@ -1313,7 +1313,7 @@ impl<'new> Moved<'_, 'new> {
             Node::HardBreak => Node::HardBreak,
             Node::Emphasis => Node::Emphasis,
             Node::Strong => Node::Strong,
-            Node::Link(data) => Node::Link(LinkData {
+            Node::Link(data) => Node::Link(Box::new(LinkData {
                 url: self.text(&data.url),
                 title: self.maybe(data.title.as_ref()),
                 image: data.image,
@@ -1321,7 +1321,7 @@ impl<'new> Moved<'_, 'new> {
                     label: self.text(&reference.label),
                     kind: reference.kind,
                 }),
-            }),
+            })),
             Node::Extension(data) => Node::Extension(data.clone()),
         }
     }

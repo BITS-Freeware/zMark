@@ -177,12 +177,27 @@ pub fn parse_document(src: &str) -> Document<'_> {
     parse_with(src, &crate::extension::Options::new())
 }
 
+/// The longest source any parse accepts: 4 GiB less one byte. The tree
+/// stores source offsets in 32 bits (decision 0072). [`try_parse_with`]
+/// and [`check_input`] refuse a longer source with [`InputTooLarge`],
+/// whatever the options' own limit.
+pub const MAX_INPUT_BYTES: usize = u32::MAX as usize;
+
 /// Parses `src` with the given options: the registered extensions add
 /// hooks to the parse, and their post-processing passes run once the
-/// tree is complete. The nesting limit applies; the input size limit
-/// does not, since this entry point cannot fail — [`try_parse_with`]
+/// tree is complete. The nesting limit applies; the options' input size
+/// limit does not, since this entry point cannot fail — [`try_parse_with`]
 /// checks it.
+///
+/// # Panics
+/// When `src` is longer than [`MAX_INPUT_BYTES`]; [`try_parse_with`]
+/// reports that as an error instead.
 pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Document<'a> {
+    assert!(
+        src.len() <= MAX_INPUT_BYTES,
+        "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
+        src.len()
+    );
     let extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]> =
         if options.is_empty() {
             None
@@ -220,7 +235,8 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
 }
 
 /// A source longer than the options' input limit
-/// ([`crate::extension::Options::max_input_bytes`]).
+/// ([`crate::extension::Options::max_input_bytes`]) or than any parse
+/// accepts ([`MAX_INPUT_BYTES`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InputTooLarge {
@@ -242,19 +258,23 @@ impl std::fmt::Display for InputTooLarge {
 
 impl std::error::Error for InputTooLarge {}
 
-/// Checks `src` against the options' input limit: `Ok` when no limit
-/// is set or the source fits.
+/// Checks `src` against the options' input limit and
+/// [`MAX_INPUT_BYTES`]: `Ok` when the source fits both.
 ///
 /// # Errors
-/// [`InputTooLarge`] when the source is longer than the limit.
+/// [`InputTooLarge`] when the source is longer than either limit; the
+/// error names the lower.
 pub fn check_input(src: &str, options: &crate::extension::Options) -> Result<(), InputTooLarge> {
-    match options.input_limit() {
-        Some(limit) if src.len() > limit => Err(InputTooLarge {
+    let limit = options
+        .input_limit()
+        .map_or(MAX_INPUT_BYTES, |limit| limit.min(MAX_INPUT_BYTES));
+    if src.len() > limit {
+        return Err(InputTooLarge {
             len: src.len(),
             limit,
-        }),
-        _ => Ok(()),
+        });
     }
+    Ok(())
 }
 
 /// Parses `src` like [`parse_with`] after checking it against the
@@ -759,10 +779,10 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         };
         self.parser.arena.set_kind(
             frame.id,
-            Node::Extension(crate::extension::ExtNode {
+            Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }),
+            })),
         );
         // Source offsets through the paragraph's line anchors: the new
         // block starts at its first line, after the text kept in front
@@ -858,10 +878,10 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         self.parser.close_until_can_contain();
         let parent = self.parser.open.last().unwrap().id;
         let id = self.parser.arena.alloc(
-            Node::Extension(crate::extension::ExtNode {
+            Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }),
+            })),
             Span::empty(self.line_offset),
         );
         self.parser.arena.push_child(parent, id);
@@ -900,10 +920,10 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         self.parser.close_until_can_contain();
         let parent = self.parser.open.last().unwrap().id;
         let id = self.parser.arena.alloc(
-            Node::Extension(crate::extension::ExtNode {
+            Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }),
+            })),
             Span::empty(self.line_offset),
         );
         self.parser.arena.push_child(parent, id);
@@ -998,13 +1018,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // is not part of the prologue's own text.
                 let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
                 let node = self.arena.alloc(
-                    crate::node::Node::Extension(crate::extension::ExtNode {
+                    crate::node::Node::Extension(Box::new(crate::extension::ExtNode {
                         kind: crate::extension::Name::from_static("front_matter"),
                         attrs: vec![(
                             crate::extension::Name::from_static("source"),
                             crate::extension::AttrValue::Str(raw.to_owned()),
                         )],
-                    }),
+                    })),
                     crate::span::Span::new(0, end),
                 );
                 self.arena.insert_child(self.open[0].id, 0, node);
@@ -1873,12 +1893,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn open_indented_code(&mut self, at_indent: usize) -> NodeId {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(
-            Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: false,
                 fence_char: 0,
                 info: None,
                 literal: Cow::Owned(String::new()),
-            }),
+            })),
             Span::empty(at_indent),
         );
         self.arena.push_child(parent, id);
@@ -1911,12 +1931,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     ) -> NodeId {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(
-            Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: true,
                 fence_char: fence.ch,
                 info: None,
                 literal: Cow::Owned(String::new()),
-            }),
+            })),
             Span::empty(at_fence),
         );
         self.arena.push_child(parent, id);
@@ -1944,10 +1964,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn open_html_block(&mut self, kind: u8, at_start: usize) -> NodeId {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(
-            Node::HtmlBlock(HtmlBlockData {
+            Node::HtmlBlock(Box::new(HtmlBlockData {
                 kind,
                 literal: Cow::Owned(String::new()),
-            }),
+            })),
             Span::empty(at_start),
         );
         self.arena.push_child(parent, id);
@@ -2096,7 +2116,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 };
                 let mut part: Cow<'_, str> = Cow::Borrowed("");
                 if let Some(only) = lone {
-                    if let Node::Text(only) = &mut self.arena.entry_mut(only).kind {
+                    if let Node::Text(only) = self.arena.kind_mut(only) {
                         part = std::mem::take(only);
                     }
                 } else {
@@ -2719,12 +2739,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     }
                     self.arena.set_kind(
                         frame.id,
-                        Node::CodeBlock(CodeBlockData {
+                        Node::CodeBlock(Box::new(CodeBlockData {
                             fenced: false,
                             fence_char: 0,
                             info: None,
                             literal: text,
-                        }),
+                        })),
                     );
                 }
             }
@@ -2747,22 +2767,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 gathered::drop_front(&mut text, (end + 1).min(len));
                 self.arena.set_kind(
                     frame.id,
-                    Node::CodeBlock(CodeBlockData {
+                    Node::CodeBlock(Box::new(CodeBlockData {
                         fenced: true,
                         fence_char,
                         info,
                         literal: text,
-                    }),
+                    })),
                 );
             }
             OpenKind::HtmlBlock { kind, literal } => {
                 let (kind, text) = (*kind, literal.take());
                 self.arena.set_kind(
                     frame.id,
-                    Node::HtmlBlock(HtmlBlockData {
+                    Node::HtmlBlock(Box::new(HtmlBlockData {
                         kind,
                         literal: text,
-                    }),
+                    })),
                 );
             }
             OpenKind::List { .. } => {
@@ -2931,7 +2951,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
             }
         }
-        if let Node::List(data) = &mut self.arena.entry_mut(list_id).kind {
+        if let Node::List(data) = self.arena.kind_mut(list_id) {
             data.tight = tight;
         }
     }

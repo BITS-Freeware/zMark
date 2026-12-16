@@ -597,13 +597,15 @@ fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str)
         // Dissolved in `attach_pool` before this match; a stray one
         // would be a wrapper the walk skipped.
         Kind::Escaped => unreachable!("escaped wrapper survived to the arena"),
-        Kind::Ext { kind, attrs } => Node::Extension(crate::extension::ExtNode { kind, attrs }),
+        Kind::Ext { kind, attrs } => {
+            Node::Extension(Box::new(crate::extension::ExtNode { kind, attrs }))
+        }
         Kind::Link {
             url,
             title,
             image,
             reference,
-        } => Node::Link(crate::node::LinkData {
+        } => Node::Link(Box::new(crate::node::LinkData {
             url: found(url),
             title: title.map(found),
             image,
@@ -611,7 +613,7 @@ fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str)
                 label: found(reference.label),
                 kind: reference.kind,
             }),
-        }),
+        })),
     }
 }
 

@@ -358,10 +358,10 @@ impl Extension for Marker {
             }
             let kids = ctx.arena.children(id).to_vec();
             let ext_id = ctx.arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: "marked".into(),
                     attrs: vec![("label".into(), AttrValue::Str("seen".to_owned()))],
-                }),
+                })),
                 Span::empty(0),
             );
             ctx.arena.clear_children(id);
