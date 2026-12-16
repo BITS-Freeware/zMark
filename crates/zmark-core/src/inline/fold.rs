@@ -302,3 +302,13 @@ pub(crate) static FOLD_OVERRIDES: &[(u32, &str)] = &[
     (64278, "վն"),
     (64279, "մխ"),
 ];
+
+#[cfg(test)]
+mod tests {
+    /// Label normalization folds ASCII by lowercasing it, past this
+    /// table, so the table must hold no ASCII character.
+    #[test]
+    fn no_override_is_ascii() {
+        assert!(super::FOLD_OVERRIDES.iter().all(|(cp, _)| *cp >= 128));
+    }
+}

@@ -132,6 +132,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Fewer allocations per node (decision 0073): links, images, inline
+  HTML, code and extension nodes render straight into the output, a
+  table scans each row once, and link labels fold ASCII directly.
+  Parse and render take 11% fewer instructions on a 1 MiB document,
+  16% on 4 MiB of READMEs with GFM and 31% on a table-heavy README.
+  `basic_html::escape_href_into` appends an escaped URL to a string.
 - Compact node storage (decision 0072), the last breaking change before
   1.0. A node takes 60 bytes where it took 152 to 184, so a 4 MiB set
   of READMEs parses and renders in 32 MB at peak instead of 46 MB

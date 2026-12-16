@@ -949,11 +949,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn new(src: &'a str) -> Self {
         let mut arena = Arena::new();
         // Bulk-reserve nodes by input size so the arena vector does not
-        // grow (and memmove its contents) repeatedly mid-parse. The
-        // density is measured against the benchmark corpus (one node per
-        // ~38.5 bytes of prose); the divisor only has to under-count,
-        // extra capacity is wasted memory but not time.
-        arena.reserve(src.len() / 32 + 64);
+        // grow (and memmove its contents) repeatedly mid-parse. READMEs
+        // hold one node per 22 bytes and prose one per 38; at 60 bytes
+        // a node (decision 0072), reserving one per 20 bytes covers
+        // both without a regrowth for 3 bytes per source byte.
+        arena.reserve(src.len() / 20 + 64);
         let root = arena.alloc(Node::Document, Span::new(0, src.len()));
         Parser {
             src,
@@ -3120,6 +3120,11 @@ pub(crate) fn normalize_label_into(label: &str, out: &mut String) {
             out.push(' ');
         }
         pending_ws = false;
+        if ch.is_ascii() {
+            // ASCII folds to its lowercase; no override touches it.
+            out.push(ch.to_ascii_lowercase());
+            continue;
+        }
         let overrides = crate::inline::fold::FOLD_OVERRIDES;
         if let Ok(idx) = overrides.binary_search_by(|(cp, _)| (*cp).cmp(&(ch as u32))) {
             out.push_str(overrides[idx].1);

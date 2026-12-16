@@ -46,15 +46,23 @@ pub fn render_with(
         highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
         kind_hooks: kind_hooks(options.extensions()),
+        inline_text_kinds: options
+            .extensions()
+            .iter()
+            .flat_map(|extension| extension.kinds())
+            .filter(|decl| decl.inline_text)
+            .map(|decl| decl.kind)
+            .collect(),
         prerendered: std::collections::HashMap::new(),
         prerendering: Vec::new(),
         empty_cr: false,
         // HTML runs about as long as its source, a little longer with
-        // tags around short blocks; sizing the output once up front
-        // saves the copies of growing it.
+        // tags around short blocks (READMEs need 1.16 times their
+        // source); sizing the output once up front saves the copies of
+        // growing it.
         out: {
             let source_len = document.arena.span(document.root).len();
-            String::with_capacity(source_len + source_len / 8 + 64)
+            String::with_capacity(source_len + source_len / 4 + 64)
         },
         saved: Vec::new(),
         captured: Vec::new(),
@@ -95,9 +103,13 @@ enum Step {
     Escaped(NodeId),
     /// Writes a code span, its content normalized and escaped.
     Code(NodeId),
-    /// Writes pre-rendered raw HTML text, running each `<` past the
+    /// Writes an inline HTML node's text, running each `<` past the
     /// filtering extensions when any are registered.
-    Filtered(String),
+    RawInline(NodeId),
+    /// Writes a link's opening tag.
+    LinkOpen(NodeId),
+    /// Writes an image.
+    Image(NodeId),
     /// Renders one block node; `tight` is true inside a tight list's item.
     Block(NodeId, bool),
     /// Renders one list item, whose children get `tight`.
@@ -106,7 +118,7 @@ enum Step {
     Inline(NodeId),
     /// Renders an extension node with its children, per its kind's
     /// declaration: schedules a capture of each child, then the finish.
-    Extension(crate::extension::ExtNode, NodeId),
+    Extension(NodeId),
     /// Renders one child of an extension node into a fresh buffer, as
     /// inline content or as a block: the current output is set aside
     /// until the matching `EndCapture`.
@@ -141,7 +153,6 @@ enum Step {
 /// The state an extension node's finish step needs.
 #[derive(Debug)]
 struct FinishExtension {
-    ext: crate::extension::ExtNode,
     id: NodeId,
     wrapper: Option<(usize, usize)>,
 }
@@ -167,6 +178,9 @@ pub(crate) struct Renderer<'a> {
     /// empty when none list any, which keeps every node on its
     /// ordinary path.
     pub(crate) kind_hooks: Vec<(String, Vec<usize>)>,
+    /// The extension kinds declared as inline text, read once per
+    /// render: an extension builds its declarations on every call.
+    pub(crate) inline_text_kinds: Vec<String>,
     /// Children a hook already pulled through the override children,
     /// kept so a node renders once even when the hook that pulled it
     /// declines and the parent falls back to its usual rendering, or
@@ -286,12 +300,7 @@ impl Renderer<'_> {
     /// text, which decides how the node's children render and whether
     /// the inline phase parses its text child.
     fn kind_is_inline_text(&self, kind: &str) -> bool {
-        self.extensions.iter().any(|extension| {
-            extension
-                .kinds()
-                .iter()
-                .any(|decl| decl.inline_text && decl.kind == kind)
-        })
+        self.inline_text_kinds.iter().any(|listed| listed == kind)
     }
 
     /// Schedules an extension node: each child renders into its own
@@ -302,14 +311,15 @@ impl Renderer<'_> {
     /// stack.
     fn schedule_extension(
         &self,
-        ext: crate::extension::ExtNode,
         id: NodeId,
         wrapper: Option<(usize, usize)>,
         stack: &mut Vec<Step>,
     ) {
-        let inline = self.kind_is_inline_text(&ext.kind);
+        let inline = match self.arena.kind(id) {
+            Node::Extension(ext) => self.kind_is_inline_text(&ext.kind),
+            _ => false,
+        };
         stack.push(Step::FinishExtension(Box::new(FinishExtension {
-            ext,
             id,
             wrapper,
         })));
@@ -366,8 +376,10 @@ impl Renderer<'_> {
             // not there for its parent's hook either.
             .filter(|child| child.node.is_none() || !child.html.is_empty())
             .collect();
-        for extension in self.extensions {
-            extension.render(&finish.ext, &children, &mut self.out);
+        if let Node::Extension(ext) = arena.kind(finish.id) {
+            for extension in self.extensions {
+                extension.render(ext, &children, &mut self.out);
+            }
         }
         if let Some((before, opened)) = finish.wrapper {
             if self.out.len() == opened {
@@ -619,11 +631,43 @@ impl Renderer<'_> {
             Step::Code(id) => {
                 if let Node::CodeSpan(text) = self.arena.kind(id) {
                     self.out.push_str("<code>");
-                    escape_html_into(&mut self.out, &crate::inline::normalize_code(text));
+                    escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
                     self.out.push_str("</code>");
                 }
             }
-            Step::Filtered(text) => self.push_filtered(&text),
+            Step::RawInline(id) => {
+                if let Node::InlineHtml(raw) = self.arena.kind(id) {
+                    self.push_filtered(raw);
+                }
+            }
+            Step::LinkOpen(id) => {
+                if let Node::Link(data) = self.arena.kind(id) {
+                    self.out.push_str("<a href=\"");
+                    if !data.url.is_empty() && !is_dangerous_url(&data.url) {
+                        escape_href_into(&mut self.out, &data.url);
+                    }
+                    if let Some(title) = &data.title {
+                        self.out.push_str("\" title=\"");
+                        escape_html_into(&mut self.out, title);
+                    }
+                    self.out.push_str("\">");
+                }
+            }
+            Step::Image(id) => {
+                if let Node::Link(data) = self.arena.kind(id) {
+                    self.out.push_str("<img src=\"");
+                    if !data.url.is_empty() && !is_dangerous_url(&data.url) {
+                        escape_href_into(&mut self.out, &data.url);
+                    }
+                    self.out.push_str("\" alt=\"");
+                    self.push_alt_text(id);
+                    if let Some(title) = &data.title {
+                        self.out.push_str("\" title=\"");
+                        escape_html_into(&mut self.out, title);
+                    }
+                    self.out.push_str("\" />");
+                }
+            }
             Step::Block(id, tight) => {
                 if !self.replay(id) {
                     self.block(id, tight, stack);
@@ -635,7 +679,7 @@ impl Renderer<'_> {
                 }
             }
             Step::Inline(id) => self.inline(id, stack),
-            Step::Extension(ext, id) => self.schedule_extension(ext, id, None, stack),
+            Step::Extension(id) => self.schedule_extension(id, None, stack),
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
             Step::FinishExtension(finish) => self.finish_extension(&finish),
@@ -765,9 +809,8 @@ impl Renderer<'_> {
             }
             Node::List(data) => {
                 let item_tight = data.tight;
-                let open = self.list_open_tag(data);
                 self.cr();
-                self.out.push_str(&open);
+                self.push_list_open_tag(data);
                 stack.push(Step::Static(if data.ordered {
                     "</ol>\n"
                 } else {
@@ -821,7 +864,7 @@ impl Renderer<'_> {
                     stack.push(Step::Inline(id));
                 }
             }
-            Node::Extension(ext) => {
+            Node::Extension(_) => {
                 // The hook emits its own line breaks; a table's rows
                 // and cells are placed by its hooks. A block that
                 // renders nothing here (a footnote definition, whose
@@ -830,7 +873,7 @@ impl Renderer<'_> {
                 let before = self.out.len();
                 self.cr();
                 let opened = self.out.len();
-                self.schedule_extension((**ext).clone(), id, Some((before, opened)), stack);
+                self.schedule_extension(id, Some((before, opened)), stack);
             }
             Node::CodeBlock(data) => {
                 self.cr();
@@ -842,7 +885,7 @@ impl Renderer<'_> {
                             self.out.push_str("language-");
                         }
                         let word_end = info.find([' ', '\t']).unwrap_or(info.len());
-                        self.out.push_str(&escape_html(&info[..word_end]));
+                        escape_html_into(&mut self.out, &info[..word_end]);
                         self.out.push('"');
                     }
                 }
@@ -872,7 +915,7 @@ impl Renderer<'_> {
                 };
                 match highlighted {
                     Some(tokens) => self.out.push_str(&tokens),
-                    None => self.out.push_str(&escape_html(&data.literal)),
+                    None => escape_html_into(&mut self.out, &data.literal),
                 }
                 self.out.push_str("</code></pre>\n");
             }
@@ -986,19 +1029,18 @@ impl Renderer<'_> {
 
     /// Writes the opening tag of a list: `<ol>` with a `start` attribute
     /// when the first item is not numbered one.
-    fn list_open_tag(&self, data: &ListData) -> String {
-        if data.ordered {
-            let mut tag = String::from("<ol");
-            if data.start != 1 {
-                tag.push_str(" start=\"");
-                tag.push_str(&data.start.to_string());
-                tag.push('"');
-            }
-            tag.push_str(">\n");
-            tag
-        } else {
-            String::from("<ul>\n")
+    fn push_list_open_tag(&mut self, data: &ListData) {
+        if !data.ordered {
+            self.out.push_str("<ul>\n");
+            return;
         }
+        self.out.push_str("<ol");
+        if data.start != 1 {
+            use std::fmt::Write as _;
+            // Writing to a `String` cannot fail.
+            let _ = write!(self.out, " start=\"{}\"", data.start);
+        }
+        self.out.push_str(">\n");
     }
 
     /// Expands a leaf block's inline content into work-stack steps.
@@ -1030,7 +1072,7 @@ impl Renderer<'_> {
             match self.arena.kind(child) {
                 Node::Text(_) => stack.push(Step::Escaped(child)),
                 Node::CodeSpan(_) => stack.push(Step::Code(child)),
-                Node::InlineHtml(raw) => stack.push(Step::Filtered(raw.to_string())),
+                Node::InlineHtml(_) => stack.push(Step::RawInline(child)),
                 Node::SoftBreak => stack.push(Step::Static("\n")),
                 Node::HardBreak => stack.push(Step::Static("<br />\n")),
                 Node::Emphasis => {
@@ -1043,37 +1085,13 @@ impl Renderer<'_> {
                     stack.push(Step::Inline(child));
                     stack.push(Step::Static("<strong>"));
                 }
-                Node::Link(data) if data.image => {
-                    let mut tag = String::from("<img src=\"");
-                    if !data.url.is_empty() && !is_dangerous_url(&data.url) {
-                        tag.push_str(&escape_href(&data.url));
-                    }
-                    tag.push_str("\" alt=\"");
-                    tag.push_str(&escape_html(&self.plain_text(child)));
-                    if let Some(title) = &data.title {
-                        tag.push_str("\" title=\"");
-                        tag.push_str(&escape_html(title));
-                    }
-                    tag.push_str("\" />");
-                    stack.push(Step::Text(tag));
-                }
-                Node::Link(data) => {
-                    let mut tag = String::from("<a href=\"");
-                    if !data.url.is_empty() && !is_dangerous_url(&data.url) {
-                        tag.push_str(&escape_href(&data.url));
-                    }
-                    if let Some(title) = &data.title {
-                        tag.push_str("\" title=\"");
-                        tag.push_str(&escape_html(title));
-                    }
-                    tag.push_str("\">");
+                Node::Link(data) if data.image => stack.push(Step::Image(child)),
+                Node::Link(_) => {
                     stack.push(Step::Static("</a>"));
                     stack.push(Step::Inline(child));
-                    stack.push(Step::Text(tag));
+                    stack.push(Step::LinkOpen(child));
                 }
-                Node::Extension(ext) => {
-                    stack.push(Step::Extension((**ext).clone(), child));
-                }
+                Node::Extension(_) => stack.push(Step::Extension(child)),
                 Node::Document
                 | Node::BlockQuote
                 | Node::List(_)
@@ -1095,12 +1113,30 @@ impl Renderer<'_> {
         while let Some(node) = stack.pop() {
             match self.arena.kind(node) {
                 Node::Text(text) | Node::InlineHtml(text) => out.push_str(text),
-                Node::CodeSpan(text) => out.push_str(&crate::inline::normalize_code(text)),
+                Node::CodeSpan(text) => out.push_str(&crate::inline::normalized_code(text)),
                 Node::SoftBreak | Node::HardBreak => out.push(' '),
                 _ => stack.extend(self.arena.children(node).iter().rev().copied()),
             }
         }
         out
+    }
+
+    /// Writes the plain text of an image's description, escaped, as its
+    /// alt text. The walk is iterative so deeply nested images cannot
+    /// overflow the stack.
+    fn push_alt_text(&mut self, id: NodeId) {
+        let arena = self.arena;
+        let mut stack: Vec<NodeId> = arena.children(id).iter().rev().copied().collect();
+        while let Some(node) = stack.pop() {
+            match arena.kind(node) {
+                Node::Text(text) | Node::InlineHtml(text) => escape_html_into(&mut self.out, text),
+                Node::CodeSpan(text) => {
+                    escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+                }
+                Node::SoftBreak | Node::HardBreak => self.out.push(' '),
+                _ => stack.extend(arena.children(node).iter().rev().copied()),
+            }
+        }
     }
 }
 
@@ -1143,6 +1179,14 @@ pub fn is_dangerous_url(url: &str) -> bool {
 /// Extensions rendering URLs of their own use the same escaping, so
 /// attributes stay consistent across the built-in and extension output.
 pub fn escape_href(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    escape_href_into(&mut out, url);
+    out
+}
+
+/// Appends `url` to `out` escaped for an `href` or `src` attribute, as
+/// [`escape_href`] returns it, without a string of its own.
+pub fn escape_href_into(out: &mut String, url: &str) {
     const HREF_SAFE: [bool; 256] = {
         let mut table = [false; 256];
         let mut i = 0usize;
@@ -1174,29 +1218,32 @@ pub fn escape_href(url: &str) -> String {
         }
         table
     };
-    let mut out = String::with_capacity(url.len());
-    for &byte in url.as_bytes() {
-        if HREF_SAFE[byte as usize] {
-            out.push(byte as char);
-        } else if byte == b'&' {
-            out.push_str("&amp;");
-        } else if byte == b'\'' {
-            out.push_str("&#x27;");
-        } else {
-            out.push('%');
-            out.push(
-                char::from_digit(u32::from(byte >> 4), 16)
-                    .unwrap_or('0')
-                    .to_ascii_uppercase(),
-            );
-            out.push(
-                char::from_digit(u32::from(byte & 0xF), 16)
-                    .unwrap_or('0')
-                    .to_ascii_uppercase(),
-            );
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    out.reserve(url.len());
+    let bytes = url.as_bytes();
+    let mut run = 0;
+    for (at, &byte) in bytes.iter().enumerate() {
+        if HREF_SAFE[usize::from(byte)] {
+            continue;
+        }
+        // A run of safe bytes is ASCII, so a nonempty one starts and
+        // ends on character boundaries; an empty one may sit inside a
+        // multi-byte character, between two encoded bytes.
+        if run < at {
+            out.push_str(&url[run..at]);
+        }
+        run = at + 1;
+        match byte {
+            b'&' => out.push_str("&amp;"),
+            b'\'' => out.push_str("&#x27;"),
+            _ => {
+                out.push('%');
+                out.push(char::from(HEX[usize::from(byte >> 4)]));
+                out.push(char::from(HEX[usize::from(byte & 0xF)]));
+            }
         }
     }
-    out
+    out.push_str(&url[run..]);
 }
 
 /// Escapes text the way the reference implementation does: `&`, `<`, `>` and

@@ -2657,6 +2657,23 @@ pub fn code_span_value(content: &str) -> String {
 /// is not all spaces. Inline nodes carry the raw source content, so every
 /// renderer that emits code span text applies this.
 pub fn normalize_code(content: &str) -> String {
+    normalized_code(content).into_owned()
+}
+
+/// [`normalize_code`], borrowing `content` when it holds no line
+/// ending: the renderer's path, which then copies nothing.
+pub(crate) fn normalized_code(content: &str) -> std::borrow::Cow<'_, str> {
+    if !content.bytes().any(|byte| matches!(byte, b'\r' | b'\n')) {
+        let stripped = content.len() >= 2
+            && content.starts_with(' ')
+            && content.ends_with(' ')
+            && content.bytes().any(|byte| byte != b' ');
+        return std::borrow::Cow::Borrowed(if stripped {
+            &content[1..content.len() - 1]
+        } else {
+            content
+        });
+    }
     let mut out = String::with_capacity(content.len());
     let mut chars = content.chars().peekable();
     while let Some(c) = chars.next() {
@@ -2673,7 +2690,7 @@ pub fn normalize_code(content: &str) -> String {
         out.remove(0);
         out.pop();
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Scans whitespace, including newlines. Returns the number of bytes.

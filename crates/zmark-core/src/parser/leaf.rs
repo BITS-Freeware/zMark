@@ -288,10 +288,9 @@ pub(super) fn html_block_start(c: &Cursor, allow_kind7: bool) -> Option<HtmlStar
         return None;
     }
     let rest = &line[start..];
-    let lower = rest.to_ascii_lowercase();
     // Kind 1: <pre, <script, <style, <textarea plus space, tab, > or EOL.
     for tag in ["<pre", "<script", "<style", "<textarea"] {
-        if lower.starts_with(tag.as_bytes()) {
+        if starts_with_ignore_case(rest, tag.as_bytes()) {
             let after = tag.len();
             match rest.get(after) {
                 None => return Some(HtmlStart { kind: 1 }),
@@ -343,8 +342,11 @@ fn block_tag_at(rest: &[u8]) -> Option<u8> {
     if name_end == 0 {
         return None;
     }
-    let name = rest[..name_end].to_ascii_lowercase();
-    if !BLOCK_TAGS.iter().any(|tag| tag.as_bytes() == &name[..]) {
+    let name = &rest[..name_end];
+    if !BLOCK_TAGS
+        .iter()
+        .any(|tag| tag.as_bytes().eq_ignore_ascii_case(name))
+    {
         return None;
     }
     match rest.get(name_end) {
@@ -376,17 +378,26 @@ fn complete_tag_alone(rest: &[u8]) -> bool {
 /// Whether the line at the cursor is an HTML block end condition for `kind`.
 /// Only kinds 1 to 5 end this way; kinds 6 and 7 end at a blank line.
 pub(super) fn html_block_end(kind: u8, line: &[u8]) -> bool {
-    let lower = line.to_ascii_lowercase();
     match kind {
-        1 => ["</pre>", "</script>", "</style>", "</textarea>"]
-            .iter()
-            .any(|tag| contains_substring(&lower, tag.as_bytes())),
-        2 => contains_substring(&lower, b"-->"),
-        3 => contains_substring(&lower, b"?>"),
-        4 => lower.contains(&b'>'),
-        5 => contains_substring(&lower, b"]]>"),
+        // The closing tags match in any case; the other ends hold no
+        // letters.
+        1 => line.windows(2).enumerate().any(|(at, pair)| {
+            pair == b"</"
+                && ["</pre>", "</script>", "</style>", "</textarea>"]
+                    .iter()
+                    .any(|tag| starts_with_ignore_case(&line[at..], tag.as_bytes()))
+        }),
+        2 => contains_substring(line, b"-->"),
+        3 => contains_substring(line, b"?>"),
+        4 => line.contains(&b'>'),
+        5 => contains_substring(line, b"]]>"),
         _ => false,
     }
+}
+
+/// Whether `bytes` starts with `prefix`, ignoring ASCII case.
+fn starts_with_ignore_case(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
 /// Whether `haystack` contains `needle`.

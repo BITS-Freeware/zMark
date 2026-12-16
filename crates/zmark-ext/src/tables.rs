@@ -118,6 +118,10 @@ struct TableState {
     aligns: Vec<Option<Align>>,
     padded: usize,
     bytes: usize,
+    /// The row `try_continue` scanned to decide that the table goes on,
+    /// with the line's address and length, so `try_row` on the same
+    /// line takes it instead of scanning the line again.
+    scanned: Option<(usize, usize, Vec<Cell>)>,
 }
 
 impl Extension for Tables {
@@ -170,13 +174,23 @@ impl Extension for Tables {
         // least one cell; a blank line or anything else closes it, and
         // so does padding past the limit, checked before the row as the
         // reference checks it.
-        let full = ctx
-            .state::<TableState>()
-            .is_some_and(|state| state.padded > padding_limit(state.bytes));
-        if !full && scan_row(ctx.line()).is_some() {
-            ContinueOutcome::Continue
-        } else {
-            ContinueOutcome::Close
+        let line = ctx.line();
+        let key = (line.as_ptr() as usize, line.len());
+        let Some(state) = ctx.state::<TableState>() else {
+            return ContinueOutcome::Close;
+        };
+        if state.padded > padding_limit(state.bytes) {
+            return ContinueOutcome::Close;
+        }
+        let line = ctx.line();
+        match scan_row(line) {
+            Some((cells, _)) => {
+                if let Some(state) = ctx.state::<TableState>() {
+                    state.scanned = Some((key.0, key.1, cells));
+                }
+                ContinueOutcome::Continue
+            }
+            None => ContinueOutcome::Close,
         }
     }
 
@@ -290,6 +304,7 @@ impl Tables {
                 padded: 0,
                 // Both rows, each with its line ending.
                 bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
+                scanned: None,
             }),
         );
         // The header row and its cells join the table node.
@@ -338,19 +353,27 @@ impl Tables {
     /// A body row: the open table's continuation.
     fn try_row(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
         let line = ctx.line();
-        let Some((cells, _)) = scan_row(line) else {
+        let key = (line.as_ptr() as usize, line.len());
+        let line_len = line.len();
+        let Some(table) = ctx.open_node() else {
             return;
         };
-        let Some(table) = ctx.open_node() else {
+        // The row `try_continue` scanned on this line, or a fresh scan.
+        let scanned = ctx
+            .state::<TableState>()
+            .and_then(|state| state.scanned.take())
+            .filter(|&(at, len, _)| (at, len) == key)
+            .map(|(_, _, cells)| cells);
+        let Some(cells) = scanned.or_else(|| scan_row(ctx.line()).map(|(cells, _)| cells)) else {
             return;
         };
         let Some(state) = ctx.state::<TableState>() else {
             return;
         };
-        let aligns = state.aligns.clone();
+        let aligns = std::mem::take(&mut state.aligns);
         let columns = aligns.len();
         state.padded += columns.saturating_sub(cells.len());
-        state.bytes += line.len() + 1;
+        state.bytes += line_len + 1;
         // Positions in the line map to the source through the parser's
         // map: a NUL in the line was replaced with three bytes.
         let source = ctx.line_source_offsets();
@@ -366,14 +389,13 @@ impl Tables {
         arena.push_child(table, row);
         // Extra cells are dropped, missing cells padded empty.
         let mut cell_offsets = Vec::with_capacity(columns);
+        let mut cells = cells.into_iter();
         for index in 0..columns {
             // A padded cell sits, empty, at the row's end.
-            let (content, span) = match cells.get(index) {
-                Some(cell) => (
-                    cell.text.clone(),
-                    Span::new(source[cell.start], source[cell.end]),
-                ),
-                None => (String::new(), Span::empty(row_span.end)),
+            let cell = cells.next();
+            let span = match &cell {
+                Some(cell) => Span::new(source[cell.start], source[cell.end]),
+                None => Span::empty(row_span.end),
             };
             let mut attrs = Vec::new();
             if let Some(align) = aligns.get(index).and_then(|align| *align) {
@@ -390,15 +412,24 @@ impl Tables {
                 span,
             );
             arena.push_child(row, cell_id);
+            let (content, offsets) = match cell {
+                Some(cell) => (cell.text, Some(cell.offsets)),
+                None => (String::new(), None),
+            };
             let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
-            if let Some(cell) = cells.get(index) {
-                let offsets = cell.offsets.iter().map(|&at| source[at]).collect();
+            if let Some(mut offsets) = offsets {
+                for at in &mut offsets {
+                    *at = source[*at];
+                }
                 cell_offsets.push((cell_id, offsets));
             }
         }
         for (cell_id, offsets) in cell_offsets {
             ctx.set_text_offsets(cell_id, offsets);
+        }
+        if let Some(state) = ctx.state::<TableState>() {
+            state.aligns = aligns;
         }
         ctx.absorb_line();
     }
@@ -419,42 +450,37 @@ fn is_trim_space(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
 }
 
-/// `\|` unescapes to `|` inside a cell.
-fn unescape_pipes(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut offsets = Vec::with_capacity(raw.len());
-    let mut index = 0;
-    while index < raw.len() {
-        if raw[index] == b'\\' && raw.get(index + 1) == Some(&b'|') {
-            out.push(b'|');
-            offsets.push(index + 1);
-            index += 2;
-        } else {
-            out.push(raw[index]);
-            offsets.push(index);
-            index += 1;
-        }
-    }
-    (out, offsets)
-}
-
-/// Builds a cell's text: pipe unescaping, then trimming. Returns the
-/// text and, for each of its bytes, the byte's index in `raw`.
-fn cell_text(raw: &[u8]) -> (String, Vec<usize>) {
-    let (bytes, offsets) = unescape_pipes(raw);
-    let start = bytes
+/// Builds a cell's text: trimmed, with `\|` unescaped to `|`. Returns
+/// the text and, for each of its bytes, the byte's index in `raw` plus
+/// `base`. Trimming first gives the same text as unescaping first: the
+/// trimmed spaces and tabs are never half of an escape.
+fn cell_text(raw: &[u8], base: usize) -> (String, Vec<usize>) {
+    let start = raw
         .iter()
         .position(|&byte| !is_trim_space(byte))
-        .unwrap_or(bytes.len());
-    let end = bytes
+        .unwrap_or(raw.len());
+    let end = raw
         .iter()
         .rposition(|&byte| !is_trim_space(byte))
         .map_or(start, |position| position + 1)
         .max(start);
+    let trimmed = &raw[start..end];
+    let mut bytes = Vec::with_capacity(trimmed.len());
+    let mut offsets = Vec::with_capacity(trimmed.len());
+    let mut index = 0;
+    while index < trimmed.len() {
+        if trimmed[index] == b'\\' && trimmed.get(index + 1) == Some(&b'|') {
+            index += 1;
+        }
+        bytes.push(trimmed[index]);
+        offsets.push(base + start + index);
+        index += 1;
+    }
     // The row is a slice of a `str` cut at ASCII bytes, so the text is
     // UTF-8; a lossy conversion only guards the impossible case.
-    let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
-    (text, offsets[start..end].to_vec())
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned());
+    (text, offsets)
 }
 
 /// The delimiter row's shape: an optional leading pipe, one or more
@@ -549,6 +575,7 @@ fn scan_row_end(input: &[u8], offset: usize) -> usize {
 
 /// One scanned cell: its text, trimmed and with `\|` unescaped, and
 /// the trimmed content's byte range in the scanned input.
+#[derive(Debug)]
 struct Cell {
     text: String,
     /// The input index of each byte of `text`.
@@ -582,10 +609,10 @@ fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
                 .rev()
                 .take_while(|&&byte| is_trim_space(byte))
                 .count();
-            let (text, offsets) = cell_text(raw);
+            let (text, offsets) = cell_text(raw, offset);
             cells.push(Cell {
                 text,
-                offsets: offsets.iter().map(|index| offset + index).collect(),
+                offsets,
                 start: offset + lead,
                 end: offset + cell_matched - trail,
             });
@@ -655,10 +682,9 @@ fn render_row(children: &[RenderedChild<'_>], out: &mut String) {
 /// A cell's rendered HTML: `th` in the header row, `td` in the body,
 /// with the column's alignment as a style when it has one.
 fn render_cell(node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-    let head = node
-        .attrs
-        .iter()
-        .any(|(name, value)| name == "head" && value == &AttrValue::Str("true".to_owned()));
+    let head = node.attrs.iter().any(|(name, value)| {
+        name == "head" && matches!(value, AttrValue::Str(text) if text == "true")
+    });
     let tag = if head { "th" } else { "td" };
     out.push('<');
     out.push_str(tag);
@@ -680,9 +706,8 @@ fn render_cell(node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String)
 fn is_head_row(child: &RenderedChild<'_>) -> bool {
     child.node.is_some_and(|node| {
         node.kind == "table_row"
-            && node
-                .attrs
-                .iter()
-                .any(|(name, value)| name == "head" && value == &AttrValue::Str("true".to_owned()))
+            && node.attrs.iter().any(|(name, value)| {
+                name == "head" && matches!(value, AttrValue::Str(text) if text == "true")
+            })
     })
 }
