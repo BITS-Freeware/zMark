@@ -282,7 +282,8 @@ fn claim_split_in_a_later_cell_cuts_where_the_end_names() {
     assert_eq!(children.len(), 2, "node plus the literal rest");
     let (kind, ext, texts) = ext_under(&doc, para);
     assert_eq!(kind, "claimed");
-    assert_eq!(texts, vec!["ab".to_owned(), "%cd".to_owned()]);
+    // The two kept cells are one stretch of the text and make one node.
+    assert_eq!(texts, vec!["ab%cd".to_owned()]);
     let (_, ext_span) = span_of(src, &doc, ext);
     assert_eq!(ext_span, (0, 6));
     let (rest, rest_span) = span_of(src, &doc, children[1]);
@@ -325,11 +326,11 @@ fn claim_split_rounds_a_cut_down_to_a_character_boundary() {
 fn an_extension_pair_adopts_every_node_between_its_runs() {
     // kills: crates/zmark-core/src/inline/mod.rs:1967:64: replace == with != in Parser<'defs, 'a, 'ext>::insert_extension
     // The three nodes between the two `~~` runs move into the `strike`
-    // node as its children in order; adjacent text cells coalesce, so
-    // the trigger byte's `%` and the following `cd` arrive as one cell.
-    // With `==` flipped to `!=` the wiring inverts: the first child's
-    // next is cut and the last child keeps pointing at the run that is
-    // about to be killed, so the middle nodes drop out of the tree.
+    // node as its children in order, and being one stretch of plain
+    // text they make one text node there. With `==` flipped to `!=`
+    // the wiring inverts: the first child's next is cut and the last
+    // child keeps pointing at the run that is about to be killed, so
+    // the middle nodes drop out of the tree.
     let mut options = Options::new();
     options.extension(Arc::new(Strike));
     options.extension(Arc::new(Pct));
@@ -338,7 +339,7 @@ fn an_extension_pair_adopts_every_node_between_its_runs() {
     let para = paragraph(&doc);
     let (kind, _, texts) = ext_under(&doc, para);
     assert_eq!(kind, "strike");
-    assert_eq!(texts, vec!["ab".to_owned(), "%cd".to_owned()]);
+    assert_eq!(texts, vec!["ab%cd".to_owned()]);
 }
 
 #[test]
@@ -605,27 +606,24 @@ impl Extension for TildeScan {
 fn a_scanned_runs_text_node_spans_the_run() {
     // kills: crates/zmark-core/src/inline/mod.rs:664:35: replace - with + in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::scan_run
     // kills: crates/zmark-core/src/inline/mod.rs:664:35: replace - with / in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::scan_run
-    // The text node a scan_run pushes covers exactly the run's bytes:
-    // for the two-tilde run of `abc~~c` that is 3..5. With `+` the
-    // start lands past the run (an inverted range that maps to an
-    // empty span), with `/` it starts two bytes early and the node
-    // covers `c~~`.
+    // The text cell a scan_run pushes covers exactly the run's bytes:
+    // for the two-tilde run of `abc~~c` that is 3..5, where the text
+    // before it ends and the text after it starts, so the three are
+    // one stretch of plain text and make one node. With `+` the start
+    // lands past the run (an inverted range), with `/` it starts two
+    // bytes early; either way the run no longer reads as the bytes it
+    // covers and stays a node of its own between the other two.
     let src = "abc~~c\n";
     let mut options = Options::new();
     options.extension(Arc::new(TildeScan));
     let doc = parse_with(src, &options);
     let para = paragraph(&doc);
-    for &child in doc.arena.children(para) {
-        if let Node::Text(text) = doc.arena.kind(child) {
-            if text.as_ref() == "~~" {
-                let (slice, span) = span_of(src, &doc, child);
-                assert_eq!(slice, "~~");
-                assert_eq!(span, (3, 5));
-                return;
-            }
-        }
-    }
-    panic!("no run text node under the paragraph");
+    let children = doc.arena.children(para);
+    assert_eq!(children.len(), 1, "one text node for the whole line");
+    let (slice, span) = span_of(src, &doc, children[0]);
+    assert_eq!(slice, "abc~~c");
+    assert_eq!(span, (0, 6));
+    assert!(matches!(doc.arena.kind(children[0]), Node::Text(text) if text == "abc~~c"));
 }
 
 // ==== rest_of_line_runs_to_the_line_end ====
@@ -796,7 +794,7 @@ fn a_claim_takes_the_groups_delimiters_off_the_stack() {
             other => panic!("unexpected claimed child {other:?}"),
         })
         .collect();
-    assert_eq!(claimed_texts, vec!["~".to_owned(), "a".to_owned()]);
+    assert_eq!(claimed_texts, vec!["~a".to_owned()]);
     let (tail, _) = span_of(src, &doc, s_kids[2]);
     assert_eq!(tail, "b");
 }

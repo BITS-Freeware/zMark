@@ -448,6 +448,15 @@ impl<'a> Arena<'a> {
         start
     }
 
+    /// Takes the last `unfilled` places off `parent`'s child list, which
+    /// [`open_children`](Self::open_children) opened with more than its
+    /// caller came to fill. The room stays the list's own.
+    pub(crate) fn close_children(&mut self, parent: NodeId, unfilled: usize) {
+        let kids = &mut self.slots[parent.index()].kids;
+        debug_assert!(unfilled <= kids.len());
+        kids.len -= unfilled as u32;
+    }
+
     /// Fills the place `at` of `parent`'s child list, one of those
     /// [`open_children`](Self::open_children) gave it, with `child`.
     pub(crate) fn put_child(&mut self, parent: NodeId, at: usize, child: NodeId) {

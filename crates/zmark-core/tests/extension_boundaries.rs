@@ -184,7 +184,7 @@ fn a_block_prefix_never_ends_inside_a_character() {
         render_with(&document, &options),
         "<box><p>x &lt;y\nz</p>\n</box>"
     );
-    assert_eq!(text_span(&document, "x "), (2, 4));
+    assert_eq!(text_span(&document, "x <y"), (2, 6));
     assert_eq!(text_span(&document, "z"), (9, 10));
 }
 
@@ -205,7 +205,7 @@ fn a_block_prefix_over_a_nul_maps_back_to_the_source() {
         render_with(&document, &options),
         "<box><p>x &lt;y</p>\n</box>"
     );
-    assert_eq!(text_span(&document, "x "), (2, 4));
+    assert_eq!(text_span(&document, "x <y"), (2, 6));
 }
 
 /// Claims every `[`…`]` group, keeping its content's first `end`

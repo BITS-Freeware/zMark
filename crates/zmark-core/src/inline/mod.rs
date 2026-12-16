@@ -437,6 +437,7 @@ pub(crate) fn parse_inlines_into<'a>(
         &mut parser.pool,
         &mut parser.links,
         parser.head,
+        text,
         source,
         arena,
         parent,
@@ -549,7 +550,7 @@ impl Dispatch {
     /// text run: a stop byte, read past where it is guarded and none of
     /// its triggers' follow bytes come next. `bytes.len()` when the
     /// text runs to the end.
-    #[inline]
+    #[inline(always)]
     fn next_stop(&self, bytes: &[u8], from: usize) -> usize {
         let mut at = find_stop(bytes, from, &self.stops);
         while at < bytes.len() && self.guarded[usize::from(bytes[at])] && !self.fires_at(bytes, at)
@@ -630,8 +631,10 @@ fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
 }
 
 /// How many tree nodes the sibling list starting at `first` gives its
-/// parent: its alive cells, with an escaped character's wrapper counted
-/// as the children that take its place.
+/// parent at most: its alive cells, with an escaped character's wrapper
+/// counted as the children that take its place. Cells of plain text
+/// that join into one node make it fewer, which the attach walk finds
+/// as it goes and gives back.
 fn count_nodes(pool: &[Cell<'_>], first: Option<u32>) -> usize {
     let mut count = 0usize;
     let mut id = first;
@@ -646,6 +649,38 @@ fn count_nodes(pool: &[Cell<'_>], first: Option<u32>) -> usize {
         id = cell.next;
     }
     count
+}
+
+/// Whether `cell` goes on the stretch of plain text `before` is part
+/// of: both are plain text, and `cell` starts where `before` ends. The
+/// two then make one text node. What costs least and fails most often
+/// is asked first.
+#[inline]
+fn joins(before: &Cell<'_>, cell: &Cell<'_>, input: &str) -> bool {
+    matches!(cell.kind, Kind::Text(_))
+        && matches!(before.kind, Kind::Text(_))
+        && before.end == cell.start
+        && is_plain(before, input)
+        && is_plain(cell, input)
+}
+
+/// Whether a cell is plain text: a text cell that reads exactly as the
+/// bytes of the inline text its range covers. Text an escape, a
+/// character reference or an extension changed is not, and neither is a
+/// cell whose range was never recorded. Most plain cells are slices of
+/// the inline text, which where they point says without a look at
+/// their bytes; the others are the one-byte marks the scan leaves as
+/// text.
+fn is_plain(cell: &Cell<'_>, input: &str) -> bool {
+    let Kind::Text(text) = &cell.kind else {
+        return false;
+    };
+    let (start, end) = (cell.start as usize, cell.end as usize);
+    start < end
+        && text.len() == end - start
+        && input.as_bytes().get(start..end).is_some_and(|bytes| {
+            std::ptr::eq(bytes.as_ptr(), text.as_ptr()) || bytes == text.as_bytes()
+        })
 }
 
 /// The alive cells of the sibling list starting at `first`.
@@ -667,6 +702,8 @@ pub(crate) struct AttachFrame {
     parent: crate::arena::NodeId,
     next: Option<u32>,
     at: usize,
+    /// One past the last place the node's child list was opened with.
+    end: usize,
 }
 
 /// Moves the surviving pool cells into the arena as children of `parent`,
@@ -686,10 +723,11 @@ pub(crate) struct AttachFrame {
 /// tree's nodes own memory only where the text differs from its source
 /// (decision 0068).
 #[allow(clippy::too_many_arguments)]
-fn attach_pool<'a>(
-    pool: &mut [Cell<'_>],
+fn attach_pool<'a, 'i>(
+    pool: &mut [Cell<'i>],
     links: &mut [crate::node::LinkData<'_>],
     head: Option<u32>,
+    input: &'i str,
     source: &'a str,
     arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
@@ -707,6 +745,7 @@ fn attach_pool<'a>(
         parent,
         next: head,
         at,
+        end: at + roots,
     });
     // An escaped character's wrapper dissolves: the cells under it
     // take its place among its siblings, so nothing past the inline
@@ -720,22 +759,55 @@ fn attach_pool<'a>(
                 frame.next = resume;
                 continue;
             }
+            // Cells that joined into one node left places unfilled at
+            // the list's end.
+            if frame.at < frame.end {
+                arena.close_children(frame.parent, frame.end - frame.at);
+            }
             stack.pop();
             continue;
         };
-        let cell = &mut pool[cell_id as usize];
+        let cell = &pool[cell_id as usize];
         frame.next = cell.next;
         if !cell.alive {
             continue;
         }
-        let kind = std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")));
+        let (start, mut end) = (cell.start as usize, cell.end as usize);
+        // A run of plain text cells, each starting where the one before
+        // it ends, is one stretch of the inline text and makes one text
+        // node: the text between two constructs is not cut in pieces
+        // at the marks inside it that began nothing.
+        let mut joined = false;
+        if under_escape.is_none() && matches!(cell.kind, Kind::Text(_)) {
+            let mut last = cell;
+            let mut ahead = frame.next;
+            while let Some(next_id) = ahead {
+                let next = &pool[next_id as usize];
+                if next.alive {
+                    if !joins(last, next, input) {
+                        break;
+                    }
+                    end = next.end as usize;
+                    joined = true;
+                    last = next;
+                }
+                ahead = next.next;
+                frame.next = ahead;
+            }
+        }
+        let cell = &mut pool[cell_id as usize];
+        let kind = if joined {
+            Kind::Text(Cow::Borrowed(&input[start..end]))
+        } else {
+            std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")))
+        };
         let first_child = cell.first_child;
         if matches!(kind, Kind::Escaped) && under_escape.is_none() {
             under_escape = Some(frame.next);
             frame.next = first_child;
             continue;
         }
-        let span = span_map.map_span(cell.start as usize, cell.end as usize);
+        let span = span_map.map_span(start, end);
         let node = node_from_kind(kind, links, span, source);
         let id = match spare.take() {
             Some(id) => {
@@ -757,6 +829,7 @@ fn attach_pool<'a>(
                 parent: id,
                 next: first_child,
                 at,
+                end: at + children,
             });
         }
     }

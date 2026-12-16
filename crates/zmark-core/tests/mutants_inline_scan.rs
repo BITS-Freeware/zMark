@@ -41,6 +41,19 @@ fn span_of<'a>(src: &'a str, doc: &Document<'_>, id: NodeId) -> (&'a str, (usize
     (&src[span.start..span.end], (span.start, span.end))
 }
 
+/// The text and span of the paragraph's one child, which must be a
+/// text node: a line of plain text makes exactly one.
+fn only_text(src: &str, doc: &Document<'_>) -> (String, (usize, usize)) {
+    let para = paragraph(doc);
+    let children = doc.arena.children(para);
+    assert_eq!(children.len(), 1, "one text node for the whole line");
+    let Node::Text(text) = doc.arena.kind(children[0]) else {
+        panic!("the paragraph's child is not text");
+    };
+    let (_, span) = span_of(src, doc, children[0]);
+    (text.to_string(), span)
+}
+
 /// A minimal extension that registers `~` as an inline trigger byte.
 struct Tilde;
 
@@ -293,22 +306,14 @@ fn escaped_char_at_line_start_covers_both_bytes() {
 fn literal_backslash_span_covers_one_byte() {
     // kills: crates/zmark-core/src/inline/mod.rs:1195:74: replace - with / in Parser<'defs, 'a, 'ext>::handle_backslash
     // A backslash that escapes nothing is literal text covering exactly
-    // its own byte. A start computed by other means (here pos/1, i.e.
-    // the cursor) yields an empty span that hides the backslash.
+    // its own byte, between the text before it and the text after it,
+    // so the three make one text node. A start computed by other means
+    // (here pos/1, i.e. the cursor) gives the backslash an empty range:
+    // it no longer reads as the byte it covers and stays a node of its
+    // own.
     let src = "a\\ b\n";
     let doc = parse_with(src, &Options::new());
-    let para = paragraph(&doc);
-    for &child in doc.arena.children(para) {
-        if let Node::Text(text) = doc.arena.kind(child) {
-            if text == "\\" {
-                let (slice, span) = span_of(src, &doc, child);
-                assert_eq!(slice, "\\");
-                assert_eq!(span, (1, 2));
-                return;
-            }
-        }
-    }
-    panic!("no backslash text node under the paragraph");
+    assert_eq!(only_text(src, &doc), ("a\\ b".to_owned(), (0, 4)));
 }
 
 // ==== run_of_1001_backticks_is_literal_text ====
@@ -327,48 +332,29 @@ fn run_of_1001_backticks_is_literal_text() {
 #[test]
 fn long_backtick_run_span_starts_at_run_start() {
     // kills: crates/zmark-core/src/inline/mod.rs:1244:35: replace - with / in Parser<'defs, 'a, 'ext>::handle_backticks
-    // A literal over-cap run's text node must start at the run's first
-    // backtick (pos - numticks), not at a value computed by other means
-    // (here pos/numticks), which points into the prefix and mis-frames
-    // the run.
+    // A literal over-cap run's text must start at the run's first
+    // backtick (pos - numticks), where the text before it ends, so the
+    // two make one text node. A start computed by other means (here
+    // pos/numticks) points into the prefix: the run no longer reads as
+    // the bytes it covers and stays a node of its own.
     let ticks = "`".repeat(1001);
     let src = format!("abc{ticks}\n");
     let doc = parse_with(&src, &Options::new());
-    let para = paragraph(&doc);
-    for &child in doc.arena.children(para) {
-        if let Node::Text(text) = doc.arena.kind(child) {
-            if *text == ticks {
-                let (slice, span) = span_of(&src, &doc, child);
-                assert_eq!(slice, ticks);
-                assert_eq!(span, (3, 1004));
-                return;
-            }
-        }
-    }
-    panic!("no backtick run text node under the paragraph");
+    assert_eq!(only_text(&src, &doc), (format!("abc{ticks}"), (0, 1004)));
 }
 
 // ==== unmatched_backtick_run_span_covers_the_ticks ====
 #[test]
 fn unmatched_backtick_run_span_covers_the_ticks() {
     // kills: crates/zmark-core/src/inline/mod.rs:1263:30: replace - with / in Parser<'defs, 'a, 'ext>::handle_backticks
-    // When the remembered opener run is emitted as literal text its node
-    // must cover exactly the ticks (startpos - numticks). Dividing
-    // instead of subtracting shifts the start into the following text.
+    // When the remembered opener run is emitted as literal text it
+    // must cover exactly the ticks (startpos - numticks), up to where
+    // the text after it starts, so the two make one text node. Dividing
+    // instead of subtracting shifts the start into the run: it no
+    // longer reads as the bytes it covers and stays a node of its own.
     let src = "``x\n";
     let doc = parse_with(src, &Options::new());
-    let para = paragraph(&doc);
-    for &child in doc.arena.children(para) {
-        if let Node::Text(text) = doc.arena.kind(child) {
-            if text == "``" {
-                let (slice, span) = span_of(src, &doc, child);
-                assert_eq!(slice, "``");
-                assert_eq!(span, (0, 2));
-                return;
-            }
-        }
-    }
-    panic!("no backtick run text node under the paragraph");
+    assert_eq!(only_text(src, &doc), ("``x".to_owned(), (0, 3)));
 }
 
 // ==== entity_span_covers_the_reference ====
@@ -400,22 +386,17 @@ fn disabled_link_close_bracket_text_covers_one_byte() {
     // kills: crates/zmark-core/src/inline/mod.rs:1442:72: replace - with + in Parser<'defs, 'a, 'ext>::handle_close_bracket
     // kills: crates/zmark-core/src/inline/mod.rs:1442:72: replace - with / in Parser<'defs, 'a, 'ext>::handle_close_bracket
     // Inside a disabled link, the unmatched outer `]` is literal text
-    // covering exactly its own byte. `+` and `/` both move the span off
-    // the bracket, hiding where the disabled link ended.
+    // covering exactly its own byte, right after the text before it,
+    // so the two make the paragraph's last text node. `+` and `/` both
+    // move the range off the bracket: it no longer reads as the byte
+    // it covers and stays a node of its own.
     let src = "[a [b](c) d]\n";
     assert_eq!(html_of(src), "<p>[a <a href=\"c\">b</a> d]</p>\n");
     let doc = parse_with(src, &Options::new());
     let para = paragraph(&doc);
-    let mut found: Option<NodeId> = None;
-    for &child in doc.arena.children(para) {
-        if let Node::Text(text) = doc.arena.kind(child) {
-            if text == "]" {
-                found = Some(child);
-            }
-        }
-    }
-    let id = found.expect("no stray close bracket text under the paragraph");
-    let (slice, span) = span_of(src, &doc, id);
-    assert_eq!(slice, "]");
-    assert_eq!(span, (11, 12));
+    let last = *doc.arena.children(para).last().expect("children");
+    assert!(matches!(doc.arena.kind(last), Node::Text(text) if text == " d]"));
+    let (slice, span) = span_of(src, &doc, last);
+    assert_eq!(slice, " d]");
+    assert_eq!(span, (9, 12));
 }
