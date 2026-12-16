@@ -1220,7 +1220,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 self.close_from(depth);
             }
-            WalkResult::Matched => {}
+            WalkResult::Matched => {
+                // Most lines are text for the paragraph that is open
+                // or for a new one, and need none of what follows.
+                if self.extensions.is_none()
+                    && self.take_text_line(&mut cursor, line_offset, line_stop, next_line_start)
+                {
+                    return;
+                }
+            }
         }
 
         // Phase B: open the new blocks the line starts.
@@ -1246,6 +1254,57 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if !self.definition_tails.is_empty() {
             self.track_definitions(target, blank);
         }
+    }
+
+    /// Takes a line of plain paragraph text the short way, when every
+    /// open block matched it: text for the open paragraph, or the first
+    /// line of a new one in a container that holds blocks. The line's
+    /// first byte past its indentation rules every block start out (as
+    /// does an indentation of four columns, inside a paragraph), so the
+    /// phases after the walk would only add the line as text, flag the
+    /// paragraph as not ending blank and clear its ancestors' flags;
+    /// this does the same and returns true. It returns false, with
+    /// nothing done, for any other line.
+    fn take_text_line(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        line_offset: usize,
+        line_stop: usize,
+        next_line_start: usize,
+    ) -> bool {
+        let (pos, col) = cursor.find_nonspace();
+        let Some(&first) = cursor.line().get(pos) else {
+            return false;
+        };
+        let indent = col - cursor.col();
+        match self.open.last().unwrap().kind {
+            OpenKind::Paragraph { .. } => {
+                if indent < 4 && may_start_block(first) {
+                    return false;
+                }
+                cursor.skip_to_content();
+                self.append_paragraph_rest(cursor, line_offset, line_stop, next_line_start);
+            }
+            OpenKind::Document | OpenKind::BlockQuote | OpenKind::Item { .. } => {
+                if indent >= 4 || may_start_block(first) {
+                    return false;
+                }
+                cursor.skip_to_content();
+                self.open_paragraph(cursor, line_offset, line_stop, next_line_start);
+            }
+            _ => return false,
+        }
+        let at = self.open.len() - 1;
+        let target = self.open[at].id;
+        // An open paragraph's own flag is never set, so only a flagged
+        // ancestor leaves anything to clear.
+        if self.blank_reach != 0 {
+            self.update_last_line_blank(target, Some(at), false);
+        }
+        if !self.definition_tails.is_empty() {
+            self.track_definitions(target, false);
+        }
+        true
     }
 
     /// Matches the open containers against the line, consuming their prefix
