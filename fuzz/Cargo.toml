@@ -31,6 +31,9 @@ path = "../crates/zmark-mdast"
 [dependencies.zmark-ffi]
 path = "../crates/zmark-ffi"
 default-features = false
+# host_boundary drives the C entry points (decision 0075 put them behind
+# this feature).
+features = ["c-abi"]
 
 [dependencies.serde_json]
 version = "1"
