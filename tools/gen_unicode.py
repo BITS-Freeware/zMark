@@ -65,7 +65,7 @@ fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
 
 /// Whether the character counts as whitespace for emphasis flanking:
 /// Unicode Zs, Zl and Zp plus tab, newline, form feed and carriage return.
-pub(crate) fn is_space(c: char) -> bool {
+pub fn is_space(c: char) -> bool {
     // An ASCII character, which most are, needs no search.
     if c.is_ascii() {
         return matches!(c, '\\t' | '\\n' | '\\x0c' | '\\r' | ' ');
@@ -75,7 +75,7 @@ pub(crate) fn is_space(c: char) -> bool {
 
 /// Whether the character is Unicode punctuation (P*) or a symbol (S*),
 /// the classes that count as punctuation for emphasis flanking.
-pub(crate) fn is_punct_or_symbol(c: char) -> bool {
+pub fn is_punct_or_symbol(c: char) -> bool {
     // Every ASCII punctuation character is in P* or S*, and no other
     // ASCII character is.
     if c.is_ascii() {
