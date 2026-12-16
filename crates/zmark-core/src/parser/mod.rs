@@ -15,7 +15,7 @@ mod cursor;
 pub(crate) mod gathered;
 mod leaf;
 #[doc(hidden)]
-pub mod textmap;
+pub(crate) mod textmap;
 
 use crate::arena::{Arena, NodeId};
 use crate::node::{

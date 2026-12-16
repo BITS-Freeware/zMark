@@ -123,7 +123,8 @@ Instructions for one parse and render of the 256 KiB document:
   list items with continuation lines (2.1), emphasis (1.7), and block
   quotes (1.7).
 - The extension API loses `CloseCtx::take_text_map`,
-  `CloseCtx::set_text_map`, and `TextMap`. A close hook that moves
+  `CloseCtx::set_text_map`, and the `parser::textmap` module with its
+  `TextMap` type. A close hook that moves
   text nodes needs no replacement: the mapping moves with them.
 - The short ways are more code. With decisions 0078 to 0080 the full
   WebAssembly module grows from 994,709 to 1,008,258 bytes (415,364

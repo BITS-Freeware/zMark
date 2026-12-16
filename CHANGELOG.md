@@ -341,7 +341,7 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 ### Removed
 
 - `CloseCtx::take_text_map`, `CloseCtx::set_text_map`, and the
-  `TextMap` type (decision 0077). The mapping of a text to the source
+  `parser::textmap` module with its `TextMap` type (decision 0077). The mapping of a text to the source
   is filed under its text node, so text a close hook moves keeps its
   spans with no help from the hook.
 
