@@ -10,6 +10,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Extension::inline_trigger_follow` and `Extension::block_start_bytes`
+  (decision 0079): an extension declares the bytes that must follow
+  one of its trigger bytes, and the bytes a line must begin with, for
+  its hooks to act. Where they do not, the hook is not called and the
+  text is not cut. Both have defaults that call the hooks wherever
+  they were called before. Every built-in extension declares its own.
 - Streamed extension rendering (decision 0076): an extension lists
   kinds in `Extension::stream_kinds` and writes their opening and
   closing through `render_open` and `render_close`, with the children
@@ -152,6 +158,34 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Less work per line, per leaf block, and per inline node (decision
+  0077). A text that is one stretch of the source maps to it by its
+  start and keeps no line record, a line of prose skips the walk over
+  block starts, a leaf of plain text skips the inline phase, inline
+  nodes attach with exact child lists, and the renderer writes them in
+  a direct loop. Output is unchanged. A 256 KiB document of READMEs
+  takes 30% fewer instructions as CommonMark (25.7M to 18.0M, where
+  pulldown-cmark takes 15.5M) and 33% fewer with GFM (30.5M to 20.4M).
+- A stretch of plain text is one text node (decision 0078). A mark
+  that began no construct (a lone asterisk, a bracket pair that is no
+  link, a literal backslash) no longer cuts the text around it into
+  pieces, and neither does an extension's trigger byte where the
+  extension cannot act. HTML is unchanged; trees, and the JSON tree
+  export, have fewer text nodes. A decoded character reference and an
+  escaped character stay nodes of their own.
+- Reference links share a budget of expanded bytes (decision 0080):
+  their destinations and titles may add up to the document's size, or
+  100,000 bytes where it is smaller, as in cmark. A reference past
+  that stays text and is reported as a problem.
+- Each extension on a shared inline trigger byte is asked in
+  registration order until one takes the byte (decision 0079). A hook
+  that declined used to end the walk.
+- An angle-bracket link destination with a line ending after a
+  backslash is not a link, as in the specification, commonmark.js,
+  and cmark after 0.31.2 (decision 0065's amendment).
+- The autolink's email pass gives a piece cut from text that holds a
+  decoded character reference its own span, where each piece took the
+  whole text's span.
 - Tables, strikethrough, highlight, math, wiki links, and description
   lists, terms, and items stream their HTML (decision 0076). Output is
   unchanged; a table-heavy README takes 29% fewer instructions, and
@@ -304,8 +338,23 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   provenance and PyPI files carry attestations naming the workflow run
   that built them.
 
+### Removed
+
+- `CloseCtx::take_text_map`, `CloseCtx::set_text_map`, and the
+  `TextMap` type (decision 0077). The mapping of a text to the source
+  is filed under its text node, so text a close hook moves keeps its
+  spans with no help from the hook.
+
 ### Fixed
 
+- A run of unclosed `<![CDATA[` openers took time quadratic in its
+  length (464 ms for 144 KB); an unclosed section is now remembered,
+  as unclosed comments already were (decision 0080).
+- Emphasis beside the punctuation marks and symbols of Unicode 14 and
+  15, the emoji of 2021 to 2023 among them: the table that classes
+  characters for delimiter runs was Unicode 13's, so `a*🫠*b` was
+  emphasis here and not in cmark 0.31.2. The table is Unicode 15.1's,
+  the same set as cmark's.
 - After an engine panic in a binding's parse or update, an error a
   host extension had latched during the failed run stayed latched and
   was reported with the next document. The bindings now drop it, and
@@ -411,6 +460,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Security
 
+- One long link reference definition and many short references no
+  longer write an output quadratic in the input (16 MiB of HTML from
+  a small document, under `Options::safe()` too): reference expansion
+  is bounded by the document's size (decision 0080).
 - The extension sandbox requires wasmtime 51.0.1, which fixes the
   advisories against 51.0.0 that cargo-deny reported on 2026-12-05
   (RUSTSEC-2026-0633 onward), among them guest-triggered host panics,

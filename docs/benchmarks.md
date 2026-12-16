@@ -127,6 +127,28 @@ through a `Session`. Peak memory on 4 MiB of READMEs fell from
 46.3 MB to 32.0 MB (decision 0072). The cross-engine battery's rerun
 holds the comparison with the other engines.
 
+### 2026-12-16 — after the engine audit (decisions 0077 to 0080)
+
+Instructions for one parse and render of the cross-engine battery's
+256 KiB document of READMEs (cachegrind on the battery's Rust
+harness, the cost of zero renders subtracted, every engine at equal
+options):
+
+| engine                         | CommonMark | GFM   |
+| ------------------------------ | ---------- | ----- |
+| zMark after decision 0076      | 25.7M      | 30.5M |
+| zMark after decisions 0077–0080 | 18.0M      | 20.4M |
+| pulldown-cmark                 | 15.5M      | 15.5M |
+| comrak                         | 27.6M      | 29.0M |
+
+zMark is at 1.17x pulldown-cmark as CommonMark, from 1.66x, and at
+1.31x with GFM, from 1.96x. The same document with `\r\n` line endings
+takes 21.0M as CommonMark. By construct, on documents of one construct
+each, the ratio to pulldown-cmark runs from 0.80 (link reference
+definitions) and 1.04 (one-line paragraphs) to 1.7 (emphasis, block
+quotes) and 2.1 (character references and escapes, list items with
+continuation lines); decision 0077 lists what remains.
+
 ## Incremental updates (M11)
 
 What an editor keystroke costs in `zmark-incremental`, measured as a

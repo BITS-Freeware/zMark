@@ -29,10 +29,10 @@ what it needs:
 | hook             | runs                                                     | used by                     |
 | ---------------- | -------------------------------------------------------- | --------------------------- |
 | `declare`        | at registration: names the node kinds and options it adds | every extension             |
-| `try_start`      | per line, after the built-in block scanners fail          | tables, front matter, definition lists |
+| `try_start`      | per line that begins with one of its `block_start_bytes`, after the built-in block scanners fail | tables, front matter, definition lists |
 | `try_continue`   | per line, for its open block frame                        | front matter, definition lists |
 | `close`          | when its open frame closes                                | most block extensions        |
-| `inline_trigger` | per inline subject, at registered trigger bytes           | strikethrough               |
+| `inline_trigger` | per inline subject, at registered trigger bytes that its `inline_trigger_follow` bytes come after | strikethrough, autolink |
 | `post_process`   | once, after the tree is complete, with parent context     | heading IDs, task lists, the raw-HTML filter, footnotes |
 | `render`         | when the renderer meets one of its node kinds             | every extension with output |
 
@@ -63,6 +63,50 @@ Built-in extensions enforce the reference implementations' limits
 (table column count, footnote nesting) the way the core does; loaded
 extensions inherit the format's limits (M6). A hook that returns an
 error aborts the parse with a span-carrying problem, not a panic.
+
+## Saying where a hook can act
+
+Two declarations keep an extension from costing a document anything
+where it has nothing to do (decision 0079). Both are optional, and
+both are promises: the parser does not call the hook where the
+declaration rules it out.
+
+`block_start_bytes` returns the bytes one of which must begin a
+line's content (the first byte of `BlockStartCtx::line`) for
+`try_start` to open or convert a block there. A line that begins with
+any other byte does not reach the hook, and when no registered
+extension declared the byte, a line of paragraph text skips the walk
+over block starts altogether. While the innermost open block is the
+extension's own, as while a table takes its rows, every line still
+reaches the hook. An extension that starts no blocks returns
+`Some(&[])`. The default, `None`, declares nothing: the hook is called
+on every line, and no line takes the short way.
+
+`inline_trigger_follow(byte)` returns the bytes that must come right
+after a trigger byte for `inline_trigger` to act on it: `ww.` after
+the `w` of a `www.` link. Elsewhere the byte is literal text and does
+not end the text run it is in, so a trigger on a common letter or
+mark neither calls the hook nor cuts the text at every occurrence.
+The default, no bytes, calls the hook at every occurrence.
+
+When several extensions list the same trigger byte, each is asked in
+registration order until one moves the cursor. A hook that takes
+nothing leaves the byte to the next, and a byte none took is literal
+text.
+
+## Text nodes
+
+A stretch of plain text between two constructs is one text node
+(decision 0078): a mark that began nothing does not cut it. A decoded
+character reference and an escaped character are text nodes of their
+own, so every text node either reads exactly as the source bytes its
+span covers or is one decoded piece. A `post_process` pass that scans
+text can rely on the first and must allow for the second: a word can
+still span two nodes where one of them is a decoded reference.
+
+A close hook that moves text nodes to another block has nothing to
+carry along: each text node's mapping to the source moves with it
+(decision 0077).
 
 ## Blocks that take whole lines
 
