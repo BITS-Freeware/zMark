@@ -2252,6 +2252,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     &mut self.problems,
                     self.extensions,
                     span_map,
+                    lone,
                 );
             } else {
                 stack.extend(self.arena.children(id).iter().rev().copied());

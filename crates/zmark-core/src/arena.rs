@@ -424,6 +424,48 @@ impl<'a> Arena<'a> {
         self.set_parent(child, parent);
     }
 
+    /// Gives `parent`, which has no children, room for exactly `count`
+    /// and counts them as its children at once; the caller fills each
+    /// place with [`put_child`](Self::put_child) before anything reads
+    /// the list. Returns the first place. A pass that knows how many
+    /// children a node gets (the inline phase does, for every node)
+    /// leaves no spare room behind this way.
+    pub(crate) fn open_children(&mut self, parent: NodeId, count: usize) -> usize {
+        debug_assert_eq!(self.slots[parent.index()].kids.len(), 0);
+        if count == 0 {
+            return 0;
+        }
+        self.changed(parent);
+        let range = self.slots[parent.index()].kids;
+        let (start, cap) = if count <= range.cap() {
+            (range.start(), range.cap())
+        } else {
+            let start = self.kids.len();
+            self.kids.resize(start + count, NodeId::VACANT);
+            (start, count)
+        };
+        self.slots[parent.index()].kids = Kids::new(start, count, cap);
+        start
+    }
+
+    /// Fills the place `at` of `parent`'s child list, one of those
+    /// [`open_children`](Self::open_children) gave it, with `child`.
+    pub(crate) fn put_child(&mut self, parent: NodeId, at: usize, child: NodeId) {
+        debug_assert!(self.slots[parent.index()].kids.range().contains(&at));
+        self.kids[at] = child;
+        self.set_parent(child, parent);
+    }
+
+    /// Makes the node `id` over as a node of `kind` at `span`, keeping
+    /// its place under its parent. The inline phase turns a leaf block's
+    /// text node into the first inline node of that text this way, so
+    /// the text node leaves nothing dead behind.
+    pub(crate) fn remake(&mut self, id: NodeId, kind: Node<'a>, span: Span) {
+        self.changed(id);
+        self.nodes[id.index()] = kind;
+        self.slots[id.index()].span = Offsets::pack(span);
+    }
+
     /// Removes and returns the last child of `parent`, if any.
     pub fn pop_child(&mut self, parent: NodeId) -> Option<NodeId> {
         if self.slots[parent.index()].kids.len == 0 {
