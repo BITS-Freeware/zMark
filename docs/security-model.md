@@ -410,6 +410,19 @@ offered (decision 0061's M20 amendment), so a hook's depth costs heap
 like every other walk. The tests run these depths on a 256 KiB
 stack.
 
+Slots (decision 0081) let a render hook's HTML be finished after the
+render: a hook writes U+0000, a key, U+0000, and an extension that
+fills slots replaces it. A document cannot write one, because the
+parser turns every U+0000 in a source into U+FFFD before anything
+renders, so no text, code, attribute or raw HTML from a document
+reaches the slot search as a mark. While a filling extension is
+registered, every mark that is not a valid slot, and every mark in a
+filler's output, becomes U+FFFD, so filling never runs twice over its
+own output. A filler's HTML is the host's own, trusted like any hook
+output. A hook may render another document from inside a render; each
+level of that nesting uses the call stack, so the host bounds it, as
+it bounds any recursion of its own.
+
 ### Output formats in every binding
 
 The JSON tree, mdast and CommonMark outputs (decision 0060) are the

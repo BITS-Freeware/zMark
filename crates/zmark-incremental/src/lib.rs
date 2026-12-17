@@ -1032,7 +1032,7 @@ fn assemble<'old, 'new>(
         }
     }
 
-    Document::from_parts(arena, root, link_defs, defs, problems)
+    Document::from_parts(arena, root, link_defs, defs, problems, new_source)
 }
 
 /// The roots of the blocks a window replaces, in the previous document.
@@ -1168,7 +1168,7 @@ fn assemble_owned<'old, 'new>(
         }
     }
     kept.extend(tail_problems);
-    Document::from_parts(arena, root, link_defs, defs, kept)
+    Document::from_parts(arena, root, link_defs, defs, kept, new_source)
 }
 
 /// How a mounted node's spans and borrowed text move from the source

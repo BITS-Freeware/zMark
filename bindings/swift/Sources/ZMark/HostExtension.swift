@@ -154,16 +154,25 @@ public struct ZMarkHostHooks {
     /// `renderKinds` — a core kind such as `link`, `paragraph` or
     /// `inline_html`, or another extension's kind. The attributes hold
     /// the node's data first (a link's `destination`, raw HTML's
-    /// `literal`), and each child arrives with its kind and HTML.
-    /// Returning `nil` lets the node render as it would without the
-    /// hook.
+    /// `literal`), each child arrives with its kind and HTML, and
+    /// `span` is the node's range in the source in UTF-8 bytes, so
+    /// `source.utf8` sliced by it is the node as written. Returning
+    /// `nil` lets the node render as it would without the hook. A hook
+    /// may leave a slot, `"\u{0}" + key + "\u{0}"` (a key of 1 to 128
+    /// ASCII letters, digits, `-`, `_`, `.`, `:` and `/`), which
+    /// `fillSlot` fills once the render is over, and may parse and
+    /// render another document.
     public var renderKind: ((_ kind: String, _ attributes: [ZMarkAttribute],
-                             _ children: [(kind: String, html: String)])
+                             _ children: [(kind: String, html: String)],
+                             _ span: Range<Int>)
         throws -> String?)?
     /// Called at the start of every render.
     public var beginRender: (() throws -> Void)?
     /// HTML to follow the document's last block, or `nil`.
     public var documentSuffix: (() throws -> String?)?
+    /// Once the render is over, the HTML for a slot a render hook
+    /// left, or `nil` to let the next extension fill it.
+    public var fillSlot: ((_ key: String) throws -> String?)?
 
     public init() {}
 }
@@ -399,15 +408,19 @@ extension ZMarkOptions {
             render_kind:
                 box.hooks.renderKind == nil
                     ? nil
-                    : { ctx, kind, kindLen, attrs, attrsLen, children, childrenLen, out in
+                    : { ctx, kind, kindLen, attrs, attrsLen, children, childrenLen,
+                        start, end, out in
                         hostRenderKind(ctx, kind, kindLen, attrs, attrsLen,
-                                       children, childrenLen, out)
+                                       children, childrenLen, start, end, out)
                     },
             begin_render: box.hooks.beginRender == nil ? nil : { ctx in
                 hostBeginRender(ctx)
             },
             document_suffix: box.hooks.documentSuffix == nil ? nil : { ctx, out in
                 hostDocumentSuffix(ctx, out)
+            },
+            fill_slot: box.hooks.fillSlot == nil ? nil : { ctx, key, keyLen, out in
+                hostFillSlot(ctx, key, keyLen, out)
             })
 
         do {
@@ -789,11 +802,12 @@ private func hostRenderKind(
     _ kind: UnsafePointer<UInt8>?, _ kindLen: Int,
     _ attrs: UnsafePointer<zmark_attr>?, _ attrsLen: Int,
     _ children: UnsafePointer<zmark_child>?, _ childrenLen: Int,
+    _ start: Int, _ end: Int,
     _ out: UnsafeMutablePointer<zmark_rendered>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
-    guard let hook = box.hooks.renderKind, let out,
+    guard let hook = box.hooks.renderKind, let out, start <= end,
           let kind = text(kind, kindLen) else { return 0 }
     var list: [(kind: String, html: String)] = []
     if let children {
@@ -802,7 +816,8 @@ private func hostRenderKind(
         }
     }
     do {
-        guard let html = try hook(kind, readAttrs(attrs, attrsLen), list) else { return 0 }
+        guard let html = try hook(kind, readAttrs(attrs, attrsLen), list, start..<end)
+        else { return 0 }
         out.pointee = rendered(html, box)
         return 1
     } catch { return fail(error) }
@@ -814,6 +829,21 @@ private func hostBeginRender(_ ctx: UnsafeMutableRawPointer?) -> Int32 {
     guard let hook = box.hooks.beginRender else { return 0 }
     do { try hook() } catch { return fail(error) }
     return 0
+}
+
+private func hostFillSlot(
+    _ ctx: UnsafeMutableRawPointer?,
+    _ key: UnsafePointer<UInt8>?, _ keyLen: Int,
+    _ out: UnsafeMutablePointer<zmark_rendered>?
+) -> Int32 {
+    let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
+    box.clearPending()
+    guard let hook = box.hooks.fillSlot, let out, let key = text(key, keyLen) else { return 0 }
+    do {
+        guard let html = try hook(key) else { return 0 }
+        out.pointee = rendered(html, box)
+        return 1
+    } catch { return fail(error) }
 }
 
 private func hostDocumentSuffix(

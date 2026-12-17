@@ -347,6 +347,23 @@ pub struct CoreNode<'a> {
     pub kind: &'a str,
     /// The attributes the parse phase set on the node, in set order.
     pub attrs: &'a [(Name, AttrValue)],
+    /// The node's span in [`source`](Self::source): the bytes it was
+    /// parsed from, markers included (a heading's `#` run, a quote's
+    /// `>`). An extension may give its nodes any span, so read the
+    /// text with [`source_text`](Self::source_text), which checks it.
+    pub span: crate::span::Span,
+    /// The whole source the document was parsed from (decision 0081).
+    pub source: &'a str,
+}
+
+impl<'a> CoreNode<'a> {
+    /// The source text the node was parsed from, or `None` when its
+    /// span does not fall on character boundaries inside the source,
+    /// which only a span an extension set can do.
+    #[must_use]
+    pub fn source_text(&self) -> Option<&'a str> {
+        self.source.get(self.span.start..self.span.end)
+    }
 }
 
 /// The children of a claimed core node, handed to
@@ -589,6 +606,37 @@ impl std::fmt::Display for OptionError {
 
 impl std::error::Error for OptionError {}
 
+/// The character that opens and closes a slot in a render hook's
+/// output (decision 0081). The parser turns every U+0000 in a source
+/// into U+FFFD, so no document can write one: only a hook can.
+pub const SLOT_MARK: char = '\0';
+
+/// The longest slot key, in bytes.
+pub const MAX_SLOT_KEY: usize = 128;
+
+/// Whether `key` can name a slot: 1 to [`MAX_SLOT_KEY`] bytes of ASCII
+/// letters, digits, `-`, `_`, `.`, `:` and `/`.
+#[must_use]
+pub fn is_slot_key(key: &str) -> bool {
+    !key.is_empty()
+        && key.len() <= MAX_SLOT_KEY
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
+}
+
+/// The slot a render hook writes where HTML it can only know after
+/// the render belongs: [`SLOT_MARK`], the key, [`SLOT_MARK`]. Once
+/// the last node and every document suffix have rendered, the
+/// renderer offers each slot left in the output to the extensions
+/// that [fill slots](Extension::fills_slots) and puts their HTML in
+/// its place. `None` when `key` is not a valid slot key
+/// ([`is_slot_key`]).
+#[must_use]
+pub fn slot(key: &str) -> Option<String> {
+    is_slot_key(key).then(|| format!("{SLOT_MARK}{key}{SLOT_MARK}"))
+}
+
 /// An extension: hooks for block starts and continuation, inline
 /// triggers, post-processing passes, and renderers for its node kinds.
 ///
@@ -751,6 +799,29 @@ pub trait Extension: Send + Sync {
     /// opened during the render closes here.
     fn document_suffix(&self, out: &mut String) {
         let _ = out;
+    }
+
+    /// Whether this extension fills slots (decision 0081). Only when
+    /// some registered extension does is the finished output searched
+    /// for slots; with none, the renderer pays nothing.
+    fn fills_slots(&self) -> bool {
+        false
+    }
+
+    /// Fills one slot a render hook left (see [`slot`]): writes the
+    /// slot's HTML to `out` and returns true, or returns false to let
+    /// the next filling extension, in registration order, have it. A
+    /// slot no extension fills renders as nothing.
+    ///
+    /// The renderer calls it once per slot, in output order, after the
+    /// last node and every [`document_suffix`](Self::document_suffix)
+    /// have rendered, so what the hooks collected during the render
+    /// (headings for a table of contents, identifiers already taken)
+    /// is complete. Its output is final: a [`SLOT_MARK`] in it becomes
+    /// U+FFFD rather than another slot.
+    fn fill_slot(&self, key: &str, out: &mut String) -> bool {
+        let _ = (key, out);
+        false
     }
 
     /// Runs once after the document tree is complete, before the

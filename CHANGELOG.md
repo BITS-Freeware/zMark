@@ -109,6 +109,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   a whole span from a trigger, and `begin_render`/`document_suffix`
   bracket every render. Host extensions get all of it, plus a front
   matter delimiter, in C, Swift, Python and JavaScript.
+- Whole-document steps around the render hooks (decision 0081):
+  `CoreNode` carries each node's `span` and the document's `source`
+  (`source_text()` reads the node as written), and host extensions get
+  the span in their own string units. A render hook may leave a slot,
+  U+0000, a key, U+0000, which `fill_slot` fills once the render is
+  over (`fillSlot` in JavaScript and Swift, `fill_slot` in C and
+  Python), for a table of contents or identifiers that depend on the
+  whole document. A hook may parse and render another document, now
+  pinned in every binding.
 - `heading_identifiers` and `footnotes` take an `id_prefix` option,
   for ids such as `user-content-intro` and `user-content-fn-1`.
 - JavaScript: `UpdatedDocument.changedSpansUtf16()`, the change spans
@@ -152,6 +161,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- The C `render_kind` hook takes the node's span as `source_start` and
+  `source_end` before `out`, and the host vtable ends with
+  `fill_slot`; Python's `render_kind` callback takes the span as a
+  fourth argument (decision 0081). `render_kind` was never in a
+  released version.
 - Tables, strikethrough, highlight, math, wiki links, and description
   lists, terms, and items stream their HTML (decision 0076). Output is
   unchanged; a table-heavy README takes 29% fewer instructions, and

@@ -145,15 +145,21 @@ export class Document {
  * column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
  * `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
  * children)`, `renderOverride(kind, attrs, children)`,
- * `renderKind(kind, attrs, children)`, `beginRender()` and
- * `documentSuffix()`. `inlineTrigger` returns a kind name to tag the
+ * `renderKind(kind, attrs, children, span)`, `beginRender()`,
+ * `documentSuffix()` and `fillSlot(key)`. `inlineTrigger` returns a kind name to tag the
  * delimiter run at the cursor, or `{ kind, take, attrs? }` to claim
  * `take` characters from the cursor as one node. Its `column`, a
  * claim's `take` and a bracket claim's `end` count UTF-16 code units,
  * the way JS strings index, so `text.slice(column)` is the rest of
  * the line. `renderKind` sees the
- * node's data as attributes and its children as `[kind, html]` pairs,
- * and returns the node's HTML or `null` to let it render as usual.
+ * node's data as attributes, its children as `[kind, html]` pairs and
+ * its `[start, end]` span in the source, in UTF-16 code units (so
+ * `source.slice(start, end)` is the node as written), and returns the
+ * node's HTML or `null` to let it render as usual. A render hook may
+ * leave a slot, `"\0" + key + "\0"` (a key of 1 to 128 ASCII
+ * letters, digits, `-`, `_`, `.`, `:` and `/`); once the render is
+ * over, `fillSlot(key)` returns its HTML, or `null` to let the next
+ * extension fill it. A hook may parse and render another document.
  * An absent hook declines; a hook that throws surfaces as a parse
  * problem.
  */
