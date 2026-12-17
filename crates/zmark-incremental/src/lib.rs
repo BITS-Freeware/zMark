@@ -1050,7 +1050,7 @@ fn assemble<'old, 'new>(
     // The kept links took what they took before; the bytes of the
     // links in the blocks the window replaced stay counted, which only
     // sends a later update to the full parse sooner.
-    Document::from_parts(arena, root, link_defs, defs, problems)
+    Document::from_parts(arena, root, link_defs, defs, problems, new_source)
         .with_reference_expansion(previous.reference_expansion)
 }
 
@@ -1188,7 +1188,7 @@ fn assemble_owned<'old, 'new>(
         }
     }
     kept.extend(tail_problems);
-    Document::from_parts(arena, root, link_defs, defs, kept)
+    Document::from_parts(arena, root, link_defs, defs, kept, new_source)
         .with_reference_expansion(reference_expansion)
 }
 

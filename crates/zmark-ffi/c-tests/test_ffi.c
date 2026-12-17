@@ -71,6 +71,10 @@ static const char *render_with(zmark_options *options, const char *data,
 static int site_variables = 0;
 static char site_buffer[256];
 static char site_suffix[64];
+/* The source being rendered, so the hook can check each span, and
+ * whether every span it saw held the node as written. */
+static const char *site_source = NULL;
+static int site_spans_ok = 1;
 
 static const zmark_attr *find_attr(const zmark_attr *attrs, size_t len, const char *name) {
     for (size_t i = 0; i < len; i++) {
@@ -112,12 +116,18 @@ static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_
 static int site_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
                             const zmark_attr *attrs, size_t attrs_len,
                             const zmark_child *children, size_t children_len,
-                            zmark_rendered *out) {
+                            size_t source_start, size_t source_end, zmark_rendered *out) {
     (void)ctx;
     if (kind_len == 8 && memcmp(kind, "variable", 8) == 0) {
         const zmark_attr *name = find_attr(attrs, attrs_len, "name");
         if (name == NULL || name->tag != ZMARK_ATTR_STR) {
             return -1;
+        }
+        /* The span holds the claim as written: `{{` name `}}`. */
+        if (site_source == NULL || source_end != source_start + name->text.len + 4 ||
+            memcmp(site_source + source_start, "{{", 2) != 0 ||
+            memcmp(site_source + source_start + 2, name->text.data, name->text.len) != 0) {
+            site_spans_ok = 0;
         }
         site_variables++;
         snprintf(site_buffer, sizeof(site_buffer), "<var>%.*s</var>", (int)name->text.len,
@@ -159,6 +169,75 @@ static int site_document_suffix(void *ctx, zmark_rendered *out) {
     out->tag = ZMARK_OUT_HTML;
     out->html.data = (const uint8_t *)site_suffix;
     out->html.len = strlen(site_suffix);
+    return 1;
+}
+
+/* Slots and a render from inside a hook (decision 0081): each code
+ * span renders as `n/` and a slot the fill hook gives the total, and a
+ * `/embed` paragraph renders another document through the C API. */
+static int count_spans = 0;
+static char count_buffer[64];
+static char count_total[16];
+static char embed_buffer[256];
+
+static int count_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
+                             const zmark_attr *attrs, size_t attrs_len,
+                             const zmark_child *children, size_t children_len,
+                             size_t source_start, size_t source_end, zmark_rendered *out) {
+    (void)ctx;
+    (void)attrs;
+    (void)attrs_len;
+    (void)children;
+    (void)children_len;
+    if (kind_len == 9 && memcmp(kind, "code_span", 9) == 0) {
+        count_spans++;
+        int used = snprintf(count_buffer, sizeof(count_buffer), "%d/", count_spans);
+        /* The slot: a zero byte, the key, a zero byte. */
+        memcpy(count_buffer + used, "\0of\0", 4);
+        out->tag = ZMARK_OUT_HTML;
+        out->html.data = (const uint8_t *)count_buffer;
+        out->html.len = (size_t)used + 4;
+        return 1;
+    }
+    if (kind_len == 9 && memcmp(kind, "paragraph", 9) == 0 &&
+        source_end - source_start == 6 && site_source != NULL &&
+        memcmp(site_source + source_start, "/embed", 6) == 0) {
+        zmark_options *inner = zmark_options_create();
+        zmark_string html = {NULL, 0};
+        char err[128];
+        if (zmark_options_enable_builtin(inner, "strikethrough", 13, err, sizeof(err)) !=
+                ZMARK_OK ||
+            zmark_render_html(inner, "~~x~~\n", 6, &html, err, sizeof(err)) != ZMARK_OK ||
+            html.len + 32 > sizeof(embed_buffer)) {
+            zmark_options_free(inner);
+            return -1;
+        }
+        snprintf(embed_buffer, sizeof(embed_buffer), "<section>%s</section>\n", html.data);
+        zmark_string_free(html);
+        zmark_options_free(inner);
+        out->tag = ZMARK_OUT_HTML;
+        out->html.data = (const uint8_t *)embed_buffer;
+        out->html.len = strlen(embed_buffer);
+        return 1;
+    }
+    return 0;
+}
+
+static int count_begin(void *ctx) {
+    (void)ctx;
+    count_spans = 0;
+    return 0;
+}
+
+static int count_fill_slot(void *ctx, const uint8_t *key, size_t key_len, zmark_rendered *out) {
+    (void)ctx;
+    if (key_len != 2 || memcmp(key, "of", 2) != 0) {
+        return 0;
+    }
+    snprintf(count_total, sizeof(count_total), "%d", count_spans);
+    out->tag = ZMARK_OUT_HTML;
+    out->html.data = (const uint8_t *)count_total;
+    out->html.len = strlen(count_total);
     return 1;
 }
 
@@ -652,15 +731,44 @@ int main(void) {
         const char *expected =
             "<p>Hi <var>user</var> <a href=\"/p/x\">a</a> <a href=\"y.html\">b</a> "
             "<var>site</var></p>\n<!-- 2 -->\n";
+        site_source = source;
         for (int round = 0; round < 2; round++) {
             html = render_with(options, source, strlen(source), err, sizeof(err), &len);
             CHECK(html != NULL && strcmp(html, expected) == 0,
                   "trigger claims, render_kind, front matter and suffix (render %d): %s",
                   round + 1, html ? html : err);
         }
+        CHECK(site_spans_ok, "render_kind gets each claim's span in bytes");
+        site_source = NULL;
         html = render_with(options, "plain\n", 6, err, sizeof(err), &len);
         CHECK(html != NULL && strcmp(html, "<p>plain</p>\n") == 0,
               "the suffix declines when nothing was collected: %s", html ? html : err);
+        zmark_options_free(options);
+
+        zmark_span counted[2] = {{(const uint8_t *)"code_span", 9},
+                                 {(const uint8_t *)"paragraph", 9}};
+        memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
+        vtable.name.data = (const uint8_t *)"count";
+        vtable.name.len = 5;
+        vtable.render_kinds = counted;
+        vtable.render_kinds_len = 2;
+        vtable.render_kind = count_render_kind;
+        vtable.begin_render = count_begin;
+        vtable.fill_slot = count_fill_slot;
+        options = zmark_options_create();
+        status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "a host extension fills slots: %s", err);
+        const char *counted_source = "`a` `b`\n\n/embed\n\n`c`\n";
+        site_source = counted_source;
+        html = render_with(options, counted_source, strlen(counted_source), err, sizeof(err),
+                           &len);
+        site_source = NULL;
+        CHECK(html != NULL &&
+                  strcmp(html, "<p>1/3 2/3</p>\n<section><p><del>x</del></p>\n</section>\n"
+                               "<p>3/3</p>\n") == 0,
+              "slots are filled after the render, and a hook renders another document: %s",
+              html ? html : err);
         zmark_options_free(options);
 
         zmark_span bad_kind = {(const uint8_t *)"document", 8};

@@ -346,11 +346,13 @@ the same way:
 | M21               | 1,009,145 | 422,801 |
 | no C exports      |   989,809 | 413,871 |
 | decision 0076     |   994,709 | 415,364 |
-| decisions 0077–0080 | 1,008,258 | 418,805 |
+| decision 0081     | 1,006,193 | 418,188 |
+| decisions 0077–0080 | 1,015,514 | 421,817 |
 | budget            | 1,048,576 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
-| decisions 0077–0080 |   422,766 | 183,738 |
+| decision 0081     |   418,863 | 181,708 |
+| decisions 0077–0080 |   426,995 | 185,064 |
 | its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in

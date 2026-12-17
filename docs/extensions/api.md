@@ -282,6 +282,58 @@ stream (a description's definition, which unwraps a tight paragraph,
 does not); `crates/zmark-ext/tests/table_stream.rs` holds the tables to
 the HTML their collected rendering writes.
 
+## Where a node came from
+
+Every node a render hook gets carries its span and the document's
+source (decision 0081): `CoreNode::span` is the byte range the node
+was parsed from, `CoreNode::source` the whole source, and
+`CoreNode::source_text()` the node as written, `None` only for a span
+an extension set outside the source. The span covers the node's
+markers too: a heading's `#` run and closing sequence, a setext
+underline, a container's `>` on continuation lines. An identifier
+taken from a heading as written, with `{{name}}` rather than the
+variable's value, starts from there.
+
+Host extensions get the span in their language's string units, the
+units their other offsets count: bytes in C (`source_start`,
+`source_end`) and Swift (a `Range<Int>` over `utf8`), UTF-16 code
+units in JavaScript (`[start, end]`, for `source.slice`), characters
+in Python (`(start, end)`, for `source[start:end]`).
+
+## Slots filled after the render
+
+Some HTML can only be written once the whole document has rendered: a
+table of contents before the headings it lists, an identifier that
+must avoid every identifier the document's raw HTML uses. A render
+hook leaves a slot where such HTML belongs, U+0000, a key, U+0000
+(`zmark_core::extension::slot(key)` writes one; a key is 1 to 128
+ASCII letters, digits, `-`, `_`, `.`, `:` and `/`), and collects what
+it needs while the render goes on.
+
+After the last node and every `document_suffix`, the renderer offers
+each slot in the output, in output order, to the extensions whose
+`fills_slots` is true, in registration order. `fill_slot(key, out)`
+writes the slot's HTML and returns true, or returns false to pass it
+on; a slot no extension fills renders as nothing. Prefix keys with the
+extension's name when several extensions fill slots.
+
+No document can forge a slot: the parser turns every U+0000 in a
+source into U+FFFD. While any extension fills slots, a U+0000 that
+does not open a valid slot becomes U+FFFD, and so does one in a
+filler's output, so the result holds none. With no filling extension,
+the output is never searched.
+
+## Rendering from inside a hook
+
+A render hook may parse and render another document, with the options
+of the render it is in or with others: transclusion renders the
+embedded document with its own options and its own nesting limit.
+The inner render runs `begin_render`, `document_suffix` and the slot
+fill for itself, so an extension registered on both renders keeps the
+outer render's state across the call (or the embed uses another
+instance). Each level of embedding takes a level of the call stack;
+the host bounds the depth.
+
 ## Claiming a whole span
 
 A trigger hook either tags a delimiter run (emphasis-style pairing)
@@ -297,7 +349,9 @@ carry what the span holds.
 what it collects; `document_suffix` appends HTML after the last block,
 the way footnote definitions follow the document. Together with
 `render_kind` they carry a house footnote or endnote style: number
-each reference as it renders, then list the notes at the end.
+each reference as it renders, then list the notes at the end. Slots
+(above) carry what must go earlier in the document than the point
+where it is known.
 
 ## Id prefixes
 

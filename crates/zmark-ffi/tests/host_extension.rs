@@ -9,7 +9,7 @@ use std::sync::Arc;
 use zmark_core::extension::Extension;
 use zmark_ffi::safe::{
     AttrValue, BracketClaim, ContinueConsume, ContinueDecision, HostError, HostExtension,
-    HostHooks, KindDecl, NodeClaim, Options, OwnedDocument, StartConsume, StartDecision,
+    HostHooks, KindDecl, NodeClaim, Options, OwnedDocument, SpanUnits, StartConsume, StartDecision,
     TriggerDecision,
 };
 
@@ -520,7 +520,9 @@ fn render_kind_renders_some_core_nodes_and_declines_others() {
         let mut built = HostHooks::default();
         built.render_kinds = vec!["link".to_string(), "paragraph".to_string()];
         built.render_kind = Some(Box::new(
-            |node: &zmark_ffi::safe::CoreNode<'_>, children: &[(String, String)]| {
+            |node: &zmark_ffi::safe::CoreNode<'_>,
+             _span: (usize, usize),
+             children: &[(String, String)]| {
                 let attr = |name: &str| {
                     node.attrs
                         .iter()
@@ -581,7 +583,9 @@ fn begin_render_and_document_suffix_bracket_every_render() {
         let mut built = HostHooks::default();
         built.render_kinds = vec!["code_span".to_string()];
         built.render_kind = Some(Box::new(
-            move |node: &zmark_ffi::safe::CoreNode<'_>, _children: &[(String, String)]| {
+            move |node: &zmark_ffi::safe::CoreNode<'_>,
+                  _span: (usize, usize),
+                  _children: &[(String, String)]| {
                 let Some((_, AttrValue::Str(literal))) =
                     node.attrs.iter().find(|(key, _)| key == "literal")
                 else {
@@ -619,6 +623,159 @@ fn begin_render_and_document_suffix_bracket_every_render() {
     // A second render starts afresh.
     assert_eq!(render("a`x` b`y`\n", &options), expected);
     assert_eq!(render("plain\n", &options), "<p>plain</p>\n");
+}
+
+/// The span `render_kind` gets counts the host's own units, however
+/// far into a source with wide characters the node sits.
+#[test]
+fn render_kind_spans_count_the_hosts_units() {
+    let line = "é 😀 `x` a\n\n";
+    let source = line.repeat(40) + "`last`\n";
+    for units in [SpanUnits::Bytes, SpanUnits::Utf16, SpanUnits::Chars] {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let hooks = {
+            let mut built = HostHooks::default();
+            built.span_units = units;
+            built.render_kinds = vec!["code_span".to_string()];
+            built.render_kind = Some(Box::new(
+                move |node: &zmark_ffi::safe::CoreNode<'_>,
+                      span: (usize, usize),
+                      _children: &[(String, String)]| {
+                    record
+                        .lock()
+                        .unwrap()
+                        .push(((node.span.start, node.span.end), span));
+                    Ok(None)
+                },
+            ));
+            built
+        };
+        let mut options = Options::new();
+        options
+            .enable_host(extension("spans", vec![], vec![], hooks))
+            .unwrap();
+        render(&source, &options);
+        let in_units = |bytes: usize| -> usize {
+            let before = &source[..bytes];
+            match units {
+                SpanUnits::Utf16 => before.encode_utf16().count(),
+                SpanUnits::Chars => before.chars().count(),
+                _ => bytes,
+            }
+        };
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 41, "{units:?}");
+        for &((start, end), span) in seen.iter() {
+            assert!(source[start..end].starts_with('`'), "{units:?}");
+            assert_eq!(span, (in_units(start), in_units(end)), "{units:?}");
+        }
+    }
+}
+
+/// Slots a render hook leaves are filled once the render is over, so
+/// a hook can write what only the whole document tells it.
+#[test]
+fn fill_slot_fills_what_render_hooks_leave() {
+    let count = Arc::new(std::sync::Mutex::new(0usize));
+    let (reset, bump, total) = (Arc::clone(&count), Arc::clone(&count), Arc::clone(&count));
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["code_span".to_string()];
+        built.render_kind = Some(Box::new(
+            move |_node: &zmark_ffi::safe::CoreNode<'_>,
+                  _span: (usize, usize),
+                  _children: &[(String, String)]| {
+                let mut count = bump.lock().unwrap();
+                *count += 1;
+                Ok(Some(format!("{}/\0of\0", *count)))
+            },
+        ));
+        built.begin_render = Some(Box::new(move || {
+            *reset.lock().unwrap() = 0;
+            Ok(())
+        }));
+        built.fill_slot = Some(Box::new(move |key: &str| {
+            Ok((key == "of").then(|| total.lock().unwrap().to_string()))
+        }));
+        built
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("count", vec![], vec![], hooks))
+        .unwrap();
+    assert_eq!(
+        render("`a` `b`\n\n`c`\n", &options),
+        "<p>1/3 2/3</p>\n<p>3/3</p>\n"
+    );
+    assert_eq!(render("`a`\n", &options), "<p>1/1</p>\n");
+}
+
+/// A failing `fill_slot` latches like any hook: the slot renders as
+/// nothing and the error surfaces as a problem.
+#[test]
+fn a_failing_fill_slot_latches() {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["code_span".to_string()];
+        built.render_kind = Some(Box::new(
+            |_node: &zmark_ffi::safe::CoreNode<'_>,
+             _span: (usize, usize),
+             _children: &[(String, String)]| Ok(Some("[\0k\0]".to_string())),
+        ));
+        built.fill_slot = Some(Box::new(|_key: &str| Err("no luck".to_string())));
+        built
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("broken", vec![], vec![], hooks))
+        .unwrap();
+    let document = OwnedDocument::parse("`a`\n", Some(&options)).unwrap();
+    assert_eq!(document.render_html().unwrap(), "<p>[]</p>\n");
+    assert!(
+        document
+            .problems()
+            .iter()
+            .any(|problem| problem.message.contains("no luck")),
+        "{:?}",
+        document.problems()
+    );
+}
+
+/// A hook may parse and render another document from inside a render:
+/// transclusion, with options of the embedded document's own.
+#[test]
+fn a_hook_renders_another_document() {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.render_kinds = vec!["paragraph".to_string()];
+        built.render_kind = Some(Box::new(
+            |node: &zmark_ffi::safe::CoreNode<'_>,
+             _span: (usize, usize),
+             _children: &[(String, String)]| {
+                if node.source_text() != Some("/embed") {
+                    return Ok(None);
+                }
+                let mut inner = Options::new();
+                inner.enable_builtin("strikethrough").unwrap();
+                let document = OwnedDocument::parse("~~gone~~ *kept*\n", Some(&inner))
+                    .map_err(|error| format!("{error:?}"))?;
+                let html = document
+                    .render_html()
+                    .map_err(|error| format!("{error:?}"))?;
+                Ok(Some(format!("<section>{html}</section>\n")))
+            },
+        ));
+        built
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("embed", vec![], vec![], hooks))
+        .unwrap();
+    assert_eq!(
+        render("~~a~~\n\n/embed\n", &options),
+        "<p>~~a~~</p>\n<section><p><del>gone</del> <em>kept</em></p>\n</section>\n"
+    );
 }
 
 /// A host extension can claim a front matter delimiter, which the core

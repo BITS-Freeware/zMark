@@ -500,10 +500,13 @@ pub type ZMarkHookRenderOverride = Option<
 /// `render_kinds` (decision 0061). `attrs` arrive typed: the node's own
 /// data first (a link's `destination`, a heading's `level`, raw HTML's
 /// `literal`), then the attributes a claim or its extension set.
-/// `children` holds each child's kind and HTML. Writes a
-/// `zmark_rendered` into `out` and returns `1` to render, returns `0`
-/// to decline — the node then renders as it would without the hook —
-/// or returns negative on failure.
+/// `children` holds each child's kind and HTML. `source_start` and
+/// `source_end` are the node's span in the parsed source, in bytes
+/// (decision 0081): a heading's text as written, `#` run included, is
+/// the source between them. Writes a `zmark_rendered` into `out` and
+/// returns `1` to render, returns `0` to decline — the node then
+/// renders as it would without the hook — or returns negative on
+/// failure.
 pub type ZMarkHookRenderKind = Option<
     unsafe extern "C" fn(
         ctx: *mut c_void,
@@ -513,6 +516,8 @@ pub type ZMarkHookRenderKind = Option<
         attrs_len: usize,
         children: *const ZMarkChild,
         children_len: usize,
+        source_start: usize,
+        source_end: usize,
         out: *mut ZMarkRendered,
     ) -> i32,
 >;
@@ -528,6 +533,21 @@ pub type ZMarkHookBeginRender = Option<unsafe extern "C" fn(ctx: *mut c_void) ->
 /// `0` to add nothing, or negative on failure.
 pub type ZMarkHookDocumentSuffix =
     Option<unsafe extern "C" fn(ctx: *mut c_void, out: *mut ZMarkRendered) -> i32>;
+
+/// `fill-slot`: fills one slot a render hook left in its output — the
+/// byte `0`, the key, the byte `0` — once the render is over and every
+/// document suffix is written (decision 0081). Writes the slot's HTML
+/// into `out` and returns `1`, returns `0` to let the next extension
+/// fill it (a slot no extension fills renders as nothing), or returns
+/// negative on failure.
+pub type ZMarkHookFillSlot = Option<
+    unsafe extern "C" fn(
+        ctx: *mut c_void,
+        key: *const u8,
+        key_len: usize,
+        out: *mut ZMarkRendered,
+    ) -> i32,
+>;
 
 /// Frees a host's context once nothing in the engine refers to it.
 pub type ZMarkFreeCtx = Option<unsafe extern "C" fn(ctx: *mut c_void)>;
@@ -613,6 +633,8 @@ pub struct ZMarkHostVTable {
     pub begin_render: ZMarkHookBeginRender,
     /// The `document_suffix` hook, or null.
     pub document_suffix: ZMarkHookDocumentSuffix,
+    /// The `fill_slot` hook, or null.
+    pub fill_slot: ZMarkHookFillSlot,
 }
 
 impl Default for ZMarkHostVTable {
@@ -628,10 +650,10 @@ impl Default for ZMarkHostVTable {
 // all valid when zero.
 unsafe impl crate::sized::SizedStruct for ZMarkHostVTable {
     const C_NAME: &'static str = "zmark_host_vtable";
-    // The 1.0 table ends with `document_suffix`; hooks a later release
+    // The 1.0 table ends with `fill_slot`; hooks a later release
     // appends go after it and leave this unchanged.
-    const MIN_SIZE: usize = std::mem::offset_of!(ZMarkHostVTable, document_suffix)
-        + std::mem::size_of::<ZMarkHookDocumentSuffix>();
+    const MIN_SIZE: usize =
+        std::mem::offset_of!(ZMarkHostVTable, fill_slot) + std::mem::size_of::<ZMarkHookFillSlot>();
 }
 
 // ---------------------------------------------------------------------------
@@ -771,10 +793,15 @@ pub type OverrideHook =
     Box<dyn Fn(&CoreNode<'_>, &[String], &mut String) -> Result<bool, String> + Send + Sync>;
 
 /// The `render-kind` hook: renders one node of a listed kind from its
-/// kind, typed attributes and children (each child's kind and HTML),
-/// or `None` to decline so the node renders as usual.
-pub type RenderKindHook =
-    Box<dyn Fn(&CoreNode<'_>, &[(String, String)]) -> Result<Option<String>, String> + Send + Sync>;
+/// kind, typed attributes, span and children (each child's kind and
+/// HTML), or `None` to decline so the node renders as usual. The span
+/// counts [`HostHooks::span_units`]; the node's own span, in bytes, is
+/// on the [`CoreNode`].
+pub type RenderKindHook = Box<
+    dyn Fn(&CoreNode<'_>, (usize, usize), &[(String, String)]) -> Result<Option<String>, String>
+        + Send
+        + Sync,
+>;
 
 /// The `begin-render` hook: called once at the start of every render.
 pub type BeginRenderHook = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
@@ -782,6 +809,25 @@ pub type BeginRenderHook = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 /// The `document-suffix` hook: HTML to follow the document's last
 /// block, or `None` for nothing.
 pub type SuffixHook = Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
+
+/// The `fill-slot` hook: the HTML for the slot named by the key, or
+/// `None` to let the next extension fill it.
+pub type FillSlotHook = Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>;
+
+/// The units the span a `render-kind` hook gets counts: bytes for C
+/// and Swift, UTF-16 code units for JavaScript, characters for Python
+/// — each language's own string index (decision 0081).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpanUnits {
+    /// UTF-8 bytes.
+    #[default]
+    Bytes,
+    /// UTF-16 code units.
+    Utf16,
+    /// Unicode scalar values.
+    Chars,
+}
 
 /// The closure surface: one boxed callback per hook, every hook
 /// optional. A `None` hook declines.
@@ -839,6 +885,10 @@ pub struct HostHooks {
     pub begin_render: Option<BeginRenderHook>,
     /// `document-suffix`: HTML to follow the document's last block.
     pub document_suffix: Option<SuffixHook>,
+    /// `fill-slot`: the HTML for one slot a render hook left.
+    pub fill_slot: Option<FillSlotHook>,
+    /// The units of the span `render_kind` gets.
+    pub span_units: SpanUnits,
 }
 
 // ---------------------------------------------------------------------------
@@ -866,6 +916,8 @@ impl Default for HostHooks {
             render_kind: None,
             begin_render: None,
             document_suffix: None,
+            fill_slot: None,
+            span_units: SpanUnits::Bytes,
         }
     }
 }
@@ -1133,6 +1185,9 @@ pub struct HostExtension {
     /// The latched error, if any: shared with the C-adapted callbacks
     /// so a negative return latches the same way a panic does.
     error: Arc<Mutex<Option<String>>>,
+    /// The source the last span conversion indexed, for spans in
+    /// units other than bytes; cleared at every render's start.
+    offsets: Mutex<Option<OffsetIndex>>,
 }
 
 // The contract this type exists for: the host's context pointer is
@@ -1451,6 +1506,7 @@ impl HostExtension {
             hooks,
             cleanup,
             error,
+            offsets: Mutex::new(None),
         })
     }
 
@@ -2051,6 +2107,7 @@ unsafe fn hooks_from_vtable(
             let error = Arc::clone(&error);
             Box::new(
                 move |node: &CoreNode,
+                      span: (usize, usize),
                       children: &[(String, String)]|
                       -> Result<Option<String>, String> {
                     let c_attrs = typed_attrs_to_c(node.attrs);
@@ -2073,6 +2130,8 @@ unsafe fn hooks_from_vtable(
                             c_attrs.len(),
                             c_children.as_ptr(),
                             c_children.len(),
+                            span.0,
+                            span.1,
                             slot.as_mut_ptr(),
                         )
                     };
@@ -2135,6 +2194,31 @@ unsafe fn hooks_from_vtable(
                 }
             }) as SuffixHook
         }),
+        fill_slot: vtable.fill_slot.map(|hook| {
+            let error = Arc::clone(&error);
+            Box::new(move |key: &str| -> Result<Option<String>, String> {
+                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                // SAFETY: the host contract; the key borrows a string
+                // that outlives the call, and a return of 1 means the
+                // hook wrote the rendering.
+                let status = unsafe { hook(ctx.ptr(), key.as_ptr(), key.len(), slot.as_mut_ptr()) };
+                if status < 0 {
+                    return Err(latch_shared(
+                        &error,
+                        format!("the fill-slot hook failed with status {status}"),
+                    ));
+                }
+                if status == 0 {
+                    return Ok(None);
+                }
+                // SAFETY: the contract — the hook returned 1.
+                match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
+                    Some(html) => Ok(Some(html)),
+                    None => Err("the fill-slot hook returned a malformed rendering".to_string()),
+                }
+            }) as FillSlotHook
+        }),
+        span_units: SpanUnits::Bytes,
     }
 }
 
@@ -2571,7 +2655,8 @@ impl Extension for HostExtension {
             }
             rendered.push((kind, std::mem::take(&mut scratch)));
         }
-        match self.call_result(|| hook(node, &rendered)) {
+        let span = self.span_in_units(node);
+        match self.call_result(|| hook(node, span, &rendered)) {
             Some(html) => {
                 out.push_str(&html);
                 true
@@ -2581,6 +2666,12 @@ impl Extension for HostExtension {
     }
 
     fn begin_render(&self) {
+        // A source the index was built for may be gone by now, and a
+        // new one may sit at its address.
+        *self
+            .offsets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         if let Some(hook) = &self.hooks.begin_render {
             let _: Option<()> = self.call_result(|| hook().map(|()| None));
         }
@@ -2592,6 +2683,122 @@ impl Extension for HostExtension {
                 out.push_str(&html);
             }
         }
+    }
+
+    fn fills_slots(&self) -> bool {
+        self.hooks.fill_slot.is_some()
+    }
+
+    fn fill_slot(&self, key: &str, out: &mut String) -> bool {
+        let Some(hook) = &self.hooks.fill_slot else {
+            return false;
+        };
+        match self.call_result(|| hook(key)) {
+            Some(html) => {
+                out.push_str(&html);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
+impl HostExtension {
+    /// The node's span in the units the hooks count. Byte spans pass
+    /// through; other units go through an index of the source, built
+    /// once per source and render, so converting every hooked node's
+    /// span costs about as much as reading the source once.
+    fn span_in_units(&self, node: &CoreNode<'_>) -> (usize, usize) {
+        let (start, end) = (node.span.start, node.span.end);
+        if self.hooks.span_units == SpanUnits::Bytes {
+            return (start, end);
+        }
+        let mut cached = self
+            .offsets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let fresh = cached
+            .as_ref()
+            .is_none_or(|index| !index.indexes(node.source, self.hooks.span_units));
+        if fresh {
+            *cached = Some(OffsetIndex::new(node.source, self.hooks.span_units));
+        }
+        let index = cached.as_ref().expect("built above");
+        (
+            index.convert(node.source, start),
+            index.convert(node.source, end),
+        )
+    }
+}
+
+/// Converts byte offsets in one source to UTF-16 code units or
+/// characters: the count at the first character boundary of every
+/// 64-byte block, so a conversion counts at most one block's
+/// characters.
+struct OffsetIndex {
+    /// The source's address and length: which source this indexes.
+    /// A render clears the index before it starts, so no other source
+    /// can take this one's address while the index lives.
+    source: (usize, usize),
+    units: SpanUnits,
+    /// Empty for an ASCII source, where every unit is one byte.
+    marks: Vec<(usize, usize)>,
+}
+
+impl OffsetIndex {
+    const BLOCK: usize = 64;
+
+    fn new(source: &str, units: SpanUnits) -> Self {
+        let mut marks = Vec::new();
+        if !source.is_ascii() {
+            marks.reserve(source.len() / Self::BLOCK + 1);
+            let mut counted = 0;
+            for (at, ch) in source.char_indices() {
+                while marks.len() * Self::BLOCK <= at {
+                    marks.push((at, counted));
+                }
+                counted += Self::width(units, ch);
+            }
+        }
+        Self {
+            source: (source.as_ptr() as usize, source.len()),
+            units,
+            marks,
+        }
+    }
+
+    fn width(units: SpanUnits, ch: char) -> usize {
+        match units {
+            SpanUnits::Utf16 => ch.len_utf16(),
+            SpanUnits::Chars => 1,
+            SpanUnits::Bytes => ch.len_utf8(),
+        }
+    }
+
+    fn indexes(&self, source: &str, units: SpanUnits) -> bool {
+        self.source == (source.as_ptr() as usize, source.len()) && self.units == units
+    }
+
+    /// `offset` in units: clamped to the source and moved back to a
+    /// character boundary, since an extension may set any span.
+    fn convert(&self, source: &str, offset: usize) -> usize {
+        let mut offset = offset.min(source.len());
+        while !source.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        if self.marks.is_empty() {
+            return offset;
+        }
+        let block = (offset / Self::BLOCK).min(self.marks.len() - 1);
+        let (mut from, mut counted) = self.marks[block];
+        if from > offset {
+            (from, counted) = self.marks[block - 1];
+        }
+        counted
+            + source[from..offset]
+                .chars()
+                .map(|ch| Self::width(self.units, ch))
+                .sum::<usize>()
     }
 }
 

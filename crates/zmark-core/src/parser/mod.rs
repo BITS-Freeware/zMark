@@ -154,6 +154,10 @@ pub struct Document<'a> {
     /// meet that limit. Not part of the stable API (decision 0069).
     #[doc(hidden)]
     pub reference_expansion: Option<usize>,
+    /// The source the document was parsed from. Every node's span
+    /// indexes it, and the renderer hands it to render hooks with each
+    /// node's span (decision 0081).
+    pub source: &'a str,
 }
 
 /// The least a document's reference links may expand to, in bytes; a
@@ -174,6 +178,7 @@ impl<'a> Document<'a> {
         link_defs: HashMap<String, LinkDef<'a>>,
         defs: Vec<SpannedDef<'a>>,
         problems: Vec<crate::problems::Problem>,
+        source: &'a str,
     ) -> Self {
         Document {
             arena,
@@ -182,6 +187,7 @@ impl<'a> Document<'a> {
             defs,
             problems,
             reference_expansion: Some(0),
+            source,
         }
     }
 
@@ -274,6 +280,7 @@ pub(crate) fn parse_reusing<'a>(
         problems,
         defs,
         reference_expansion: scratch.inline.reference_expansion(),
+        source: src,
     }
 }
 
@@ -423,6 +430,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         problems,
         defs,
         reference_expansion: scratch.inline.reference_expansion(),
+        source: src,
     }
 }
 
