@@ -164,8 +164,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   block starts, a leaf of plain text skips the inline phase, inline
   nodes attach with exact child lists, and the renderer writes them in
   a direct loop. Output is unchanged. A 256 KiB document of READMEs
-  takes 30% fewer instructions as CommonMark (25.7M to 18.0M, where
-  pulldown-cmark takes 15.5M) and 33% fewer with GFM (30.5M to 20.4M).
+  takes 30% fewer instructions as CommonMark (20.4M to 14.3M, where
+  pulldown-cmark takes 11.6M) and 35% fewer with GFM (27.5M to 17.8M).
+  Throughput on READMEs rises from 166 to about 230 MiB/s (115 to
+  about 174 with GFM), and peak memory falls from 7.0 to 5.1 bytes per
+  byte of input.
 - A stretch of plain text is one text node (decision 0078). A mark
   that began no construct (a lone asterisk, a bracket pair that is no
   link, a literal backslash) no longer cuts the text around it into

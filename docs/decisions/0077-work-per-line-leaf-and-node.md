@@ -3,8 +3,8 @@
 ## Context
 
 After decisions 0072 to 0076, one parse and render of the battery's
-256 KiB document of READMEs took 25.7M instructions as CommonMark,
-against 15.5M for pulldown-cmark and 27.6M for comrak, and 30.5M with
+256 KiB document of READMEs took 20.4M instructions as CommonMark,
+against 11.6M for pulldown-cmark and 20.2M for comrak, and 27.5M with
 the GFM extensions. An audit of the whole engine, one construct at a
 time, found that the tree was not the cost. A one-line paragraph of
 plain text, which needs a paragraph node, a text node, and three
@@ -96,24 +96,34 @@ all-extensions sets, before and after.
 
 ## Consequences
 
-Instructions for one parse and render of the 256 KiB document:
+Instructions for one parse and render of the 256 KiB document, on the
+battery as it stands after its own audit of 2026-12-16:
 
 | State | CommonMark | GFM |
 |---|---|---|
-| After decision 0076 | 25.7M | 30.5M |
-| Text maps and the per-line path | 21.5M | |
-| Inline attachment and plain leaves | 18.9M | |
-| The renderer's loop | 18.4M | 23.0M |
-| Decisions 0078 and 0079 | 18.4M | 21.0M |
-| Link fields and ASCII classing | 18.0M | 20.4M |
-| pulldown-cmark | 15.5M | 15.5M |
-| comrak | 27.6M | 29.0M |
+| After decision 0076 | 20.4M | 27.5M |
+| Text maps and the per-line path | 17.1M | 24.3M |
+| Inline attachment and plain leaves | 15.0M | 22.1M |
+| The renderer's loop | 14.4M | 21.4M |
+| Decisions 0078 and 0079 | 14.4M | 18.1M |
+| Link fields and ASCII classing | 14.3M | 17.8M |
+| pulldown-cmark | 11.6M | 11.7M |
+| comrak | 20.2M | 23.2M |
 
-- zMark is 1.17 times pulldown-cmark on this document as CommonMark,
-  where it was 1.66 times, and 1.31 times with GFM, where it was 1.96
+- zMark is 1.24 times pulldown-cmark on this document as CommonMark,
+  where it was 1.77 times, and 1.52 times with GFM, where it was 2.35
   times. A plain one-line paragraph costs 1.04 times
   pulldown-cmark's instructions.
-- A copy of the document with `\r\n` line endings takes 21.0M. Its
+- On the battery's 120 timed READMEs, throughput goes from 166 to
+  about 230 MiB/s as CommonMark and from 115 to about 174 MiB/s with
+  GFM, on a machine where pulldown-cmark runs at 340 and comrak at
+  160. A 98-byte comment takes 1.4 microseconds where it took 1.9,
+  and 1.0 through a session where it took 1.4.
+- Peak memory falls from 7.0 to 5.1 bytes per byte of input (7.8 to
+  5.6 with GFM), level with pulldown-cmark's 5.0, which builds no
+  tree: the line records are gone and child lists take exactly their
+  length.
+- A copy of the document with `\r\n` line endings takes 16.1M. Its
   multi-line paragraphs are still copies with line-by-line maps,
   because their text joins lines with `\n`. Keeping such text borrowed
   would put `\r\n` in the text every inline construct and every

@@ -129,22 +129,27 @@ holds the comparison with the other engines.
 
 ### 2026-12-16 — after the engine audit (decisions 0077 to 0080)
 
-Instructions for one parse and render of the cross-engine battery's
-256 KiB document of READMEs (cachegrind on the battery's Rust
-harness, the cost of zero renders subtracted, every engine at equal
-options):
+Measured on the cross-engine battery as it stands after its own audit
+of 2026-12-16, with its Rust harness built against each state and
+every engine at equal options. Instructions are for one parse and
+render of its 256 KiB document of READMEs (cachegrind, the cost of
+zero renders subtracted); throughput is over its 120 timed READMEs;
+memory is the growth in peak resident memory per byte of input.
 
-| engine                         | CommonMark | GFM   |
-| ------------------------------ | ---------- | ----- |
-| zMark after decision 0076      | 25.7M      | 30.5M |
-| zMark after decisions 0077–0080 | 18.0M      | 20.4M |
-| pulldown-cmark                 | 15.5M      | 15.5M |
-| comrak                         | 27.6M      | 29.0M |
+| engine                          | CommonMark | GFM   | CommonMark MiB/s | GFM MiB/s | memory per input byte |
+| ------------------------------- | ---------- | ----- | ---------------- | --------- | --------------------- |
+| zMark after decision 0076       | 20.4M      | 27.5M | 166              | 115       | 7.0                   |
+| zMark after decisions 0077–0080 | 14.3M      | 17.8M | 230              | 174       | 5.1                   |
+| pulldown-cmark                  | 11.6M      | 11.7M | 340              | 331       | 5.0                   |
+| comrak                          | 20.2M      | 23.2M | 160              | 136       |                       |
 
-zMark is at 1.17x pulldown-cmark as CommonMark, from 1.66x, and at
-1.31x with GFM, from 1.96x. The same document with `\r\n` line endings
-takes 21.0M as CommonMark. By construct, on documents of one construct
-each, the ratio to pulldown-cmark runs from 0.80 (link reference
+zMark is at 1.24x pulldown-cmark's instructions as CommonMark, from
+1.77x, and at 1.52x with GFM, from 2.35x. The throughput figures are
+medians of three interleaved rounds on a shared machine, where rounds
+differed by up to 6%. A 98-byte comment takes 1.4 microseconds, from
+1.9 (1.0 through a `Session`, from 1.4; pulldown-cmark 0.66). The same
+256 KiB document with `\r\n` line endings takes 16.1M as CommonMark.
+By construct, on documents of one construct each, the ratio to pulldown-cmark runs from 0.80 (link reference
 definitions) and 1.04 (one-line paragraphs) to 1.7 (emphasis, block
 quotes) and 2.1 (character references and escapes, list items with
 continuation lines); decision 0077 lists what remains.

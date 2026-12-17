@@ -3,7 +3,7 @@
 ## Context
 
 With the GFM extensions registered, the 256 KiB document of decision
-0077 took 23.0M instructions where plain CommonMark took 18.4M, and
+0077 took 21.4M instructions where plain CommonMark took 14.4M, and
 the document has few tables, strikethroughs, or bare links. Most of
 the difference was the engine asking extensions about text they could
 do nothing with.
@@ -65,10 +65,10 @@ the GFM extensions:
 
 | State | Instructions |
 |---|---|
-| Before | 23.0M |
-| Trigger follow bytes | 21.8M |
-| Block start bytes | 21.2M |
-| With decision 0078 and the email pass's scan | 21.0M |
+| Before | 21.4M |
+| Trigger follow bytes | 18.9M |
+| Block start bytes | 18.4M |
+| With decision 0078 and the email pass's scan | 18.1M |
 
 - The extension API grows by two defaulted methods. An extension that
   declares nothing behaves as before, except for the trigger order:
@@ -84,6 +84,6 @@ the GFM extensions:
   not take the short way for lines of text. Deriving the declarations
   for declarative packages, whose scanners the loader can read, is
   open.
-- What GFM still costs over CommonMark on this document, 2.4M
-  instructions, is mostly the email pass, which walks the finished
-  tree for `@`, and table parsing.
+- GFM still costs 3.5M instructions over CommonMark on this document.
+  The largest parts are the tables (about 1.0M) and the email pass,
+  which walks the finished tree for `@` (0.8M).

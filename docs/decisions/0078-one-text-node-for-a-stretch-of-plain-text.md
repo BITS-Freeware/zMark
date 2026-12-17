@@ -65,8 +65,8 @@ requires.
   piece of such a text took the whole text's span, so the spans of 198
   of the harness's records are tighter.
 - On the 256 KiB document the tree has 1% fewer nodes as CommonMark
-  (9,679 to 9,577), 10% fewer with GFM (10,890 to 9,782), and 20%
-  fewer with every built-in extension (12,565 to 10,069). The
+  (9,256 to 9,197), 18% fewer with GFM (11,385 to 9,344), and 27%
+  fewer with every built-in extension (13,172 to 9,607). The
   CommonMark instruction count is level, because finding the runs
   costs what the saved nodes gain there; the gain is with extensions,
   whose trigger bytes cut the most.
