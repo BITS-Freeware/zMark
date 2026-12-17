@@ -88,7 +88,10 @@ The other five were open:
   is looked for after the `]`, emphasis pairs inside it and never
   across it, and a marker never closed stays text, as an unclosed `[`
   does. Such a bracket alone does not count for `in_bracket`, so
-  autolinks form inside a note. Hosts reach it through the trigger
+  autolinks form inside a note, and `in_extension_bracket` tells a
+  match that the next unbalanced `]` closes it: the built-in autolink
+  ends a bare URL there, keeping balanced pairs. A footnote reference
+  inside resolves against the page's definitions. Hosts reach it through the trigger
   hook's new bracket decision: `ZMARK_INLINE_BRACKET` with the marker's
   length in `end` in C, `{ kind, open, attrs? }` in JavaScript,
   `{"kind": ..., "open": n}` in Python and `.bracket(kind:open:

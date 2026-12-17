@@ -17,6 +17,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   reach it through the trigger hook's bracket decision
   (`ZMARK_INLINE_BRACKET` in C, `{ kind, open }` in JavaScript,
   `{"kind": ..., "open": n}` in Python, `.bracket` in Swift).
+  `InlineTriggerCtx::in_extension_bracket` tells a match that the next
+  unbalanced `]` closes such a bracket; the autolink ends a URL there.
 - `InlineTriggerCtx::literal_span` finds a span closed by a run of
   exactly as many trigger bytes, as a code span is found, in linear
   time; `InlineTriggerCtx::line` gives a trigger the borrowed line and

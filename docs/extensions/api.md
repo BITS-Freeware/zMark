@@ -303,7 +303,10 @@ matching `]` makes one node of `kind` whose children are that content.
 No link is looked for after the `]`, emphasis never pairs across it,
 and a marker never closed stays text, as an unclosed `[` does. A
 bracket opened this way does not count for `in_bracket`, so autolinks
-still form inside a note. Host bindings reach it through the trigger
+still form inside a note; `in_extension_bracket` tells a match that
+the next unbalanced `]` closes the bracket, and the built-in autolink
+ends a URL before it. Footnote references inside resolve against the
+page's definitions. Host bindings reach it through the trigger
 hook's bracket decision: `ZMARK_INLINE_BRACKET` in C, `{ kind, open }`
 in JS, `{"kind": ..., "open": n}` in Python and `.bracket` in Swift
 (decision 0082).

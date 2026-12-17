@@ -1496,6 +1496,19 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.in_bracket()
     }
 
+    /// Whether the innermost open bracket is one an extension opened
+    /// (`open_bracket`). Its `]` will close it, so a match that could
+    /// run over a `]`, such as a bare URL, stops before an unbalanced
+    /// one.
+    #[must_use]
+    pub fn in_extension_bracket(&self) -> bool {
+        self.inner
+            .parser
+            .brackets
+            .last()
+            .is_some_and(|bracket| bracket.ext.is_some())
+    }
+
     /// Unwrites `n` bytes of trailing text: walks back over the text
     /// cells before the cursor shortening them, as the reference's
     /// node_unput does for an extended URL autolink's scheme. Stops at
