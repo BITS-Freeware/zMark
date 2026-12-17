@@ -123,6 +123,10 @@ pub struct Document<'a> {
     /// output. Empty unless something was found; see
     /// [`crate::problems::Problem`].
     pub problems: Vec<crate::problems::Problem>,
+    /// The source the document was parsed from. Every node's span
+    /// indexes it, and the renderer hands it to render hooks with each
+    /// node's span (decision 0081).
+    pub source: &'a str,
 }
 
 impl<'a> Document<'a> {
@@ -137,6 +141,7 @@ impl<'a> Document<'a> {
         link_defs: HashMap<String, LinkDef<'a>>,
         defs: Vec<SpannedDef<'a>>,
         problems: Vec<crate::problems::Problem>,
+        source: &'a str,
     ) -> Self {
         Document {
             arena,
@@ -144,6 +149,7 @@ impl<'a> Document<'a> {
             link_defs,
             defs,
             problems,
+            source,
         }
     }
 }
@@ -198,6 +204,7 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
         link_defs,
         problems,
         defs,
+        source: src,
     }
 }
 
@@ -340,6 +347,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         link_defs,
         problems,
         defs,
+        source: src,
     }
 }
 

@@ -54,9 +54,10 @@ class HostExtension:
         render_override: Optional[Callable[[str, Dict[str, AttrValue], List[str]], Optional[str]]] = None,
         front_matter: Optional[str] = None,
         render_kinds: Optional[Sequence[str]] = None,
-        render_kind: Optional[Callable[[str, Dict[str, AttrValue], List[Tuple[str, str]]], Optional[str]]] = None,
+        render_kind: Optional[Callable[[str, Dict[str, AttrValue], List[Tuple[str, str]], Tuple[int, int]], Optional[str]]] = None,
         begin_render: Optional[Callable[[], None]] = None,
         document_suffix: Optional[Callable[[], Optional[str]]] = None,
+        fill_slot: Optional[Callable[[str], Optional[str]]] = None,
     ) -> None: ...
     @property
     def name(self) -> str: ...
