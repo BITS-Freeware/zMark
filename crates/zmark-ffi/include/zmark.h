@@ -640,10 +640,13 @@ typedef struct zmark_child {
  * `render_kinds` (decision 0061). `attrs` arrive typed: the node's own
  * data first (a link's `destination`, a heading's `level`, raw HTML's
  * `literal`), then the attributes a claim or its extension set.
- * `children` holds each child's kind and HTML. Writes a
- * `zmark_rendered` into `out` and returns `1` to render, returns `0`
- * to decline — the node then renders as it would without the hook —
- * or returns negative on failure.
+ * `children` holds each child's kind and HTML. `source_start` and
+ * `source_end` are the node's span in the parsed source, in bytes
+ * (decision 0081): a heading's text as written, `#` run included, is
+ * the source between them. Writes a `zmark_rendered` into `out` and
+ * returns `1` to render, returns `0` to decline — the node then
+ * renders as it would without the hook — or returns negative on
+ * failure.
  */
 typedef int32_t (*zmark_hook_render_kind)(void *ctx,
                                           const uint8_t *kind,
@@ -652,6 +655,8 @@ typedef int32_t (*zmark_hook_render_kind)(void *ctx,
                                           size_t attrs_len,
                                           const struct zmark_child *children,
                                           size_t children_len,
+                                          size_t source_start,
+                                          size_t source_end,
                                           struct zmark_rendered *out);
 
 /**
@@ -668,6 +673,19 @@ typedef int32_t (*zmark_hook_begin_render)(void *ctx);
  * `0` to add nothing, or negative on failure.
  */
 typedef int32_t (*zmark_hook_document_suffix)(void *ctx, struct zmark_rendered *out);
+
+/**
+ * `fill-slot`: fills one slot a render hook left in its output — the
+ * byte `0`, the key, the byte `0` — once the render is over and every
+ * document suffix is written (decision 0081). Writes the slot's HTML
+ * into `out` and returns `1`, returns `0` to let the next extension
+ * fill it (a slot no extension fills renders as nothing), or returns
+ * negative on failure.
+ */
+typedef int32_t (*zmark_hook_fill_slot)(void *ctx,
+                                        const uint8_t *key,
+                                        size_t key_len,
+                                        struct zmark_rendered *out);
 
 /**
  * The tier-3 vtable: the declared data plus one function pointer per
@@ -804,6 +822,10 @@ typedef struct zmark_host_vtable {
    * The `document_suffix` hook, or null.
    */
   zmark_hook_document_suffix document_suffix;
+  /**
+   * The `fill_slot` hook, or null.
+   */
+  zmark_hook_fill_slot fill_slot;
 } zmark_host_vtable;
 
 /**

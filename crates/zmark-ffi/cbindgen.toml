@@ -52,6 +52,7 @@ usize_is_size_t = true
 "ZMarkHookRenderKind" = "zmark_hook_render_kind"
 "ZMarkHookBeginRender" = "zmark_hook_begin_render"
 "ZMarkHookDocumentSuffix" = "zmark_hook_document_suffix"
+"ZMarkHookFillSlot" = "zmark_hook_fill_slot"
 "ZMarkFreeCtx" = "zmark_free_ctx"
 "ZMarkHighlight" = "zmark_highlight"
 

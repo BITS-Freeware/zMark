@@ -422,12 +422,14 @@ Its `init` callback receives every option's value for the parse.
 A host extension built through a binding may also render any core or
 extension node kind (`render_kinds` and a `render_kind` callback),
 claim a whole inline span from its trigger callback, run callbacks at
-the start and end of every render, and claim a front matter
-delimiter (decision 0061; `api.md`, "Rendering any node kind"). These
+the start and end of every render, fill slots its render hooks leave
+once the render is over, and claim a front matter delimiter
+(decisions 0061 and 0081; `api.md`, "Rendering any node kind" and
+"Slots filled after the render"). These
 are host-only for now and are not part of the manifest's hook
 vocabulary, so a manifest that names them is rejected as before.
-Each binding counts the trigger's column and a claim's length in its
-own string units: UTF-16 code units in JavaScript, characters in
+Each binding counts the trigger's column, a claim's length and the
+span a `render_kind` callback gets in its own string units: UTF-16 code units in JavaScript, characters in
 Python, UTF-8 bytes in Swift and C.
 
 ## Loading a package
