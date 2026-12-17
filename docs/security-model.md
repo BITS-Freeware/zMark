@@ -160,6 +160,14 @@ use is O(input) up to a constant factor and no input depth overflows
 the stack. The decision to keep the default unlimited is recorded in
 decision 0010.
 
+One rule keeps a construct linear that would otherwise not be: a GFM
+table pads short rows with empty cells, and a wide header over many
+one-cell rows would pad rows × columns cells. A table stops taking
+rows once its padding passes `min(524,288, max(16,384, 32 × b))` cells
+for the `b` bytes of rows it has read, so a document of n bytes pads
+fewer than 53n cells; the remaining lines become a paragraph, as in
+cmark-gfm at its own limit of 524,288 (decision 0070).
+
 Two limits are available as options (decision 0054):
 
 - **A nesting limit** caps how deep block quotes, list items and
@@ -171,6 +179,9 @@ Two limits are available as options (decision 0054):
   Rust, `ZMARK_ERR_TOO_LARGE` or a null handle in C, and an error in
   every binding and the CLI. `parse_with` cannot fail and ignores it.
   The safe preset sets none, because only the host knows its budget.
+  Whatever the option, those entry points refuse a source longer than
+  `MAX_INPUT_BYTES` (4 GiB less one byte), because the tree stores
+  offsets in 32 bits (decision 0072); `parse_with` panics on one.
 
 Two places do carry hard caps because they bound *engine-internal
 work*, not the host's document:
@@ -487,7 +498,7 @@ default permissions, and `cargo deny` gates every dependency.
   escapes a disallowed tag after a comment's `--!>` and inside a
   processing instruction or CDATA section, where a browser parses it
   as markup; `crates/zmark-ext/tests/cmark_gfm.rs` holds the output to
-  cmark-gfm's on 3,511 documents, every difference explained.
+  cmark-gfm's on 4,511 documents, every difference explained.
 - The fuzz crate's eleven targets, including `edit_sequence`,
   `exports`, `safe_preset`, `load_package` and `host_boundary` (M20),
   each run for three minutes on every pull request and for an hour per

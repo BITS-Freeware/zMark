@@ -864,7 +864,7 @@ fn set_attribute(arena: &mut Arena<'_>, target: NodeId, name: &str, value: Strin
             Some(slot) => slot.1 = AttrValue::Str(value),
             None => attrs.push((name.into(), AttrValue::Str(value))),
         }
-        arena.set_kind(target, Node::Extension(ExtNode { kind, attrs }));
+        arena.set_kind(target, Node::Extension(Box::new(ExtNode { kind, attrs })));
     } else {
         arena.set_attr(target, name, AttrValue::Str(value));
     }
@@ -908,7 +908,7 @@ fn set_ext_attr(arena: &mut Arena<'_>, target: NodeId, name: &str, value: String
         Some(slot) => slot.1 = AttrValue::Str(value),
         None => attrs.push((name.into(), AttrValue::Str(value))),
     }
-    arena.set_kind(target, Node::Extension(ExtNode { kind, attrs }));
+    arena.set_kind(target, Node::Extension(Box::new(ExtNode { kind, attrs })));
 }
 
 /// Writes `template` out, replacing `{name}` spans the resolver knows

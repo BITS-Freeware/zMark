@@ -28,8 +28,10 @@ use syntax::{Builtin, Enclosing, Escapes, Syntax};
 ///
 /// The output is deterministic: the same tree always serializes to the same
 /// text. It ends with a single newline after the last block, and every link
-/// reference definition the document carries is re-emitted at the end in
-/// `[label]: destination "title"` form.
+/// reference definition the document carries is re-emitted in
+/// `[label]: destination "title"` form: one that stands directly in a list
+/// item in that item, where it decides whether the list is loose, and the
+/// rest at the end.
 ///
 /// This form knows only the core syntax: extension nodes fall back to
 /// their children, and text is escaped for plain CommonMark. A document
@@ -379,6 +381,13 @@ enum Frame {
 impl Frame {
     /// The children of `parent`, inside a container below the top level.
     fn blocks(parent: NodeId, lp: Prefix, flp: Prefix, sep: Sep) -> Frame {
+        Frame::item_blocks(parent, lp, flp, sep, Vec::new())
+    }
+
+    /// The children of a list item, with `defs`, the link reference
+    /// definitions that stand directly in the item, written among them
+    /// in source order.
+    fn item_blocks(parent: NodeId, lp: Prefix, flp: Prefix, sep: Sep, defs: Vec<usize>) -> Frame {
         Frame::Blocks(Siblings {
             parent,
             lp,
@@ -386,6 +395,8 @@ impl Frame {
             sep,
             top: false,
             index: 0,
+            written: 0,
+            defs,
             prev_para: false,
             prev_marker: None,
         })
@@ -403,6 +414,11 @@ struct Siblings {
     top: bool,
     /// The next block to write.
     index: usize,
+    /// How many blocks and definitions are written.
+    written: usize,
+    /// The definitions still to write among the blocks, by index into
+    /// the document's definitions, in source order (a list item's own).
+    defs: Vec<usize>,
     /// The previous block is a paragraph.
     prev_para: bool,
     /// The marker of the previous block, when it is a list.
@@ -573,6 +589,8 @@ impl<'a, 's> Writer<'a, 's> {
             sep: Sep::Blank,
             top: true,
             index: 0,
+            written: 0,
+            defs: Vec::new(),
             prev_para: false,
             prev_marker: None,
         })];
@@ -639,17 +657,43 @@ impl<'a, 's> Writer<'a, 's> {
     fn step_blocks(&mut self, frame: &mut Siblings, modes: &[Mode]) -> Step {
         let arena = self.arena;
         let ids = arena.children(frame.parent);
-        let Some(&id) = ids.get(frame.index) else {
+        let next = ids.get(frame.index).copied();
+        if let Some(&def) = frame.defs.first() {
+            let before = next.is_none_or(|id| self.defs[def].span.start < arena.span(id).start);
+            if before {
+                frame.defs.remove(0);
+                if frame.written > 0 && frame.sep == Sep::Blank {
+                    self.separator(frame.lp);
+                }
+                let first = if frame.written == 0 {
+                    frame.flp
+                } else {
+                    frame.lp
+                };
+                frame.written += 1;
+                frame.prev_para = false;
+                frame.prev_marker = None;
+                self.def_written[def] = true;
+                self.write_def(&self.defs[def], first);
+                return Step::Next;
+            }
+        }
+        let Some(id) = next else {
             if frame.top {
                 self.escapes.trigger = Trigger::Edges;
             }
             return Step::Done;
         };
         let index = frame.index;
-        if index > 0 && frame.sep == Sep::Blank {
+        if frame.written > 0 && frame.sep == Sep::Blank {
             self.separator(frame.lp);
         }
-        let first = if index == 0 { frame.flp } else { frame.lp };
+        let first = if frame.written == 0 {
+            frame.flp
+        } else {
+            frame.lp
+        };
+        frame.written += 1;
         let adjacency = if index > 0 { frame.prev_marker } else { None };
         if index > 0 {
             self.floor = arena.span(ids[index - 1]).end;
@@ -946,7 +990,8 @@ impl<'a, 's> Writer<'a, 's> {
             return Step::Next;
         }
         let item_flp = self.extend(frame.flp, &marker);
-        if arena.children(item).is_empty() {
+        let defs = self.item_defs(item);
+        if arena.children(item).is_empty() && defs.is_empty() {
             // An empty item is still an item: emit the bare marker.
             self.push_prefix(item_flp);
             self.out.push('\n');
@@ -955,7 +1000,7 @@ impl<'a, 's> Writer<'a, 's> {
         // A tight item's blocks have no blank lines between them, which
         // would loosen the list.
         let sep = if frame.tight { Sep::Tight } else { Sep::Blank };
-        Step::Enter(Frame::blocks(item, item_lp, item_flp, sep))
+        Step::Enter(Frame::item_blocks(item, item_lp, item_flp, sep, defs))
     }
 
     /// Writes one link reference definition, after `prefix`.
@@ -1889,6 +1934,27 @@ impl<'s> Writer<'_, 's> {
             .collect();
         within.sort_unstable();
         within
+    }
+
+    /// The link reference definitions that stand directly in list item
+    /// `item`, in source order: inside its span and outside every one of
+    /// its children's. A definition counts as a block when deciding
+    /// whether a list is loose (decision 0071), so these are written in
+    /// the item, where they stand, and not at the document's end.
+    fn item_defs(&self, item: NodeId) -> Vec<usize> {
+        let span = self.arena.span(item);
+        let kids = self.arena.children(item);
+        let mut defs = self.defs_within(span.start, span.end);
+        defs.retain(|&at| {
+            let def = self.defs[at].span;
+            !self.def_written[at]
+                && !kids.iter().any(|&kid| {
+                    let block = self.arena.span(kid);
+                    block.start <= def.start && def.start < block.end.max(block.start + 1)
+                })
+        });
+        defs.sort_by_key(|&at| self.defs[at].span.start);
+        defs
     }
 
     /// The start of the source line holding byte `at`.

@@ -5,10 +5,16 @@ implementations, all run through the same criterion harness
 (`cargo bench -p zmark-bench --bench compare`). The corpus is the
 checked-in generated document set under `bench/corpus/` (40 documents,
 checksums in `bench/corpus/MANIFEST.sha256`) plus `spec/spec.txt`.
-The competitor numbers use each library's default feature set
-(`pulldown-cmark` with all extensions on, `comrak` with default
-options); `cmark` rows spawn the reference CLI per iteration, so they
-are dominated by process spawn cost and serve only as a floor.
+Since 2026-12-16 every engine does the same work in each group:
+`commonmark` is plain CommonMark with raw HTML passed through (no
+pulldown-cmark extensions, comrak's `unsafe` render option, cmark's
+`--unsafe`), and `gfm` turns on tables, strikethrough, autolinks and
+task lists in each engine (pulldown-cmark has no autolinks, so its GFM
+row does a little less). The runs recorded before that date compared
+zMark's plain CommonMark with pulldown-cmark's `Options::all()` and
+comrak's defaults, which omit raw HTML, so their ratios are only
+indicative. `cmark` rows spawn the reference CLI per iteration, so
+they are dominated by process spawn cost and serve only as a floor.
 
 Results are medians over 100 samples per document; the summary number
 is the geometric mean of the per-document throughputs.
@@ -92,13 +98,34 @@ a vector per node, line ends and escapable bytes are found eight bytes
 at a time, extension names are shared instead of copied, and the
 renderer writes constant tags and escaped text straight to its output.
 
-What remains of the gap is mostly the tree. pulldown-cmark renders
-from a stream of events and never builds one; zmark builds an arena
-with a span, a parent and a child range for every node, because the
-exports, the extension hooks and incremental updates all need it. The
-rest is spread thin: the block parser's line handling, the delimiter
-pass, and keeping each inline node's source position (the text map);
-no function but `memcpy` takes more than 4% of the count.
+This section first said that what remained of the gap was mostly the
+tree, which pulldown-cmark never builds. That was wrong: pulldown-cmark
+builds a `Tree<Item>` of the whole document in its first pass, and its
+events walk it. The cross-engine battery's assessment (2026-12-15)
+found the gap in allocator traffic, node size and repeated scans, which
+decisions 0072 to 0074 address; the next section records the result.
+The pulldown-cmark ratio above also compared unequal work (its
+`Options::all()` against zMark's plain CommonMark); at equal options
+the battery measured 2.41x to 2.48x on READMEs.
+
+### 2026-12-16 — after the battery assessment's fixes (decisions 0070 to 0074)
+
+Instruction counts (callgrind, one parse and render of every corpus
+document and `spec.txt`, the same scratch harness on both states,
+process start-up included):
+
+| state                          | instructions |
+| ------------------------------ | ------------ |
+| `main` at `1983eff6`           | 32,357,656   |
+| after decisions 0072 to 0074   | 29,915,029   |
+
+Per document shape, from the decisions' own measurements: the 1 MiB
+ladder document went from 114.2M to 97.7M instructions, 4 MiB of
+READMEs with GFM from 618.9M to 518.8M, the table-heavy `wasabi.md`
+from 11.1M to 7.7M, and a 98-byte comment from 28,320 to 18,984
+through a `Session`. Peak memory on 4 MiB of READMEs fell from
+46.3 MB to 32.0 MB (decision 0072). The cross-engine battery's rerun
+holds the comparison with the other engines.
 
 ## Incremental updates (M11)
 
@@ -290,7 +317,17 @@ the same way:
 | ----------------- | --------- | ------- |
 | M20 (`d52c57bc`)  | 1,033,336 | 425,719 |
 | M21               | 1,009,145 | 422,801 |
+| no C exports      |   989,809 | 413,871 |
 | budget            | 1,048,576 | 442,368 |
+| HTML module       |   409,469 | 177,863 |
+| its budget        |   458,752 | 196,608 |
+
+The last two rows are the page-load module in `pkg/html/` (decision
+0075): Markdown to HTML with every built-in extension, the options and
+limits, problems and a highlighter callback, without packages, host
+extensions, incremental updates or the other output formats. The
+"no C exports" row is the full module once it stopped exporting the C
+ABI's 27 entry points, which it never called.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

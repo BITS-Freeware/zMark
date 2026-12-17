@@ -17,7 +17,7 @@
 //! for byte. Run with:
 //!
 //! ```sh
-//! cargo run -p zmark-ffi --bin cross_reference -- cases.jsonl results.jsonl
+//! cargo run -p zmark-ffi --features cross-reference --bin cross_reference -- cases.jsonl results.jsonl
 //! ```
 
 use std::io::Write as _;

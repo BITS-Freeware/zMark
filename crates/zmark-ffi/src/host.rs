@@ -1201,6 +1201,7 @@ impl HostExtension {
     /// this extension drops. The C entry point calls it when it refuses
     /// an extension it already built, so every refusal leaves the
     /// context with the host, as the header promises.
+    #[cfg(feature = "c-abi")]
     pub(crate) fn release_ctx(&mut self) {
         self.cleanup = None;
     }
@@ -2461,10 +2462,10 @@ impl Extension for HostExtension {
         }
         ctx.arena.set_kind(
             ctx.node,
-            Node::HtmlBlock(zmark_core::node::HtmlBlockData {
+            Node::HtmlBlock(Box::new(zmark_core::node::HtmlBlockData {
                 kind: 7,
                 literal: Cow::Owned(literal),
-            }),
+            })),
         );
     }
 

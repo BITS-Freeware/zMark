@@ -1,10 +1,13 @@
 #!/bin/sh
 # Packs the npm package `@bits-freeware/zmark` from a directory of wasm
-# glue (the output of wasm-bindgen and wasm-opt, such as
-# crates/zmark-wasm/pkg) and the package files in crates/zmark-wasm/npm,
+# glue (scripts/build-wasm.sh's output, such as crates/zmark-wasm/pkg:
+# the full module, and the page-load HTML module in html/, decision
+# 0075) and the package files in crates/zmark-wasm/npm,
 # then checks the tarball: its version matches the workspace's, and a
 # project that installs it can import it by name, load the module and
-# pass the binding's contract test. check.sh and the release workflow
+# pass the binding's contract test, through both entry points
+# (`@bits-freeware/zmark` and `@bits-freeware/zmark/html`). check.sh
+# and the release workflow
 # both run it (decision 0057).
 #
 # Usage: scripts/pack-npm.sh GLUE_DIR OUT_DIR
@@ -29,6 +32,9 @@ npm_version=$(cd "$root" && node -p "require('./crates/zmark-wasm/npm/package.js
 
 mkdir "$work/stage"
 cp "$glue/zmark.js" "$glue/zmark.d.ts" "$glue/zmark_bg.wasm" "$glue/zmark_bg.wasm.d.ts" "$work/stage/"
+mkdir "$work/stage/html"
+cp "$glue/html/zmark.js" "$glue/html/zmark.d.ts" "$glue/html/zmark_bg.wasm" \
+    "$glue/html/zmark_bg.wasm.d.ts" "$work/stage/html/"
 cp "$root/crates/zmark-wasm/npm/package.json" "$root/crates/zmark-wasm/npm/README.md" "$work/stage/"
 cp "$root/LICENSE-APACHE" "$root/LICENSE-MIT" "$work/stage/"
 tarball=$(cd "$work/stage" && npm pack --silent --pack-destination "$out")
@@ -43,22 +49,29 @@ cat > "$work/project/smoke.mjs" <<'SMOKE'
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import init, { renderHtml, version } from "@bits-freeware/zmark";
+import initHtml, * as html from "@bits-freeware/zmark/html";
 
 const require = createRequire(import.meta.url);
-const wasm = require.resolve("@bits-freeware/zmark/zmark_bg.wasm");
-await init({ module_or_path: readFileSync(wasm) });
-const html = renderHtml("Hello, *world*!");
-if (html !== "<p>Hello, <em>world</em>!</p>\n") {
-  console.error(`unexpected HTML: ${JSON.stringify(html)}`);
-  process.exit(1);
-}
 const expected = JSON.parse(readFileSync(require.resolve("@bits-freeware/zmark/package.json"), "utf8")).version;
-if (version() !== expected) {
-  console.error(`version() is ${version()}; the package is ${expected}`);
-  process.exit(1);
+for (const [name, start, glue, wasmPath] of [
+  ["@bits-freeware/zmark", init, { renderHtml, version }, "@bits-freeware/zmark/zmark_bg.wasm"],
+  ["@bits-freeware/zmark/html", initHtml, html, "@bits-freeware/zmark/html/zmark_bg.wasm"],
+]) {
+  await start({ module_or_path: readFileSync(require.resolve(wasmPath)) });
+  const out = glue.renderHtml("Hello, *world*!");
+  if (out !== "<p>Hello, <em>world</em>!</p>\n") {
+    console.error(`${name}: unexpected HTML: ${JSON.stringify(out)}`);
+    process.exit(1);
+  }
+  if (glue.version() !== expected) {
+    console.error(`${name}: version() is ${glue.version()}; the package is ${expected}`);
+    process.exit(1);
+  }
 }
 SMOKE
 (cd "$work/project" && node smoke.mjs)
 ZMARK_PKG_DIR="$work/project/node_modules/@bits-freeware/zmark" \
     node "$root/crates/zmark-wasm/node-tests/run.mjs" >/dev/null
+ZMARK_PKG_DIR="$work/project/node_modules/@bits-freeware/zmark" \
+    node "$root/crates/zmark-wasm/node-tests/run.mjs" html >/dev/null
 echo "$tarball"

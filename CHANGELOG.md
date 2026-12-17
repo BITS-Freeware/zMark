@@ -10,6 +10,26 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- Streamed extension rendering (decision 0076): an extension lists
+  kinds in `Extension::stream_kinds` and writes their opening and
+  closing through `render_open` and `render_close`, with the children
+  rendered straight into the output in between, instead of collecting
+  each child's HTML first. The hooks get a `StreamNode` (the node, its
+  id, its position, and the arena).
+- A page-load WebAssembly module (decision 0075):
+  `@bits-freeware/zmark/html` converts Markdown to HTML with every
+  built-in extension, the options and limits, problems and a
+  highlighter callback, at 178 KiB gzipped where the full module is
+  414 KiB. Its API is a subset of the full module's, so a page moves
+  between them by changing its import. `scripts/build-wasm.sh` builds
+  both.
+- `zmark_core::Session` (decision 0074), for converting many short
+  documents: it keeps the parser's and renderer's storage between
+  documents. `parse`, `try_parse`, `recycle`, `render_html` and
+  `to_html`; the HTML is borrowed from the session until its next
+  render. A 98-byte comment costs 19,000 instructions through a
+  session where a one-off call costs 28,400, and a one-word document
+  5,200 where it costs 9,200.
 - Every binding loads a declarative extension package from memory,
   from the text of its `extension.toml` and `spec.md`:
   `zmark_options_enable_package` in C,
@@ -146,7 +166,42 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `fill_slot`; Python's `render_kind` callback takes the span as a
   fourth argument (decision 0081). `render_kind` was never in a
   released version.
-
+- Tables, strikethrough, highlight, math, wiki links, and description
+  lists, terms, and items stream their HTML (decision 0076). Output is
+  unchanged; a table-heavy README takes 29% fewer instructions, and
+  table parsing builds per-byte offsets only for cells with escaped
+  pipes.
+- The WebAssembly and Python modules no longer export the C ABI's 27
+  entry points, which they never called; the full WebAssembly module
+  is 16 KiB smaller gzipped (decision 0075). `zmark-ffi` gains the
+  features `c-abi`, `packages`, `exporters` and `incremental`, all on
+  by default, and builds its `cross_reference` tool with the
+  `cross-reference` feature.
+- Less fixed work per parse (decision 0074): the inline parser's
+  tables are built at compile time, and `process_emphasis` no longer
+  clears a 6 KiB table for every paragraph and link.
+- Fewer allocations per node (decision 0073): links, images, inline
+  HTML, code and extension nodes render straight into the output, a
+  table scans each row once, and link labels fold ASCII directly.
+  Parse and render take 11% fewer instructions on a 1 MiB document,
+  16% on 4 MiB of READMEs with GFM and 31% on a table-heavy README.
+  `basic_html::escape_href_into` appends an escaped URL to a string.
+- Compact node storage (decision 0072), the last breaking change before
+  1.0. A node takes 60 bytes where it took 152 to 184, so a 4 MiB set
+  of READMEs parses and renders in 32 MB at peak instead of 46 MB
+  (41 MB instead of 59 MB with GFM). In the Rust API:
+  - `Node::Link`, `Node::CodeBlock`, `Node::HtmlBlock` and
+    `Node::Extension` hold their payload in a `Box`. Matching reads the
+    same; building one takes `Box::new`.
+  - `NodeId` and `Option<NodeId>` take 4 bytes; `NodeId::index` still
+    returns a `usize`.
+  - `NodeEntry`, `Arena::entry` and `Arena::entry_mut` are gone; use
+    `Arena::kind`, `Arena::kind_mut` and `Arena::span`.
+  - A source is at most `parser::MAX_INPUT_BYTES` (4 GiB less one
+    byte): `check_input` and `try_parse_with` refuse a longer one with
+    `InputTooLarge` whatever the options' limit, and `parse_with`
+    panics on one. The bindings and the CLI report it as an input too
+    large.
 - The 1.0 API review (decision 0069). These are the last breaking
   changes before the freeze:
   - Types a later minor release may extend are `#[non_exhaustive]`:
@@ -354,6 +409,19 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   a duplicate name but not when it refused invalid data, and the Swift
   binding leaked its box on a refusal. Every refusal now leaves the
   context with the host, and Swift releases it.
+- Blank lines and definitions in list items (decision 0071). A line of
+  only spaces or tabs inside a list item that holds content loses the
+  item's indent and keeps the rest, so a whitespace-only line in a
+  fenced or indented code block inside an item keeps its extra
+  whitespace, as in cmark. `---` after a paragraph of only link
+  reference definitions is a thematic break. An item that began with a
+  definition no longer ends at a second blank line. A definition counts
+  as a block when deciding whether a list is loose, as the
+  specification and commonmark.js have it; cmark 0.31.2 and cmark-gfm
+  usually leave such a list tight. A blank line before definitions at
+  the end of a nested item no longer loosens the list around it. The
+  CommonMark writer keeps a definition that stands directly in a list
+  item in that item, so a list it loosens reads back loose.
 
 ### Security
 
@@ -367,6 +435,20 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   2026-12-12). zMark parses no JSON from documents, and only a test
   uses `RawValue`; the requirement keeps every build that uses the
   crates on a fixed version.
+- GFM tables bound the empty cells they pad to short rows (decision
+  0070). A 24 KiB table with a 3,000-column header over 3,000
+  one-cell rows rendered 90 MB of HTML with 3.6 GB of memory, under
+  `Options::safe()` as well; a table now stops taking rows once its
+  padding passes `min(524,288, max(16,384, 32 × its bytes))` cells, so
+  that table renders 4 MB with 163 MiB, and output matches cmark-gfm
+  wherever cmark-gfm's own limit applies.
+- Blank lines after a deeply nested list cost time quadratic in the
+  depth: 48 KiB of nested list markers followed by as many blank lines
+  took 4.75 seconds, and larger inputs did not finish. A blank line
+  after a blank line now stops at the first list the previous one
+  reached, so the same input parses in milliseconds, and so do the
+  variants with whitespace-only lines, block quotes, ordered lists and
+  fences (decision 0071).
 
 ## [0.3.0-beta.1] - 2026-12-03
 

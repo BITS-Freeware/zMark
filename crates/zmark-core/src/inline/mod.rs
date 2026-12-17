@@ -243,10 +243,11 @@ const MEMO_POS_MASK: u64 = (1 << 40) - 1;
 /// Scratch buffers reused across one document's inline parses: the cell
 /// pool, delimiter list, bracket stack and backtick memo would otherwise
 /// be reallocated for every leaf block.
+#[derive(Default)]
 pub(crate) struct InlineSession {
     /// The cell pool's storage, empty between leaf blocks; its cells
     /// borrow each block's text, so it changes lifetime on the way in
-    /// and out (see [`recycle`]).
+    /// and out (see [`crate::session::reuse`]).
     pool: Vec<Cell<'static>>,
     delims: DelimList,
     brackets: Vec<Bracket>,
@@ -259,24 +260,17 @@ pub(crate) struct InlineSession {
     /// The attach walk's work stack and child list, reused likewise.
     work: Vec<(crate::arena::NodeId, u32)>,
     kids: Vec<u32>,
-    /// The extensions' dispatch tables, built on the first leaf block.
+    /// The extensions' dispatch tables, built on the first leaf block
+    /// of a parse that has extensions.
     dispatch: Option<Dispatch>,
 }
 
 impl InlineSession {
-    pub(crate) fn new() -> Self {
-        InlineSession {
-            pool: Vec::new(),
-            delims: DelimList::default(),
-            brackets: Vec::new(),
-            backticks_memo: Vec::new(),
-            memo_gen: 0,
-            label_scratch: String::new(),
-            visits: Vec::new(),
-            work: Vec::new(),
-            kids: Vec::new(),
-            dispatch: None,
-        }
+    /// Forgets the dispatch tables, which belong to one parse's
+    /// options; the next leaf block builds them again. The buffers
+    /// keep their capacity.
+    pub(crate) fn reset_dispatch(&mut self) {
+        self.dispatch = None;
     }
 }
 
@@ -299,14 +293,17 @@ pub(crate) fn parse_inlines_into<'a>(
     // `cmark_isspace` rtrim does; the spec's whitespace definition
     // includes vertical tab and form feed.
     let text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C', '\r', '\n']);
-    let dispatch = &*session
-        .dispatch
-        .get_or_insert_with(|| Dispatch::new(extensions));
+    let dispatch = match extensions {
+        None => &PLAIN_DISPATCH,
+        Some(_) => &*session
+            .dispatch
+            .get_or_insert_with(|| Dispatch::new(extensions)),
+    };
     let mut parser = Parser {
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        pool: recycle(std::mem::take(&mut session.pool)),
+        pool: crate::session::reuse(std::mem::take(&mut session.pool)),
         head: None,
         tail: None,
         delims: std::mem::take(&mut session.delims),
@@ -351,7 +348,7 @@ pub(crate) fn parse_inlines_into<'a>(
     );
     // Give the grown buffers back to the session so the next leaf block
     // reuses their capacity instead of allocating from scratch.
-    session.pool = recycle(parser.pool);
+    session.pool = crate::session::reuse(parser.pool);
     parser.delims.cells.clear();
     parser.delims.last = None;
     session.delims = parser.delims;
@@ -360,6 +357,15 @@ pub(crate) fn parse_inlines_into<'a>(
     session.backticks_memo = parser.backticks_memo;
     session.label_scratch = parser.label_scratch;
 }
+
+/// The dispatch tables of a parse with no extensions: the core's
+/// special characters and the UTF-8 continuation bytes, fixed at
+/// compile time.
+static PLAIN_DISPATCH: Dispatch = Dispatch {
+    triggers: Vec::new(),
+    stops: SPECIAL_CHARS,
+    walk_through: CONTINUATION_BYTES,
+};
 
 /// What the registered extensions add to the inline scan, the same for
 /// every leaf block of a parse, so a session builds it once.
@@ -382,10 +388,7 @@ impl Dispatch {
     fn new(extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>) -> Self {
         let mut triggers = Vec::new();
         let mut stops = SPECIAL_CHARS;
-        let mut walk_through = [false; 256];
-        for (byte, flag) in walk_through.iter_mut().enumerate() {
-            *flag = byte & 0xC0 == 0x80;
-        }
+        let mut walk_through = CONTINUATION_BYTES;
         for (index, ext) in extensions.unwrap_or_default().iter().enumerate() {
             // The same byte from several extensions calls each hook in
             // registration order.
@@ -597,13 +600,15 @@ fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str)
         // Dissolved in `attach_pool` before this match; a stray one
         // would be a wrapper the walk skipped.
         Kind::Escaped => unreachable!("escaped wrapper survived to the arena"),
-        Kind::Ext { kind, attrs } => Node::Extension(crate::extension::ExtNode { kind, attrs }),
+        Kind::Ext { kind, attrs } => {
+            Node::Extension(Box::new(crate::extension::ExtNode { kind, attrs }))
+        }
         Kind::Link {
             url,
             title,
             image,
             reference,
-        } => Node::Link(crate::node::LinkData {
+        } => Node::Link(Box::new(crate::node::LinkData {
             url: found(url),
             title: title.map(found),
             image,
@@ -611,20 +616,8 @@ fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str)
                 label: found(reference.label),
                 kind: reference.kind,
             }),
-        }),
+        })),
     }
-}
-
-/// Moves a pool's storage to a pool of another lifetime: the cells are
-/// dropped and the allocation is kept, so each leaf block reuses the
-/// capacity the ones before it grew. Collecting an emptied vector's
-/// iterator into one of a type with the same layout reuses the
-/// allocation in place.
-fn recycle<'to>(mut pool: Vec<Cell<'_>>) -> Vec<Cell<'to>> {
-    pool.clear();
-    pool.into_iter()
-        .map(|_| unreachable!("the pool was cleared"))
-        .collect()
 }
 
 /// Splits `text` at `cut`: both halves borrow what a borrowed text
@@ -2166,7 +2159,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// around the middle run.
     fn process_emphasis(&mut self, stack_bottom: usize) {
         let mut openers_bottom = [stack_bottom; 15];
-        let mut ext_openers_bottom = [[stack_bottom; 256]; 3];
+        // The extensions' delimiters keep their bottoms by character
+        // and run length modulo three, only for the few pairs a closer
+        // without an opener has set; any other pair's bottom is the
+        // stack bottom. A full table would be cleared on every call.
+        let mut ext_openers_bottom: Vec<(u8, usize, usize)> = Vec::new();
         // Move back to the first relevant delimiter: the last one whose
         // position is at or after the stack bottom.
         let mut closer: Option<u32> = None;
@@ -2204,8 +2201,15 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 _ => 0,
             };
             let ext_bottom_len = closer_len % 3;
-            let ext_bottom_char = closer_ch as usize;
             let is_ext = closer_ext_kind.is_some();
+            let ext_bottom = if is_ext {
+                ext_openers_bottom
+                    .iter()
+                    .find(|(ch, len, _)| *ch == closer_ch && *len == ext_bottom_len)
+                    .map_or(stack_bottom, |entry| entry.2)
+            } else {
+                stack_bottom
+            };
             // Look backwards for the first matching opener.
             let mut opener = self.delims.cells[closer_id as usize].prev;
             let mut opener_found = false;
@@ -2213,7 +2217,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             while let Some(o) = opener {
                 let cell = &self.delims.cells[o as usize];
                 let bottom = if is_ext {
-                    ext_openers_bottom[ext_bottom_len][ext_bottom_char]
+                    ext_bottom
                 } else {
                     openers_bottom[openers_bottom_index]
                 };
@@ -2266,7 +2270,15 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             }
             if !opener_found {
                 if is_ext {
-                    ext_openers_bottom[ext_bottom_len][ext_bottom_char] = closer_position;
+                    match ext_openers_bottom
+                        .iter_mut()
+                        .find(|(ch, len, _)| *ch == closer_ch && *len == ext_bottom_len)
+                    {
+                        Some(entry) => entry.2 = closer_position,
+                        None => {
+                            ext_openers_bottom.push((closer_ch, ext_bottom_len, closer_position))
+                        }
+                    }
                 } else {
                     openers_bottom[openers_bottom_index] = closer_position;
                 }
@@ -2655,6 +2667,23 @@ pub fn code_span_value(content: &str) -> String {
 /// is not all spaces. Inline nodes carry the raw source content, so every
 /// renderer that emits code span text applies this.
 pub fn normalize_code(content: &str) -> String {
+    normalized_code(content).into_owned()
+}
+
+/// [`normalize_code`], borrowing `content` when it holds no line
+/// ending: the renderer's path, which then copies nothing.
+pub(crate) fn normalized_code(content: &str) -> std::borrow::Cow<'_, str> {
+    if !content.bytes().any(|byte| matches!(byte, b'\r' | b'\n')) {
+        let stripped = content.len() >= 2
+            && content.starts_with(' ')
+            && content.ends_with(' ')
+            && content.bytes().any(|byte| byte != b' ');
+        return std::borrow::Cow::Borrowed(if stripped {
+            &content[1..content.len() - 1]
+        } else {
+            content
+        });
+    }
     let mut out = String::with_capacity(content.len());
     let mut chars = content.chars().peekable();
     while let Some(c) = chars.next() {
@@ -2671,7 +2700,7 @@ pub fn normalize_code(content: &str) -> String {
         out.remove(0);
         out.pop();
     }
-    out
+    std::borrow::Cow::Owned(out)
 }
 
 /// Scans whitespace, including newlines. Returns the number of bytes.
@@ -3296,6 +3325,19 @@ fn scan_attribute_value(bytes: &[u8], start: usize) -> Option<usize> {
         None => None,
     }
 }
+
+/// The UTF-8 continuation bytes, `0x80` through `0xBF`: the flanking
+/// walk steps over them to reach a character's first byte. Built at
+/// compile time, so a parse copies the table instead of computing it.
+const CONTINUATION_BYTES: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut byte = 0x80;
+    while byte < 0xC0 {
+        table[byte] = true;
+        byte += 1;
+    }
+    table
+};
 
 /// Which ASCII bytes can start a special inline construct.
 const SPECIAL_CHARS: [bool; 256] = {

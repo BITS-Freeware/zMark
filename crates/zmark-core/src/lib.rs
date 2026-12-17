@@ -19,6 +19,7 @@ pub mod node;
 pub mod parser;
 pub mod problems;
 mod scan;
+pub mod session;
 pub mod span;
 
 /// Unicode classification for extension scanners, the same classes the
@@ -32,6 +33,7 @@ pub mod unicode {
 pub use inline::{code_span_value, normalize_code};
 
 pub use parser::{Document, parse_document};
+pub use session::Session;
 
 /// The version of this crate, from its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

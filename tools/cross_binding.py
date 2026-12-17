@@ -33,8 +33,22 @@ def load(path: Path) -> list[tuple[str, dict]]:
             if not line:
                 continue
             record = json.loads(line)
-            records.append((record["name"], {key: record.get(key) for key in FORMATS}))
+            outputs = {key: record.get(key) for key in FORMATS}
+            outputs["skipped"] = record.get("skipped")
+            records.append((record["name"], outputs))
     return records
+
+
+def package_cases() -> set[str]:
+    """The cases that load a conformance package."""
+    names = set()
+    with CASES.open(encoding="utf-8") as handle:
+        for line in handle:
+            if line.strip():
+                record = json.loads(line)
+                if record.get("packages"):
+                    names.add(record["name"])
+    return names
 
 
 def check_expected(results: list[tuple[str, dict]]) -> None:
@@ -83,16 +97,31 @@ def run_binding(label: str, command: list[str], results: Path) -> None:
         raise SystemExit(f"{label}: the runner failed (exit {completed.returncode}):\n{detail}")
 
 
-def compare(label: str, expected: list[tuple[str, dict]], actual: list[tuple[str, dict]]) -> None:
+def compare(
+    label: str,
+    expected: list[tuple[str, dict]],
+    actual: list[tuple[str, dict]],
+    formats: tuple[str, ...] = FORMATS,
+) -> None:
+    """Requires `actual` to match the core in `formats`. A runner of the
+    HTML module (decision 0075) compares HTML alone and skips exactly
+    the cases that load a package, which that module cannot."""
     if len(actual) != len(expected):
         raise SystemExit(
             f"{label}: {len(actual)} results for {len(expected)} cases"
         )
+    packages = package_cases()
     shown = 0
     for (want_name, want), (got_name, got) in zip(expected, actual):
         if want_name != got_name:
             raise SystemExit(f"{label}: results out of order at {want_name!r} vs {got_name!r}")
-        for key in FORMATS:
+        if got["skipped"] is not None:
+            if formats == FORMATS or want_name not in packages:
+                raise SystemExit(f"{label}: case {want_name!r} was skipped ({got['skipped']})")
+            continue
+        if formats != FORMATS and want_name in packages:
+            raise SystemExit(f"{label}: case {want_name!r} loads a package but was not skipped")
+        for key in formats:
             if want[key] is None:
                 raise SystemExit(f"core: case {want_name!r} has no {key} output")
             if want[key] != got[key]:
@@ -129,6 +158,9 @@ def main() -> int:
     bindings: list[tuple[str, list[str]]] = []
     if args.node:
         bindings.append(("javascript", [args.node, "crates/zmark-wasm/node-tests/cross.mjs"]))
+        bindings.append(
+            ("javascript html module", [args.node, "crates/zmark-wasm/node-tests/cross.mjs", "html"])
+        )
     if args.python:
         bindings.append(("python", [args.python, "crates/zmark-python/tests/cross_binding.py"]))
     if args.swift:
@@ -156,8 +188,15 @@ def main() -> int:
         for label, command in bindings:
             results = tmp_path / f"{label}.jsonl"
             run_binding(label, command, results)
-            compare(label, expected, load(results))
-            print(f"cross-binding: {label} matches the core byte for byte")
+            if label == "javascript html module":
+                compare(label, expected, load(results), formats=("html",))
+                print(
+                    f"cross-binding: {label} matches the core's HTML byte for byte "
+                    f"({len(package_cases())} package cases need the full module)"
+                )
+            else:
+                compare(label, expected, load(results))
+                print(f"cross-binding: {label} matches the core byte for byte")
     return 0
 
 

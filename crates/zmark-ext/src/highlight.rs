@@ -13,9 +13,7 @@
 //! may cross a soft break inside one paragraph (the `multiline`
 //! default), matching the tier.
 
-use zmark_core::extension::{
-    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, RenderedChild, Run,
-};
+use zmark_core::extension::{Extension, InlineTriggerCtx, KindDecl, Name, Run, StreamNode};
 
 /// The built-in highlight extension.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -69,14 +67,19 @@ impl Extension for Highlight {
         }
     }
 
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        if node.kind != Self::KIND {
-            return;
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![Self::KIND.to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        if node.node().kind == Self::KIND {
+            out.push_str("<mark>");
         }
-        out.push_str("<mark>");
-        for child in children {
-            out.push_str(&child.html);
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        if node.node().kind == Self::KIND {
+            out.push_str("</mark>");
         }
-        out.push_str("</mark>");
     }
 }

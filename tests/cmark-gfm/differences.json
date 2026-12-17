@@ -55,6 +55,26 @@
     "lazy-whitespace": {
       "label": "reference-bug",
       "reason": "A lazy continuation line that starts with spaces or tabs: it is paragraph continuation text, so the specification removes them, as it does from every paragraph line, and commonmark.js does too. cmark-gfm and cmark 0.31.2 keep them, at the start of a paragraph left after a consumed reference definition, after a hard break, in a code span and in raw HTML (decision 0066)."
+    },
+    "definition-looseness": {
+      "label": "reference-bug",
+      "reason": "A list item holding a link reference definition and another block with a blank line between them. A definition is a leaf block (CommonMark section 4.7), so the specification's looseness rule makes the list loose, as commonmark.js does; cmark-gfm and cmark 0.31.2 drop the definition's paragraph before they decide and usually leave the list tight (decision 0071)."
+    },
+    "html-block-looseness": {
+      "label": "reference-bug",
+      "reason": "A blank line inside an HTML block that runs to the end of a list item (`- <!--`, a blank line, then `- a`). The blank line is part of the HTML block's content, not a line between blocks or items, so the specification's looseness rule leaves the list tight, as it does for a blank line inside a fenced code block, and commonmark.js agrees. cmark-gfm and cmark 0.31.2 count it and make the list loose (decision 0066)."
+    },
+    "empty-item-blank": {
+      "label": "reference-bug",
+      "reason": "An empty list item followed by a line of only spaces or tabs. A list item can begin with at most one blank line, so the item ends there and the next line is not part of it, as commonmark.js agrees. cmark-gfm and cmark 0.31.2 treat a whitespace-only line differently from an empty one and keep the item open (decision 0066)."
+    },
+    "fence-tab-indent": {
+      "label": "reference-bug",
+      "reason": "A fenced code block whose indentation is what remains of a tab after a container marker (`>\\t~~~`, so two columns). The specification removes up to that many columns from each content line, so a content line holding only the rest of such a tab is empty, as commonmark.js agrees. cmark-gfm and cmark 0.31.2 leave a space (decision 0066)."
+    },
+    "thematic-break-blank": {
+      "label": "cmark-gfm-bug",
+      "reason": "A thematic break in a list item followed by a blank line and another block. cmark-gfm keeps the break open across the blank line, so the break never records it, and leaves the list tight. The specification's looseness rule makes the list loose, as cmark 0.31.2, commonmark.js and zMark do."
     }
   },
   "cases": {
@@ -353,6 +373,31 @@
     ],
     "fuzz parse_document ffbc6f2bd7fb": "symbol-punct",
     "fuzz round_trip 00b10dc89f1e": "footnote-syntax-off",
-    "fuzz round_trip e1ef94de34e3": "footnote-syntax-off"
+    "fuzz round_trip e1ef94de34e3": "footnote-syntax-off",
+    "fuzz round_trip c4a6f834c711": "definition-looseness",
+    "structured 70": "html-block-looseness",
+    "structured 102": "lazy-whitespace",
+    "structured 127": "lazy-whitespace",
+    "structured 157": "lazy-whitespace",
+    "structured 280": "lazy-whitespace",
+    "structured 344": "empty-item-blank",
+    "structured 359": "lazy-whitespace",
+    "structured 469": "lazy-whitespace",
+    "structured 481": "lazy-whitespace",
+    "structured 487": "empty-item-blank",
+    "structured 537": "lazy-whitespace",
+    "structured 584": "lazy-whitespace",
+    "structured 613": "lazy-whitespace",
+    "structured 616": "lazy-whitespace",
+    "structured 641": "lazy-whitespace",
+    "structured 680": "lazy-whitespace",
+    "structured 685": "thematic-break-blank",
+    "structured 695": "definition-looseness",
+    "structured 696": "lazy-whitespace",
+    "structured 706": "html-block-looseness",
+    "structured 747": "lazy-whitespace",
+    "structured 758": "fence-tab-indent",
+    "structured 776": "lazy-whitespace",
+    "structured 803": "lazy-whitespace"
   }
 }

@@ -25,12 +25,18 @@
  * @param {{wikiLinks: {manifest: string, spec: string}}} files The
  *   conformance kit's `wiki-links` package, as text.
  * @param {(line: string) => void} log Receives one line per check.
+ * @param {{module?: "full" | "html"}} [which] Which module `glue` is:
+ *   the full one (the default) or the page-load HTML module, which runs
+ *   the checks its surface reaches and checks that the rest is absent.
  * @returns {{checks: number, failures: string[]}}
  */
-export function runContract(glue, files, log) {
+export function runContract(glue, files, log, { module = "full" } = {}) {
   const { Document, Options, render, renderHtml, renderHtmlWith, renderWith, version } = glue;
   const failures = [];
   let checks = 0;
+  // The page-load module (`pkg/html/`, decision 0075) has the HTML
+  // surface alone; the sections that need more run on the full module.
+  const full = module === "full";
 
   function check(description, condition, why) {
     checks += 1;
@@ -49,6 +55,29 @@ export function runContract(glue, files, log) {
 
 
   check("the version reads", typeof version() === "string" && version().length > 0);
+
+  // The HTML module has exactly the HTML surface: the full module's
+  // other entry points are absent, not present and failing.
+  const fullOnly = [
+    glue.HostExtension,
+    glue.UpdatedDocument,
+    render,
+    renderWith,
+    Document.prototype.update,
+    Document.prototype.updateInPlace,
+    Document.prototype.changedSpans,
+    Document.prototype.changedSpansUtf16,
+    Document.prototype.json,
+    Document.prototype.mdast,
+    Document.prototype.commonMark,
+    Options.prototype.enablePackage,
+    Options.prototype.enableHost,
+  ];
+  check(
+    full ? "the full module has every entry point" : "the HTML module leaves out the full module's entry points",
+    fullOnly.every((entry) => (typeof entry === "function") === full),
+    fullOnly.map((entry) => typeof entry).join(","),
+  );
 
   check(
     "a heading renders byte for byte",
@@ -170,7 +199,7 @@ export function runContract(glue, files, log) {
   // nine contract checks the Swift and Python bindings run, so the tier-3
   // surface is one contract reached three ways.
   // ---------------------------------------------------------------------------
-  {
+  if (full) {
     const { HostExtension } = glue;
 
     const notes = new HostExtension({
@@ -515,20 +544,6 @@ export function runContract(glue, files, log) {
         "<section><p><del>x</del> /embed</p>\n<p><em>same options</em></p>\n</section>\n",
       JSON.stringify(embedHtml),
     );
-
-    const prefixed = new Options();
-    prefixed.enableBuiltin("heading_identifiers");
-    prefixed.enableBuiltin("footnotes");
-    prefixed.setExtensionOption("heading_identifiers", "id_prefix", "user-content-");
-    prefixed.setExtensionOption("footnotes", "id_prefix", "user-content-");
-    const prefixedHtml = renderHtmlWith("# Hi\n\nA[^1]\n\n[^1]: n\n", prefixed);
-    check(
-      "heading and footnote ids take a prefix",
-      prefixedHtml.includes('<h1 id="user-content-hi">') &&
-        prefixedHtml.includes('href="#user-content-fn-1"') &&
-        prefixedHtml.includes('id="user-content-fn-1"'),
-      JSON.stringify(prefixedHtml),
-    );
   }
 
   // ---------------------------------------------------------------------------
@@ -537,7 +552,7 @@ export function runContract(glue, files, log) {
   // (`crates/zmark-ffi/tests/update.rs`) and the C test pin, driven
   // here through the wasm binding.
   // ---------------------------------------------------------------------------
-  {
+  if (full) {
     const { UpdatedDocument } = glue;
 
     // A three-paragraph source; the sequence edits every paragraph in
@@ -740,7 +755,7 @@ export function runContract(glue, files, log) {
   // Portable extensions (decision 0059): a declarative package from
   // memory, extension options reaching a host extension's init, and the
   // incremental class a host extension declares.
-  {
+  if (full) {
     const { HostExtension } = glue;
     const { manifest, spec } = files.wikiLinks;
     const options = new Options();
@@ -812,7 +827,7 @@ export function runContract(glue, files, log) {
   // Every output format (decision 0060): the JSON tree, mdast and the
   // CommonMark writer, through a document and in one call; the
   // cross-binding suite compares them byte for byte with the core.
-  {
+  if (full) {
     const source = "# Hi\n\n*a*  b\n";
     const document = Document.parse(source);
     check("commonMark() writes normalized Markdown", document.commonMark() === "# Hi\n\n*a*  b\n", document.commonMark());
@@ -848,6 +863,23 @@ export function runContract(glue, files, log) {
       "an updated document renders every format like a fresh parse",
       updated.json() === fresh.json() && updated.mdast() === fresh.mdast() && updated.commonMark() === fresh.commonMark(),
     );
+  }
+
+  // Built-in extension options: heading and footnote id prefixes.
+  {
+  const prefixed = new Options();
+  prefixed.enableBuiltin("heading_identifiers");
+  prefixed.enableBuiltin("footnotes");
+  prefixed.setExtensionOption("heading_identifiers", "id_prefix", "user-content-");
+  prefixed.setExtensionOption("footnotes", "id_prefix", "user-content-");
+  const prefixedHtml = renderHtmlWith("# Hi\n\nA[^1]\n\n[^1]: n\n", prefixed);
+  check(
+    "heading and footnote ids take a prefix",
+    prefixedHtml.includes('<h1 id="user-content-hi">') &&
+      prefixedHtml.includes('href="#user-content-fn-1"') &&
+      prefixedHtml.includes('id="user-content-fn-1"'),
+    JSON.stringify(prefixedHtml),
+  );
   }
 
   // A highlighter callback (decision 0060): a page highlights fenced code

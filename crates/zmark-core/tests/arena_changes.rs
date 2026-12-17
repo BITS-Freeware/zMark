@@ -43,7 +43,7 @@ fn writes_that_end_where_they_began_are_not_changes() {
     arena.set_span(para, Span::new(0, 8));
     arena.set_attr(para, "id", AttrValue::Str("x".into()));
     // Borrowing the entry mutably counts as a touch, not a change.
-    let _ = arena.entry_mut(para);
+    let _ = arena.kind_mut(para);
     let kids = arena.take_children(para);
     arena.set_children_from(para, &kids);
     let popped = arena.pop_child(other).expect("a child");

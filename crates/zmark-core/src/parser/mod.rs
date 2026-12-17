@@ -35,11 +35,17 @@ enum OpenKind<'a> {
     Document,
     /// A `>` block quote.
     BlockQuote,
-    /// A list holding the marker type of its items.
-    List(ListData),
+    /// A list holding the marker type of its items. `blank_line` is
+    /// whether the last line that reached the list was blank from there:
+    /// then every block below it matched that line, and an empty line
+    /// after it changes nothing below it either (see `walk`).
+    List { data: ListData, blank_line: bool },
     /// A list item; `content_offset` is how many columns the item's content
-    /// starts past its parent container's content column.
-    Item { content_offset: usize },
+    /// starts past its parent container's content column. `held` is
+    /// whether the item ever held a block: a paragraph of link reference
+    /// definitions leaves no child behind, yet the item did not begin
+    /// blank, so a blank line does not end it.
+    Item { content_offset: usize, held: bool },
     /// A paragraph accumulating text.
     Paragraph { text: Gathered<'a> },
     /// A paragraph that became a setext heading; the node is finished and
@@ -63,6 +69,18 @@ enum OpenKind<'a> {
         index: usize,
         state: Option<Box<dyn std::any::Any + Send>>,
     },
+}
+
+/// An open list item whose last block was a paragraph of link reference
+/// definitions, which left no node: where the item sits on the open
+/// stack, how many children it had then, and whether a blank line has
+/// landed in it since.
+#[derive(Clone, Copy)]
+struct DefinitionTail {
+    depth: usize,
+    item: NodeId,
+    children: usize,
+    blank: bool,
 }
 
 /// One entry in the stack of open blocks.
@@ -98,7 +116,7 @@ enum SetextOutcome {
     /// The paragraph became a heading.
     Converted(NodeId),
     /// The paragraph was nothing but link definitions; it stays open with
-    /// empty text and the line continues it.
+    /// empty text, and the line goes on to the other block starts.
     Dissolved,
     /// The line is not a setext underline.
     NotSetext,
@@ -165,12 +183,39 @@ pub fn parse_document(src: &str) -> Document<'_> {
     parse_with(src, &crate::extension::Options::new())
 }
 
+/// The longest source any parse accepts: 4 GiB less one byte. The tree
+/// stores source offsets in 32 bits (decision 0072). [`try_parse_with`]
+/// and [`check_input`] refuse a longer source with [`InputTooLarge`],
+/// whatever the options' own limit.
+pub const MAX_INPUT_BYTES: usize = u32::MAX as usize;
+
 /// Parses `src` with the given options: the registered extensions add
 /// hooks to the parse, and their post-processing passes run once the
-/// tree is complete. The nesting limit applies; the input size limit
-/// does not, since this entry point cannot fail — [`try_parse_with`]
+/// tree is complete. The nesting limit applies; the options' input size
+/// limit does not, since this entry point cannot fail — [`try_parse_with`]
 /// checks it.
+///
+/// # Panics
+/// When `src` is longer than [`MAX_INPUT_BYTES`]; [`try_parse_with`]
+/// reports that as an error instead.
 pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Document<'a> {
+    parse_reusing(src, options, &mut Scratch::default())
+}
+
+/// Parses `src` like [`parse_with`], taking the parse's working
+/// storage from `scratch` and leaving it there afterwards, so a
+/// [`Session`](crate::Session) parses each document in the storage the
+/// ones before it grew.
+pub(crate) fn parse_reusing<'a>(
+    src: &'a str,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+) -> Document<'a> {
+    assert!(
+        src.len() <= MAX_INPUT_BYTES,
+        "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
+        src.len()
+    );
     let extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]> =
         if options.is_empty() {
             None
@@ -183,9 +228,9 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
     if extensions.is_some() {
         options.begin_parse();
     }
-    let mut parser = Parser::new(src).extensions(extensions);
+    let mut parser = Parser::new(src, scratch).extensions(extensions);
     parser.max_nesting = options.nesting_limit();
-    let (mut arena, root, link_defs, mut problems, defs) = parser.run();
+    let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
     if !options.is_empty() {
         for ext in options.extensions() {
             ext.post_process(&mut crate::extension::TreeCtx {
@@ -209,7 +254,8 @@ pub fn parse_with<'a>(src: &'a str, options: &crate::extension::Options) -> Docu
 }
 
 /// A source longer than the options' input limit
-/// ([`crate::extension::Options::max_input_bytes`]).
+/// ([`crate::extension::Options::max_input_bytes`]) or than any parse
+/// accepts ([`MAX_INPUT_BYTES`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct InputTooLarge {
@@ -231,19 +277,23 @@ impl std::fmt::Display for InputTooLarge {
 
 impl std::error::Error for InputTooLarge {}
 
-/// Checks `src` against the options' input limit: `Ok` when no limit
-/// is set or the source fits.
+/// Checks `src` against the options' input limit and
+/// [`MAX_INPUT_BYTES`]: `Ok` when the source fits both.
 ///
 /// # Errors
-/// [`InputTooLarge`] when the source is longer than the limit.
+/// [`InputTooLarge`] when the source is longer than either limit; the
+/// error names the lower.
 pub fn check_input(src: &str, options: &crate::extension::Options) -> Result<(), InputTooLarge> {
-    match options.input_limit() {
-        Some(limit) if src.len() > limit => Err(InputTooLarge {
+    let limit = options
+        .input_limit()
+        .map_or(MAX_INPUT_BYTES, |limit| limit.min(MAX_INPUT_BYTES));
+    if src.len() > limit {
+        return Err(InputTooLarge {
             len: src.len(),
             limit,
-        }),
-        _ => Ok(()),
+        });
     }
+    Ok(())
 }
 
 /// Parses `src` like [`parse_with`] after checking it against the
@@ -337,10 +387,11 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         } else {
             Some(options.extensions())
         };
-    let mut parser = Parser::new(src).extensions(extensions);
+    let mut scratch = Scratch::default();
+    let mut parser = Parser::new(src, &mut scratch).extensions(extensions);
     parser.claim_prologue = false;
     parser.max_nesting = options.nesting_limit();
-    let (arena, root, link_defs, problems, defs) = parser.run();
+    let (arena, root, link_defs, problems, defs) = parser.run(&mut scratch);
     Document {
         arena,
         root,
@@ -433,6 +484,51 @@ fn unescape_pipes_trim(raw: &str) -> (String, Vec<usize>) {
 }
 
 /// Parses the block structure of `src`.
+/// The parser's working storage between documents: every vector a
+/// parse grows, emptied, so a [`Session`](crate::Session) gives the next
+/// parse their capacity instead of allocating it again. A one-off parse
+/// starts from an empty one, which allocates nothing.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    /// Whether the storage outlives the parse: a session's does, and
+    /// collects each leaf block's emptied text map for the next
+    /// document; a one-off parse's is dropped, so it collects nothing.
+    retain: bool,
+    arena: crate::arena::Storage,
+    open: Vec<Frame<'static>>,
+    last_line_blank: Vec<bool>,
+    loose_items: Vec<bool>,
+    definition_tails: Vec<DefinitionTail>,
+    text_maps: Vec<Option<TextMap>>,
+    spare_maps: Vec<TextMap>,
+    extension_frames: Vec<usize>,
+    visited_paragraphs: Vec<NodeId>,
+    defs: Vec<SpannedDef<'static>>,
+    problems: Vec<crate::problems::Problem>,
+    inline: crate::inline::InlineSession,
+    join: String,
+    leaves: Vec<NodeId>,
+}
+
+impl Scratch {
+    /// Storage that outlives each parse, for a session.
+    pub(crate) fn retained() -> Self {
+        Scratch {
+            retain: true,
+            ..Scratch::default()
+        }
+    }
+
+    /// Keeps a finished document's storage for the next parse.
+    pub(crate) fn keep(&mut self, document: Document<'_>) {
+        self.arena = document.arena.into_storage();
+        self.defs = crate::session::reuse(document.defs);
+        let mut problems = document.problems;
+        problems.clear();
+        self.problems = problems;
+    }
+}
+
 struct Parser<'a, 'ext> {
     src: &'a str,
     arena: Arena<'a>,
@@ -444,6 +540,14 @@ struct Parser<'a, 'ext> {
     defs: Vec<SpannedDef<'a>>,
     /// Whether each node's last processed line was blank, indexed by node.
     last_line_blank: Vec<bool>,
+    /// Items that hold two blocks with a blank line between them where one
+    /// of them is a paragraph of definitions, which leaves no node behind;
+    /// indexed by node (see `definitions_closed`).
+    loose_items: Vec<bool>,
+    /// The open items whose last block was a paragraph of definitions,
+    /// followed until they gain a block or close (see
+    /// `track_definitions`).
+    definition_tails: Vec<DefinitionTail>,
     /// Whether the text being added is a lazy paragraph continuation.
     adding_lazy: bool,
     /// Whether the line being processed is a plain slice of the source.
@@ -457,6 +561,9 @@ struct Parser<'a, 'ext> {
     /// allocated. The slot index is dense, so a side table beats hashing
     /// on the per-line record path; only leaf blocks hold a map.
     text_maps: Vec<Option<TextMap>>,
+    /// Emptied text maps, reused by later leaf blocks so each block's
+    /// map does not allocate its own anchor list.
+    spare_maps: Vec<TextMap>,
     /// The registered extensions, or `None` on the plain path; passed
     /// through to the inline phase's hook sites.
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
@@ -466,6 +573,14 @@ struct Parser<'a, 'ext> {
     /// The current line's range known to hold no thematic break (see
     /// `leaf::thematic_break`); reset for every line.
     thematic_dead: std::cell::Cell<(usize, usize)>,
+    /// Stack positions of the open extension frames, in stack order. Their
+    /// hooks see every line, so the blank-line shortcut in `walk` stops
+    /// above the first of them.
+    extension_frames: Vec<usize>,
+    /// Whether the current line took the blank-line shortcut in `walk`:
+    /// it was empty below a list that the previous line also reached
+    /// blank, so nothing below the list changed.
+    blank_repeat: bool,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -733,10 +848,10 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         };
         self.parser.arena.set_kind(
             frame.id,
-            Node::Extension(crate::extension::ExtNode {
+            Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }),
+            })),
         );
         // Source offsets through the paragraph's line anchors: the new
         // block starts at its first line, after the text kept in front
@@ -803,6 +918,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             self.parser.last_line_blank.resize(index + 1, false);
         }
         self.parser.last_line_blank[index] = false;
+        self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id: frame.id,
             kind: OpenKind::Extension {
@@ -831,14 +947,15 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         self.parser.close_until_can_contain();
         let parent = self.parser.open.last().unwrap().id;
         let id = self.parser.arena.alloc(
-            Node::Extension(crate::extension::ExtNode {
+            Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }),
+            })),
             Span::empty(self.line_offset),
         );
         self.parser.arena.push_child(parent, id);
         self.parser.last_line_blank.push(false);
+        self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id,
             kind: OpenKind::Extension {
@@ -872,14 +989,15 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         self.parser.close_until_can_contain();
         let parent = self.parser.open.last().unwrap().id;
         let id = self.parser.arena.alloc(
-            Node::Extension(crate::extension::ExtNode {
+            Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }),
+            })),
             Span::empty(self.line_offset),
         );
         self.parser.arena.push_child(parent, id);
         self.parser.last_line_blank.push(false);
+        self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
             id,
             kind: OpenKind::Extension {
@@ -897,37 +1015,46 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
 }
 
 impl<'a, 'ext> Parser<'a, 'ext> {
-    fn new(src: &'a str) -> Self {
-        let mut arena = Arena::new();
+    fn new(src: &'a str, scratch: &mut Scratch) -> Self {
+        let mut arena = Arena::from_storage(std::mem::take(&mut scratch.arena));
         // Bulk-reserve nodes by input size so the arena vector does not
-        // grow (and memmove its contents) repeatedly mid-parse. The
-        // density is measured against the benchmark corpus (one node per
-        // ~38.5 bytes of prose); the divisor only has to under-count,
-        // extra capacity is wasted memory but not time.
-        arena.reserve(src.len() / 32 + 64);
+        // grow (and memmove its contents) repeatedly mid-parse. READMEs
+        // hold one node per 22 bytes and prose one per 38; at 60 bytes
+        // a node (decision 0072), reserving one per 20 bytes covers
+        // both without a regrowth for 3 bytes per source byte.
+        arena.reserve(src.len() / 20 + 64);
         let root = arena.alloc(Node::Document, Span::new(0, src.len()));
+        let mut open: Vec<Frame<'a>> = crate::session::reuse(std::mem::take(&mut scratch.open));
+        open.push(Frame {
+            id: root,
+            kind: OpenKind::Document,
+            start_line: 0,
+            start_offset: 0,
+            end_offset: 0,
+        });
+        let mut last_line_blank = std::mem::take(&mut scratch.last_line_blank);
+        last_line_blank.push(false);
         Parser {
             src,
             arena,
-            open: vec![Frame {
-                id: root,
-                kind: OpenKind::Document,
-                start_line: 0,
-                start_offset: 0,
-                end_offset: 0,
-            }],
+            open,
             line_number: 0,
             link_defs: HashMap::new(),
-            defs: Vec::new(),
-            last_line_blank: vec![false],
+            defs: crate::session::reuse(std::mem::take(&mut scratch.defs)),
+            last_line_blank,
+            loose_items: std::mem::take(&mut scratch.loose_items),
+            definition_tails: std::mem::take(&mut scratch.definition_tails),
             adding_lazy: false,
             line_is_src: true,
-            text_maps: Vec::new(),
+            text_maps: std::mem::take(&mut scratch.text_maps),
+            spare_maps: std::mem::take(&mut scratch.spare_maps),
             extensions: None,
             max_nesting: None,
             thematic_dead: std::cell::Cell::new((0, 0)),
-            visited_paragraphs: Vec::new(),
-            problems: Vec::new(),
+            extension_frames: std::mem::take(&mut scratch.extension_frames),
+            blank_repeat: false,
+            visited_paragraphs: std::mem::take(&mut scratch.visited_paragraphs),
+            problems: std::mem::take(&mut scratch.problems),
             line_consumed: false,
             extension_opens: 0,
             claim_prologue: true,
@@ -965,13 +1092,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // is not part of the prologue's own text.
                 let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
                 let node = self.arena.alloc(
-                    crate::node::Node::Extension(crate::extension::ExtNode {
+                    crate::node::Node::Extension(Box::new(crate::extension::ExtNode {
                         kind: crate::extension::Name::from_static("front_matter"),
                         attrs: vec![(
                             crate::extension::Name::from_static("source"),
                             crate::extension::AttrValue::Str(raw.to_owned()),
                         )],
-                    }),
+                    })),
                     crate::span::Span::new(0, end),
                 );
                 self.arena.insert_child(self.open[0].id, 0, node);
@@ -985,6 +1112,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// the problems the parse noticed.
     fn run(
         mut self,
+        scratch: &mut Scratch,
     ) -> (
         Arena<'a>,
         NodeId,
@@ -1055,14 +1183,31 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.close_last(None);
         }
         let root = self.open[0].id;
-        self.parse_all_inlines(root);
-        (
-            self.arena,
-            root,
-            self.link_defs,
-            self.problems,
-            std::mem::take(&mut self.defs),
-        )
+        self.parse_all_inlines(root, scratch);
+        // The working vectors go back to the scratch storage, emptied,
+        // for the next parse; the tree's own storage leaves with the
+        // document.
+        self.open.clear();
+        scratch.open = crate::session::reuse(self.open);
+        self.last_line_blank.clear();
+        scratch.last_line_blank = self.last_line_blank;
+        self.loose_items.clear();
+        scratch.loose_items = self.loose_items;
+        self.definition_tails.clear();
+        scratch.definition_tails = self.definition_tails;
+        if scratch.retain {
+            for map in self.text_maps.iter_mut().filter_map(Option::take) {
+                self.spare_maps.push(map.cleared());
+            }
+        }
+        self.text_maps.clear();
+        scratch.text_maps = self.text_maps;
+        scratch.spare_maps = self.spare_maps;
+        self.extension_frames.clear();
+        scratch.extension_frames = self.extension_frames;
+        self.visited_paragraphs.clear();
+        scratch.visited_paragraphs = self.visited_paragraphs;
+        (self.arena, root, self.link_defs, self.problems, self.defs)
     }
 
     /// Processes one line against the open block stack. `next_line_start`
@@ -1078,6 +1223,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let mut cursor = Cursor::new(line);
         self.extension_opens = 0;
         self.thematic_dead.set((0, 0));
+        self.blank_repeat = false;
 
         // Phase A: match the open containers. Nothing closes yet.
         match self.walk(&mut cursor, line_stop) {
@@ -1140,8 +1286,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // reference's flag pass reads that residual position as blank, so
         // extension blocks that take whole lines count as ending blank.
         let blank = cursor.blank_from_here();
-        let on_stack = self.open.iter().position(|frame| frame.id == target);
+        // The target is the deepest block or one just opened: search from
+        // the end, so a deep stack costs nothing here.
+        let on_stack = self.open.iter().rposition(|frame| frame.id == target);
         self.update_last_line_blank(target, on_stack, blank);
+        if !self.definition_tails.is_empty() {
+            self.track_definitions(target, blank);
+        }
     }
 
     /// Matches the open containers against the line, consuming their prefix
@@ -1185,11 +1336,35 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 continue;
             }
+            if let OpenKind::List { blank_line, .. } = &mut self.open[depth].kind {
+                // The reference's guard against blank lines in deeply
+                // nested lists. When the previous line also reached this
+                // list blank, every block below it matched that line, and
+                // nothing is left of this one: each matches it the same
+                // way again (an item that began blank already closed),
+                // consumes nothing and extends no span, so the walk stops
+                // here. An extension block below sees every line, so it
+                // keeps the full walk.
+                if cursor.blank_from_here() {
+                    let repeat = *blank_line && cursor.at_end();
+                    *blank_line = true;
+                    if repeat && self.extension_frames.last().is_none_or(|&at| at < depth) {
+                        self.blank_repeat = true;
+                        return WalkResult::Matched;
+                    }
+                } else {
+                    *blank_line = false;
+                }
+                continue;
+            }
             // Whether this frame's match consumed part of the line as its
             // own: if it did, the line extends the frame's span.
             let mut extends = false;
             let matched = match &self.open[depth].kind {
-                OpenKind::Document | OpenKind::List(_) | OpenKind::Heading => true,
+                OpenKind::Document | OpenKind::Heading => true,
+                // Lists were handled above, with mutable access to their
+                // blank-line mark.
+                OpenKind::List { .. } => unreachable!("handled above"),
                 OpenKind::BlockQuote => {
                     let (pos, col) = cursor.find_nonspace();
                     if col - cursor.col() > 3 {
@@ -1206,15 +1381,28 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         false
                     }
                 }
-                OpenKind::Item { content_offset } => {
+                OpenKind::Item {
+                    content_offset,
+                    held,
+                } => {
                     if cursor.blank_from_here() {
                         let id = self.open[depth].id;
-                        if self.arena.children(id).is_empty() {
+                        if !*held && self.arena.children(id).is_empty() {
                             // A list item that began blank cannot continue
                             // across a blank line.
                             false
                         } else {
-                            cursor.skip_to_content();
+                            // The item's indent comes off a whitespace-only
+                            // line as off any other, and what lies past it
+                            // stays for the block inside: a code block keeps
+                            // it, as in cmark and the specification's
+                            // list-item rule.
+                            let (_, col) = cursor.find_nonspace();
+                            if col >= cursor.col() + *content_offset {
+                                cursor.advance_cols(*content_offset);
+                            } else {
+                                cursor.skip_to_content();
+                            }
                             true
                         }
                     } else {
@@ -1492,8 +1680,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                             cursor.bump_all();
                             return Some(id);
                         }
-                        SetextOutcome::Dissolved => break,
-                        SetextOutcome::NotSetext => {}
+                        // Nothing is left to underline: the line goes on
+                        // to the other block starts, so `---` is a
+                        // thematic break and `===` paragraph text, as in
+                        // cmark and commonmark.js.
+                        SetextOutcome::Dissolved | SetextOutcome::NotSetext => {}
                     }
                 }
             }
@@ -1724,7 +1915,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             padding_span = consumed;
         }
         let same_type = match &self.open.last().unwrap().kind {
-            OpenKind::List(list) => list.ordered == marker.ordered && list.marker == marker.char,
+            OpenKind::List { data, .. } => {
+                data.ordered == marker.ordered && data.marker == marker.char
+            }
             _ => false,
         };
         if !same_type {
@@ -1743,12 +1936,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.last_line_blank.push(false);
             self.open.push(Frame {
                 id: list_id,
-                kind: OpenKind::List(ListData {
-                    ordered: marker.ordered,
-                    marker: marker.char,
-                    start: marker.start,
-                    tight: true,
-                }),
+                kind: OpenKind::List {
+                    data: ListData {
+                        ordered: marker.ordered,
+                        marker: marker.char,
+                        start: marker.start,
+                        tight: true,
+                    },
+                    blank_line: false,
+                },
                 start_line: self.line_number,
                 start_offset: line_offset,
                 end_offset: line_offset,
@@ -1772,6 +1968,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             id,
             kind: OpenKind::Item {
                 content_offset: indent + marker.width + padding,
+                held: false,
             },
             start_line: self.line_number,
             start_offset: at_marker,
@@ -1788,12 +1985,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn open_indented_code(&mut self, at_indent: usize) -> NodeId {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(
-            Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: false,
                 fence_char: 0,
                 info: None,
                 literal: Cow::Owned(String::new()),
-            }),
+            })),
             Span::empty(at_indent),
         );
         self.arena.push_child(parent, id);
@@ -1826,12 +2023,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     ) -> NodeId {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(
-            Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: true,
                 fence_char: fence.ch,
                 info: None,
                 literal: Cow::Owned(String::new()),
-            }),
+            })),
             Span::empty(at_fence),
         );
         self.arena.push_child(parent, id);
@@ -1859,10 +2056,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn open_html_block(&mut self, kind: u8, at_start: usize) -> NodeId {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(
-            Node::HtmlBlock(HtmlBlockData {
+            Node::HtmlBlock(Box::new(HtmlBlockData {
                 kind,
                 literal: Cow::Owned(String::new()),
-            }),
+            })),
             Span::empty(at_start),
         );
         self.arena.push_child(parent, id);
@@ -1974,10 +2171,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// definition in the document is visible to every leaf block's inline
     /// content, as in the reference parser. The walk is iterative so
     /// arbitrarily deep nesting cannot overflow the call stack.
-    fn parse_all_inlines(&mut self, root: NodeId) {
-        let mut session = crate::inline::InlineSession::new();
+    fn parse_all_inlines(&mut self, root: NodeId, scratch: &mut Scratch) {
+        let session = &mut scratch.inline;
+        // The extensions' dispatch tables belong to this parse's options.
+        session.reset_dispatch();
         // One join buffer reused across every leaf block's inline text.
-        let mut text = String::new();
+        let text = &mut scratch.join;
         // Which extension kinds hold inline text, from their
         // declarations.
         let mut inline_kinds: Vec<String> = Vec::new();
@@ -1993,7 +2192,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // Leaves are visited in document order (children pushed in
         // reverse), so the problems they record come out in document
         // order too.
-        let mut stack: Vec<NodeId> = self.arena.children(root).iter().rev().copied().collect();
+        let stack = &mut scratch.leaves;
+        stack.clear();
+        stack.extend(self.arena.children(root).iter().rev().copied());
         while let Some(id) = stack.pop() {
             let is_leaf = match self.arena.kind(id) {
                 Node::Paragraph | Node::Heading(_) => true,
@@ -2011,7 +2212,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 };
                 let mut part: Cow<'_, str> = Cow::Borrowed("");
                 if let Some(only) = lone {
-                    if let Node::Text(only) = &mut self.arena.entry_mut(only).kind {
+                    if let Node::Text(only) = self.arena.kind_mut(only) {
                         part = std::mem::take(only);
                     }
                 } else {
@@ -2022,12 +2223,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         }
                     }
                 }
-                let input: &str = if lone.is_some() { &part } else { &text };
+                let input: &str = if lone.is_some() { &part } else { text };
                 self.arena.clear_children(id);
                 let block_span = self.arena.span(id);
                 let span_map = self.text_map_slot(id).take();
                 crate::inline::parse_inlines_into(
-                    &mut session,
+                    session,
                     input,
                     self.src,
                     &self.link_defs,
@@ -2038,6 +2239,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     self.extensions,
                     span_map.as_ref(),
                 );
+                if let Some(map) = span_map.filter(|_| scratch.retain) {
+                    self.spare_maps.push(map.cleared());
+                }
             } else {
                 stack.extend(self.arena.children(id).iter().rev().copied());
             }
@@ -2063,8 +2267,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let remainder = frame_text[consumed..].to_string();
         if remainder.is_empty() {
             // The paragraph was nothing but definitions; it stays open
-            // with empty text and the line continues it. The map stays
-            // taken: nothing holds a text child for it.
+            // with empty text, and the line goes on to the other block
+            // starts. The map stays taken: nothing holds a text child
+            // for it.
             return SetextOutcome::Dissolved;
         }
         self.arena.set_kind(
@@ -2236,9 +2441,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             start_offset: content_start,
             end_offset: line_stop,
         });
-        self.text_map_slot(id)
-            .get_or_insert_with(Default::default)
-            .record(text.len(), anchor);
+        self.text_map_or_new(id).record(text.len(), anchor);
         id
     }
 
@@ -2259,12 +2462,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
             }
         }
-        let map = self.text_map_slot(id).get_or_insert_with(Default::default);
+        let map = self.text_map_or_new(id);
         if joined {
             map.record_after_join(text.len(), anchor);
         } else {
             map.record(text.len(), anchor);
         }
+    }
+
+    /// The text map of `id`, a spare one when the node has none yet.
+    fn text_map_or_new(&mut self, id: NodeId) -> &mut TextMap {
+        let index = id.index();
+        if self.text_maps.len() <= index {
+            self.text_maps.resize(index + 1, None);
+        }
+        let spare = &mut self.spare_maps;
+        self.text_maps[index].get_or_insert_with(|| spare.pop().unwrap_or_default())
     }
 
     /// The map slot for `id`, grown to cover the arena's allocations.
@@ -2525,6 +2738,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.last_line_blank.resize(target.index() + 1, false);
         }
         self.last_line_blank[target.index()] = flag;
+        if self.blank_repeat {
+            // The previous line cleared the same ancestors, and nothing
+            // has set their flags since.
+            return;
+        }
         // The node's ancestors are never blank.
         let limit = on_stack.unwrap_or(self.open.len());
         for frame in self.open.iter().take(limit) {
@@ -2553,6 +2771,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// covers its last consumed descendant line.
     fn close_last(&mut self, line_stop: Option<usize>) {
         let mut frame = self.open.pop().expect("the document frame stays open");
+        if matches!(frame.kind, OpenKind::Extension { .. }) {
+            self.extension_frames.pop();
+        }
         // The span an extension's close hook left on its block, joined
         // with the block's own lines below.
         let mut widened: Option<Span> = None;
@@ -2571,6 +2792,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let remainder = &text[consumed..];
                 if remainder.is_empty() {
                     self.remove_last_child_of_parent(frame.id);
+                    self.definitions_closed();
                 } else {
                     // The map shifts so it covers exactly the bytes the
                     // remaining text child holds, which is what the
@@ -2624,12 +2846,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     }
                     self.arena.set_kind(
                         frame.id,
-                        Node::CodeBlock(CodeBlockData {
+                        Node::CodeBlock(Box::new(CodeBlockData {
                             fenced: false,
                             fence_char: 0,
                             info: None,
                             literal: text,
-                        }),
+                        })),
                     );
                 }
             }
@@ -2652,25 +2874,25 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 gathered::drop_front(&mut text, (end + 1).min(len));
                 self.arena.set_kind(
                     frame.id,
-                    Node::CodeBlock(CodeBlockData {
+                    Node::CodeBlock(Box::new(CodeBlockData {
                         fenced: true,
                         fence_char,
                         info,
                         literal: text,
-                    }),
+                    })),
                 );
             }
             OpenKind::HtmlBlock { kind, literal } => {
                 let (kind, text) = (*kind, literal.take());
                 self.arena.set_kind(
                     frame.id,
-                    Node::HtmlBlock(HtmlBlockData {
+                    Node::HtmlBlock(Box::new(HtmlBlockData {
                         kind,
                         literal: text,
-                    }),
+                    })),
                 );
             }
-            OpenKind::List(_) => {
+            OpenKind::List { .. } => {
                 self.finalize_list_tightness(frame.id);
             }
             OpenKind::Extension { index, state } => {
@@ -2702,6 +2924,90 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
     }
 
+    /// Records, for looseness, that a paragraph of link reference
+    /// definitions just closed directly inside a list item and left no
+    /// node. A definition is a leaf block (specification section 4.7), so
+    /// a blank line between it and another block of the item makes the
+    /// list loose, as in the specification and commonmark.js; cmark
+    /// counts it only sometimes (decision 0071). The block before it is
+    /// the item's last child now; a block after it is checked line by
+    /// line in `track_definitions`.
+    fn definitions_closed(&mut self) {
+        let depth = self.open.len() - 1;
+        let item = self.open[depth].id;
+        if !matches!(self.open[depth].kind, OpenKind::Item { .. }) {
+            return;
+        }
+        if let Some(before) = self.arena.last_child(item) {
+            if self.ends_with_blank_line(before) {
+                self.mark_item_loose(item);
+            }
+            // The definitions are the item's last block now, and they
+            // did not end with a blank line: a blank line before them
+            // is inside the item, not at its end, so it loosens no list
+            // around this one. A blank line after them sets the flags
+            // again when it lands.
+            let mut id = before;
+            loop {
+                if let Some(flag) = self.last_line_blank.get_mut(id.index()) {
+                    *flag = false;
+                }
+                match self.arena.kind(id) {
+                    Node::List(_) | Node::Item(_) => match self.arena.last_child(id) {
+                        Some(child) => id = child,
+                        None => break,
+                    },
+                    _ => break,
+                }
+            }
+        }
+        let children = self.arena.children(item).len();
+        self.definition_tails.retain(|tail| tail.item != item);
+        self.definition_tails.push(DefinitionTail {
+            depth,
+            item,
+            children,
+            blank: false,
+        });
+    }
+
+    /// Follows the items whose last block was a paragraph of definitions
+    /// (see `definitions_closed`) after a line: a blank line that lands in
+    /// the item is the gap, and a block the item gains after a gap makes
+    /// the list loose. A block without a gap, or the item closing, ends
+    /// the watch.
+    fn track_definitions(&mut self, target: NodeId, blank: bool) {
+        let mut index = 0;
+        while index < self.definition_tails.len() {
+            let tail = self.definition_tails[index];
+            let open = self
+                .open
+                .get(tail.depth)
+                .is_some_and(|frame| frame.id == tail.item);
+            let grew = open && self.arena.children(tail.item).len() > tail.children;
+            if grew && tail.blank {
+                self.mark_item_loose(tail.item);
+            }
+            if !open || grew {
+                self.definition_tails.swap_remove(index);
+                continue;
+            }
+            if blank && target == tail.item {
+                self.definition_tails[index].blank = true;
+            }
+            index += 1;
+        }
+    }
+
+    /// Marks a list item as holding two blocks with a blank line between
+    /// them where one of them left no node, for its list's tightness.
+    fn mark_item_loose(&mut self, item: NodeId) {
+        if self.loose_items.len() <= item.index() {
+            self.loose_items.resize(item.index() + 1, false);
+        }
+        self.loose_items[item.index()] = true;
+    }
+
     /// Removes a node from its parent's children (the parent is the frame
     /// just below the closed one, or the document root).
     fn remove_last_child_of_parent(&mut self, id: NodeId) {
@@ -2713,6 +3019,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if let Some(last) = self.arena.last_child(parent) {
             if last == id {
                 self.arena.pop_child(parent);
+                // An item whose only block was a paragraph of definitions
+                // did not begin blank, though it has no child now.
+                if let Some(Frame {
+                    kind: OpenKind::Item { held, .. },
+                    ..
+                }) = self.open.last_mut()
+                {
+                    *held = true;
+                }
             }
         }
     }
@@ -2726,6 +3041,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let mut tight = true;
         'items: for (index, &item) in items.iter().enumerate() {
             let item_has_next = index + 1 < items.len();
+            if self.loose_items.get(item.index()).copied().unwrap_or(false) {
+                tight = false;
+                break;
+            }
             if item_has_next && self.is_last_line_blank(item) {
                 tight = false;
                 break;
@@ -2739,7 +3058,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
             }
         }
-        if let Node::List(data) = &mut self.arena.entry_mut(list_id).kind {
+        if let Node::List(data) = self.arena.kind_mut(list_id) {
             data.tight = tight;
         }
     }
@@ -2908,6 +3227,11 @@ pub(crate) fn normalize_label_into(label: &str, out: &mut String) {
             out.push(' ');
         }
         pending_ws = false;
+        if ch.is_ascii() {
+            // ASCII folds to its lowercase; no override touches it.
+            out.push(ch.to_ascii_lowercase());
+            continue;
+        }
         let overrides = crate::inline::fold::FOLD_OVERRIDES;
         if let Ok(idx) = overrides.binary_search_by(|(cp, _)| (*cp).cmp(&(ch as u32))) {
             out.push_str(overrides[idx].1);

@@ -293,6 +293,24 @@ fn the_same_extension_fills_each_render_afresh() {
 }
 
 #[test]
+fn a_session_fills_slots_like_a_one_shot_render() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Contents::default()));
+    let mut session = zmark_core::Session::new();
+    for source in [
+        "[TOC]\n\n# One\n",
+        "[TOC]\n\n# Two\n\n## Three\n",
+        "plain\n",
+    ] {
+        let expected = html(source, &options);
+        assert_eq!(session.to_html(source, &options).unwrap(), expected);
+        let document = session.parse(source, &options);
+        assert_eq!(session.render_html(&document, &options), expected);
+        session.recycle(document);
+    }
+}
+
+#[test]
 fn a_document_cannot_write_a_slot() {
     let mut options = Options::new();
     options.extension(Arc::new(Contents::default()));

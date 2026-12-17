@@ -194,13 +194,15 @@ fn foreign_kind_renders_nothing() {
     extension.render(&node, &[] as &[RenderedChild<'_>], &mut out);
     assert_eq!(out, "", "a foreign kind renders nothing");
 
-    let term = ExtNode {
-        kind: "description_term".into(),
+    // Terms stream (decision 0076); a definition renders through the
+    // same entry point.
+    let details = ExtNode {
+        kind: "description_details".into(),
         attrs: Vec::new(),
     };
     let mut out2 = String::new();
-    extension.render(&term, &[] as &[RenderedChild<'_>], &mut out2);
-    assert_eq!(out2, "<dt></dt>\n");
+    extension.render(&details, &[] as &[RenderedChild<'_>], &mut out2);
+    assert_eq!(out2, "<dd></dd>\n");
 }
 
 fn dl_footnote_html(src: &str) -> String {

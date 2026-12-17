@@ -28,21 +28,62 @@ pedantic = { level = "warn", priority = -1 }
 [dependencies]
 zmark-core.workspace = true
 zmark-ext.workspace = true
-zmark-incremental.workspace = true
-zmark-ext-loader.workspace = true
-zmark-json.workspace = true
-zmark-mdast.workspace = true
-zmark-writer.workspace = true
-serde_json = { version = "1.0.157", default-features = false, features = ["std"] }
+zmark-incremental = { workspace = true, optional = true }
+zmark-ext-loader = { workspace = true, optional = true }
+zmark-json = { workspace = true, optional = true }
+zmark-mdast = { workspace = true, optional = true }
+zmark-writer = { workspace = true, optional = true }
+serde_json = { version = "1.0.157", default-features = false, features = ["std"], optional = true }
 zmark-highlight = { workspace = true, optional = true }
 
 [features]
-default = ["highlight"]
+default = ["highlight", "c-abi"]
 # The syntect engine behind `enable_highlighting`. Off in the wasm
 # build (the syntax pack is ~1.5 MiB, four times the wasm size budget,
 # decision 0044); the method stays and reports through the error path
 # when built without it.
 highlight = ["dep:zmark-highlight"]
+# The C entry points of `include/zmark.h`, exported from the library.
+# The header is one contract, so the C ABI brings every part of the
+# safe API it reaches. The wasm and Python bindings use the safe API
+# alone and build without it, so their modules export no C symbols
+# (decision 0075).
+c-abi = ["packages", "exporters", "incremental"]
+# Declarative extension packages loaded from memory.
+packages = ["dep:zmark-ext-loader"]
+# The JSON tree, mdast and CommonMark outputs beside HTML.
+exporters = ["dep:zmark-json", "dep:zmark-mdast", "dep:zmark-writer"]
+# Incremental updates of a parsed document.
+incremental = ["dep:zmark-incremental"]
+# The cross-binding suite's reference renderer, `cross_reference`
+# (scripts/check.sh builds it with this feature).
+cross-reference = ["packages", "exporters", "incremental", "dep:serde_json"]
+
+# The suites that reach past the HTML surface need the features they
+# test; the default features have them all.
+[[test]]
+name = "ffi"
+required-features = ["c-abi"]
+
+[[test]]
+name = "update"
+required-features = ["c-abi"]
+
+[[test]]
+name = "safe"
+required-features = ["packages", "incremental"]
+
+[[test]]
+name = "outputs"
+required-features = ["exporters"]
+
+[[test]]
+name = "incremental_loaded"
+required-features = ["incremental", "packages"]
+
+[[bin]]
+name = "cross_reference"
+required-features = ["cross-reference"]
 
 [package.metadata.docs.rs]
 all-features = true

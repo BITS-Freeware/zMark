@@ -13,6 +13,19 @@ assert_eq!(html, "<p>Hello, <em>world</em>!</p>\n");
 
 `Options::new()` gives plain CommonMark with raw HTML allowed, as the specification requires. Use `Options::safe()`, or sanitize the output, when the Markdown comes from someone you do not trust.
 
+To convert many short documents, such as comments or chat messages, keep a `Session`: it reuses its storage from one document to the next, which halves the cost of a one-line message.
+
+```rust
+use zmark_core::{Session, extension::Options};
+
+let options = Options::safe();
+let mut session = Session::new();
+for comment in ["*one*", "two"] {
+    let html = session.to_html(comment, &options).expect("within the input limit");
+    assert!(html.starts_with("<p>"));
+}
+```
+
 For GitHub Flavored Markdown, footnotes and the other built-in extensions, add [`zmark-ext`](https://crates.io/crates/zmark-ext).
 
 ## License

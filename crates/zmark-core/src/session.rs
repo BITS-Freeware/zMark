@@ -1,0 +1,154 @@
+//! A reusable session for parsing and rendering many documents.
+//!
+//! A one-off parse allocates its working vectors, the tree's storage, and
+//! the output buffer, and frees them all when it is done. For a large
+//! document that cost is lost in the work; for a short comment or chat
+//! message it is a large part of the call. A [`Session`] keeps those
+//! buffers, emptied, between documents, so a stream of small documents
+//! allocates almost nothing after the first (decision 0074).
+
+use crate::extension::Options;
+use crate::parser::{Document, InputTooLarge};
+
+/// Working storage that parses and renders one document after another,
+/// each in the capacity the ones before it grew.
+///
+/// A session holds no document state: what one document defines (its
+/// link reference definitions, its problems, an extension's per-parse
+/// state) never reaches the next, and every document parses and renders
+/// exactly as [`parse_with`](crate::parser::parse_with) and
+/// [`render_with`](crate::basic_html::render_with) would. Only capacity
+/// carries over, so a session that once handled a large document keeps
+/// that document's worth of memory until it is dropped.
+///
+/// ```
+/// use zmark_core::Session;
+/// use zmark_core::extension::Options;
+///
+/// let options = Options::new();
+/// let mut session = Session::new();
+/// for comment in ["*first*", "second, with a [link](https://example.com)"] {
+///     let html = session.to_html(comment, &options).expect("short input");
+///     assert!(html.starts_with("<p>"));
+/// }
+/// ```
+pub struct Session {
+    parse: crate::parser::Scratch,
+    render: crate::basic_html::Scratch,
+    out: String,
+}
+
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session").finish_non_exhaustive()
+    }
+}
+
+impl Default for Session {
+    fn default() -> Self {
+        Session::new()
+    }
+}
+
+impl Session {
+    /// A session with no storage yet; the first document allocates it.
+    #[must_use]
+    pub fn new() -> Self {
+        Session {
+            parse: crate::parser::Scratch::retained(),
+            render: crate::basic_html::Scratch::default(),
+            out: String::new(),
+        }
+    }
+
+    /// Parses `src` like [`parse_with`](crate::parser::parse_with), in
+    /// the session's storage. Give the document back with
+    /// [`recycle`](Self::recycle) when done with it, so the next parse
+    /// reuses its storage too; a document that is never given back
+    /// simply keeps its own.
+    ///
+    /// # Panics
+    /// When `src` is longer than
+    /// [`MAX_INPUT_BYTES`](crate::parser::MAX_INPUT_BYTES);
+    /// [`try_parse`](Self::try_parse) reports that as an error instead.
+    pub fn parse<'a>(&mut self, src: &'a str, options: &Options) -> Document<'a> {
+        crate::parser::parse_reusing(src, options, &mut self.parse)
+    }
+
+    /// Parses `src` like [`parse`](Self::parse) after checking it against
+    /// the options' input limit, as
+    /// [`try_parse_with`](crate::parser::try_parse_with) does.
+    ///
+    /// # Errors
+    /// [`InputTooLarge`] when the source is longer than the limit.
+    pub fn try_parse<'a>(
+        &mut self,
+        src: &'a str,
+        options: &Options,
+    ) -> Result<Document<'a>, InputTooLarge> {
+        crate::parser::check_input(src, options)?;
+        Ok(self.parse(src, options))
+    }
+
+    /// Takes back a document's storage for the next parse. The document
+    /// may come from this session, from another, or from a one-off parse.
+    pub fn recycle(&mut self, document: Document<'_>) {
+        self.parse.keep(document);
+    }
+
+    /// Renders a document's HTML like
+    /// [`render_with`](crate::basic_html::render_with), into the
+    /// session's output buffer. The HTML stays valid until the session's
+    /// next render.
+    pub fn render_html(&mut self, document: &Document<'_>, options: &Options) -> &str {
+        self.out.clear();
+        crate::basic_html::render_reusing(document, options, &mut self.render, &mut self.out);
+        &self.out
+    }
+
+    /// Converts Markdown to HTML in one call: checks `src` against the
+    /// options' input limit, parses, renders, and recycles the document.
+    /// The HTML stays valid until the session's next render.
+    ///
+    /// # Errors
+    /// [`InputTooLarge`] when the source is longer than the limit; nothing
+    /// is parsed then.
+    pub fn to_html(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
+        let document = self.try_parse(src, options)?;
+        self.out.clear();
+        crate::basic_html::render_reusing(&document, options, &mut self.render, &mut self.out);
+        self.recycle(document);
+        Ok(&self.out)
+    }
+}
+
+/// Moves an emptied vector's storage to a vector of another element
+/// type with the same layout, most often the same type borrowing for
+/// another lifetime: the elements are dropped and the allocation is
+/// kept. Collecting an emptied vector's iterator into one whose elements
+/// have the same size and alignment reuses the allocation in place; with
+/// any other layout it allocates nothing, since there is nothing to
+/// collect.
+pub(crate) fn reuse<T, U>(mut vec: Vec<T>) -> Vec<U> {
+    vec.clear();
+    vec.into_iter()
+        .map(|_| unreachable!("the vector was emptied"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::reuse;
+    use crate::node::Node;
+
+    #[test]
+    fn reuse_keeps_the_allocation() {
+        let mut nodes: Vec<Node<'_>> = Vec::with_capacity(100);
+        nodes.push(Node::Paragraph);
+        let pointer = nodes.as_ptr().cast::<u8>();
+        let moved: Vec<Node<'static>> = reuse(nodes);
+        assert!(moved.is_empty());
+        assert_eq!(moved.capacity(), 100);
+        assert_eq!(moved.as_ptr().cast::<u8>(), pointer);
+    }
+}

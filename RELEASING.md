@@ -19,15 +19,10 @@ Each registry trusts one workflow file, `release.yml`, in one repository, `BITS-
    - `version` in `crates/zmark-wasm/npm/package.json`;
    - `ZMARK_VERSION_MAJOR`, `ZMARK_VERSION_MINOR` and `ZMARK_VERSION_PATCH` in `crates/zmark-ffi/src/lib.rs`, then regenerate the header with the command `scripts/check.sh` prints when it is stale.
 2. Run `cargo update --workspace` so `Cargo.lock` agrees.
-3. Rebuild the checked-in wasm glue, because `version()` is compiled into it. The commands are the ones `scripts/check.sh` prints when the glue is stale. Run them from the repository root with binaryen's `wasm-opt` version 133 or later:
+3. Rebuild the checked-in wasm glue, because `version()` is compiled into both modules. Run this from the repository root with wasm-bindgen-cli 0.2.130 and binaryen's `wasm-opt` version 133 or later; it is the command `scripts/check.sh` prints when the glue is stale:
 
    ```sh
-   RUSTFLAGS="--remap-path-prefix=$HOME/.cargo/registry/src/=/cargo/ --remap-path-prefix=$PWD/=" \
-       cargo build -p zmark-wasm --target wasm32-unknown-unknown --release --no-default-features
-   wasm-bindgen --target web --typescript --out-dir crates/zmark-wasm/pkg --out-name zmark \
-       target/wasm32-unknown-unknown/release/zmark_wasm.wasm
-   wasm-opt -Oz --enable-bulk-memory --strip-debug \
-       -o crates/zmark-wasm/pkg/zmark_bg.wasm crates/zmark-wasm/pkg/zmark_bg.wasm
+   sh scripts/build-wasm.sh crates/zmark-wasm/pkg
    ```
 
 4. Move the `[Unreleased]` entries in `CHANGELOG.md` under a heading for the version and today's date.

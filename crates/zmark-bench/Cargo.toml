@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 zmark-core = { path = "../zmark-core" }
+zmark-ext = { path = "../zmark-ext" }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 comrak = { version = "0.55", default-features = false }
 

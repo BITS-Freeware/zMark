@@ -811,7 +811,7 @@ fn payload_set(arena: &mut Arena<'_>, id: NodeId, name: &'static str, value: Att
             return;
         }
     }
-    if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
+    if let Node::Extension(ext) = arena.kind_mut(id) {
         if let Some(slot) = ext.attrs.iter_mut().find(|(key, _)| key == name) {
             slot.1 = value;
         } else {
@@ -840,7 +840,7 @@ fn payload_remove(arena: &mut Arena<'_>, id: NodeId, name: &str) {
     {
         return;
     }
-    if let Node::Extension(ext) = &mut arena.entry_mut(id).kind {
+    if let Node::Extension(ext) = arena.kind_mut(id) {
         ext.attrs.retain(|(key, _)| key != name);
     }
 }

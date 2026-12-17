@@ -27,6 +27,9 @@ use std::mem::{MaybeUninit, size_of};
 /// field holding its size, and be valid when every byte is zero: every
 /// field a raw pointer, an optional function pointer, an integer, or a
 /// struct of those.
+// Only the C entry points read a host's struct back, so without them
+// the sizes go unread.
+#[cfg_attr(not(feature = "c-abi"), allow(dead_code))]
 pub(crate) unsafe trait SizedStruct: Sized {
     /// The struct's name in the C header, for error messages.
     const C_NAME: &'static str;
@@ -60,6 +63,7 @@ pub(crate) fn zeroed_sized<T: SizedStruct>() -> T {
 /// of the `struct_size` bytes it declares; those bytes must be a `T`
 /// as the host's header lays it out, a prefix of this library's `T`
 /// up to the smaller of the two sizes.
+#[cfg(feature = "c-abi")]
 pub(crate) unsafe fn read_sized<T: SizedStruct>(ptr: *const T) -> Result<T, String> {
     // SAFETY: the caller's contract: the first field is readable.
     let declared = unsafe { ptr.cast::<usize>().read_unaligned() };
@@ -100,7 +104,7 @@ pub(crate) unsafe fn read_sized<T: SizedStruct>(ptr: *const T) -> Result<T, Stri
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "c-abi"))]
 mod tests {
     use super::{SizedStruct, read_sized, zeroed_sized};
     use std::mem::{offset_of, size_of};

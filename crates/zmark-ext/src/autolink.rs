@@ -658,12 +658,12 @@ impl Autolink {
         for (index, email) in emails.iter().enumerate() {
             let (start, end) = (email.start - offset, email.end - offset);
             let link = ctx.arena.alloc(
-                Node::Link(LinkData {
+                Node::Link(Box::new(LinkData {
                     url: Cow::Owned(email.url.clone()),
                     title: None,
                     image: false,
                     reference: None,
-                }),
+                })),
                 piece(start, end),
             );
             let text = content[start..end].to_owned();

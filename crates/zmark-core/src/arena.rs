@@ -1,4 +1,14 @@
 //! The document tree: nodes in one arena, referred to by index.
+//!
+//! Storage is compact (decision 0072): a node's kind takes 32 bytes, with
+//! the rare large payloads boxed; ids, spans and child ranges are 32-bit,
+//! and attributes and owning extensions live in side tables that cost a
+//! node 4 bytes each only once some node of the document has them. A
+//! source is at most [`MAX_INPUT_BYTES`](crate::parser::MAX_INPUT_BYTES)
+//! long, so its offsets fit.
+
+use std::fmt;
+use std::num::NonZeroU32;
 
 use crate::extension::{AttrValue, Name};
 use crate::node::Node;
@@ -7,40 +17,129 @@ use crate::span::Span;
 /// A handle to a node in the [`Arena`].
 ///
 /// Nodes are stored in one `Vec` and refer to each other by index, so there
-/// is no reference counting and no per-node allocation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct NodeId(usize);
+/// is no reference counting and no per-node allocation. A handle takes
+/// four bytes, and so does an `Option<NodeId>`.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct NodeId(NonZeroU32);
 
 impl NodeId {
+    /// A placeholder for child-list room not yet in use; never a node's
+    /// id, because an arena holds fewer nodes.
+    const VACANT: NodeId = NodeId(NonZeroU32::MAX);
+
     /// The numeric index of this node.
     #[must_use]
     pub fn index(self) -> usize {
-        self.0
+        self.0.get() as usize - 1
+    }
+
+    /// The id of the node at `index`.
+    ///
+    /// # Panics
+    /// When `index` is `u32::MAX - 1` or more: an arena holds fewer
+    /// nodes. A document that large needs hundreds of gigabytes first.
+    fn at(index: usize) -> NodeId {
+        assert!(
+            index < MAX_NODES,
+            "an arena holds at most {MAX_NODES} nodes"
+        );
+        // Below `MAX_NODES`, the index plus one fits and is never
+        // `VACANT`.
+        NodeId(NonZeroU32::MIN.saturating_add(index as u32))
     }
 }
 
-/// One stored node: its kind and its source span. Its children live
-/// in the arena's shared child list; [`Arena::children`] reads them.
-#[derive(Debug, Clone)]
-pub struct NodeEntry<'a> {
-    /// What kind of node this is.
-    pub kind: Node<'a>,
-    /// The source span the node was parsed from.
-    pub span: Span,
+/// The most nodes an arena holds: every id but `VACANT`'s.
+const MAX_NODES: usize = u32::MAX as usize - 1;
+
+impl fmt::Debug for NodeId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "NodeId({})", self.index())
+    }
+}
+
+/// A position in the arena's storage, which is 32-bit: a source offset
+/// or a place in the shared child list.
+///
+/// # Panics
+/// When `at` does not fit in 32 bits. Source offsets fit because a
+/// parse refuses a longer source; a child list that long needs
+/// hundreds of gigabytes of nodes first.
+fn narrow(at: usize) -> u32 {
+    match u32::try_from(at) {
+        Ok(at) => at,
+        Err(_) => panic!("{at} is past the arena's 32-bit storage (inputs are at most 4 GiB)"),
+    }
+}
+
+/// A source span as stored: 32-bit offsets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Offsets {
+    start: u32,
+    end: u32,
+}
+
+impl Offsets {
+    fn pack(span: Span) -> Offsets {
+        // The larger offset fits only when both do.
+        narrow(span.start.max(span.end));
+        Offsets {
+            start: span.start as u32,
+            end: span.end as u32,
+        }
+    }
+
+    fn span(self) -> Span {
+        Span::new(self.start as usize, self.end as usize)
+    }
+}
+
+/// What the arena keeps of a node besides its kind: its span, where its
+/// children are and its parent, together because a walk reads them
+/// together and a new node pushes them at once.
+#[derive(Debug, Clone, Copy, Default)]
+struct Slot {
+    span: Offsets,
+    kids: Kids,
+    parent: Option<NodeId>,
 }
 
 /// Where a node's children sit in the arena's shared child list: `len`
 /// ids from `start`, with room for `cap` before the list must move.
 #[derive(Debug, Clone, Copy, Default)]
 struct Kids {
-    start: usize,
-    len: usize,
-    cap: usize,
+    start: u32,
+    len: u32,
+    cap: u32,
 }
 
 impl Kids {
+    /// The range of `len` ids from `start`, with room for `cap`; `len`
+    /// is at most `cap`.
+    fn new(start: usize, len: usize, cap: usize) -> Kids {
+        // The range's end fits only when its parts do.
+        narrow(start + cap);
+        Kids {
+            start: start as u32,
+            len: len as u32,
+            cap: cap as u32,
+        }
+    }
+
+    fn start(self) -> usize {
+        self.start as usize
+    }
+
+    fn len(self) -> usize {
+        self.len as usize
+    }
+
+    fn cap(self) -> usize {
+        self.cap as usize
+    }
+
     fn range(self) -> std::ops::Range<usize> {
-        self.start..self.start + self.len
+        self.start()..self.start() + self.len()
     }
 }
 
@@ -48,7 +147,8 @@ impl Kids {
 /// write can change.
 #[derive(Debug, Clone)]
 struct Snapshot<'a> {
-    entry: NodeEntry<'a>,
+    kind: Node<'a>,
+    span: Span,
     children: Vec<NodeId>,
     attrs: Vec<(Name, AttrValue)>,
     owner: Option<usize>,
@@ -73,27 +173,42 @@ struct Tracked<'a> {
 /// outgrows its place (decision 0068).
 #[derive(Debug, Default)]
 pub struct Arena<'a> {
-    nodes: Vec<NodeEntry<'a>>,
-    /// Per-node child range in `kids`, indexed by node id.
-    ranges: Vec<Kids>,
+    /// Per-node kind, indexed by node id.
+    nodes: Vec<Node<'a>>,
+    /// Per-node span, child range and parent, indexed by node id.
+    slots: Vec<Slot>,
     /// Every node's children, each node's in one contiguous range.
     /// Ranges a node moved out of stay behind unused.
     kids: Vec<NodeId>,
-    /// Per-node extension attributes, indexed by node id. Entries stay
-    /// empty (and unallocated) until a hook sets an attribute.
-    attrs: Vec<Vec<(crate::extension::Name, crate::extension::AttrValue)>>,
-    /// Per-node owning extension, indexed by node id: the extension's
-    /// position in the parse options' extension list, set when the parse
-    /// phase claims a built-in node for an extension.
-    ext_owner: Vec<Option<usize>>,
-    /// Per-node parent, indexed by node id. Entries stay `None` until the
-    /// node is attached to a container; removal clears the entry again.
-    parents: Vec<Option<NodeId>>,
+    /// Per-node place in `attr_lists`, plus one, indexed by node id;
+    /// zero when the node has no attributes. Grown only as far as the
+    /// last node a hook set an attribute on.
+    attr_of: Vec<u32>,
+    /// The attribute lists of the nodes that have any.
+    attr_lists: Vec<Vec<(Name, AttrValue)>>,
+    /// Per-node owning extension, plus one, indexed by node id: the
+    /// extension's position in the parse options' extension list, set
+    /// when the parse phase claims a built-in node for an extension;
+    /// zero when no extension claimed it. Grown only as far as the last
+    /// claimed node.
+    ext_owner: Vec<u32>,
     /// While changes are tracked, each node a write touched, with what
     /// it held before the first such write (decision 0068).
     changed: Option<Tracked<'a>>,
     /// How many nodes [`release_subtrees`](Self::release_subtrees) emptied.
     released: usize,
+}
+
+/// An emptied arena's vectors, which a [`Session`](crate::Session)
+/// keeps between documents so the next parse reuses their capacity.
+#[derive(Default)]
+pub(crate) struct Storage {
+    nodes: Vec<Node<'static>>,
+    slots: Vec<Slot>,
+    kids: Vec<NodeId>,
+    attr_of: Vec<u32>,
+    attr_lists: Vec<Vec<(Name, AttrValue)>>,
+    ext_owner: Vec<u32>,
 }
 
 impl<'a> Arena<'a> {
@@ -102,20 +217,54 @@ impl<'a> Arena<'a> {
     pub fn new() -> Self {
         Arena {
             nodes: Vec::new(),
-            ranges: Vec::new(),
+            slots: Vec::new(),
             kids: Vec::new(),
-            attrs: Vec::new(),
+            attr_of: Vec::new(),
+            attr_lists: Vec::new(),
             ext_owner: Vec::new(),
-            parents: Vec::new(),
             changed: None,
             released: 0,
         }
     }
 
+    /// An arena that stores its nodes in `storage`'s vectors, which a
+    /// [`Session`](crate::Session) kept from an earlier document.
+    pub(crate) fn from_storage(storage: Storage) -> Self {
+        Arena {
+            nodes: crate::session::reuse(storage.nodes),
+            slots: storage.slots,
+            kids: storage.kids,
+            attr_of: storage.attr_of,
+            attr_lists: storage.attr_lists,
+            ext_owner: storage.ext_owner,
+            changed: None,
+            released: 0,
+        }
+    }
+
+    /// Empties the arena and keeps its vectors' capacity for the next
+    /// document a [`Session`](crate::Session) parses.
+    pub(crate) fn into_storage(self) -> Storage {
+        let mut storage = Storage {
+            nodes: crate::session::reuse(self.nodes),
+            slots: self.slots,
+            kids: self.kids,
+            attr_of: self.attr_of,
+            attr_lists: self.attr_lists,
+            ext_owner: self.ext_owner,
+        };
+        storage.slots.clear();
+        storage.kids.clear();
+        storage.attr_of.clear();
+        storage.attr_lists.clear();
+        storage.ext_owner.clear();
+        storage
+    }
+
     /// Starts recording which nodes later writes change, forgetting any
     /// earlier record. Writes touch the node itself for
     /// [`set_kind`](Self::set_kind), [`set_span`](Self::set_span),
-    /// [`set_attr`](Self::set_attr), [`entry_mut`](Self::entry_mut) and
+    /// [`set_attr`](Self::set_attr), [`kind_mut`](Self::kind_mut) and
     /// the like, and the parent for a change to a child list; the
     /// arena keeps what each touched node held before, so a node that
     /// ends up as it was, however many writes it took, has not
@@ -137,9 +286,8 @@ impl<'a> Arena<'a> {
             .before
             .into_iter()
             .filter(|(id, before)| {
-                let now = &self.nodes[id.0];
-                now.span != before.entry.span
-                    || now.kind != before.entry.kind
+                self.span(*id) != before.span
+                    || self.nodes[id.index()] != before.kind
                     || self.children(*id) != before.children.as_slice()
                     || self.attrs(*id) != before.attrs.as_slice()
                     || self.extension_of(*id) != before.owner
@@ -164,12 +312,13 @@ impl<'a> Arena<'a> {
         let Some(touched) = &self.changed else {
             return;
         };
-        let (word, bit) = (id.0 / 64, 1u64 << (id.0 % 64));
+        let (word, bit) = (id.index() / 64, 1u64 << (id.index() % 64));
         if touched.seen.get(word).is_some_and(|bits| bits & bit != 0) {
             return;
         }
         let snapshot = Snapshot {
-            entry: self.nodes[id.0].clone(),
+            kind: self.nodes[id.index()].clone(),
+            span: self.span(id),
             children: self.children(id).to_vec(),
             attrs: self.attrs(id).to_vec(),
             owner: self.extension_of(id),
@@ -187,49 +336,50 @@ impl<'a> Arena<'a> {
     /// not repeatedly move the whole node vector.
     pub fn reserve(&mut self, additional: usize) {
         self.nodes.reserve(additional);
-        self.ranges.reserve(additional);
-        self.parents.reserve(additional);
+        self.slots.reserve(additional);
         self.kids.reserve(additional);
     }
 
     /// Allocates a node with no children and returns its id.
+    ///
+    /// # Panics
+    /// When the arena already holds `u32::MAX - 1` nodes, or `span` ends
+    /// past 4 GiB, which no parsed source reaches.
     pub fn alloc(&mut self, kind: Node<'a>, span: Span) -> NodeId {
-        let id = NodeId(self.nodes.len());
-        self.nodes.push(NodeEntry { kind, span });
-        self.ranges.push(Kids::default());
-        self.parents.push(None);
+        let id = NodeId::at(self.nodes.len());
+        self.nodes.push(kind);
+        self.slots.push(Slot {
+            span: Offsets::pack(span),
+            kids: Kids::default(),
+            parent: None,
+        });
         id
-    }
-
-    /// The stored entry for `id`.
-    #[must_use]
-    pub fn entry(&self, id: NodeId) -> &NodeEntry<'a> {
-        &self.nodes[id.0]
-    }
-
-    /// The mutable entry for `id`. While changes are tracked, this
-    /// records `id` as changed whatever the caller then does.
-    pub fn entry_mut(&mut self, id: NodeId) -> &mut NodeEntry<'a> {
-        self.changed(id);
-        &mut self.nodes[id.0]
     }
 
     /// The kind of node `id` holds.
     #[must_use]
     pub fn kind(&self, id: NodeId) -> &Node<'a> {
-        &self.nodes[id.0].kind
+        &self.nodes[id.index()]
+    }
+
+    /// The kind of node `id` holds, to change in place. While changes
+    /// are tracked, this records `id` as changed whatever the caller
+    /// then does.
+    pub fn kind_mut(&mut self, id: NodeId) -> &mut Node<'a> {
+        self.changed(id);
+        &mut self.nodes[id.index()]
     }
 
     /// The source span of node `id`.
     #[must_use]
     pub fn span(&self, id: NodeId) -> Span {
-        self.nodes[id.0].span
+        self.slots[id.index()].span.span()
     }
 
     /// The children of node `id`, in document order.
     #[must_use]
     pub fn children(&self, id: NodeId) -> &[NodeId] {
-        &self.kids[self.ranges[id.0].range()]
+        &self.kids[self.slots[id.index()].kids.range()]
     }
 
     /// The last child of node `id`, if any.
@@ -247,34 +397,34 @@ impl<'a> Arena<'a> {
     /// frame but never attached has no parent.
     #[must_use]
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
-        self.parents[id.0]
+        self.slots[id.index()].parent
     }
 
     /// Appends `child` as the last child of `parent`.
     pub fn push_child(&mut self, parent: NodeId, child: NodeId) {
         self.changed(parent);
         let range = self.room_for(parent, 1);
-        self.kids[range.start + range.len] = child;
-        self.ranges[parent.0].len += 1;
+        self.kids[range.start() + range.len()] = child;
+        self.slots[parent.index()].kids.len += 1;
         self.set_parent(child, parent);
     }
 
     /// Removes and returns the last child of `parent`, if any.
     pub fn pop_child(&mut self, parent: NodeId) -> Option<NodeId> {
-        if self.ranges[parent.0].len == 0 {
+        if self.slots[parent.index()].kids.len == 0 {
             return None;
         }
         self.changed(parent);
-        let range = &mut self.ranges[parent.0];
+        let range = &mut self.slots[parent.index()].kids;
         range.len -= 1;
-        let kid = self.kids[range.start + range.len];
+        let kid = self.kids[range.start() + range.len()];
         self.clear_parent(kid);
         Some(kid)
     }
 
     /// Detaches every child of `parent`, keeping the nodes themselves.
     pub fn clear_children(&mut self, parent: NodeId) {
-        let range = self.ranges[parent.0];
+        let range = self.slots[parent.index()].kids;
         if range.len > 0 {
             self.changed(parent);
         }
@@ -282,18 +432,18 @@ impl<'a> Arena<'a> {
             let kid = self.kids[at];
             self.clear_parent(kid);
         }
-        self.ranges[parent.0].len = 0;
+        self.slots[parent.index()].kids.len = 0;
     }
 
     /// Detaches every child of `parent` and returns them in order, so
     /// a pass can wrap them in a new node or move them elsewhere.
     pub fn take_children(&mut self, parent: NodeId) -> Vec<NodeId> {
-        let range = self.ranges[parent.0];
+        let range = self.slots[parent.index()].kids;
         if range.len > 0 {
             self.changed(parent);
         }
         let kids = self.kids[range.range()].to_vec();
-        self.ranges[parent.0].len = 0;
+        self.slots[parent.index()].kids.len = 0;
         for &kid in &kids {
             self.clear_parent(kid);
         }
@@ -325,8 +475,7 @@ impl<'a> Arena<'a> {
         for &root in roots {
             stack.push((root, None, parent));
             while let Some((original, slot, above)) = stack.pop() {
-                let entry = &src.nodes[original.0];
-                let (kind, span) = convert(&entry.kind, entry.span);
+                let (kind, span) = convert(src.kind(original), src.span(original));
                 let id = self.alloc(kind, span);
                 let attrs = src.attrs(original);
                 if !attrs.is_empty() {
@@ -338,19 +487,15 @@ impl<'a> Arena<'a> {
                 match slot {
                     Some(at) => {
                         self.kids[at] = id;
-                        self.parents[id.0] = Some(above);
+                        self.slots[id.index()].parent = Some(above);
                     }
                     None => self.push_child(above, id),
                 }
                 let children = src.children(original);
                 if !children.is_empty() {
                     let start = self.kids.len();
-                    self.kids.resize(start + children.len(), NodeId(0));
-                    self.ranges[id.0] = Kids {
-                        start,
-                        len: children.len(),
-                        cap: children.len(),
-                    };
+                    self.kids.resize(start + children.len(), NodeId::VACANT);
+                    self.slots[id.index()].kids = Kids::new(start, children.len(), children.len());
                     stack.extend(
                         children
                             .iter()
@@ -369,27 +514,34 @@ impl<'a> Arena<'a> {
     /// copying them (decision 0068). The child lists, attributes,
     /// owners and parents stay as they are, and the node storage is
     /// reused in place.
+    ///
+    /// # Panics
+    /// When `convert` returns a span that ends past 4 GiB, which no
+    /// parsed source reaches.
     #[must_use]
     pub fn into_rebased<'b>(
         self,
         mut convert: impl FnMut(NodeId, Node<'a>, Span) -> (Node<'b>, Span),
     ) -> Arena<'b> {
+        let mut slots = self.slots;
         let nodes = self
             .nodes
             .into_iter()
+            .zip(slots.iter_mut())
             .enumerate()
-            .map(|(at, entry)| {
-                let (kind, span) = convert(NodeId(at), entry.kind, entry.span);
-                NodeEntry { kind, span }
+            .map(|(at, (kind, slot))| {
+                let (kind, span) = convert(NodeId::at(at), kind, slot.span.span());
+                slot.span = Offsets::pack(span);
+                kind
             })
             .collect();
         Arena {
             nodes,
-            ranges: self.ranges,
+            slots,
             kids: self.kids,
-            attrs: self.attrs,
+            attr_of: self.attr_of,
+            attr_lists: self.attr_lists,
             ext_owner: self.ext_owner,
-            parents: self.parents,
             // A record of the old nodes says nothing about the new.
             changed: None,
             released: self.released,
@@ -407,17 +559,13 @@ impl<'a> Arena<'a> {
         let mut stack: Vec<NodeId> = roots.to_vec();
         while let Some(id) = stack.pop() {
             stack.extend_from_slice(self.children(id));
-            self.nodes[id.0] = NodeEntry {
-                kind: Node::ThematicBreak,
-                span: Span::default(),
-            };
-            self.ranges[id.0] = Kids::default();
-            self.parents[id.0] = None;
-            if let Some(attrs) = self.attrs.get_mut(id.0) {
+            self.nodes[id.index()] = Node::ThematicBreak;
+            self.slots[id.index()] = Slot::default();
+            if let Some(attrs) = self.attr_list_mut(id) {
                 *attrs = Vec::new();
             }
-            if let Some(owner) = self.ext_owner.get_mut(id.0) {
-                *owner = None;
+            if let Some(owner) = self.ext_owner.get_mut(id.index()) {
+                *owner = 0;
             }
             self.released += 1;
         }
@@ -441,40 +589,30 @@ impl<'a> Arena<'a> {
         new.reserve(old.nodes.len() - old.released.min(old.nodes.len()));
         // `(original, where its id goes in a child range, parent copy)`.
         let mut stack: Vec<(NodeId, Option<(usize, NodeId)>)> = vec![(root, None)];
-        let mut new_root = NodeId(0);
+        let mut new_root = root;
         while let Some((original, slot)) = stack.pop() {
-            let entry = std::mem::replace(
-                &mut old.nodes[original.0],
-                NodeEntry {
-                    kind: Node::ThematicBreak,
-                    span: Span::default(),
-                },
-            );
-            let id = new.alloc(entry.kind, entry.span);
-            if let Some(attrs) = old.attrs.get_mut(original.0) {
+            let kind = std::mem::replace(&mut old.nodes[original.index()], Node::ThematicBreak);
+            let id = new.alloc(kind, old.span(original));
+            if let Some(attrs) = old.attr_list_mut(original) {
                 if !attrs.is_empty() {
                     *new.attr_slot(id) = std::mem::take(attrs);
                 }
             }
             if let Some(owner) = old.extension_of(original) {
-                *new.owner_slot(id) = Some(owner);
+                new.set_owner(id, owner);
             }
             match slot {
                 Some((at, above)) => {
                     new.kids[at] = id;
-                    new.parents[id.0] = Some(above);
+                    new.slots[id.index()].parent = Some(above);
                 }
                 None => new_root = id,
             }
             let children = old.children(original);
             if !children.is_empty() {
                 let start = new.kids.len();
-                new.kids.resize(start + children.len(), NodeId(0));
-                new.ranges[id.0] = Kids {
-                    start,
-                    len: children.len(),
-                    cap: children.len(),
-                };
+                new.kids.resize(start + children.len(), NodeId::VACANT);
+                new.slots[id.index()].kids = Kids::new(start, children.len(), children.len());
                 stack.extend(
                     children
                         .iter()
@@ -500,26 +638,22 @@ impl<'a> Arena<'a> {
     /// amortized constant and the room left behind stays within a
     /// constant factor of the children in use.
     fn room_for(&mut self, parent: NodeId, more: usize) -> Kids {
-        let range = self.ranges[parent.0];
-        let needed = range.len + more;
-        if needed <= range.cap {
+        let range = self.slots[parent.index()].kids;
+        let needed = range.len() + more;
+        if needed <= range.cap() {
             return range;
         }
-        let cap = needed.max(range.cap * 2).max(4);
-        let start = if range.start + range.cap == self.kids.len() {
-            range.start
+        let cap = needed.max(range.cap() * 2).max(4);
+        let start = if range.start() + range.cap() == self.kids.len() {
+            range.start()
         } else {
             let start = self.kids.len();
             self.kids.extend_from_within(range.range());
             start
         };
-        self.kids.resize(start + cap, NodeId(0));
-        let grown = Kids {
-            start,
-            len: range.len,
-            cap,
-        };
-        self.ranges[parent.0] = grown;
+        self.kids.resize(start + cap, NodeId::VACANT);
+        let grown = Kids::new(start, range.len(), cap);
+        self.slots[parent.index()].kids = grown;
         grown
     }
 
@@ -544,51 +678,77 @@ impl<'a> Arena<'a> {
     /// The named attribute's value on a node, if a hook set one.
     #[must_use]
     pub fn attr(&self, id: NodeId, name: &str) -> Option<&AttrValue> {
-        self.attrs
-            .get(id.0)
-            .and_then(|attrs| attrs.iter().find(|(n, _)| n == name))
+        self.attrs(id)
+            .iter()
+            .find(|(n, _)| n == name)
             .map(|(_, value)| value)
     }
 
     /// The attributes set on a node, in set order; empty when none were.
     #[must_use]
     pub fn attrs(&self, id: NodeId) -> &[(Name, AttrValue)] {
-        self.attrs.get(id.0).map_or(&[], Vec::as_slice)
+        match self.attr_of.get(id.index()) {
+            Some(&list) if list > 0 => &self.attr_lists[list as usize - 1],
+            _ => &[],
+        }
     }
 
     /// Marks the node as claimed by the extension at `index` in the
     /// parse options' extension list. A claimed node renders through
     /// that extension's [`Extension::render_override`](crate::extension::Extension::render_override()) hook instead of
     /// its built-in renderer.
+    ///
+    /// # Panics
+    /// When `index` is `u32::MAX - 1` or more; an options value holds
+    /// fewer extensions.
     pub fn set_extension(&mut self, id: NodeId, index: usize) {
         if self.extension_of(id) == Some(index) {
             return;
         }
         self.changed(id);
-        *self.owner_slot(id) = Some(index);
+        self.set_owner(id, index);
     }
 
     /// The index of the extension that claimed the node during parsing,
     /// if any.
     #[must_use]
     pub fn extension_of(&self, id: NodeId) -> Option<usize> {
-        self.ext_owner.get(id.0).copied().flatten()
+        match self.ext_owner.get(id.index()) {
+            Some(&owner) if owner > 0 => Some(owner as usize - 1),
+            _ => None,
+        }
     }
 
-    /// The attribute slot for `id`, grown to fit.
+    /// The attribute list of `id`, if it has one.
+    fn attr_list_mut(&mut self, id: NodeId) -> Option<&mut Vec<(Name, AttrValue)>> {
+        match self.attr_of.get(id.index()) {
+            Some(&list) if list > 0 => Some(&mut self.attr_lists[list as usize - 1]),
+            _ => None,
+        }
+    }
+
+    /// The attribute list of `id`, made when it has none.
     fn attr_slot(&mut self, id: NodeId) -> &mut Vec<(Name, AttrValue)> {
-        if self.attrs.len() <= id.0 {
-            self.attrs.resize_with(id.0 + 1, Vec::new);
+        if self.attr_of.len() <= id.index() {
+            self.attr_of.resize(id.index() + 1, 0);
         }
-        &mut self.attrs[id.0]
+        if self.attr_of[id.index()] == 0 {
+            self.attr_lists.push(Vec::new());
+            self.attr_of[id.index()] = narrow(self.attr_lists.len());
+        }
+        let list = self.attr_of[id.index()] as usize - 1;
+        &mut self.attr_lists[list]
     }
 
-    /// The owner slot for `id`, grown to fit.
-    fn owner_slot(&mut self, id: NodeId) -> &mut Option<usize> {
-        if self.ext_owner.len() <= id.0 {
-            self.ext_owner.resize_with(id.0 + 1, || None);
+    /// Records the extension at `index` as the owner of `id`.
+    fn set_owner(&mut self, id: NodeId, index: usize) {
+        if self.ext_owner.len() <= id.index() {
+            self.ext_owner.resize(id.index() + 1, 0);
         }
-        &mut self.ext_owner[id.0]
+        self.ext_owner[id.index()] = match u32::try_from(index + 1) {
+            Ok(owner) if owner < u32::MAX => owner,
+            _ => panic!("an extension index past {} cannot own a node", u32::MAX - 2),
+        };
     }
 
     /// Inserts `child` into `parent`'s children at `index`, shifting the
@@ -597,11 +757,11 @@ impl<'a> Arena<'a> {
     pub fn insert_child(&mut self, parent: NodeId, index: usize, child: NodeId) {
         self.changed(parent);
         let range = self.room_for(parent, 1);
-        let at = range.start + index.min(range.len);
-        let end = range.start + range.len;
+        let at = range.start() + index.min(range.len());
+        let end = range.start() + range.len();
         self.kids.copy_within(at..end, at + 1);
         self.kids[at] = child;
-        self.ranges[parent.0].len += 1;
+        self.slots[parent.index()].kids.len += 1;
         self.set_parent(child, parent);
     }
 
@@ -609,15 +769,16 @@ impl<'a> Arena<'a> {
     /// is one. Post-processing passes drop the swallowed halves of
     /// merged text runs this way.
     pub fn remove_child(&mut self, parent: NodeId, index: usize) -> Option<NodeId> {
-        let range = self.ranges[parent.0];
-        if index >= range.len {
+        let range = self.slots[parent.index()].kids;
+        if index >= range.len() {
             return None;
         }
         self.changed(parent);
-        let at = range.start + index;
+        let at = range.start() + index;
         let kid = self.kids[at];
-        self.kids.copy_within(at + 1..range.start + range.len, at);
-        self.ranges[parent.0].len -= 1;
+        self.kids
+            .copy_within(at + 1..range.start() + range.len(), at);
+        self.slots[parent.index()].kids.len -= 1;
         self.clear_parent(kid);
         Some(kid)
     }
@@ -641,8 +802,8 @@ impl<'a> Arena<'a> {
         self.changed(parent);
         self.clear_children(parent);
         let range = self.room_for(parent, children.len());
-        self.kids[range.start..range.start + children.len()].copy_from_slice(children);
-        self.ranges[parent.0].len = children.len();
+        self.kids[range.start()..range.start() + children.len()].copy_from_slice(children);
+        self.slots[parent.index()].kids.len = narrow(children.len());
         for &kid in children {
             self.set_parent(kid, parent);
         }
@@ -650,31 +811,35 @@ impl<'a> Arena<'a> {
 
     /// Records `parent` as the container of `child`.
     fn set_parent(&mut self, child: NodeId, parent: NodeId) {
-        self.parents[child.0] = Some(parent);
+        self.slots[child.index()].parent = Some(parent);
     }
 
     /// Clears the parent record of a detached child.
     fn clear_parent(&mut self, child: NodeId) {
-        self.parents[child.0] = None;
+        self.slots[child.index()].parent = None;
     }
 
     /// Replaces the kind of node `id`, keeping span and children.
     pub fn set_kind(&mut self, id: NodeId, kind: Node<'a>) {
         self.changed(id);
-        self.nodes[id.0].kind = kind;
+        self.nodes[id.index()] = kind;
     }
 
     /// Sets the source span of node `id`.
+    ///
+    /// # Panics
+    /// When `span` ends past 4 GiB, which no parsed source reaches.
     pub fn set_span(&mut self, id: NodeId, span: Span) {
-        if self.nodes[id.0].span != span {
+        let packed = Offsets::pack(span);
+        if self.slots[id.index()].span != packed {
             self.changed(id);
-            self.nodes[id.0].span = span;
+            self.slots[id.index()].span = packed;
         }
     }
 
     /// Extends the span of node `id` to also cover `other`.
     pub fn extend_span(&mut self, id: NodeId, other: Span) {
-        let span = self.nodes[id.0].span.join(other);
+        let span = self.span(id).join(other);
         self.set_span(id, span);
     }
 
@@ -694,6 +859,6 @@ impl<'a> Arena<'a> {
     /// nodes that are not reachable from the root. Exporters that must
     /// check an invariant over the whole tree use this.
     pub fn iter(&self) -> impl Iterator<Item = NodeId> + '_ {
-        (0..self.nodes.len()).map(NodeId)
+        (0..self.nodes.len()).map(NodeId::at)
     }
 }

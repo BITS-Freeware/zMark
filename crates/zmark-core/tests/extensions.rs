@@ -51,10 +51,10 @@ impl Extension for Marker {
                 .arena
                 .alloc(Node::Text(text.into()), zmark_core::span::Span::empty(0));
             let ext_id = ctx.arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: "marked".into(),
                     attrs: vec![("label".into(), AttrValue::Str("seen".to_owned()))],
-                }),
+                })),
                 zmark_core::span::Span::empty(0),
             );
             ctx.arena.clear_children(id);

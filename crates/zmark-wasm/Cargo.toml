@@ -25,8 +25,12 @@ crate-type = ["cdylib", "rlib"]
 # budget (decision 0044). Native bindings get it by default; the wasm
 # build ships without it, and a page that wants highlighting calls the
 # JS-level hook instead.
-default = ["highlight"]
+default = ["highlight", "full"]
 highlight = ["zmark-ffi/highlight"]
+# Everything beyond Markdown to HTML: extension packages, incremental
+# updates, and the JSON, mdast and CommonMark outputs. The page-load
+# module `pkg/html/` is built without it (decision 0075).
+full = ["zmark-ffi/packages", "zmark-ffi/exporters", "zmark-ffi/incremental"]
 
 [dependencies]
 zmark-ffi = { path = "../zmark-ffi", default-features = false }

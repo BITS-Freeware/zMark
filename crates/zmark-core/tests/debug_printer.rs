@@ -93,19 +93,19 @@ fn kind_name_covers_every_core_arm() {
         (Node::ThematicBreak, "thematic_break"),
         (Node::Paragraph, "paragraph"),
         (
-            Node::CodeBlock(CodeBlockData {
+            Node::CodeBlock(Box::new(CodeBlockData {
                 fenced: false,
                 fence_char: 0,
                 info: None,
                 literal: "".into(),
-            }),
+            })),
             "code_block",
         ),
         (
-            Node::HtmlBlock(HtmlBlockData {
+            Node::HtmlBlock(Box::new(HtmlBlockData {
                 kind: 6,
                 literal: "".into(),
-            }),
+            })),
             "html_block",
         ),
         (Node::Text("x".into()), "text"),

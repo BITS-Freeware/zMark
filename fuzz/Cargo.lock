@@ -1366,7 +1366,6 @@ dependencies = [
 name = "zmark-ffi"
 version = "0.3.0-beta.1"
 dependencies = [
- "serde_json",
  "zmark-core",
  "zmark-ext",
  "zmark-ext-loader",

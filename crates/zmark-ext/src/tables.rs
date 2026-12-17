@@ -11,12 +11,19 @@
 //! carries each column's alignment as an `align` attribute, which is
 //! what the GFM specification examples and the reference implementation
 //! in their default configuration emit.
+//!
+//! Padding is bounded: once a table has padded more cells than
+//! [`padding_limit`] allows for the bytes it has read, it takes no more
+//! rows, and the next line starts whatever block it would outside a
+//! table, as the reference does at its own limit (decision 0070). A
+//! wide header over many one-cell rows would otherwise render
+//! rows x columns cells from rows + columns bytes.
 
 use std::borrow::Cow;
 use std::sync::Arc;
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    KindDecl, Name, RenderedChild, StartContainer,
+    KindDecl, Name, StartContainer, StreamNode,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -70,12 +77,51 @@ impl Align {
     }
 }
 
-/// The open table's parsing state: its column count and each column's
-/// alignment, one entry per column.
+/// The most empty cells one table ever pads: cmark-gfm's
+/// `MAX_AUTOCOMPLETED_CELLS`, so a table the reference cuts short is cut
+/// at the same row.
+pub const MAX_PADDED_CELLS: usize = 0x8_0000;
+
+/// Padding any table may use, however few bytes it has: enough for every
+/// table a person writes (a 100-column header over 160 one-cell rows).
+pub const PADDING_FLOOR: usize = 0x4000;
+
+/// Empty cells a table may pad per byte of its own rows beyond the floor.
+pub const PADDING_PER_BYTE: usize = 32;
+
+/// How many empty cells a table that has read `bytes` of rows (header
+/// and delimiter rows included) may have padded and still take another
+/// row (decision 0070).
+///
+/// The limit depends on the table alone, so tables stay block-local and
+/// an incremental update stays exact, and it keeps all padding linear in
+/// the input. Every column costs a byte in the header row and two in the
+/// delimiter row, and every row at least two bytes with its line ending,
+/// so a table of `b` bytes pads at most `b² / 6` cells. Where the floor
+/// is the larger term, that caps its padding at `√(PADDING_FLOOR / 6)`,
+/// under 53 cells per byte; elsewhere `PADDING_PER_BYTE` does. A
+/// document of n bytes therefore pads fewer than 53n cells however its
+/// tables are arranged, where unbounded tables pad up to n² / 6.
+#[must_use]
+pub fn padding_limit(bytes: usize) -> usize {
+    PADDING_FLOOR
+        .max(PADDING_PER_BYTE.saturating_mul(bytes))
+        .min(MAX_PADDED_CELLS)
+}
+
+/// The open table's parsing state: its column count, each column's
+/// alignment, one entry per column, the empty cells added so far, and
+/// the bytes of its rows.
 #[derive(Debug, Default)]
 struct TableState {
     columns: usize,
     aligns: Vec<Option<Align>>,
+    padded: usize,
+    bytes: usize,
+    /// The row `try_continue` scanned to decide that the table goes on,
+    /// with the line's address and length, so `try_row` on the same
+    /// line takes it instead of scanning the line again.
+    scanned: Option<(usize, usize, Vec<Cell>)>,
 }
 
 impl Extension for Tables {
@@ -125,11 +171,26 @@ impl Extension for Tables {
 
     fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
         // The table continues on any line that parses as a row with at
-        // least one cell; a blank line or anything else closes it.
-        if scan_row(ctx.line()).is_some() {
-            ContinueOutcome::Continue
-        } else {
-            ContinueOutcome::Close
+        // least one cell; a blank line or anything else closes it, and
+        // so does padding past the limit, checked before the row as the
+        // reference checks it.
+        let line = ctx.line();
+        let key = (line.as_ptr() as usize, line.len());
+        let Some(state) = ctx.state::<TableState>() else {
+            return ContinueOutcome::Close;
+        };
+        if state.padded > padding_limit(state.bytes) {
+            return ContinueOutcome::Close;
+        }
+        let line = ctx.line();
+        match scan_row(line) {
+            Some((cells, _)) => {
+                if let Some(state) = ctx.state::<TableState>() {
+                    state.scanned = Some((key.0, key.1, cells));
+                }
+                ContinueOutcome::Continue
+            }
+            None => ContinueOutcome::Close,
         }
     }
 
@@ -159,19 +220,83 @@ impl Extension for Tables {
             ));
             ctx.arena.set_kind(
                 ctx.node,
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: ext.kind.clone(),
                     attrs,
-                }),
+                })),
             );
         }
     }
 
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        match node.kind.as_str() {
-            Self::KIND => render_table(children, out),
-            Self::KIND_ROW => render_row(children, out),
-            Self::KIND_CELL => render_cell(node, children, out),
+    // Tables stream: every cell writes straight into the output, where
+    // collecting each cell's and each row's HTML first copied every
+    // byte twice more (decision 0076).
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![
+            Self::KIND.to_owned(),
+            Self::KIND_ROW.to_owned(),
+            Self::KIND_CELL.to_owned(),
+        ]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            Self::KIND => out.push_str("<table>\n"),
+            Self::KIND_ROW => {
+                if is_head(node.node()) {
+                    out.push_str("<thead>\n");
+                } else if node.previous().is_none_or(|row| is_head_row(&node, row)) {
+                    // The first body row opens the body.
+                    out.push_str("\n<tbody>\n");
+                } else {
+                    out.push('\n');
+                }
+                out.push_str("<tr>\n");
+            }
+            Self::KIND_CELL => {
+                if node.previous().is_some() {
+                    out.push('\n');
+                }
+                out.push('<');
+                out.push_str(cell_tag(node.node()));
+                if let Some((_, AttrValue::Str(align))) =
+                    node.node().attrs.iter().find(|(name, _)| name == "align")
+                {
+                    out.push_str(" align=\"");
+                    out.push_str(align);
+                    out.push('"');
+                }
+                out.push('>');
+            }
+            _ => {}
+        }
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            Self::KIND => {
+                // The body is open when the last row is a body row.
+                if node
+                    .last_child()
+                    .is_some_and(|row| !is_head_row(&node, row))
+                {
+                    out.push_str("\n</tbody>\n");
+                } else {
+                    out.push('\n');
+                }
+                out.push_str("</table>\n");
+            }
+            Self::KIND_ROW => {
+                out.push_str("\n</tr>");
+                if is_head(node.node()) {
+                    out.push_str("\n</thead>");
+                }
+            }
+            Self::KIND_CELL => {
+                out.push_str("</");
+                out.push_str(cell_tag(node.node()));
+                out.push('>');
+            }
             _ => {}
         }
     }
@@ -228,9 +353,9 @@ impl Tables {
         let header_offsets: Vec<Vec<usize>> = header_cells
             .iter()
             .map(|cell| {
-                cell.offsets
-                    .iter()
-                    .filter_map(|&at| ctx.paragraph_span(at, at + 1).map(|span| span.start))
+                cell.offsets()
+                    .into_iter()
+                    .filter_map(|at| ctx.paragraph_span(at, at + 1).map(|span| span.start))
                     .collect()
             })
             .collect();
@@ -240,16 +365,20 @@ impl Tables {
             Box::new(TableState {
                 columns: delim_cells.len(),
                 aligns: aligns.clone(),
+                padded: 0,
+                // Both rows, each with its line ending.
+                bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
+                scanned: None,
             }),
         );
         // The header row and its cells join the table node.
         let mut cell_ids = Vec::with_capacity(header_cells.len());
         let arena = ctx.arena();
         let row = arena.alloc(
-            Node::Extension(ExtNode {
+            Node::Extension(Box::new(ExtNode {
                 kind: Name::from_static(Self::KIND_ROW),
                 attrs: vec![(Name::from_static("head"), AttrValue::Str("true".to_owned()))],
-            }),
+            })),
             row_span,
         );
         arena.push_child(table, row);
@@ -263,10 +392,10 @@ impl Tables {
                 ));
             }
             let cell_id = arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: Name::from_static(Self::KIND_CELL),
                     attrs,
-                }),
+                })),
                 span,
             );
             arena.push_child(row, cell_id);
@@ -279,7 +408,7 @@ impl Tables {
         {
             // Every byte maps while the paragraph is open; a partial map
             // would misplace the rest, so it falls back to the linear one.
-            if offsets.len() == cell.offsets.len() {
+            if offsets.len() == cell.text.len() {
                 ctx.set_text_offsets(cell_id, offsets);
             }
         }
@@ -287,40 +416,59 @@ impl Tables {
 
     /// A body row: the open table's continuation.
     fn try_row(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
-        let Some((cells, _)) = scan_row(ctx.line()) else {
+        let line = ctx.line();
+        let key = (line.as_ptr() as usize, line.len());
+        let line_len = line.len();
+        let Some(table) = ctx.open_node() else {
             return;
         };
-        let Some(table) = ctx.open_node() else {
+        // The row `try_continue` scanned on this line, or a fresh scan.
+        let scanned = ctx
+            .state::<TableState>()
+            .and_then(|state| state.scanned.take())
+            .filter(|&(at, len, _)| (at, len) == key)
+            .map(|(_, _, cells)| cells);
+        let Some(cells) = scanned.or_else(|| scan_row(ctx.line()).map(|(cells, _)| cells)) else {
             return;
         };
         let Some(state) = ctx.state::<TableState>() else {
             return;
         };
-        let aligns = state.aligns.clone();
+        let aligns = std::mem::take(&mut state.aligns);
         let columns = aligns.len();
+        state.padded += columns.saturating_sub(cells.len());
+        state.bytes += line_len + 1;
         // Positions in the line map to the source through the parser's
         // map: a NUL in the line was replaced with three bytes.
         let source = ctx.line_source_offsets();
         let row_span = Span::new(source[0], source[source.len() - 1]);
+        // Offsets rise by at most one per byte and stay put across a
+        // replaced NUL, so a line as long as its span is the source as
+        // it stands: a cell without escapes then maps linearly from its
+        // span's start and needs no offsets of its own.
+        let verbatim = row_span.len() == source.len() - 1;
         let arena = ctx.arena();
         let row = arena.alloc(
-            Node::Extension(ExtNode {
+            Node::Extension(Box::new(ExtNode {
                 kind: Name::from_static(Self::KIND_ROW),
                 attrs: Vec::new(),
-            }),
+            })),
             row_span,
         );
         arena.push_child(table, row);
+        // The row's cells interleave with their text in the arena's child
+        // lists; room for all of them up front keeps the row's list from
+        // moving as the cells' lists open after it.
+        arena.reserve_children(row, columns);
         // Extra cells are dropped, missing cells padded empty.
         let mut cell_offsets = Vec::with_capacity(columns);
+        let mut cells = cells.into_iter();
         for index in 0..columns {
             // A padded cell sits, empty, at the row's end.
-            let (content, span) = match cells.get(index) {
-                Some(cell) => (
-                    cell.text.clone(),
-                    Span::new(source[cell.start], source[cell.end]),
-                ),
-                None => (String::new(), Span::empty(row_span.end)),
+            let cell = cells.next();
+            let span = match &cell {
+                Some(cell) => Span::new(source[cell.start], source[cell.end]),
+                None => Span::empty(row_span.end),
             };
             let mut attrs = Vec::new();
             if let Some(align) = aligns.get(index).and_then(|align| *align) {
@@ -330,22 +478,35 @@ impl Tables {
                 ));
             }
             let cell_id = arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: Name::from_static(Self::KIND_CELL),
                     attrs,
-                }),
+                })),
                 span,
             );
             arena.push_child(row, cell_id);
+            let (content, offsets) = match cell {
+                Some(cell) if verbatim && cell.offsets.is_none() => (cell.text, None),
+                Some(cell) => {
+                    let offsets = cell.offsets();
+                    (cell.text, Some(offsets))
+                }
+                None => (String::new(), None),
+            };
             let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
-            if let Some(cell) = cells.get(index) {
-                let offsets = cell.offsets.iter().map(|&at| source[at]).collect();
+            if let Some(mut offsets) = offsets {
+                for at in &mut offsets {
+                    *at = source[*at];
+                }
                 cell_offsets.push((cell_id, offsets));
             }
         }
         for (cell_id, offsets) in cell_offsets {
             ctx.set_text_offsets(cell_id, offsets);
+        }
+        if let Some(state) = ctx.state::<TableState>() {
+            state.aligns = aligns;
         }
         ctx.absorb_line();
     }
@@ -366,42 +527,40 @@ fn is_trim_space(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
 }
 
-/// `\|` unescapes to `|` inside a cell.
-fn unescape_pipes(raw: &[u8]) -> (Vec<u8>, Vec<usize>) {
-    let mut out = Vec::with_capacity(raw.len());
-    let mut offsets = Vec::with_capacity(raw.len());
+/// Builds a cell's text from its raw bytes less the `lead` and `trail`
+/// spaces and tabs around it, with `\|` unescaped to `|`. Returns
+/// the text and, when an escape was unescaped, for each of its bytes
+/// the byte's index in `raw` plus `base`; without one, the text is the
+/// trimmed bytes as they stand and the offsets run on from its start.
+/// Trimming first gives the same text as unescaping first: the
+/// trimmed spaces and tabs are never half of an escape.
+fn cell_text(raw: &[u8], base: usize, lead: usize, trail: usize) -> (String, Option<Vec<usize>>) {
+    let start = lead;
+    let end = (raw.len() - trail).max(start);
+    let trimmed = &raw[start..end];
+    if !trimmed.windows(2).any(|pair| pair == b"\\|") {
+        return (utf8(trimmed.to_vec()), None);
+    }
+    let mut bytes = Vec::with_capacity(trimmed.len());
+    let mut offsets = Vec::with_capacity(trimmed.len());
     let mut index = 0;
-    while index < raw.len() {
-        if raw[index] == b'\\' && raw.get(index + 1) == Some(&b'|') {
-            out.push(b'|');
-            offsets.push(index + 1);
-            index += 2;
-        } else {
-            out.push(raw[index]);
-            offsets.push(index);
+    while index < trimmed.len() {
+        if trimmed[index] == b'\\' && trimmed.get(index + 1) == Some(&b'|') {
             index += 1;
         }
+        bytes.push(trimmed[index]);
+        offsets.push(base + start + index);
+        index += 1;
     }
-    (out, offsets)
+    (utf8(bytes), Some(offsets))
 }
 
-/// Builds a cell's text: pipe unescaping, then trimming. Returns the
-/// text and, for each of its bytes, the byte's index in `raw`.
-fn cell_text(raw: &[u8]) -> (String, Vec<usize>) {
-    let (bytes, offsets) = unescape_pipes(raw);
-    let start = bytes
-        .iter()
-        .position(|&byte| !is_trim_space(byte))
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|&byte| !is_trim_space(byte))
-        .map_or(start, |position| position + 1)
-        .max(start);
-    // The row is a slice of a `str` cut at ASCII bytes, so the text is
-    // UTF-8; a lossy conversion only guards the impossible case.
-    let text = String::from_utf8_lossy(&bytes[start..end]).into_owned();
-    (text, offsets[start..end].to_vec())
+/// A cell's bytes as text. The row is a slice of a `str` cut at ASCII
+/// bytes, so they are UTF-8; a lossy conversion only guards the
+/// impossible case.
+fn utf8(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
 }
 
 /// The delimiter row's shape: an optional leading pipe, one or more
@@ -496,12 +655,25 @@ fn scan_row_end(input: &[u8], offset: usize) -> usize {
 
 /// One scanned cell: its text, trimmed and with `\|` unescaped, and
 /// the trimmed content's byte range in the scanned input.
+#[derive(Debug)]
 struct Cell {
     text: String,
-    /// The input index of each byte of `text`.
-    offsets: Vec<usize>,
+    /// The input index of each byte of `text`, when an unescaped pipe
+    /// broke the run; `None` when the text is the input from `start`
+    /// to `end` as it stands.
+    offsets: Option<Vec<usize>>,
     start: usize,
     end: usize,
+}
+
+impl Cell {
+    /// The input index of each byte of the cell's text.
+    fn offsets(&self) -> Vec<usize> {
+        match &self.offsets {
+            Some(offsets) => offsets.clone(),
+            None => (self.start..self.end).collect(),
+        }
+    }
 }
 
 /// Scans a row out of `input`, the reference's `row_from_string`.
@@ -529,10 +701,10 @@ fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
                 .rev()
                 .take_while(|&&byte| is_trim_space(byte))
                 .count();
-            let (text, offsets) = cell_text(raw);
+            let (text, offsets) = cell_text(raw, offset, lead, trail);
             cells.push(Cell {
                 text,
-                offsets: offsets.iter().map(|index| offset + index).collect(),
+                offsets,
                 start: offset + lead,
                 end: offset + cell_matched - trail,
             });
@@ -559,77 +731,23 @@ fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
     Some((cells, paragraph_offset))
 }
 
-/// The table's rendered HTML: `thead` around the header row, `tbody`
-/// around the body rows.
-fn render_table(children: &[RenderedChild<'_>], out: &mut String) {
-    out.push_str("<table>\n");
-    let mut body_open = false;
-    for child in children {
-        if is_head_row(child) {
-            out.push_str("<thead>\n");
-            out.push_str(&child.html);
-            out.push_str("\n</thead>");
-        } else {
-            if !body_open {
-                out.push_str("\n<tbody>\n");
-                body_open = true;
-            } else {
-                out.push('\n');
-            }
-            out.push_str(&child.html);
-        }
-    }
-    if body_open {
-        out.push_str("\n</tbody>\n");
-    } else {
-        out.push('\n');
-    }
-    out.push_str("</table>\n");
-}
-
-/// A row's rendered HTML: one cell per line.
-fn render_row(children: &[RenderedChild<'_>], out: &mut String) {
-    out.push_str("<tr>\n");
-    for (index, child) in children.iter().enumerate() {
-        if index > 0 {
-            out.push('\n');
-        }
-        out.push_str(&child.html);
-    }
-    out.push_str("\n</tr>");
-}
-
-/// A cell's rendered HTML: `th` in the header row, `td` in the body,
-/// with the column's alignment as a style when it has one.
-fn render_cell(node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-    let head = node
-        .attrs
-        .iter()
-        .any(|(name, value)| name == "head" && value == &AttrValue::Str("true".to_owned()));
-    let tag = if head { "th" } else { "td" };
-    out.push('<');
-    out.push_str(tag);
-    if let Some((_, AttrValue::Str(align))) = node.attrs.iter().find(|(name, _)| name == "align") {
-        out.push_str(" align=\"");
-        out.push_str(align);
-        out.push('"');
-    }
-    out.push('>');
-    for child in children {
-        out.push_str(&child.html);
-    }
-    out.push_str("</");
-    out.push_str(tag);
-    out.push('>');
-}
-
-/// Whether a rendered child is a header row.
-fn is_head_row(child: &RenderedChild<'_>) -> bool {
-    child.node.is_some_and(|node| {
-        node.kind == "table_row"
-            && node
-                .attrs
-                .iter()
-                .any(|(name, value)| name == "head" && value == &AttrValue::Str("true".to_owned()))
+/// Whether a row or cell node is in the header row.
+fn is_head(node: &ExtNode) -> bool {
+    node.attrs.iter().any(|(name, value)| {
+        name == "head" && matches!(value, AttrValue::Str(text) if text == "true")
     })
+}
+
+/// Whether `row`, a child of the streamed node's table or a sibling of
+/// the streamed row, is the header row.
+fn is_head_row(node: &StreamNode<'_>, row: zmark_core::arena::NodeId) -> bool {
+    match node.arena().kind(row) {
+        Node::Extension(ext) => ext.kind == Tables::KIND_ROW && is_head(ext),
+        _ => false,
+    }
+}
+
+/// A cell's tag: `th` in the header row, `td` in the body.
+fn cell_tag(node: &ExtNode) -> &'static str {
+    if is_head(node) { "th" } else { "td" }
 }

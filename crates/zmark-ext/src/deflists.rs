@@ -23,7 +23,7 @@ use std::any::Any;
 use zmark_core::arena::NodeId;
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, KindDecl,
-    LookCtx, Name, RenderedChild, StartContainer,
+    LookCtx, Name, RenderedChild, StartContainer, StreamNode,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -304,10 +304,10 @@ impl Extension for DescriptionLists {
                     // The term keeps the paragraph's span, which may
                     // sit before a blank line ahead of the marker.
                     let term = arena.alloc(
-                        Node::Extension(ExtNode {
+                        Node::Extension(Box::new(ExtNode {
                             kind: Name::from_static(KIND_TERM),
                             attrs: Vec::new(),
-                        }),
+                        })),
                         arena.span(prev),
                     );
                     let mut moved = Vec::new();
@@ -339,14 +339,14 @@ impl Extension for DescriptionLists {
         // The item's definition blocks gather under one definition
         // node, tight or loose by how the item began.
         let details = arena.alloc(
-            Node::Extension(ExtNode {
+            Node::Extension(Box::new(ExtNode {
                 kind: Name::from_static(if tight {
                     KIND_DETAILS
                 } else {
                     KIND_DETAILS_LOOSE
                 }),
                 attrs: Vec::new(),
-            }),
+            })),
             Span::new(start, ctx.end_offset),
         );
         let mut moved = Vec::new();
@@ -388,10 +388,10 @@ impl Extension for DescriptionLists {
             arena.extend_span(list, item_span);
         } else {
             let list = arena.alloc(
-                Node::Extension(ExtNode {
+                Node::Extension(Box::new(ExtNode {
                     kind: Name::from_static(KIND_LIST),
                     attrs: Vec::new(),
-                }),
+                })),
                 item_span,
             );
             arena.insert_child(parent, index, list);
@@ -405,29 +405,37 @@ impl Extension for DescriptionLists {
         }
     }
 
+    // The list, its items and its terms only wrap their children, so they
+    // stream (decision 0076). The term child carries its own `<dt>` and
+    // the definition children their own `<dd>`, so an item writes
+    // nothing itself. Definitions read their children's HTML (a tight
+    // one unwraps its paragraphs) and render whole.
+    fn stream_kinds(&self) -> Vec<String> {
+        vec![
+            KIND_LIST.to_owned(),
+            KIND_ITEM.to_owned(),
+            KIND_TERM.to_owned(),
+        ]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            KIND_LIST => out.push_str("<dl>\n"),
+            KIND_TERM => out.push_str("<dt>"),
+            _ => {}
+        }
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        match node.node().kind.as_str() {
+            KIND_LIST => out.push_str("</dl>\n"),
+            KIND_TERM => out.push_str("</dt>\n"),
+            _ => {}
+        }
+    }
+
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
         match node.kind.as_str() {
-            KIND_LIST => {
-                out.push_str("<dl>\n");
-                for child in children {
-                    out.push_str(&child.html);
-                }
-                out.push_str("</dl>\n");
-            }
-            // The term child carries its own `<dt>` and the definition
-            // children their own `<dd>`, so the item only orders them.
-            KIND_ITEM => {
-                for child in children {
-                    out.push_str(&child.html);
-                }
-            }
-            KIND_TERM => {
-                out.push_str("<dt>");
-                for child in children {
-                    out.push_str(&child.html);
-                }
-                out.push_str("</dt>\n");
-            }
             KIND_DETAILS | KIND_DETAILS_LOOSE => {
                 let tight = node.kind == KIND_DETAILS;
                 out.push_str("<dd>");
