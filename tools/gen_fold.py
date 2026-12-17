@@ -26,6 +26,18 @@ for cp in range(0x110000):
     if fold != ch.lower():
         entries.append((cp, fold))
 
+TESTS = """
+#[cfg(test)]
+mod tests {
+    /// Label normalization folds ASCII by lowercasing it, past this
+    /// table, so the table must hold no ASCII character.
+    #[test]
+    fn no_override_is_ascii() {
+        assert!(super::FOLD_OVERRIDES.iter().all(|(cp, _)| *cp >= 128));
+    }
+}
+"""
+
 lines = []
 for cp, fold in entries:
     esc = fold.replace("\\", "\\\\").replace('"', '\\"')
@@ -35,5 +47,6 @@ with open(OUT, "w") as f:
     f.write(HEADER)
     f.write("\n".join(lines))
     f.write("\n];\n")
+    f.write(TESTS)
 
 print(len(entries), "overrides")

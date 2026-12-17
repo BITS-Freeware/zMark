@@ -20,7 +20,6 @@
 //! `dl` when the item starts a list.
 
 use std::any::Any;
-use zmark_core::arena::NodeId;
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, KindDecl,
     LookCtx, Name, RenderedChild, StartContainer, StreamNode,
@@ -104,6 +103,11 @@ impl Extension for DescriptionLists {
         // A details marker after blank lines still takes the paragraph
         // before them as its term.
         true
+    }
+
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // The two definition markers `scan_marker` takes.
+        Some(b":~")
     }
 
     fn name(&self) -> &str {
@@ -297,7 +301,6 @@ impl Extension for DescriptionLists {
                 Some(arena.children(parent)[index - 1])
             }
         });
-        let mut term_source: Option<(NodeId, NodeId)> = None;
         let term = match prev {
             Some(prev) => match arena.kind(prev) {
                 Node::Paragraph => {
@@ -324,11 +327,10 @@ impl Extension for DescriptionLists {
                             arena.remove_child(parent, index);
                         }
                     }
-                    // The moved text carries the paragraph's inline
-                    // source map: the term is the leaf the inline phase
-                    // parses now, and without the map it would place
-                    // every inline at the term's own empty span.
-                    term_source = Some((prev, term));
+                    // The moved text keeps its mapping to the source:
+                    // the parser files that under the text node, so
+                    // the inline phase places the term's inlines where
+                    // the paragraph's text stood.
                     Some(term)
                 }
                 _ => None,
@@ -397,11 +399,6 @@ impl Extension for DescriptionLists {
             arena.insert_child(parent, index, list);
             arena.remove_child(parent, index + 1);
             arena.push_child(list, item);
-        }
-        if let Some((source, term)) = term_source {
-            if let Some(map) = ctx.take_text_map(source) {
-                ctx.set_text_map(term, map);
-            }
         }
     }
 

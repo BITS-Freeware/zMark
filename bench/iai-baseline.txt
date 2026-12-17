@@ -4,6 +4,9 @@
 # machine's. Decision 0068 (M21): borrowed text, the shared child list
 # and word-at-a-time scans took the spec from 27,540,069 to 20,643,244
 # and the corpus from 17,292,643 to 9,515,948, measured by CI on the
-# M21 pull request.
-iai::parse_to_html_group::spec_parse_to_html spec 20643244
-iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 9515948
+# M21 pull request. Decisions 0072 to 0080 (node storage, allocations,
+# and the per-line, per-leaf, and per-node work) took the spec to
+# 14,300,103 and the corpus to 5,840,153, measured by CI on the engine
+# audit's pull request.
+iai::parse_to_html_group::spec_parse_to_html spec 14300103
+iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 5840153

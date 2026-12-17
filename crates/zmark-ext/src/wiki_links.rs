@@ -40,6 +40,11 @@ impl Extension for WikiLinks {
         zmark_core::extension::Incremental::BlockLocal
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // A bracket claim only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         "wiki_links"
     }

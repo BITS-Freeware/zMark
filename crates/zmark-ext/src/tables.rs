@@ -131,6 +131,15 @@ impl Extension for Tables {
         zmark_core::extension::Incremental::BlockLocal
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // What a delimiter row can begin with: a pipe, a colon, a
+        // hyphen, or one of the two scanner spaces the line's own
+        // indentation does not take. A row of an open table can begin
+        // with anything; the table is then the innermost block, where
+        // every line reaches the hook.
+        Some(b"|:-\x0b\x0c")
+    }
+
     fn name(&self) -> &str {
         "tables"
     }

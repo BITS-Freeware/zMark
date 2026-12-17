@@ -55,7 +55,7 @@ impl Session {
     #[must_use]
     pub fn new() -> Self {
         Session {
-            parse: crate::parser::Scratch::retained(),
+            parse: crate::parser::Scratch::default(),
             render: crate::basic_html::Scratch::default(),
             out: String::new(),
         }

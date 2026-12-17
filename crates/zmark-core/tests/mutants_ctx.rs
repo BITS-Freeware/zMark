@@ -18,7 +18,7 @@ use zmark_core::extension::{
     KindDecl, Options, TreeCtx,
 };
 use zmark_core::node::Node;
-use zmark_core::parser::{TextMap, parse_with};
+use zmark_core::parser::parse_with;
 use zmark_core::span::Span;
 
 /// Every extension node in the document, in allocation order.
@@ -516,12 +516,12 @@ fn unwritten_text_cells_map_to_their_preceding_byte() {
 }
 
 // ---------------------------------------------------------------------------
-// TextMap::map_span's no-anchor fallback, through a close hook's map move.
+// A hook-built text with no line anchors maps by its own span's start.
 // ---------------------------------------------------------------------------
 
-/// An extension block whose close hook gives it one text child and an
-/// empty source map: the child's bytes came straight from one source
-/// region, so offsets shift by the block's start.
+/// An extension block whose close hook gives it one text child placed
+/// at the block's start: the child's bytes stand for one source region,
+/// so offsets shift by the text's start.
 struct Fallback;
 
 impl Extension for Fallback {
@@ -551,20 +551,18 @@ impl Extension for Fallback {
             Span::empty(ctx.start_offset),
         );
         ctx.arena.push_child(ctx.node, text);
-        ctx.set_text_map(ctx.node, TextMap::default());
     }
 }
 
 #[test]
-fn empty_map_fallback_offsets_shift_by_the_block_start() {
-    // kills: crates/zmark-core/src/parser/textmap.rs:100:58: replace + with - in TextMap::map_span
-    // kills: crates/zmark-core/src/parser/textmap.rs:100:82: replace + with - in TextMap::map_span
+fn unanchored_text_offsets_shift_by_the_text_start() {
+    // kills: replace + with - in SpanMap::map_span's linear arm
     let src = "para\n\n%%\n";
     let mut options = Options::new();
     options.extension(Arc::new(Fallback));
     let doc = parse_with(src, &options);
-    // The `%%` line starts at source offset 6; with an empty map the
-    // cell offsets shift by exactly that.
+    // The `%%` line starts at source offset 6, where the hook put the
+    // text; the cell offsets shift by exactly that.
     let exts = extension_nodes(&doc);
     assert_eq!(exts.len(), 1, "expected one copy block, got {exts:?}");
     let kids = doc.arena.children(exts[0].0);

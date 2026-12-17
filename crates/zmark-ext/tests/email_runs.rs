@@ -169,16 +169,18 @@ fn an_address_after_another_node_has_no_empty_text_before_it() {
 #[test]
 fn an_address_right_after_a_group_keeps_its_own_span() {
     // kills: crates/zmark-ext/src/autolink.rs:563:82: replace < with <= in Autolink::split_run
-    // The first address's node holds a NUL, so its pieces share its
-    // span; the second address starts the next node (an unmatched `_`
-    // the address takes), is a group of its own, and keeps its span.
+    // The first address's node holds a NUL, which is not the source
+    // byte for byte: its pieces before the NUL are placed from the
+    // node's start and the piece that holds it reaches the node's end.
+    // The second address starts the next node (an unmatched `_` the
+    // address takes), is a group of its own, and keeps its span.
     let gfm = options(zmark_ext::by_name("gfm").expect("the GFM set"));
     assert_eq!(
         paragraph_shape("a@b.cd\0 _x@y.zz\n", &gfm),
         [
-            "text \"\" 0-8",
-            "link mailto:a@b.cd 0-8",
-            "text \"\u{fffd} \" 0-8",
+            "text \"\" 0-0",
+            "link mailto:a@b.cd 0-6",
+            "text \"\u{fffd} \" 6-8",
             "link mailto:_x@y.zz 8-15",
         ]
     );

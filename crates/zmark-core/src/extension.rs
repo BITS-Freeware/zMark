@@ -672,6 +672,21 @@ pub trait Extension: Send + Sync {
         &[]
     }
 
+    /// The bytes that must come right after the trigger `byte` for
+    /// [`inline_trigger`](Extension::inline_trigger) to act on it, for
+    /// a trigger that always starts the same way: `ww.` after the `w`
+    /// of a `www.` autolink, say. Where the text does not go on with
+    /// these bytes the parser does not call the hook, and the byte is
+    /// literal text, exactly as if the hook had run and left the cursor
+    /// in place. The parser then reads past such a byte without ending
+    /// the text run it is in, so an extension whose trigger is a common
+    /// letter or mark costs a document nothing where it cannot match.
+    /// The default, no bytes, calls the hook at every occurrence.
+    fn inline_trigger_follow(&self, byte: u8) -> &[u8] {
+        let _ = byte;
+        &[]
+    }
+
     /// The bytes the emphasis flanking rules step over when they look
     /// at the characters around a delimiter run, as the reference
     /// steps over the special characters of an emphasis-like
@@ -687,8 +702,10 @@ pub trait Extension: Send + Sync {
     /// trigger bytes. The hook may scan a delimiter run — which the
     /// emphasis machinery then pairs with a matching run — or emit
     /// nodes directly. The cursor must end past the bytes the hook
-    /// consumed; a hook that leaves it at the trigger byte makes that
-    /// byte literal text.
+    /// consumed; a hook that leaves it at the trigger byte took
+    /// nothing. The byte then goes to the next extension that triggers
+    /// on it, in registration order, and is literal text when none
+    /// takes it.
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let _ = ctx;
     }
@@ -985,9 +1002,25 @@ pub trait Extension: Send + Sync {
         false
     }
 
+    /// The bytes one of which must begin a line's content for
+    /// [`try_start`](Extension::try_start) to open or convert a block
+    /// on it: the first byte of the context's
+    /// [`line`](BlockStartCtx::line). The parser does not call
+    /// `try_start` on a line that begins with any other byte, except
+    /// while the innermost open block is one of this extension's own
+    /// (a table taking its next row), where every line still reaches
+    /// the hook. An extension that starts no blocks returns
+    /// `Some(&[])`. The default, `None`, says nothing about the line,
+    /// so the hook is called on every one; an extension that declares
+    /// its bytes lets a line of plain text skip the hooks altogether.
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        None
+    }
+
     /// Runs where a new block could start, after the built-in block
     /// starts have all declined, once per line per extension in
-    /// registration order. The hook opens one of its blocks with
+    /// registration order, on the lines
+    /// [`block_start_bytes`](Extension::block_start_bytes) lets through. The hook opens one of its blocks with
     /// [`open_extension`](BlockStartCtx::open_extension), converts an
     /// open paragraph into one with
     /// [`convert_paragraph`](BlockStartCtx::convert_paragraph), or
@@ -1194,41 +1227,12 @@ pub struct BlockContinueCtx<'c, 's, 'l> {
 pub struct CloseCtx<'ctx, 'doc> {
     /// The document's arena; the hook builds its nodes through it.
     pub arena: &'ctx mut crate::arena::Arena<'doc>,
-    /// The parse's inline source maps, so a hook that moves text
-    /// children between nodes can move the mapping with them.
-    pub(crate) text_maps: &'ctx mut Vec<Option<crate::parser::TextMap>>,
     /// The extension block's node, to build children under.
     pub node: crate::arena::NodeId,
     /// The byte offset where the block's first line began.
     pub start_offset: usize,
     /// The byte offset just past the block's last line.
     pub end_offset: usize,
-}
-
-impl<'ctx, 'doc> CloseCtx<'ctx, 'doc> {
-    /// Takes the inline source map stored for `node`, leaving none.
-    ///
-    /// A map records how one leaf block's buffered inline text maps
-    /// back to the source. When a hook moves a leaf's text children
-    /// under another node — a definition term built out of the
-    /// paragraph before it, say — it must move the map too, or the
-    /// inline phase maps the moved text against the wrong offsets.
-    pub fn take_text_map(&mut self, node: crate::arena::NodeId) -> Option<crate::parser::TextMap> {
-        let index = node.index();
-        if self.text_maps.len() <= index {
-            return None;
-        }
-        self.text_maps[index].take()
-    }
-
-    /// Stores an inline source map for `node`, replacing any it had.
-    pub fn set_text_map(&mut self, node: crate::arena::NodeId, map: crate::parser::TextMap) {
-        let index = node.index();
-        if self.text_maps.len() <= index {
-            self.text_maps.resize(index + 1, None);
-        }
-        self.text_maps[index] = Some(map);
-    }
 }
 
 impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {

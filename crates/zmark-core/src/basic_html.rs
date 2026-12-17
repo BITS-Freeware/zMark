@@ -200,6 +200,9 @@ enum Step {
     Item(NodeId, bool),
     /// Renders one node's inline children.
     Inline(NodeId),
+    /// Renders one node's inline children from the one at this place
+    /// on: what is left after a child that took steps of its own.
+    InlineFrom(NodeId, u32),
     /// Renders an extension node with its children, per its kind's
     /// declaration: schedules a capture of each child, then the finish.
     Extension(NodeId),
@@ -592,6 +595,17 @@ impl Renderer<'_> {
     /// no extension lists any kind. Raw HTML kinds reach the hooks only
     /// under the `allow` policy.
     fn kind_hooks_for(&self, id: NodeId) -> Option<Vec<usize>> {
+        self.kind_hook_entry(id).map(|indices| indices.to_vec())
+    }
+
+    /// Whether any extension renders the node's kind through
+    /// `render_kind` (see [`kind_hooks_for`](Self::kind_hooks_for)).
+    fn has_kind_hooks(&self, id: NodeId) -> bool {
+        self.kind_hook_entry(id).is_some()
+    }
+
+    /// The listing extensions of the node's kind, if any list it.
+    fn kind_hook_entry(&self, id: NodeId) -> Option<&[usize]> {
         if self.kind_hooks.is_empty() {
             return None;
         }
@@ -608,7 +622,7 @@ impl Renderer<'_> {
         self.kind_hooks
             .iter()
             .find(|(listed, _)| listed == kind)
-            .map(|(_, indices)| indices.clone())
+            .map(|(_, indices)| indices.as_slice())
     }
 
     /// The attributes a `render_kind` hook sees for a node: the node's
@@ -833,9 +847,7 @@ impl Renderer<'_> {
             }
             Step::Code(id) => {
                 if let Node::CodeSpan(text) = self.arena.kind(id) {
-                    self.out.push_str("<code>");
-                    escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
-                    self.out.push_str("</code>");
+                    self.code_span(text);
                 }
             }
             Step::RawInline(id) => {
@@ -845,15 +857,7 @@ impl Renderer<'_> {
             }
             Step::LinkOpen(id) => {
                 if let Node::Link(data) = self.arena.kind(id) {
-                    self.out.push_str("<a href=\"");
-                    if !data.url.is_empty() && !is_dangerous_url(&data.url) {
-                        escape_href_into(&mut self.out, &data.url);
-                    }
-                    if let Some(title) = &data.title {
-                        self.out.push_str("\" title=\"");
-                        escape_html_into(&mut self.out, title);
-                    }
-                    self.out.push_str("\">");
+                    self.link_open(data);
                 }
             }
             Step::Image(id) => {
@@ -881,7 +885,8 @@ impl Renderer<'_> {
                     self.item(id, tight, stack);
                 }
             }
-            Step::Inline(id) => self.inline(id, stack),
+            Step::Inline(id) => self.inline(id, 0, stack),
+            Step::InlineFrom(id, from) => self.inline(id, from as usize, stack),
             Step::Extension(id) => self.schedule_extension(id, None, stack),
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
@@ -970,7 +975,7 @@ impl Renderer<'_> {
     fn cr(&mut self) {
         if self.out.is_empty() || self.fresh == Some((self.out.len(), self.depth())) {
             self.empty_cr = true;
-        } else if !self.out.ends_with('\n') {
+        } else if self.out.as_bytes().last() != Some(&b'\n') {
             self.out.push('\n');
         }
     }
@@ -989,7 +994,7 @@ impl Renderer<'_> {
         // list) renders as a loose item through `item`, which offers it
         // to the hooks as it offers any item; offering it here as well
         // would keep its children with the enclosing block's `tight`.
-        if self.kind_hooks_for(id).is_some() && !matches!(self.arena.kind(id), Node::Item(_)) {
+        if self.has_kind_hooks(id) && !matches!(self.arena.kind(id), Node::Item(_)) {
             let (mode, child_tight) = self.hooked_child_mode(id, false);
             let then = Step::Offer(id, tight, ChildMode::Block);
             self.children_first(id, mode, child_tight, then, stack);
@@ -1055,21 +1060,19 @@ impl Renderer<'_> {
                         None => Step::Text(format!("</h{level_char}>\n")),
                     },
                 );
-                stack.push(Step::Inline(id));
+                self.inline(id, 0, stack);
             }
             Node::ThematicBreak => {
                 self.cr();
                 self.out.push_str("<hr />\n");
             }
             Node::Paragraph => {
-                if tight {
-                    stack.push(Step::Inline(id));
-                } else {
+                if !tight {
                     self.cr();
                     self.out.push_str("<p>");
                     stack.push(Step::Static("</p>\n"));
-                    stack.push(Step::Inline(id));
                 }
+                self.inline(id, 0, stack);
             }
             Node::Extension(_) => {
                 // The hook emits its own line breaks; a table's rows
@@ -1147,7 +1150,7 @@ impl Renderer<'_> {
     /// An item the parse phase claimed for an extension renders through
     /// that extension's render override instead.
     fn item(&mut self, id: NodeId, tight: bool, stack: &mut Vec<Step>) {
-        if self.kind_hooks_for(id).is_some() {
+        if self.has_kind_hooks(id) {
             let then = Step::Offer(id, tight, ChildMode::Item);
             self.children_first(id, ChildMode::Block, tight, then, stack);
             return;
@@ -1256,10 +1259,92 @@ impl Renderer<'_> {
         self.out.push_str(">\n");
     }
 
-    /// Expands a leaf block's inline content into work-stack steps.
-    fn inline(&mut self, id: NodeId, stack: &mut Vec<Step>) {
-        for child in self.arena.children(id).iter().rev() {
-            self.inline_child(*child, stack);
+    /// Writes a link's opening tag.
+    fn link_open(&mut self, data: &crate::node::LinkData<'_>) {
+        self.out.push_str("<a href=\"");
+        if !data.url.is_empty() && !is_dangerous_url(&data.url) {
+            escape_href_into(&mut self.out, &data.url);
+        }
+        if let Some(title) = &data.title {
+            self.out.push_str("\" title=\"");
+            escape_html_into(&mut self.out, title);
+        }
+        self.out.push_str("\">");
+    }
+
+    /// Writes a code span, its content normalized and escaped.
+    fn code_span(&mut self, text: &str) {
+        self.out.push_str("<code>");
+        escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+        self.out.push_str("</code>");
+    }
+
+    /// Renders a node's inline children from the one at `from` on.
+    ///
+    /// With no kind hooks and nothing kept from an earlier pull, text,
+    /// breaks and code spans are written as the loop meets them, and
+    /// emphasis and links are walked into in place: their closing tag
+    /// and the children after them wait on the work stack while the
+    /// loop goes on inside. Any other child takes steps of its own,
+    /// and the rest wait behind those. The output is what one step per
+    /// node writes, in the same order, without the steps.
+    fn inline(&mut self, id: NodeId, from: usize, stack: &mut Vec<Step>) {
+        let arena = self.arena;
+        if !self.kind_hooks.is_empty() || !self.prerendered.is_empty() {
+            for child in arena.children(id)[from..].iter().rev() {
+                self.inline_child(*child, stack);
+            }
+            return;
+        }
+        let (mut id, mut from) = (id, from);
+        'node: loop {
+            let children = arena.children(id);
+            for (index, &child) in children.iter().enumerate().skip(from) {
+                let close = match arena.kind(child) {
+                    Node::Text(text) => {
+                        escape_html_into(&mut self.out, text);
+                        continue;
+                    }
+                    Node::SoftBreak => {
+                        self.out.push('\n');
+                        continue;
+                    }
+                    Node::HardBreak => {
+                        self.out.push_str("<br />\n");
+                        continue;
+                    }
+                    Node::CodeSpan(text) => {
+                        self.code_span(text);
+                        continue;
+                    }
+                    Node::Emphasis => {
+                        self.out.push_str("<em>");
+                        "</em>"
+                    }
+                    Node::Strong => {
+                        self.out.push_str("<strong>");
+                        "</strong>"
+                    }
+                    Node::Link(data) if !data.image => {
+                        self.link_open(data);
+                        "</a>"
+                    }
+                    _ => {
+                        if index + 1 < children.len() {
+                            stack.push(Step::InlineFrom(id, (index + 1) as u32));
+                        }
+                        self.inline_child_plain(child, stack);
+                        return;
+                    }
+                };
+                if index + 1 < children.len() {
+                    stack.push(Step::InlineFrom(id, (index + 1) as u32));
+                }
+                stack.push(Step::Static(close));
+                (id, from) = (child, 0);
+                continue 'node;
+            }
+            return;
         }
     }
 
@@ -1271,7 +1356,7 @@ impl Renderer<'_> {
         }
         // A node a kind hook may render is offered when its step runs,
         // so hooks see nodes in document order.
-        if self.kind_hooks_for(child).is_some() {
+        if self.has_kind_hooks(child) {
             stack.push(Step::InlineKind(child));
             return;
         }
@@ -1482,7 +1567,7 @@ pub fn escape_html_into(out: &mut String, text: &str) {
     out.reserve(text.len());
     let mut run = 0usize;
     loop {
-        let at = crate::scan::find_any(bytes, run, *b"&<>\"");
+        let at = crate::scan::find_html_special(bytes, run);
         out.push_str(&text[run..at]);
         out.push_str(match bytes.get(at) {
             Some(b'&') => "&amp;",

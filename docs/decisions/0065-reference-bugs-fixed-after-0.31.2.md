@@ -63,3 +63,30 @@ uses the label.
   longer needed. It only accepts a difference and never requires one,
   so nothing fails until it is removed; remove it when the pinned
   reference moves.
+
+## Amendment, 2026-12-16: a line ending after a backslash in an angle destination
+
+A second case of the same kind, found by running cmark's regression
+file against zMark. In an inline link's angle-bracket destination,
+cmark 0.31.2 steps over whatever byte follows a backslash, a line
+ending included, so
+
+```
+[a](<b\
+c>)
+```
+
+is a link there. A backslash escapes ASCII punctuation only, and a
+destination in angle brackets holds no line ending, so the group is
+not a link: the specification, commonmark.js, micromark, and cmark
+after 0.31.2 agree, and zMark's own definition scanner already
+refused the same bytes in a definition. The inline scanner now steps
+over a backslash's next byte only when it is ASCII punctuation.
+
+A regression fixture (`angle-destination-backslash-line-ending`) pins
+the behavior. The core differential explains the difference from the
+release case by case, as it does the title: the release's output must
+hold the link with the line ending percent-encoded in its
+destination, and it accepts the difference without requiring it, so
+it passes against a cmark build with the fix as well.
+

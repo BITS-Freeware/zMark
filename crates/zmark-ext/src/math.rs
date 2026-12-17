@@ -45,6 +45,11 @@ impl Extension for Math {
         zmark_core::extension::Incremental::BlockLocal
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // An inline delimiter only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         "math"
     }

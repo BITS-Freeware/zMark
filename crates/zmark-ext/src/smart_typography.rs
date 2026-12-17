@@ -103,12 +103,27 @@ impl Extension for SmartTypography {
         Incremental::BlockLocalPass
     }
 
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // Inline replacements and a tree pass only.
+        Some(&[])
+    }
+
     fn name(&self) -> &str {
         Self::NAME
     }
 
     fn inline_triggers(&self) -> &[u8] {
         b"\"'-."
+    }
+
+    fn inline_trigger_follow(&self, byte: u8) -> &[u8] {
+        // A dash needs a second hyphen and an ellipsis two more
+        // periods; a quote is replaced wherever it stands.
+        match byte {
+            b'-' => b"-",
+            b'.' => b"..",
+            _ => &[],
+        }
     }
 
     fn inline_skip_bytes(&self) -> &[u8] {

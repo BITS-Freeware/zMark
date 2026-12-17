@@ -409,6 +409,72 @@ impl<'a> Arena<'a> {
         self.set_parent(child, parent);
     }
 
+    /// Appends `child` to a `parent` that will hold just this child,
+    /// or just one more: a first child gets room for itself alone,
+    /// where [`push_child`](Self::push_child) leaves room for a few. A
+    /// leaf block's text is such a child.
+    pub(crate) fn push_only_child(&mut self, parent: NodeId, child: NodeId) {
+        if self.slots[parent.index()].kids.cap() > 0 {
+            return self.push_child(parent, child);
+        }
+        self.changed(parent);
+        let start = self.kids.len();
+        self.kids.push(child);
+        self.slots[parent.index()].kids = Kids::new(start, 1, 1);
+        self.set_parent(child, parent);
+    }
+
+    /// Gives `parent`, which has no children, room for exactly `count`
+    /// and counts them as its children at once; the caller fills each
+    /// place with [`put_child`](Self::put_child) before anything reads
+    /// the list. Returns the first place. A pass that knows how many
+    /// children a node gets (the inline phase does, for every node)
+    /// leaves no spare room behind this way.
+    pub(crate) fn open_children(&mut self, parent: NodeId, count: usize) -> usize {
+        debug_assert_eq!(self.slots[parent.index()].kids.len(), 0);
+        if count == 0 {
+            return 0;
+        }
+        self.changed(parent);
+        let range = self.slots[parent.index()].kids;
+        let (start, cap) = if count <= range.cap() {
+            (range.start(), range.cap())
+        } else {
+            let start = self.kids.len();
+            self.kids.resize(start + count, NodeId::VACANT);
+            (start, count)
+        };
+        self.slots[parent.index()].kids = Kids::new(start, count, cap);
+        start
+    }
+
+    /// Takes the last `unfilled` places off `parent`'s child list, which
+    /// [`open_children`](Self::open_children) opened with more than its
+    /// caller came to fill. The room stays the list's own.
+    pub(crate) fn close_children(&mut self, parent: NodeId, unfilled: usize) {
+        let kids = &mut self.slots[parent.index()].kids;
+        debug_assert!(unfilled <= kids.len());
+        kids.len -= unfilled as u32;
+    }
+
+    /// Fills the place `at` of `parent`'s child list, one of those
+    /// [`open_children`](Self::open_children) gave it, with `child`.
+    pub(crate) fn put_child(&mut self, parent: NodeId, at: usize, child: NodeId) {
+        debug_assert!(self.slots[parent.index()].kids.range().contains(&at));
+        self.kids[at] = child;
+        self.set_parent(child, parent);
+    }
+
+    /// Makes the node `id` over as a node of `kind` at `span`, keeping
+    /// its place under its parent. The inline phase turns a leaf block's
+    /// text node into the first inline node of that text this way, so
+    /// the text node leaves nothing dead behind.
+    pub(crate) fn remake(&mut self, id: NodeId, kind: Node<'a>, span: Span) {
+        self.changed(id);
+        self.nodes[id.index()] = kind;
+        self.slots[id.index()].span = Offsets::pack(span);
+    }
+
     /// Removes and returns the last child of `parent`, if any.
     pub fn pop_child(&mut self, parent: NodeId) -> Option<NodeId> {
         if self.slots[parent.index()].kids.len == 0 {
@@ -644,7 +710,10 @@ impl<'a> Arena<'a> {
             return range;
         }
         let cap = needed.max(range.cap() * 2).max(4);
-        let start = if range.start() + range.cap() == self.kids.len() {
+        let start = if range.cap() == 0 {
+            // A first child: nothing to move, the room opens at the end.
+            self.kids.len()
+        } else if range.start() + range.cap() == self.kids.len() {
             range.start()
         } else {
             let start = self.kids.len();
@@ -860,5 +929,82 @@ impl<'a> Arena<'a> {
     /// check an invariant over the whole tree use this.
     pub fn iter(&self) -> impl Iterator<Item = NodeId> + '_ {
         (0..self.nodes.len()).map(NodeId::at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Arena;
+    use crate::node::Node;
+    use crate::span::Span;
+    use std::borrow::Cow;
+
+    fn text(arena: &mut Arena<'static>, content: &'static str) -> super::NodeId {
+        arena.alloc(
+            Node::Text(Cow::Borrowed(content)),
+            Span::new(0, content.len()),
+        )
+    }
+
+    #[test]
+    fn an_opened_child_list_holds_the_children_put_in_it() {
+        let mut arena = Arena::new();
+        let parent = arena.alloc(Node::Paragraph, Span::new(0, 9));
+        let at = arena.open_children(parent, 3);
+        let kids: Vec<_> = ["a", "b", "c"].map(|c| text(&mut arena, c)).to_vec();
+        for (place, &kid) in kids.iter().enumerate() {
+            arena.put_child(parent, at + place, kid);
+        }
+        assert_eq!(arena.children(parent), kids.as_slice());
+        assert!(kids.iter().all(|&kid| arena.parent(kid) == Some(parent)));
+        assert_eq!(arena.last_child(parent), Some(kids[2]));
+    }
+
+    #[test]
+    fn closing_gives_back_the_places_left_unfilled() {
+        let mut arena = Arena::new();
+        let parent = arena.alloc(Node::Paragraph, Span::new(0, 9));
+        let at = arena.open_children(parent, 4);
+        let first = text(&mut arena, "a");
+        let second = text(&mut arena, "b");
+        arena.put_child(parent, at, first);
+        arena.put_child(parent, at + 1, second);
+        arena.close_children(parent, 2);
+        assert_eq!(arena.children(parent), [first, second]);
+        // The room stays the list's own: the next child lands in it.
+        let third = text(&mut arena, "c");
+        arena.push_child(parent, third);
+        assert_eq!(arena.children(parent), [first, second, third]);
+    }
+
+    #[test]
+    fn an_only_child_takes_exactly_one_place() {
+        let mut arena = Arena::new();
+        let parent = arena.alloc(Node::Paragraph, Span::new(0, 1));
+        let only = text(&mut arena, "a");
+        arena.push_only_child(parent, only);
+        assert_eq!(arena.children(parent), [only]);
+        assert_eq!(arena.parent(only), Some(parent));
+        // A second child still fits: the list moves to where it has room.
+        let more = text(&mut arena, "b");
+        arena.push_child(parent, more);
+        assert_eq!(arena.children(parent), [only, more]);
+    }
+
+    #[test]
+    fn a_remade_node_keeps_its_place_under_its_parent() {
+        let mut arena = Arena::new();
+        let parent = arena.alloc(Node::Paragraph, Span::new(0, 6));
+        let child = text(&mut arena, "a");
+        arena.push_only_child(parent, child);
+        arena.remake(child, Node::Emphasis, Span::new(2, 5));
+        assert_eq!(arena.children(parent), [child]);
+        assert!(matches!(arena.kind(child), Node::Emphasis));
+        assert_eq!(arena.span(child), Span::new(2, 5));
+        // Its own child list opens as any node's does.
+        let at = arena.open_children(child, 1);
+        let inner = text(&mut arena, "b");
+        arena.put_child(child, at, inner);
+        assert_eq!(arena.children(child), [inner]);
     }
 }

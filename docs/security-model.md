@@ -168,6 +168,17 @@ for the `b` bytes of rows it has read, so a document of n bytes pads
 fewer than 53n cells; the remaining lines become a paragraph, as in
 cmark-gfm at its own limit of 524,288 (decision 0070).
 
+A second rule bounds the output. A link reference definition is
+written once and every reference to it writes its destination and
+title, so one long definition and many short references would write
+their product. The reference links of a document may take
+`max(n, 100,000)` bytes of destinations and titles for a source of n
+bytes, in document order; a reference past that is left as literal
+text and reported as a problem, as in cmark at the same limit
+(decision 0080). The incremental update parses in full whenever the
+kept links might not fit the new source's budget, so an update never
+resolves a reference that a full parse would not.
+
 Two limits are available as options (decision 0054):
 
 - **A nesting limit** caps how deep block quotes, list items and
@@ -203,8 +214,9 @@ What each boundary guarantees, and the tests that hold it:
 The parse/render surface is pure computation: no I/O, no environment
 access, no threads, no globals. Everything a render outputs derives
 from the input text plus the registered extensions. The M7 span work
-(`CloseCtx::take_text_map`/`set_text_map`, `Arena::iter`) added no new
-inbound data: it moves engine-internal bookkeeping between nodes, and
+(`Arena::iter` and the text maps, which decision 0077 files under
+their text nodes and no longer hands to hooks) added no new inbound
+data: it is engine-internal bookkeeping, and
 the corpus-wide span-invariant test (validating every exported tree in
 the 1158-case cross-binding corpus) fails the build if any span leaves
 the source range.

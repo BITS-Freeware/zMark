@@ -68,23 +68,14 @@ pub(crate) enum Kind<'a> {
     /// as ordinary text, exactly as the reference's own wrapper does.
     Escaped,
     /// An extension's node; children are its content, and the kind
-    /// name selects the extension's renderer.
-    Ext {
-        /// The kind name, as the extension declared it.
-        kind: crate::extension::Name,
-        /// Attributes the creating hook set; empty for the built-in
-        /// wraps.
-        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
-    },
-    /// A link or image; children are its content.
-    Link {
-        url: Cow<'a, str>,
-        title: Option<Cow<'a, str>>,
-        image: bool,
-        /// The reference provenance when the link resolved through a
-        /// link reference definition, `None` for inline links.
-        reference: Option<crate::node::LinkRef<'a>>,
-    },
+    /// name selects the extension's renderer. The box is the tree
+    /// node's own, so attaching the cell moves it without a copy.
+    Ext(Box<crate::extension::ExtNode>),
+    /// A link or image; children are its content. The number is the
+    /// link's place in the parser's `links`, which holds its
+    /// destination, title and reference: few cells are links, and
+    /// keeping those fields out of line keeps every cell small.
+    Link(u32),
 }
 
 /// One emphasis delimiter run.
@@ -174,6 +165,13 @@ struct Parser<'defs, 'a, 'ext> {
     bytes: &'a [u8],
     pos: usize,
     pool: Vec<Cell<'a>>,
+    /// The fields of the pool's link cells, by the number each cell
+    /// holds.
+    links: Vec<crate::node::LinkData<'a>>,
+    /// Whether any cell was made outside the output list: a container
+    /// or a child of one. Until then the pool is one flat list, and
+    /// no container's range needs widening over its children.
+    nested: bool,
     /// The first and last nodes of the output list.
     head: Option<u32>,
     tail: Option<u32>,
@@ -205,6 +203,11 @@ struct Parser<'defs, 'a, 'ext> {
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
+    /// What is left of the parse's reference expansion budget; taken
+    /// from the session and given back, so the leaf blocks share it.
+    reference_budget: usize,
+    /// Whether this text passed a reference over at the limit.
+    reference_capped: bool,
     /// Reusable buffer for normalized link-label lookups; taken from the
     /// session so one document's lookups share its capacity.
     label_scratch: String,
@@ -257,21 +260,111 @@ pub(crate) struct InlineSession {
     label_scratch: String,
     /// The span-widening walk's stack, reused across leaf blocks.
     visits: Vec<Visit>,
-    /// The attach walk's work stack and child list, reused likewise.
-    work: Vec<(crate::arena::NodeId, u32)>,
-    kids: Vec<u32>,
+    /// The attach walk's stack, reused likewise.
+    attach: Vec<AttachFrame>,
+    /// The links' fields, kept out of their cells; empty between leaf
+    /// blocks like the pool.
+    links: Vec<crate::node::LinkData<'static>>,
     /// The extensions' dispatch tables, built on the first leaf block
     /// of a parse that has extensions.
     dispatch: Option<Dispatch>,
+    /// How many bytes of link destinations and titles the parse's
+    /// reference links may still take from their definitions (see
+    /// [`REFERENCE_EXPANSION_FLOOR`]).
+    reference_budget: usize,
+    /// The budget the parse began with.
+    reference_limit: usize,
+    /// Whether the parse passed a reference over at the limit.
+    reference_capped: bool,
 }
 
+/// The least a document's reference links may expand to, in bytes of
+/// destination and title; a document larger than this may expand to
+/// its own size. One long definition and many short references to it
+/// would otherwise write an output quadratic in the input. The limit
+/// and its floor are the reference implementation's.
+pub(crate) const REFERENCE_EXPANSION_FLOOR: usize = 100_000;
+
 impl InlineSession {
-    /// Forgets the dispatch tables, which belong to one parse's
-    /// options; the next leaf block builds them again. The buffers
-    /// keep their capacity.
-    pub(crate) fn reset_dispatch(&mut self) {
+    /// Readies the session for the inline phase of a parse of
+    /// `source_len` bytes: forgets the dispatch tables, which belong to
+    /// one parse's options (the next leaf block builds them again), and
+    /// sets the budget its reference links share. The buffers keep
+    /// their capacity.
+    pub(crate) fn begin_parse(&mut self, source_len: usize) {
         self.dispatch = None;
+        self.reference_limit = source_len.max(REFERENCE_EXPANSION_FLOOR);
+        self.reference_budget = self.reference_limit;
+        self.reference_capped = false;
     }
+
+    /// How many bytes the parse's reference links took from the budget,
+    /// or `None` when one was passed over at the limit.
+    pub(crate) fn reference_expansion(&self) -> Option<usize> {
+        (!self.reference_capped).then(|| self.reference_limit - self.reference_budget)
+    }
+}
+
+/// The length of `text` without the trailing whitespace a leaf
+/// block's inline text loses, as the reference's `cmark_isspace` rtrim
+/// does; the spec's whitespace definition includes vertical tab and
+/// form feed.
+fn rtrimmed_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    let mut len = bytes.len();
+    while len > 0
+        && matches!(
+            bytes[len - 1],
+            b' ' | b'\t' | b'\x0B' | b'\x0C' | b'\r' | b'\n'
+        )
+    {
+        len -= 1;
+    }
+    len
+}
+
+/// The position of the first byte at or after `from` that `stops`
+/// marks, or `bytes.len()` when none is. Eight bytes are looked up
+/// together, without a branch between them, while none stops.
+#[inline]
+fn find_stop(bytes: &[u8], from: usize, stops: &[bool; 256]) -> usize {
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        if chunk
+            .iter()
+            .fold(false, |hit, &byte| hit | stops[usize::from(byte)])
+        {
+            break;
+        }
+        at += 8;
+    }
+    while at < bytes.len() && !stops[usize::from(bytes[at])] {
+        at += 1;
+    }
+    at
+}
+
+/// When a leaf block's inline `text` is one run of plain text (no
+/// byte in it can start an inline construct or call an extension, and
+/// something is left after the trailing whitespace goes), the length
+/// of that run. Such a text is its own and only inline node, so the
+/// caller keeps the text node it has and skips the inline parse.
+pub(crate) fn plain_run(
+    session: &mut InlineSession,
+    text: &str,
+    extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
+) -> Option<usize> {
+    let len = rtrimmed_len(text);
+    if len == 0 {
+        return None;
+    }
+    let dispatch = match extensions {
+        None => &PLAIN_DISPATCH,
+        Some(_) => &*session
+            .dispatch
+            .get_or_insert_with(|| Dispatch::new(extensions)),
+    };
+    (dispatch.next_stop(&text.as_bytes()[..len], 0) == len).then_some(len)
 }
 
 // The parse-scoped arguments are all needed and read in one place;
@@ -287,12 +380,11 @@ pub(crate) fn parse_inlines_into<'a>(
     block_span: crate::span::Span,
     problems: &mut Vec<crate::problems::Problem>,
     extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
-    span_map: Option<&crate::parser::TextMap>,
+    span_map: crate::parser::SpanMap<'_>,
+    spare: Option<crate::arena::NodeId>,
 ) {
-    // The paragraph's text loses trailing whitespace, as the reference's
-    // `cmark_isspace` rtrim does; the spec's whitespace definition
-    // includes vertical tab and form feed.
-    let text = text.trim_end_matches([' ', '\t', '\x0B', '\x0C', '\r', '\n']);
+    // The paragraph's text loses trailing whitespace.
+    let text = &text[..rtrimmed_len(text)];
     let dispatch = match extensions {
         None => &PLAIN_DISPATCH,
         Some(_) => &*session
@@ -304,6 +396,8 @@ pub(crate) fn parse_inlines_into<'a>(
         bytes: text.as_bytes(),
         pos: 0,
         pool: crate::session::reuse(std::mem::take(&mut session.pool)),
+        links: crate::session::reuse(std::mem::take(&mut session.links)),
+        nested: false,
         head: None,
         tail: None,
         delims: std::mem::take(&mut session.delims),
@@ -319,6 +413,8 @@ pub(crate) fn parse_inlines_into<'a>(
         memo_gen: session.memo_gen.wrapping_add(1),
         scanned_for_backticks: false,
         link_defs,
+        reference_budget: session.reference_budget,
+        reference_capped: false,
         label_scratch: std::mem::take(&mut session.label_scratch),
         block_span,
         problems: Vec::new(),
@@ -331,30 +427,36 @@ pub(crate) fn parse_inlines_into<'a>(
     // A container's span must enclose its children even when delimiter
     // runs interleave across nested matches, so widen each container's
     // range over its subtree before the ranges are mapped to the source.
-    widen_container_spans(&mut parser.pool, &mut session.visits);
+    if parser.nested {
+        widen_container_spans(&mut parser.pool, &mut session.visits);
+    }
     // Move the surviving cells straight into the arena: no intermediate
     // node tree, no second copy of the text. Cells' byte ranges map back
-    // to source offsets through the block's text map, falling back to the
-    // block's own span when no map covers this text.
+    // to source offsets through the text's span map.
     attach_pool(
         &mut parser.pool,
+        &mut parser.links,
         parser.head,
+        text,
         source,
         arena,
         parent,
+        spare,
         span_map,
-        block_span.start,
-        (&mut session.work, &mut session.kids),
+        &mut session.attach,
     );
     // Give the grown buffers back to the session so the next leaf block
     // reuses their capacity instead of allocating from scratch.
     session.pool = crate::session::reuse(parser.pool);
+    session.links = crate::session::reuse(parser.links);
     parser.delims.cells.clear();
     parser.delims.last = None;
     session.delims = parser.delims;
     parser.brackets.clear();
     session.brackets = parser.brackets;
     session.backticks_memo = parser.backticks_memo;
+    session.reference_budget = parser.reference_budget;
+    session.reference_capped |= parser.reference_capped;
     session.label_scratch = parser.label_scratch;
 }
 
@@ -363,7 +465,9 @@ pub(crate) fn parse_inlines_into<'a>(
 /// compile time.
 static PLAIN_DISPATCH: Dispatch = Dispatch {
     triggers: Vec::new(),
+    follows: Vec::new(),
     stops: SPECIAL_CHARS,
+    guarded: [false; 256],
     walk_through: CONTINUATION_BYTES,
 };
 
@@ -375,9 +479,19 @@ pub(crate) struct Dispatch {
     /// multi-byte character is not a character of its own, and a
     /// delimiter run scanned from one would end inside the character.
     triggers: Vec<(u8, usize)>,
+    /// For each entry of `triggers`, the bytes that must follow the
+    /// trigger byte for the hook to be called (see
+    /// `Extension::inline_trigger_follow`); empty for a trigger that
+    /// fires at every occurrence.
+    follows: Vec<Box<[u8]>>,
     /// The bytes a text run stops at: the core's special characters
     /// and every trigger byte, so the triggers' hooks can fire.
     stops: [bool; 256],
+    /// The stop bytes that stop a text run only where one of their
+    /// triggers' follow bytes come next: a trigger byte that is not one
+    /// of the core's special characters and whose every hook declared
+    /// follow bytes.
+    guarded: [bool; 256],
     /// The bytes the flanking walk steps over: UTF-8 continuation bytes
     /// and the extensions' skip bytes (see
     /// `Extension::inline_skip_bytes`).
@@ -387,13 +501,24 @@ pub(crate) struct Dispatch {
 impl Dispatch {
     fn new(extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>) -> Self {
         let mut triggers = Vec::new();
+        let mut follows: Vec<Box<[u8]>> = Vec::new();
         let mut stops = SPECIAL_CHARS;
+        let mut guarded = [false; 256];
         let mut walk_through = CONTINUATION_BYTES;
         for (index, ext) in extensions.unwrap_or_default().iter().enumerate() {
-            // The same byte from several extensions calls each hook in
-            // registration order.
+            // The same byte from several extensions asks each hook in
+            // registration order until one takes it.
             for &byte in ext.inline_triggers().iter().filter(|byte| byte.is_ascii()) {
+                let follow = ext.inline_trigger_follow(byte);
+                // A byte stays guarded while every hook on it declared
+                // follow bytes; one that fires everywhere, on a byte
+                // seen before or now, makes the byte a plain stop.
+                let seen = stops[usize::from(byte)];
+                guarded[usize::from(byte)] = !follow.is_empty()
+                    && !SPECIAL_CHARS[usize::from(byte)]
+                    && (!seen || guarded[usize::from(byte)]);
                 triggers.push((byte, index));
+                follows.push(follow.into());
                 stops[usize::from(byte)] = true;
             }
             for &byte in ext
@@ -406,9 +531,43 @@ impl Dispatch {
         }
         Dispatch {
             triggers,
+            follows,
             stops,
+            guarded,
             walk_through,
         }
+    }
+
+    /// Whether the trigger in `slot` may fire at `at`: its follow
+    /// bytes, when it declared any, come right after the trigger byte.
+    #[inline]
+    fn follows_at(&self, slot: usize, bytes: &[u8], at: usize) -> bool {
+        let follow = &self.follows[slot];
+        follow.is_empty() || bytes[at + 1..].starts_with(follow)
+    }
+
+    /// The position of the first byte at or after `from` that ends a
+    /// text run: a stop byte, read past where it is guarded and none of
+    /// its triggers' follow bytes come next. `bytes.len()` when the
+    /// text runs to the end.
+    #[inline(always)]
+    fn next_stop(&self, bytes: &[u8], from: usize) -> usize {
+        let mut at = find_stop(bytes, from, &self.stops);
+        while at < bytes.len() && self.guarded[usize::from(bytes[at])] && !self.fires_at(bytes, at)
+        {
+            at = find_stop(bytes, at + 1, &self.stops);
+        }
+        at
+    }
+
+    /// Whether any trigger on the guarded byte at `at` may fire there.
+    #[inline(never)]
+    fn fires_at(&self, bytes: &[u8], at: usize) -> bool {
+        let byte = bytes[at];
+        self.triggers
+            .iter()
+            .enumerate()
+            .any(|(slot, &(trigger, _))| trigger == byte && self.follows_at(slot, bytes, at))
     }
 }
 
@@ -471,100 +630,246 @@ fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
     }
 }
 
+/// How many tree nodes the sibling list starting at `first` gives its
+/// parent at most: its alive cells, with an escaped character's wrapper
+/// counted as the children that take its place. Cells of plain text
+/// that join into one node make it fewer, which the attach walk finds
+/// as it goes and gives back.
+fn count_nodes(pool: &[Cell<'_>], first: Option<u32>) -> usize {
+    let mut count = 0usize;
+    let mut id = first;
+    while let Some(current) = id {
+        let cell = &pool[current as usize];
+        if cell.alive {
+            count += match cell.kind {
+                Kind::Escaped => count_nodes_flat(pool, cell.first_child),
+                _ => 1,
+            };
+        }
+        id = cell.next;
+    }
+    count
+}
+
+/// Whether `cell` goes on the stretch of plain text `before` is part
+/// of: both are plain text, and `cell` starts where `before` ends. The
+/// two then make one text node. What costs least and fails most often
+/// is asked first.
+#[inline]
+fn joins(before: &Cell<'_>, cell: &Cell<'_>, input: &str) -> bool {
+    matches!(cell.kind, Kind::Text(_))
+        && matches!(before.kind, Kind::Text(_))
+        && before.end == cell.start
+        && is_plain(before, input)
+        && is_plain(cell, input)
+}
+
+/// Whether a cell is plain text: a text cell that reads exactly as the
+/// bytes of the inline text its range covers. Text an escape, a
+/// character reference or an extension changed is not, and neither is a
+/// cell whose range was never recorded. Most plain cells are slices of
+/// the inline text, which where they point says without a look at
+/// their bytes; the others are the one-byte marks the scan leaves as
+/// text.
+fn is_plain(cell: &Cell<'_>, input: &str) -> bool {
+    let Kind::Text(text) = &cell.kind else {
+        return false;
+    };
+    let (start, end) = (cell.start as usize, cell.end as usize);
+    start < end
+        && text.len() == end - start
+        && input.as_bytes().get(start..end).is_some_and(|bytes| {
+            std::ptr::eq(bytes.as_ptr(), text.as_ptr()) || bytes == text.as_bytes()
+        })
+}
+
+/// The alive cells of the sibling list starting at `first`.
+fn count_nodes_flat(pool: &[Cell<'_>], first: Option<u32>) -> usize {
+    let mut count = 0usize;
+    let mut id = first;
+    while let Some(current) = id {
+        let cell = &pool[current as usize];
+        count += usize::from(cell.alive);
+        id = cell.next;
+    }
+    count
+}
+
+/// One list the attach walk is part way through: the tree node its
+/// cells go under, the next cell of the list, and the next free place
+/// in that node's child list.
+pub(crate) struct AttachFrame {
+    parent: crate::arena::NodeId,
+    next: Option<u32>,
+    at: usize,
+    /// One past the last place the node's child list was opened with.
+    end: usize,
+}
+
 /// Moves the surviving pool cells into the arena as children of `parent`,
-/// in document order. The walk is iterative — children queue behind their
-/// siblings on one stack — so a 10,000-deep emphasis tree cannot overflow
-/// the call stack. Consumed cells become empty text cells; the pool is
-/// cleared right after, so the placeholder is never observed.
+/// in document order. The walk is iterative, with its own stack, so a
+/// 10,000-deep emphasis tree cannot overflow the call stack. Consumed
+/// cells become empty text cells; the pool is cleared right after, so
+/// the placeholder is never observed.
+///
+/// Every node's children are counted first, so each child list takes
+/// exactly its length in the arena, and nodes are made parent first,
+/// left to right, so their ids run in document order. `spare`, the
+/// leaf's emptied text node, becomes the first node made instead of
+/// staying behind dead.
 ///
 /// Text and inline HTML that read exactly as the source bytes their span
 /// covers borrow those bytes instead of keeping their own copy, so a
 /// tree's nodes own memory only where the text differs from its source
 /// (decision 0068).
 #[allow(clippy::too_many_arguments)]
-fn attach_pool<'a>(
-    pool: &mut [Cell<'_>],
+fn attach_pool<'a, 'i>(
+    pool: &mut [Cell<'i>],
+    links: &mut [crate::node::LinkData<'_>],
     head: Option<u32>,
+    input: &'i str,
     source: &'a str,
     arena: &mut crate::arena::Arena<'a>,
     parent: crate::arena::NodeId,
-    span_map: Option<&crate::parser::TextMap>,
-    fallback_start: usize,
-    (work, kids): (&mut Vec<(crate::arena::NodeId, u32)>, &mut Vec<u32>),
+    mut spare: Option<crate::arena::NodeId>,
+    span_map: crate::parser::SpanMap<'_>,
+    stack: &mut Vec<AttachFrame>,
 ) {
-    work.clear();
-    kids.clear();
-    // Roots in reverse, so the LIFO stack emits document order.
-    let mut id = head;
-    while let Some(current) = id {
-        if pool[current as usize].alive {
-            kids.push(current);
-        }
-        id = pool[current as usize].next;
+    stack.clear();
+    let roots = count_nodes(pool, head);
+    if roots == 0 {
+        return;
     }
-    kids.reverse();
-    work.extend(kids.drain(..).map(|cell| (parent, cell)));
-    while let Some((arena_parent, cell_id)) = work.pop() {
-        let cell = &mut pool[cell_id as usize];
-        let kind = std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")));
-        let first_child = cell.first_child;
-        // An escaped character's wrapper dissolves here: its text
-        // joins the wrapper's siblings in its place, so nothing past
-        // the inline phase ever sees the wrapper.
-        if matches!(kind, Kind::Escaped) {
-            let mut kid = first_child;
-            while let Some(child) = kid {
-                if pool[child as usize].alive {
-                    kids.push(child);
-                }
-                kid = pool[child as usize].next;
+    let at = arena.open_children(parent, roots);
+    stack.push(AttachFrame {
+        parent,
+        next: head,
+        at,
+        end: at + roots,
+    });
+    // An escaped character's wrapper dissolves: the cells under it
+    // take its place among its siblings, so nothing past the inline
+    // phase ever sees the wrapper. While `under_escape` is set, the
+    // top frame's `next` walks a wrapper's children, and `resume` is
+    // where the wrapper's own list goes on.
+    let mut under_escape: Option<Option<u32>> = None;
+    while let Some(frame) = stack.last_mut() {
+        let Some(cell_id) = frame.next else {
+            if let Some(resume) = under_escape.take() {
+                frame.next = resume;
+                continue;
             }
-            kids.reverse();
-            work.extend(kids.drain(..).map(|child| (arena_parent, child)));
+            // Cells that joined into one node left places unfilled at
+            // the list's end.
+            if frame.at < frame.end {
+                arena.close_children(frame.parent, frame.end - frame.at);
+            }
+            stack.pop();
+            continue;
+        };
+        let cell = &pool[cell_id as usize];
+        frame.next = cell.next;
+        if !cell.alive {
             continue;
         }
-        let span = match span_map {
-            Some(map) => {
-                let cell = &pool[cell_id as usize];
-                map.map_span(cell.start as usize, cell.end as usize, fallback_start)
+        let (start, mut end) = (cell.start as usize, cell.end as usize);
+        // A run of plain text cells, each starting where the one before
+        // it ends, is one stretch of the inline text and makes one text
+        // node: the text between two constructs is not cut in pieces
+        // at the marks inside it that began nothing.
+        let mut joined = false;
+        if under_escape.is_none() && matches!(cell.kind, Kind::Text(_)) {
+            let mut last = cell;
+            let mut ahead = frame.next;
+            while let Some(next_id) = ahead {
+                let next = &pool[next_id as usize];
+                if next.alive {
+                    if !joins(last, next, input) {
+                        break;
+                    }
+                    end = next.end as usize;
+                    joined = true;
+                    last = next;
+                }
+                ahead = next.next;
+                frame.next = ahead;
             }
-            None => {
-                let cell = &pool[cell_id as usize];
-                crate::span::Span::new(
-                    fallback_start + cell.start as usize,
-                    fallback_start + cell.end as usize,
-                )
-            }
-        };
-        let node = node_from_kind(kind, source.get(span.start..span.end), source);
-        let id = arena.alloc(node, span);
-        arena.push_child(arena_parent, id);
-        // Children in reverse, for the same reason as the roots.
-        let mut kid = first_child;
-        while let Some(child) = kid {
-            if pool[child as usize].alive {
-                kids.push(child);
-            }
-            kid = pool[child as usize].next;
         }
-        kids.reverse();
-        work.extend(kids.drain(..).map(|child| (id, child)));
+        let cell = &mut pool[cell_id as usize];
+        let kind = if joined {
+            Kind::Text(Cow::Borrowed(&input[start..end]))
+        } else {
+            std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")))
+        };
+        let first_child = cell.first_child;
+        if matches!(kind, Kind::Escaped) && under_escape.is_none() {
+            under_escape = Some(frame.next);
+            frame.next = first_child;
+            continue;
+        }
+        let span = span_map.map_span(start, end);
+        let node = node_from_kind(kind, links, span, source, input, &span_map);
+        let id = match spare.take() {
+            Some(id) => {
+                arena.remake(id, node, span);
+                id
+            }
+            None => arena.alloc(node, span),
+        };
+        arena.put_child(frame.parent, frame.at, id);
+        frame.at += 1;
+        // A wrapper's children hold no cells of their own.
+        if under_escape.is_some() {
+            continue;
+        }
+        let children = count_nodes(pool, first_child);
+        if children > 0 {
+            let at = arena.open_children(id, children);
+            stack.push(AttachFrame {
+                parent: id,
+                next: first_child,
+                at,
+                end: at + children,
+            });
+        }
     }
 }
 
-/// The node of one pool cell. A string that reads as bytes of
-/// `source` borrows them instead of owning a copy (decision 0068):
-/// text and inline HTML when they equal `spanned`, the bytes their span
-/// covers; a code span's content when it sits centered between the
-/// span's backtick runs; a link's fields when they came from a
-/// definition that borrows the source, or appear in the link's span.
-fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str) -> Node<'a> {
+/// The node of one pool cell, which covers `span` of `source`. A string
+/// that reads as bytes of `source` borrows them instead of owning a
+/// copy (decision 0068): text and inline HTML that are a slice of the
+/// source already, or equal the bytes their span covers; a code span's
+/// content likewise, or when it sits centered between the span's
+/// backtick runs; a link's fields when they came from a definition
+/// that borrows the source, or read as the source's bytes where the
+/// leaf's text places them, or as the whole of the link's span.
+fn node_from_kind<'a>(
+    kind: Kind<'_>,
+    links: &mut [crate::node::LinkData<'_>],
+    span: crate::span::Span,
+    source: &'a str,
+    input: &str,
+    span_map: &crate::parser::SpanMap<'_>,
+) -> Node<'a> {
+    // Most strings are slices of the leaf's text, which is itself a
+    // slice of the source: where they point says so, without a look at
+    // their bytes.
     let whole = |text: Cow<'_, str>| -> Cow<'a, str> {
-        match spanned {
+        if let Cow::Borrowed(text) = text {
+            if let Some(bytes) = within(text, source) {
+                return Cow::Borrowed(bytes);
+            }
+        }
+        match source.get(span.start..span.end) {
             Some(bytes) if bytes == text => Cow::Borrowed(bytes),
             _ => Cow::Owned(text.into_owned()),
         }
     };
+    // A link's field is a slice of the source when the leaf's text is,
+    // and otherwise most often a slice of the leaf's own copy of its
+    // lines: where it sits in that copy says where to look for it in
+    // the source, so finding it is one comparison and never a search.
+    // A field an extension made is looked for only as the whole span.
     let found = |text: Cow<'_, str>| -> Cow<'a, str> {
         if text.is_empty() {
             return Cow::Borrowed("");
@@ -572,15 +877,29 @@ fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str)
         if let Some(bytes) = within(&text, source) {
             return Cow::Borrowed(bytes);
         }
-        match spanned.and_then(|bytes| bytes.find(&*text).map(|at| &bytes[at..at + text.len()])) {
-            Some(bytes) => Cow::Borrowed(bytes),
-            None => Cow::Owned(text.into_owned()),
+        let placed = match within(&text, input) {
+            Some(slice) => {
+                let at = slice.as_ptr() as usize - input.as_ptr() as usize;
+                let from = span_map.map_byte(at);
+                from.checked_add(text.len())
+                    .and_then(|to| source.get(from..to))
+            }
+            None => source.get(span.start..span.end),
+        };
+        match placed {
+            Some(bytes) if bytes == text => Cow::Borrowed(bytes),
+            _ => Cow::Owned(text.into_owned()),
         }
     };
     match kind {
         Kind::Text(text) => Node::Text(whole(text)),
         Kind::Code(text) => {
-            let centered = spanned.and_then(|bytes| {
+            if let Cow::Borrowed(text) = text {
+                if let Some(bytes) = within(text, source) {
+                    return Node::CodeSpan(Cow::Borrowed(bytes));
+                }
+            }
+            let centered = source.get(span.start..span.end).and_then(|bytes| {
                 let pad = bytes.len().checked_sub(text.len())?;
                 (pad % 2 == 0)
                     .then(|| bytes.get(pad / 2..pad / 2 + text.len()))
@@ -600,23 +919,27 @@ fn node_from_kind<'a>(kind: Kind<'_>, spanned: Option<&'a str>, source: &'a str)
         // Dissolved in `attach_pool` before this match; a stray one
         // would be a wrapper the walk skipped.
         Kind::Escaped => unreachable!("escaped wrapper survived to the arena"),
-        Kind::Ext { kind, attrs } => {
-            Node::Extension(Box::new(crate::extension::ExtNode { kind, attrs }))
+        Kind::Ext(node) => Node::Extension(node),
+        Kind::Link(index) => {
+            let link = std::mem::replace(
+                &mut links[index as usize],
+                crate::node::LinkData {
+                    url: Cow::Borrowed(""),
+                    title: None,
+                    image: false,
+                    reference: None,
+                },
+            );
+            Node::Link(Box::new(crate::node::LinkData {
+                url: found(link.url),
+                title: link.title.map(found),
+                image: link.image,
+                reference: link.reference.map(|reference| crate::node::LinkRef {
+                    label: found(reference.label),
+                    kind: reference.kind,
+                }),
+            }))
         }
-        Kind::Link {
-            url,
-            title,
-            image,
-            reference,
-        } => Node::Link(Box::new(crate::node::LinkData {
-            url: found(url),
-            title: title.map(found),
-            image,
-            reference: reference.map(|reference| crate::node::LinkRef {
-                label: found(reference.label),
-                kind: reference.kind,
-            }),
-        })),
     }
 }
 
@@ -902,10 +1225,10 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             .char_end(start.saturating_add(take.max(1)));
         self.inner.parser.pos = end;
         self.inner.parser.push_spanned(
-            Kind::Ext {
+            Kind::Ext(Box::new(crate::extension::ExtNode {
                 kind: kind.into(),
                 attrs,
-            },
+            })),
             start,
             end,
         );
@@ -1105,12 +1428,13 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
         let take = self.parser.char_end(self.parser.pos.saturating_add(take)) - self.parser.pos;
         let text =
             Cow::Borrowed(&self.parser.input[self.parser.pos - rewind..self.parser.pos + take]);
-        let link = self.parser.alloc(Kind::Link {
+        let kind = self.parser.link_kind(crate::node::LinkData {
             url,
             title: None,
             image: false,
             reference: None,
         });
+        let link = self.parser.alloc(kind);
         let child = self.parser.alloc(Kind::Text(text));
         {
             let (start, end) = (
@@ -1206,19 +1530,22 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     }
 
     /// Either hands the cursor to the extensions whose trigger byte is
-    /// here, or takes the byte as literal text.
+    /// here, or takes the byte as literal text. The hooks on the byte
+    /// are asked in registration order until one takes it; a hook that
+    /// leaves the cursor where it is took nothing, and the next is
+    /// asked. The byte is literal text when none took it.
     fn handle_text_or_trigger(&mut self) {
         let byte = self.bytes[self.pos];
-        let mut fired = false;
-        for slot in 0..self.dispatch.triggers.len() {
-            let (trigger, index) = self.dispatch.triggers[slot];
-            if trigger != byte {
+        let before = self.pos;
+        let dispatch = self.dispatch;
+        for slot in 0..dispatch.triggers.len() {
+            let (trigger, index) = dispatch.triggers[slot];
+            // A trigger whose follow bytes are not here has nothing to
+            // match: its hook would leave the cursor where it is.
+            if trigger != byte || !dispatch.follows_at(slot, self.bytes, before) {
                 continue;
             }
-            fired = true;
-            let before = self.pos;
-            let ext =
-                std::sync::Arc::clone(&self.extensions.expect("triggers imply extensions")[index]);
+            let extensions = self.extensions.expect("triggers imply extensions");
             let mut ctx = crate::extension::InlineTriggerCtx {
                 inner: TriggerInner {
                     byte,
@@ -1226,17 +1553,19 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     parser: self,
                 },
             };
-            ext.inline_trigger(&mut ctx);
-            // A hook that leaves the cursor at the trigger byte took
-            // nothing; the byte is literal text.
-            if self.pos == before {
-                self.handle_text();
+            extensions[index].inline_trigger(&mut ctx);
+            if self.pos != before {
                 return;
             }
         }
-        if !fired {
-            self.handle_text();
-        }
+        self.handle_text();
+    }
+
+    /// The kind of a link cell with these fields, which go to `links`.
+    fn link_kind(&mut self, link: crate::node::LinkData<'a>) -> Kind<'a> {
+        let index = self.links.len() as u32;
+        self.links.push(link);
+        Kind::Link(index)
     }
 
     /// Allocates a cell and appends it to the output list.
@@ -1274,6 +1603,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Allocates a detached container cell (not in any list yet).
     fn alloc(&mut self, kind: Kind<'a>) -> u32 {
+        self.nested = true;
         let id = self.pool.len() as u32;
         self.pool.push(Cell {
             alive: true,
@@ -1389,11 +1719,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans plain text up to the next special character.
     fn handle_text(&mut self) {
         let start = self.pos;
-        let (bytes, stops) = (self.bytes, &self.dispatch.stops);
-        let end = bytes[start + 1..]
-            .iter()
-            .position(|&byte| stops[usize::from(byte)])
-            .map_or(bytes.len(), |at| start + 1 + at);
+        let end = self.dispatch.next_stop(self.bytes, start + 1);
         let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace
@@ -1722,6 +2048,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         if self.is_walk_through(bytes[start]) {
             return Some('\n');
         }
+        if bytes[start].is_ascii() {
+            return Some(char::from(bytes[start]));
+        }
         std::str::from_utf8(&bytes[start..])
             .ok()
             .and_then(|s| s.chars().next())
@@ -1740,6 +2069,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             return Some('\n');
         }
         let bytes = &self.bytes[pos..];
+        if bytes[0].is_ascii() {
+            return Some(char::from(bytes[0]));
+        }
         let len = utf8_len(bytes[0]);
         std::str::from_utf8(&bytes[..len.min(bytes.len())])
             .ok()
@@ -1804,7 +2136,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // The reference-style label, when the inline form failed and a
         // lookup was attempted; kept for the problem message when
         // nothing matched.
-        let mut broken_label: Option<String> = None;
+        let mut broken_label: Option<&str> = None;
+        // Whether a definition was found for the label and passed over
+        // because the parse's reference links have expanded as far as
+        // they may.
+        let mut over_budget = false;
         // The reference provenance, when the link resolved through a
         // definition: the exported trees show `linkReference` nodes for
         // these, with the label as written and the reference form the
@@ -1831,7 +2167,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             if let Some(label) = raw_label {
                 self.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.label_scratch);
-                if let Some(def) = self.link_defs.get(self.label_scratch.as_str()) {
+                let found = self.link_defs.get(self.label_scratch.as_str());
+                // A reference spends its definition's destination and
+                // title from the budget; one the budget cannot pay for
+                // is no reference, and its brackets stay text.
+                let cost = found.map_or(0, |def| {
+                    def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
+                });
+                over_budget = cost > self.reference_budget;
+                self.reference_capped |= over_budget;
+                if let Some(def) = found.filter(|_| !over_budget) {
+                    self.reference_budget -= cost;
                     matched = Some((def.destination.clone(), def.title.clone()));
                     // The scanned label decides the form: a non-empty
                     // one is a full reference, an empty one a collapsed
@@ -1847,19 +2193,20 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     });
                 }
             }
-            broken_label = raw_label.map(str::to_owned);
+            broken_label = raw_label;
         }
 
         match matched {
             Some((url, title)) => {
                 let opener_node = self.brackets[opener_index].node;
                 let opener_position = self.brackets[opener_index].position;
-                let link_id = self.alloc(Kind::Link {
+                let kind = self.link_kind(crate::node::LinkData {
                     url,
                     title,
                     image: is_image,
                     reference,
                 });
+                let link_id = self.alloc(kind);
                 // The link covers the whole group: the image marker and
                 // the opening bracket when there is one, through the
                 // closing `)` or the reference label. The bracket stack
@@ -1929,7 +2276,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 }
                 if let Some((kind, attrs, end)) = claimed {
                     self.pos = initial_pos;
-                    let ext_id = self.alloc(Kind::Ext { kind, attrs });
+                    let ext_id = self.alloc(Kind::Ext(Box::new(crate::extension::ExtNode {
+                        kind,
+                        attrs,
+                    })));
                     // The node covers the bracket group like a link
                     // does: from the `[` (or `![`) through the bytes
                     // the claim kept. The bracket stack records the
@@ -2135,6 +2485,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // reported as the fresh mistake it is.
                         self.rescue_position = Some(initial_pos);
                         let message = match broken_label.filter(|label| !label.is_empty()) {
+                            Some(label) if over_budget => format!(
+                                "the link reference '{label}' is left as text: the \
+                                 document's references passed the expansion limit"
+                            ),
                             Some(label) => {
                                 format!("no link reference definition for '{label}'")
                             }
@@ -2331,10 +2685,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.delims.remove(id);
             }
             // The opener's text node becomes the extension container.
-            self.pool[opener_node as usize].kind = Kind::Ext {
+            self.nested = true;
+            self.pool[opener_node as usize].kind = Kind::Ext(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            };
+            }));
             {
                 let cell = &mut self.pool[opener_node as usize];
                 cell.start = ext_start;
@@ -2545,12 +2900,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// The node's range is `[lt, end)`; the child covers the angle
     /// brackets' contents.
     fn append_autolink(&mut self, url: Cow<'a, str>, text: Cow<'a, str>, lt: usize, end: usize) {
-        let link = self.alloc(Kind::Link {
+        let kind = self.link_kind(crate::node::LinkData {
             url,
             title: None,
             image: false,
             reference: None,
         });
+        let link = self.alloc(kind);
         let text_id = self.alloc(Kind::Text(text));
         {
             let lc = &mut self.pool[link as usize];
@@ -2604,6 +2960,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         if fits(total) {
                             return Some(total);
                         }
+                        // The body ran to the end of the text with no
+                        // `]]>`: an opener after this one would run
+                        // there too, so none is scanned again.
                         self.skip_cdata = true;
                     }
                 }
@@ -2725,7 +3084,17 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
                     i += 1;
                     break;
                 }
-                b'\\' => i += 2,
+                // A backslash escapes ASCII punctuation only. Before any
+                // other byte it is a backslash, and the byte is read on
+                // its own: a line ending there ends the scan like any
+                // other, where the reference as released steps over it.
+                b'\\'
+                    if bytes
+                        .get(i + 1)
+                        .is_some_and(|&next| is_ascii_punct_byte(next)) =>
+                {
+                    i += 2;
+                }
                 b'\n' | b'<' => return None,
                 _ => i += 1,
             }
@@ -3151,8 +3520,13 @@ fn scan_html_declaration(bytes: &[u8], start: usize) -> Option<usize> {
     Some(i - start)
 }
 
-/// Scans a CDATA body (after `<![`). Returns the body's length, excluding
-/// the `]]>` suffix.
+/// Scans a CDATA body (after `<![`). Returns the length of the body the
+/// reference's scanner takes, `None` when the text does not go on with
+/// `CDATA[`. The body stops at the closing `]]>`, which the scan does
+/// not check for: it stops as well where the text ends first, so the
+/// caller's fit check is what tells a closed section from an unclosed
+/// one, and an unclosed one says that every later opener is unclosed
+/// too.
 fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
     const PREFIX: &[u8] = b"CDATA[";
     if bytes.len() < start + PREFIX.len() || &bytes[start..start + PREFIX.len()] != PREFIX {
@@ -3160,9 +3534,14 @@ fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
     }
     let mut i = start + PREFIX.len();
     let len = bytes.len();
+    // Runs of bytes that are no `]`, a `]` before a byte that is no
+    // `]`, and `]]` before a byte that is no `>`. A NUL byte is not
+    // section content in the reference scanner; it ends the body like
+    // the end of the text does, so the body is measured as if the text
+    // ended there.
     while i < len {
         if bytes[i] == 0 {
-            return None;
+            return Some(len - start);
         }
         if bytes[i] != b']' {
             while i < len && bytes[i] != b']' && bytes[i] != 0 {
@@ -3172,15 +3551,15 @@ fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
             match bytes.get(i + 2) {
                 Some(&b'>') => return Some(i - start),
                 Some(&b) if b != 0 => i += 3,
-                _ => return None,
+                _ => return Some(len - start),
             }
         } else if bytes.get(i + 1).is_some_and(|&b| b != b']' && b != 0) {
             i += 2;
         } else {
-            return None;
+            return Some(len - start);
         }
     }
-    None
+    Some(len - start)
 }
 
 /// Scans an HTML open or close tag, inline or at the start of an HTML

@@ -127,6 +127,33 @@ through a `Session`. Peak memory on 4 MiB of READMEs fell from
 46.3 MB to 32.0 MB (decision 0072). The cross-engine battery's rerun
 holds the comparison with the other engines.
 
+### 2026-12-16 — after the engine audit (decisions 0077 to 0080)
+
+Measured on the cross-engine battery as it stands after its own audit
+of 2026-12-16, with its Rust harness built against each state and
+every engine at equal options. Instructions are for one parse and
+render of its 256 KiB document of READMEs (cachegrind, the cost of
+zero renders subtracted); throughput is over its 120 timed READMEs;
+memory is the growth in peak resident memory per byte of input.
+
+| engine                          | CommonMark | GFM   | CommonMark MiB/s | GFM MiB/s | memory per input byte |
+| ------------------------------- | ---------- | ----- | ---------------- | --------- | --------------------- |
+| zMark after decision 0076       | 20.4M      | 27.5M | 166              | 115       | 7.0                   |
+| zMark after decisions 0077–0080 | 14.3M      | 17.8M | 230              | 174       | 5.1                   |
+| pulldown-cmark                  | 11.6M      | 11.7M | 340              | 331       | 5.0                   |
+| comrak                          | 20.2M      | 23.2M | 160              | 136       |                       |
+
+zMark is at 1.24x pulldown-cmark's instructions as CommonMark, from
+1.77x, and at 1.52x with GFM, from 2.35x. The throughput figures are
+medians of three interleaved rounds on a shared machine, where rounds
+differed by up to 6%. A 98-byte comment takes 1.4 microseconds, from
+1.9 (1.0 through a `Session`, from 1.4; pulldown-cmark 0.66). The same
+256 KiB document with `\r\n` line endings takes 16.1M as CommonMark.
+By construct, on documents of one construct each, the ratio to pulldown-cmark runs from 0.80 (link reference
+definitions) and 1.04 (one-line paragraphs) to 1.7 (emphasis, block
+quotes) and 2.1 (character references and escapes, list items with
+continuation lines); decision 0077 lists what remains.
+
 ## Incremental updates (M11)
 
 What an editor keystroke costs in `zmark-incremental`, measured as a
@@ -318,16 +345,24 @@ the same way:
 | M20 (`d52c57bc`)  | 1,033,336 | 425,719 |
 | M21               | 1,009,145 | 422,801 |
 | no C exports      |   989,809 | 413,871 |
+| decision 0076     |   994,709 | 415,364 |
+| decision 0081     | 1,006,193 | 418,188 |
+| decisions 0077–0080 | 1,015,514 | 421,817 |
 | budget            | 1,048,576 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
+| decision 0076     |   414,370 | 179,277 |
+| decision 0081     |   418,863 | 181,708 |
+| decisions 0077–0080 |   426,995 | 185,064 |
 | its budget        |   458,752 | 196,608 |
 
-The last two rows are the page-load module in `pkg/html/` (decision
-0075): Markdown to HTML with every built-in extension, the options and
+The rows from "HTML module" on are the page-load module in
+`pkg/html/` (decision 0075): Markdown to HTML with every built-in extension, the options and
 limits, problems and a highlighter callback, without packages, host
 extensions, incremental updates or the other output formats. The
 "no C exports" row is the full module once it stopped exporting the C
-ABI's 27 entry points, which it never called.
+ABI's 27 entry points, which it never called. The engine audit's
+short ways for common lines and nodes (decision 0077) cost 14 KiB raw
+in the full module and 9 KiB in the HTML module.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

@@ -169,10 +169,10 @@ pub(super) fn setext_underline(c: &Cursor) -> Option<u8> {
 }
 
 /// Scans an ATX heading at the cursor: one to six `#` characters followed by
-/// a space, a tab, or the end of the line. Returns the level, the heading
-/// text with any closing hash run removed, and the content's absolute start
-/// position in the line, for span mapping.
-pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, String, usize)> {
+/// a space, a tab, or the end of the line. Returns the level and where the
+/// heading's text sits in the line, as a start position and a length, with
+/// any closing hash run and the whitespace before it left out.
+pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, usize, usize)> {
     let line = c.line();
     let mut pos = c.pos();
     let mut level = 0usize;
@@ -211,14 +211,11 @@ pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, String, usize)> {
             content = &content[..hash_end];
         }
     }
-    let mut text = String::from_utf8_lossy(content).into_owned();
-    while matches!(
-        text.as_bytes().last(),
-        Some(b' ') | Some(b'\t') | Some(b'\x0B') | Some(b'\x0C')
-    ) {
-        text.pop();
+    let mut len = content.len();
+    while len > 0 && matches!(content[len - 1], b' ' | b'\t' | b'\x0B' | b'\x0C') {
+        len -= 1;
     }
-    Some((level as u8, text, pos))
+    Some((level as u8, pos, len))
 }
 
 /// Scans a fenced code block start at the cursor: three or more backticks or

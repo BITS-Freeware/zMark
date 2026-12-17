@@ -3,10 +3,21 @@
 //! A leaf block's inline text is a buffer: per-line content joined with
 //! newlines, built after each line's block prefixes were consumed, with
 //! partially consumed tabs turned into spaces and NUL bytes replaced by
-//! U+FFFD. To give inline nodes spans in the source document, the parser
-//! records one anchor per appended line — where the line's bytes sit in
-//! the buffer and where they came from — and the inline phase maps cell
-//! ranges through those anchors.
+//! U+FFFD. The inline phase gives its nodes spans in the source by
+//! mapping buffer ranges back through a [`SpanMap`].
+//!
+//! Most buffers are a stretch of the source as it stands: a paragraph
+//! whose lines follow one another with nothing dropped between them, a
+//! heading's text. Those map by adding the stretch's start, and the
+//! parser records nothing for them (decision 0077). Only a buffer the
+//! source does not hold as one stretch gets a [`TextMap`]: one anchor
+//! per line, saying where the line's bytes sit in the buffer and where
+//! they came from. The maps of one parse live in a [`TextMaps`] pool,
+//! filed under the text node that holds the buffer, so text a hook
+//! moves to another block keeps its mapping.
+
+use crate::arena::NodeId;
+use crate::span::Span;
 
 /// One line's placement inside a leaf block's text buffer.
 ///
@@ -54,15 +65,10 @@ impl LineAnchor {
     }
 }
 
-/// The buffer-to-source map of one leaf block's inline text.
-///
-/// The type is public so a close hook can move it between nodes, but
-/// it is opaque: its fields and operations are internal to the parser.
-/// A hook takes the map of the node whose text children it moves and
-/// stores it on the node that receives them, so the inline phase maps
-/// the moved text through the same source offsets.
+/// The buffer-to-source map of one inline text buffer that is not a
+/// stretch of the source.
 #[derive(Debug, Clone, Default)]
-pub struct TextMap {
+pub(crate) struct TextMap {
     anchors: Vec<LineAnchor>,
     /// The buffer length the anchors cover, joins included.
     next: usize,
@@ -108,12 +114,46 @@ impl TextMap {
         map
     }
 
-    /// The map emptied, keeping its anchor list's capacity for the
-    /// next block that takes it.
-    pub(crate) fn cleared(mut self) -> TextMap {
+    /// Empties the map, keeping its anchor list's capacity for the
+    /// next buffer that uses it.
+    pub(crate) fn clear(&mut self) {
         self.anchors.clear();
         self.next = 0;
-        self
+    }
+
+    /// Records the lines of `text`, a buffer that is the source's
+    /// stretch starting at `base`: what a paragraph gathered before the
+    /// first line that did not follow on. Every line but the last ends
+    /// with the buffer's own `\n`; the last one's ending is read from
+    /// the source.
+    pub(crate) fn record_stretch(&mut self, text: &str, base: usize, source: &str) {
+        debug_assert!(self.anchors.is_empty());
+        let bytes = text.as_bytes();
+        let mut line_start = 0usize;
+        loop {
+            let line_end = crate::scan::find_any(bytes, line_start, *b"\n");
+            let src_end = if line_end < bytes.len() {
+                base + line_end + 1
+            } else {
+                let at = base + line_end;
+                let source = source.as_bytes();
+                at + match source.get(at) {
+                    Some(b'\r') => 1 + usize::from(source.get(at + 1) == Some(&b'\n')),
+                    Some(b'\n') => 1,
+                    _ => 0,
+                }
+            };
+            let anchor = LineAnchor::whole_line(0, base + line_start, src_end);
+            if line_start == 0 {
+                self.record(line_end - line_start, anchor);
+            } else {
+                self.record_after_join(line_end - line_start, anchor);
+            }
+            if line_end == bytes.len() {
+                break;
+            }
+            line_start = line_end + 1;
+        }
     }
 
     /// Records one appended line of `text_len` buffer bytes at the
@@ -135,24 +175,15 @@ impl TextMap {
 
     /// The source span of the buffer range `[start, end)`: the source
     /// offset of the range's first byte through the offset past its last
-    /// byte. With no anchors — a block whose bytes came straight from one
-    /// source region — offsets shift by `fallback_start`.
-    pub(crate) fn map_span(
-        &self,
-        start: usize,
-        end: usize,
-        fallback_start: usize,
-    ) -> crate::span::Span {
-        if self.anchors.is_empty() {
-            return crate::span::Span::new(fallback_start + start, fallback_start + end);
-        }
+    /// byte.
+    pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
         if end <= start {
-            return crate::span::Span::empty(self.byte_before(start));
+            return Span::empty(self.byte_before(start));
         }
         // The span starts at the range's first byte's own offset, which at
         // a line join sits past the whitespace the join dropped, exactly
         // where the reference puts the node.
-        crate::span::Span::new(self.map_byte(start), self.map_byte(end - 1) + 1)
+        Span::new(self.map_byte(start), self.map_byte(end - 1) + 1)
     }
 
     /// The source offset of the byte just before buffer offset `o`,
@@ -256,6 +287,130 @@ impl TextMap {
     }
 }
 
+/// How one inline text buffer's bytes map back to the source.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SpanMap<'m> {
+    /// The buffer is the source's stretch starting at this offset.
+    Linear(usize),
+    /// The buffer's lines map through a text map's anchors.
+    Anchors(&'m TextMap),
+    /// Several buffers joined end to end, each given with where it
+    /// starts in the joined buffer and its own map.
+    Parts(&'m [(usize, SpanMap<'m>)]),
+}
+
+impl SpanMap<'_> {
+    /// The source span of the buffer range `[start, end)`: the source
+    /// offset of the range's first byte through the offset past its
+    /// last byte. An empty range sits just past the byte before it.
+    pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
+        match *self {
+            SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
+            SpanMap::Anchors(map) => map.map_span(start, end),
+            SpanMap::Parts(_) => {
+                if end <= start {
+                    let at = match start {
+                        0 => self.map_byte(0),
+                        _ => self.map_byte(start - 1) + 1,
+                    };
+                    return Span::empty(at);
+                }
+                Span::new(self.map_byte(start), self.map_byte(end - 1) + 1)
+            }
+        }
+    }
+
+    /// The source offset of the buffer byte at `o`.
+    pub(crate) fn map_byte(&self, o: usize) -> usize {
+        match *self {
+            SpanMap::Linear(base) => base + o,
+            SpanMap::Anchors(map) => map.map_byte(o),
+            SpanMap::Parts(parts) => {
+                let index = match parts.partition_point(|part| part.0 <= o) {
+                    0 => return o,
+                    i => i - 1,
+                };
+                let (start, map) = parts[index];
+                map.map_byte(o - start)
+            }
+        }
+    }
+}
+
+/// The handle of one text map in a parse's [`TextMaps`].
+pub(crate) type MapId = std::num::NonZeroU32;
+
+/// The text maps of one parse.
+///
+/// A map is taken from the pool for a buffer the moment the buffer
+/// stops being a stretch of the source, and is filed under the buffer's
+/// text node once that node exists. The pool keeps every map's anchor
+/// list between parses, so a reused scratch allocates none.
+#[derive(Debug, Default)]
+pub(crate) struct TextMaps {
+    /// Per text node, the handle of its map as a number, zero for
+    /// none. Grown only as far as the last node that has a map.
+    of: Vec<u32>,
+    /// The pool; the first `used` are this parse's.
+    maps: Vec<TextMap>,
+    used: usize,
+}
+
+impl TextMaps {
+    /// An empty map from the pool.
+    pub(crate) fn fresh(&mut self) -> MapId {
+        match self.maps.get_mut(self.used) {
+            Some(map) => map.clear(),
+            None => self.maps.push(TextMap::default()),
+        }
+        self.used += 1;
+        u32::try_from(self.used)
+            .ok()
+            .and_then(MapId::new)
+            .expect("a parse has fewer text maps than nodes")
+    }
+
+    /// The map behind a handle.
+    pub(crate) fn get(&self, id: MapId) -> &TextMap {
+        &self.maps[id.get() as usize - 1]
+    }
+
+    /// The map behind a handle, to change it.
+    pub(crate) fn get_mut(&mut self, id: MapId) -> &mut TextMap {
+        &mut self.maps[id.get() as usize - 1]
+    }
+
+    /// Gives a map back when its buffer came to nothing. The pool
+    /// reuses it at once if it was the last one handed out.
+    pub(crate) fn release(&mut self, id: MapId) {
+        if id.get() as usize == self.used {
+            self.used -= 1;
+        }
+    }
+
+    /// Files the map behind `id` under the text node `text`.
+    pub(crate) fn assign(&mut self, text: NodeId, id: MapId) {
+        let index = text.index();
+        if self.of.len() <= index {
+            self.of.resize(index + 1, 0);
+        }
+        self.of[index] = id.get();
+    }
+
+    /// The map filed under the text node `text`, if it has one.
+    pub(crate) fn of(&self, text: NodeId) -> Option<&TextMap> {
+        let id = MapId::new(*self.of.get(text.index())?)?;
+        Some(self.get(id))
+    }
+
+    /// Forgets every map, keeping the pool's storage for the next
+    /// parse.
+    pub(crate) fn reset(&mut self) {
+        self.of.clear();
+        self.used = 0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -265,6 +420,6 @@ mod tests {
         let mut map = TextMap::default();
         map.record(7, LineAnchor::whole_line(0, 0, 8));
         map.record_after_join(4, LineAnchor::whole_line(0, 8, 13));
-        assert_eq!(map.map_span(8, 12, 0), crate::span::Span::new(8, 12));
+        assert_eq!(map.map_span(8, 12), Span::new(8, 12));
     }
 }

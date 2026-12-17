@@ -157,6 +157,11 @@ fn strip_placeholders(html: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl Extension for Footnotes {
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        // A definition starts `[^`.
+        Some(b"[")
+    }
+
     fn name(&self) -> &str {
         "footnotes"
     }
