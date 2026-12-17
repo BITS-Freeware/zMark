@@ -190,7 +190,7 @@ fn claim_marks_the_container_and_the_override_renders() {
 fn trigger_tags_a_run_and_renders() {
     let hooks = {
         let mut built = HostHooks::default();
-        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32| {
+        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32, _line_id: u64| {
             Ok(Some(TriggerDecision::Delimiter("mark".to_string())))
         }));
         built.render = Some(Box::new(
@@ -442,7 +442,7 @@ fn render(source: &str, options: &Options) -> String {
 fn trigger_claims_a_whole_span_as_one_node() {
     let hooks = {
         let mut built = HostHooks::default();
-        built.inline_trigger = Some(Box::new(|line: &str, pos: u32| {
+        built.inline_trigger = Some(Box::new(|line: &str, pos: u32, _line_id: u64| {
             let rest = &line[pos as usize..];
             let Some(inner) = rest.strip_prefix("{{") else {
                 return Ok(None);
@@ -486,7 +486,7 @@ fn trigger_claims_a_whole_span_as_one_node() {
 fn trigger_claims_need_a_declared_kind() {
     let hooks = {
         let mut built = HostHooks::default();
-        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32| {
+        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32, _line_id: u64| {
             Ok(Some(TriggerDecision::Node(NodeClaim {
                 kind: "stranger".to_string(),
                 attrs: vec![],

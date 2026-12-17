@@ -563,7 +563,7 @@ impl Autolink {
     /// content, for the passes that follow (decision 0067). Merging the
     /// whole run, as the reference does, lost that: smart typography's
     /// pass could no longer find the replacements it makes and undoes
-    /// inside math.
+    /// inside a loaded extension's node.
     fn split_run(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, run: &[NodeId]) -> Option<Vec<NodeId>> {
         // The run's text, and where each node starts in it; the last
         // entry is the text's end.

@@ -545,12 +545,17 @@ typedef struct zmark_inline_decision {
  * Writes a `zmark_inline_decision` into `out` and returns `1`,
  * returns `0` to leave the byte as text, or returns negative on
  * failure. `pos` is the prefix's length: the line is the prefix
- * before the cursor joined with the rest of the line.
+ * before the cursor joined with the rest of the line. `line_id` is
+ * the same for every call on one line and never repeats for this
+ * extension, so a host that copies the line into its own string type
+ * can copy it once per line; the `line` pointer itself is valid for
+ * the call only.
  */
 typedef int32_t (*zmark_hook_trigger)(void *ctx,
                                       const uint8_t *line,
                                       size_t line_len,
                                       uint32_t pos,
+                                      uint64_t line_id,
                                       struct zmark_inline_decision *out);
 
 /**

@@ -20,11 +20,11 @@
 //!   hyphen stays.
 //! - Three periods become an ellipsis; one or two stay.
 //!
-//! Code spans, autolinks, raw HTML and link destinations are never
-//! rewritten, because the inline parser consumes them before a
-//! trigger byte is seen. Inside math and inside the nodes of loaded
-//! extensions, whose content follows their own rules, a
-//! post-processing pass puts the original characters back.
+//! Code spans, math, autolinks, raw HTML and link destinations are
+//! never rewritten, because the inline parser consumes them before a
+//! trigger byte is seen. Inside the nodes of loaded extensions, whose
+//! content follows their own rules, a post-processing pass puts the
+//! original characters back.
 
 use zmark_core::extension::{Extension, Incremental, InlineTriggerCtx, TreeCtx};
 use zmark_core::node::Node;
@@ -162,12 +162,13 @@ impl Extension for SmartTypography {
 
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
         // The kinds whose content is prose: those the other built-ins
-        // declare, math excepted. Every other extension node keeps its
-        // original characters.
+        // declare. Every other extension node keeps its original
+        // characters. (Math holds its source in an attribute and has
+        // no text to restore.)
         let mut prose: Vec<String> = Vec::new();
         for extension in ctx.options.extensions() {
             let name = extension.name();
-            if name != "math" && crate::BUILTIN_NAMES.contains(&name) {
+            if crate::BUILTIN_NAMES.contains(&name) {
                 prose.extend(extension.kinds().into_iter().map(|decl| decl.kind));
             }
         }

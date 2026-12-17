@@ -4,7 +4,9 @@
 //! the nodes they work on.
 
 use zmark_core::basic_html::render_with;
-use zmark_core::extension::{Extension, Options};
+use zmark_core::extension::{
+    ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, Options, RenderedChild,
+};
 use zmark_core::node::Node;
 use zmark_core::parser::parse_with;
 use zmark_core::span::Span;
@@ -21,9 +23,52 @@ fn html(source: &str, options: &Options) -> String {
     render_with(&parse_with(source, options), options)
 }
 
-/// Every built-in, in the canonical order, keeps math as written:
-/// smart typography's dashes and quotes go back to the source's
-/// characters inside it, an address and all.
+/// A loaded (not built-in) extension whose `%…%` spans hold inline
+/// content, which smart typography leaves as written: the shape math
+/// had before its content became source (decision 0082).
+struct Keep;
+
+impl Extension for Keep {
+    fn name(&self) -> &str {
+        "keep"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "keep".to_owned(),
+            container: false,
+            inline_text: true,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        b"%"
+    }
+
+    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
+        let run = ctx.scan_run();
+        if run.can_open || run.can_close {
+            ctx.push_delim(&run, Name::from_static("keep"));
+        }
+    }
+
+    fn render(&self, _node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
+        out.push_str("<span class=\"keep\">");
+        for child in children {
+            out.push_str(&child.html);
+        }
+        out.push_str("</span>");
+    }
+}
+
+fn keep() -> std::sync::Arc<dyn Extension> {
+    std::sync::Arc::new(Keep)
+}
+
+/// Every built-in, in the canonical order, keeps math as written: its
+/// content is source, so neither smart typography nor autolink
+/// touches it.
 #[test]
 fn the_full_set_keeps_math_as_written() {
     let all = options(zmark_ext::by_name("all").expect("the full set"));
@@ -33,25 +78,26 @@ fn the_full_set_keeps_math_as_written() {
     );
     assert_eq!(
         html("$\"x\"... a@b.cd$\n", &all),
-        "<p><span data-math-style=\"inline\">&quot;x&quot;... \
-         <a href=\"mailto:a@b.cd\">a@b.cd</a></span></p>\n"
+        "<p><span data-math-style=\"inline\">&quot;x&quot;... a@b.cd</span></p>\n"
     );
 }
 
-/// The order the extensions are registered in makes no difference.
+/// The order the extensions are registered in makes no difference:
+/// inside a loaded extension's node, smart typography's dashes and
+/// quotes go back to the source's characters.
 #[test]
-fn autolink_before_smart_typography_keeps_math_as_written() {
-    let source = "$x \"-- y$ and \"z\"\n";
-    let expected = "<p><span data-math-style=\"inline\">x &quot;-- y</span> and \
+fn autolink_before_smart_typography_keeps_loaded_nodes_as_written() {
+    let source = "%x \"-- y% and \"z\"\n";
+    let expected = "<p><span class=\"keep\">x &quot;-- y</span> and \
                     \u{201c}z\u{201d}</p>\n";
     let first = options(vec![
         zmark_ext::autolink(),
         zmark_ext::smart_typography(),
-        zmark_ext::math(),
+        keep(),
     ]);
     let last = options(vec![
         zmark_ext::smart_typography(),
-        zmark_ext::math(),
+        keep(),
         zmark_ext::autolink(),
     ]);
     assert_eq!(html(source, &first), expected);
@@ -94,13 +140,14 @@ fn nodes_an_address_does_not_touch_stay_as_they_were() {
     );
 }
 
-/// Autolink registered first, then smart typography and math: the
-/// order in which every node the email pass leaves alone matters.
+/// Autolink registered first, then smart typography and a loaded
+/// extension: the order in which every node the email pass leaves
+/// alone matters.
 fn autolink_first() -> Options {
     options(vec![
         zmark_ext::autolink(),
         zmark_ext::smart_typography(),
-        zmark_ext::math(),
+        keep(),
     ])
 }
 
@@ -112,12 +159,12 @@ fn the_nodes_after_an_address_stay_apart() {
     // are nodes of their own, so smart typography still finds them.
     let all = autolink_first();
     assert_eq!(
-        html("$a@b.cd x--y$\n", &all),
-        "<p><span data-math-style=\"inline\"><a href=\"mailto:a@b.cd\">a@b.cd</a> x--y</span></p>\n"
+        html("%a@b.cd x--y%\n", &all),
+        "<p><span class=\"keep\"><a href=\"mailto:a@b.cd\">a@b.cd</a> x--y</span></p>\n"
     );
     assert_eq!(
-        html("$a@b.cd\"x\"$\n", &all),
-        "<p><span data-math-style=\"inline\"><a href=\"mailto:a@b.cd\">a@b.cd</a>&quot;x&quot;</span></p>\n"
+        html("%a@b.cd\"x\"%\n", &all),
+        "<p><span class=\"keep\"><a href=\"mailto:a@b.cd\">a@b.cd</a>&quot;x&quot;</span></p>\n"
     );
 }
 
@@ -126,8 +173,8 @@ fn addresses_that_share_no_node_are_split_apart() {
     // kills: crates/zmark-ext/src/autolink.rs:563:71: replace + with * in Autolink::split_run
     // The quotes between two addresses belong to neither.
     assert_eq!(
-        html("$a@b.cd \"x\" e@f.gh$\n", &autolink_first()),
-        "<p><span data-math-style=\"inline\"><a href=\"mailto:a@b.cd\">a@b.cd</a> \
+        html("%a@b.cd \"x\" e@f.gh%\n", &autolink_first()),
+        "<p><span class=\"keep\"><a href=\"mailto:a@b.cd\">a@b.cd</a> \
          &quot;x&quot; <a href=\"mailto:e@f.gh\">e@f.gh</a></span></p>\n"
     );
 }

@@ -996,6 +996,34 @@ pub struct Run {
     pub can_close: bool,
 }
 
+/// The line an inline trigger fires on, from
+/// [`InlineTriggerCtx::line`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TriggerLine<'a> {
+    /// The whole line, without its line ending.
+    pub text: &'a str,
+    /// The cursor's byte offset in `text`.
+    pub column: usize,
+    /// A number that is the same for every trigger on this line and
+    /// differs between the lines of one parse. Two parses may reuse a
+    /// serial.
+    pub serial: u64,
+}
+
+/// A literal span that
+/// [`literal_span`](InlineTriggerCtx::literal_span) found: its content
+/// as written in the source, and its length from the cursor through
+/// the closing run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct LiteralSpan<'a> {
+    /// The source between the opening and the closing run.
+    pub content: &'a str,
+    /// The span's length in bytes, both runs included.
+    pub len: usize,
+}
+
 /// The context an extension's inline trigger hook runs with.
 ///
 /// The parser hands the hook the cursor at the trigger byte. Scanning
@@ -1496,6 +1524,9 @@ pub struct Options {
     /// The extension option values the host set: extension name,
     /// option name, value. Later entries replace earlier ones.
     option_values: Vec<(String, String, OptionValue)>,
+    /// Whether code spans follow cmark 0.31.2's backtick memo bug, for
+    /// the differential tests only (decision 0082).
+    reference_code_span_memo: bool,
 }
 
 /// Highlights one fenced code block's text, given the language token
@@ -1526,6 +1557,25 @@ pub trait CodeHighlighter: Send + Sync {
 }
 
 impl Options {
+    /// Makes code spans follow cmark 0.31.2's backtick memo, which
+    /// leaves a code span literal after an unmatched run of backticks
+    /// when an earlier span of its length was scanned. Not part of the
+    /// API: the differential tests use it to tell that bug from other
+    /// differences (decision 0082).
+    #[doc(hidden)]
+    pub fn reference_code_span_memo(&mut self, on: bool) -> &mut Self {
+        self.reference_code_span_memo = on;
+        self
+    }
+
+    /// Whether [`reference_code_span_memo`](Self::reference_code_span_memo)
+    /// is on.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn uses_reference_code_span_memo(&self) -> bool {
+        self.reference_code_span_memo
+    }
+
     /// Empty options: plain CommonMark, no extensions.
     pub fn new() -> Self {
         Options::default()
@@ -1741,6 +1791,7 @@ impl Clone for Options {
             max_input_bytes: self.max_input_bytes,
             max_highlight_bytes: self.max_highlight_bytes,
             option_values: self.option_values.clone(),
+            reference_code_span_memo: self.reference_code_span_memo,
         }
     }
 }

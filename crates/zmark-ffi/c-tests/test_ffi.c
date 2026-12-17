@@ -83,9 +83,10 @@ static const zmark_attr *find_attr(const zmark_attr *attrs, size_t len, const ch
 }
 
 static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos,
-                        zmark_inline_decision *out) {
+                        uint64_t line_id, zmark_inline_decision *out) {
     static zmark_attr attr;
     (void)ctx;
+    (void)line_id;
     if (pos + 2 > line_len || line[pos + 1] != '{') {
         return 0;
     }

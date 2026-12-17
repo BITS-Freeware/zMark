@@ -189,8 +189,9 @@ struct Parser<'defs, 'a, 'ext> {
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
     /// The extensions' trigger and skip bytes, built once per parse.
     dispatch: &'defs Dispatch,
-    /// Positions of backtick runs seen while scanning for code-span
-    /// closers, as in the reference parser's memo table, with the
+    /// The furthest position of each length of backtick run seen while
+    /// scanning for code-span closers, as in the reference parser's memo
+    /// table (which keeps the latest instead; see the scanner), with the
     /// recording call's generation in the high bits. Entries persist
     /// across scans, including successful ones that exited early, which
     /// is what the reference implementation does; the generation makes
@@ -228,7 +229,19 @@ struct Parser<'defs, 'a, 'ext> {
     /// the line made a long line full of triggers quadratic; a binary
     /// search over these keeps it linear.
     line_breaks: std::cell::OnceCell<Vec<usize>>,
+    /// Literal-span scans that found no closer: for each trigger byte,
+    /// run length and rule set, the position after which no closer
+    /// exists. The closer test does not depend on the opener, so any
+    /// later opener of the same key fails at once, which keeps a
+    /// paragraph of unclosed openers linear (see `literal_span`).
+    literal_failed: Vec<(u32, usize)>,
+    /// Whether code spans follow cmark 0.31.2's backtick memo.
+    reference_memo: bool,
 }
+
+/// Runs of a literal span's trigger byte longer than this never open,
+/// so the number of distinct run lengths scanned for stays bounded.
+const MAX_LITERAL_RUN: usize = 32;
 
 /// Backtick runs longer than this are never scanned for closers, as in
 /// the reference implementation's `MAXBACKTICKS`.
@@ -276,6 +289,9 @@ pub(crate) struct InlineSession {
     reference_limit: usize,
     /// Whether the parse passed a reference over at the limit.
     reference_capped: bool,
+    /// Whether code spans follow cmark 0.31.2's backtick memo (see
+    /// `Options::reference_code_span_memo`); set for each parse.
+    pub(crate) reference_memo: bool,
 }
 
 /// The least a document's reference links may expand to, in bytes of
@@ -420,6 +436,8 @@ pub(crate) fn parse_inlines_into<'a>(
         problems: Vec::new(),
         rescue_position: None,
         line_breaks: std::cell::OnceCell::new(),
+        literal_failed: Vec::new(),
+        reference_memo: session.reference_memo,
     };
     session.memo_gen = parser.memo_gen;
     parser.run();
@@ -1234,6 +1252,81 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         );
     }
 
+    /// Finds a literal span opened at the cursor: a run of `open`
+    /// trigger bytes, then content the parser does not read as
+    /// Markdown, then a closing run of exactly `open` trigger bytes,
+    /// anywhere in the rest of the subject (a span may cross line
+    /// breaks within its paragraph). This is the shape of a code span,
+    /// for syntax such as `$…$` math whose content is source text.
+    ///
+    /// With `escapes`, a backslash makes the byte after it content, so
+    /// `\$` does not close. With `space_guard`, a run right after a
+    /// space, tab or line ending does not close. Nothing is consumed;
+    /// the hook claims the span with [`emit_node`](Self::emit_node)
+    /// (`span.len`) or leaves it. Runs longer than 32 bytes never
+    /// open. A scan that finds no closer is remembered for the rest of
+    /// the subject, so a paragraph full of unclosed openers stays
+    /// linear.
+    #[must_use]
+    pub fn literal_span(
+        &mut self,
+        open: usize,
+        escapes: bool,
+        space_guard: bool,
+    ) -> Option<crate::extension::LiteralSpan<'a>> {
+        let parser = &mut *self.inner.parser;
+        let byte = self.inner.byte;
+        let start = parser.pos;
+        let bytes = parser.bytes;
+        if open == 0
+            || open > MAX_LITERAL_RUN
+            || bytes.get(start..start + open).is_none_or(|run| run.iter().any(|&b| b != byte))
+        {
+            return None;
+        }
+        let key = (u32::from(byte) << 16)
+            | ((open as u32) << 2)
+            | (u32::from(escapes) << 1)
+            | u32::from(space_guard);
+        if parser
+            .literal_failed
+            .iter()
+            .any(|&(k, from)| k == key && from <= start)
+        {
+            return None;
+        }
+        let content_start = start + open;
+        let mut at = content_start;
+        while at < bytes.len() {
+            let b = bytes[at];
+            if escapes && b == b'\\' {
+                at += 2;
+                continue;
+            }
+            if b != byte {
+                at += 1;
+                continue;
+            }
+            let run_start = at;
+            while bytes.get(at) == Some(&byte) {
+                at += 1;
+            }
+            let guarded = space_guard
+                && matches!(bytes[run_start - 1], b' ' | b'\t' | b'\n' | b'\r');
+            if at - run_start == open && run_start > content_start && !guarded {
+                return Some(crate::extension::LiteralSpan {
+                    content: &parser.input[content_start..run_start],
+                    len: at - start,
+                });
+            }
+        }
+        match parser.literal_failed.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => entry.1 = entry.1.min(start),
+            None => parser.literal_failed.push((key, start)),
+        }
+        None
+    }
+
     /// Puts the pending run from
     /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run) on
     /// the delimiter stack, tagged with `kind`. When a later run of the
@@ -1292,6 +1385,31 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     #[must_use]
     pub fn line_prefix(&self) -> &'a [u8] {
         self.inner.line_prefix()
+    }
+
+    /// The whole current line, [`line_prefix`](Self::line_prefix) and
+    /// [`rest_of_line`](Self::rest_of_line) together, as one borrowed
+    /// string, with the cursor's byte offset in it and a serial that
+    /// tells the lines of one parse apart. Every trigger on one line
+    /// sees the same text and serial, so a host that converts the line
+    /// into its own string type can do it once per line, which keeps a
+    /// long line full of triggers linear.
+    #[must_use]
+    pub fn line(&self) -> crate::extension::TriggerLine<'a> {
+        let parser = &*self.inner.parser;
+        let at = parser.pos;
+        let breaks = parser.line_breaks();
+        let index = breaks.partition_point(|&brk| brk < at);
+        let start = match index {
+            0 => 0,
+            index => breaks[index - 1] + 1,
+        };
+        let end = breaks.get(index).copied().unwrap_or(parser.bytes.len());
+        crate::extension::TriggerLine {
+            text: &parser.input[start..end],
+            column: at - start,
+            serial: (parser.memo_gen << 32) | (index as u64 & 0xffff_ffff),
+        }
     }
 
     /// The byte before the cursor, when there is one.
@@ -1913,8 +2031,23 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     if self.backticks_memo.len() <= numticks {
                         self.backticks_memo.resize(numticks + 1, 0);
                     }
-                    self.backticks_memo[numticks] =
-                        (self.memo_gen << 40) | (run_start as u64 & MEMO_POS_MASK);
+                    // Keep the furthest run of each length. A scan that
+                    // starts after an earlier full scan sees only runs
+                    // before the ones that scan recorded; overwriting
+                    // them would make the optimistic check reject a
+                    // later run that does have a closer (`` ```a `c` `c` ``
+                    // left the second span literal), which the reference
+                    // parser does too, though the specification and
+                    // commonmark.js do not.
+                    let slot = &mut self.backticks_memo[numticks];
+                    let current = if *slot >> 40 == self.memo_gen {
+                        (*slot & MEMO_POS_MASK) as usize
+                    } else {
+                        0
+                    };
+                    if self.reference_memo || run_start >= current {
+                        *slot = (self.memo_gen << 40) | (run_start as u64 & MEMO_POS_MASK);
+                    }
                 }
                 if numticks == length {
                     self.pos = pos;

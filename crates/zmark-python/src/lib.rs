@@ -22,7 +22,7 @@ use pyo3::IntoPyObjectExt;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyList, PyString};
 use std::sync::Arc;
 use zmark_ffi::safe::{
     self, AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
@@ -554,6 +554,47 @@ fn continue_from_py(answer: &Bound<'_, PyAny>) -> Result<ContinueDecision, Strin
 
 /// The byte length of the first `count` characters of `text`; a count
 /// past the end takes the whole text (`u32::MAX` stays the
+/// The line the last inline trigger call converted: its id, the Python
+/// string, and the last byte offset with its character count. Every
+/// trigger on a line reuses the string, and the count advances from the
+/// last offset, so a long line full of triggers costs one copy and one
+/// walk, not one per trigger.
+struct TriggerLineCache {
+    line_id: u64,
+    text: Py<PyString>,
+    byte: usize,
+    chars: usize,
+}
+
+impl TriggerLineCache {
+    /// The Python string for `text` and the character offset of byte
+    /// `at`, refreshing `slot` when the line changed.
+    fn get(
+        slot: &mut Option<TriggerLineCache>,
+        py: Python<'_>,
+        line_id: u64,
+        text: &str,
+        at: usize,
+    ) -> (Py<PyString>, usize) {
+        if !matches!(slot, Some(entry) if entry.line_id == line_id) {
+            *slot = Some(TriggerLineCache {
+                line_id,
+                text: PyString::new(py, text).unbind(),
+                byte: 0,
+                chars: 0,
+            });
+        }
+        let entry = slot.as_mut().expect("filled above");
+        if at < entry.byte {
+            entry.byte = 0;
+            entry.chars = 0;
+        }
+        entry.chars += text[entry.byte..at].chars().count();
+        entry.byte = at;
+        (entry.text.clone_ref(py), entry.chars)
+    }
+}
+
 /// "everything" a claim may ask for).
 fn chars_to_bytes(text: &str, count: u32) -> u32 {
     match text.char_indices().nth(count as usize) {
@@ -990,13 +1031,25 @@ impl HostExtension {
                     })
                 });
                 built.inline_trigger = hooks.inline_trigger.clone().map(|hook| -> TriggerHook {
-                    Box::new(move |text: &str, column: u32| {
+                    // The line the last call converted, reused by every
+                    // trigger on it (see `TriggerLineCache`).
+                    let cache: std::sync::Mutex<Option<TriggerLineCache>> =
+                        std::sync::Mutex::new(None);
+                    Box::new(move |text: &str, column: u32, line_id: u64| {
                         // The cursor and a claim's `take` cross in
                         // characters, the units a Python `str` indexes by.
-                        let at = (column as usize).min(text.len());
-                        let chars = text[..at].chars().count();
+                        let mut at = (column as usize).min(text.len());
+                        while !text.is_char_boundary(at) {
+                            at -= 1;
+                        }
                         Python::attach(|py| {
-                            let answer = hook.bind(py).call1((text, chars)).map_err(py_message)?;
+                            let (line, chars) = {
+                                let mut cache = cache
+                                    .lock()
+                                    .map_err(|_| "inline-trigger: the line cache is poisoned".to_owned())?;
+                                TriggerLineCache::get(&mut cache, py, line_id, text, at)
+                            };
+                            let answer = hook.bind(py).call1((line, chars)).map_err(py_message)?;
                             if answer.is_none() {
                                 return Ok(None);
                             }

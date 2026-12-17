@@ -209,6 +209,53 @@ fn continue_from_js(answer: &JsValue) -> Result<ContinueDecision, String> {
     Ok(ContinueDecision::Keep(continue_consume_from_js(&consume)?))
 }
 
+
+thread_local! {
+    /// The line the last trigger hook call converted: which hook, the
+    /// line's id, the JavaScript string, and the last byte offset with
+    /// its UTF-16 count. Every trigger on a line reuses the string, and
+    /// the count advances from the last offset, so a long line full of
+    /// triggers costs one copy and one walk, not one per trigger.
+    static TRIGGER_LINE: std::cell::RefCell<Option<TriggerLineCache>> = const { std::cell::RefCell::new(None) };
+}
+
+/// See `TRIGGER_LINE`.
+struct TriggerLineCache {
+    hook: usize,
+    line_id: u64,
+    text: JsValue,
+    byte: usize,
+    units: u32,
+}
+
+/// The JavaScript string for `text` and the UTF-16 offset of byte `at`
+/// in it, reusing the cached copy while the hook and line are the same.
+fn trigger_line(hook: usize, line_id: u64, text: &str, at: usize) -> (JsValue, u32) {
+    TRIGGER_LINE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let fresh = !matches!(&*cache, Some(c) if c.hook == hook && c.line_id == line_id);
+        if fresh {
+            *cache = Some(TriggerLineCache {
+                hook,
+                line_id,
+                text: JsValue::from(text),
+                byte: 0,
+                units: 0,
+            });
+        }
+        let entry = cache.as_mut().expect("filled above");
+        if at < entry.byte {
+            entry.byte = 0;
+            entry.units = 0;
+        }
+        entry.units = entry
+            .units
+            .saturating_add(utf16_len(&text[entry.byte..at]));
+        entry.byte = at;
+        (entry.text.clone(), entry.units)
+    })
+}
+
 /// The length of `text` in UTF-16 code units.
 fn utf16_len(text: &str) -> u32 {
     u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
@@ -605,17 +652,17 @@ impl JsHooks {
                 })
             });
             built.inline_trigger = inline_trigger.map(|index| -> TriggerHook {
-                Box::new(move |text: &str, column: u32| {
+                Box::new(move |text: &str, column: u32, line_id: u64| {
                     let hook = table_call(index);
                     // The cursor and a claim's `take` cross in UTF-16
                     // code units, the units a JS string indexes by.
-                    let at = (column as usize).min(text.len());
+                    let mut at = (column as usize).min(text.len());
+                    while !text.is_char_boundary(at) {
+                        at -= 1;
+                    }
+                    let (line, units) = trigger_line(index, line_id, text, at);
                     let answer = hook
-                        .call2(
-                            &JsValue::UNDEFINED,
-                            &JsValue::from(text),
-                            &JsValue::from(utf16_len(&text[..at])),
-                        )
+                        .call2(&JsValue::UNDEFINED, &line, &JsValue::from(units))
                         .map_err(js_message)?;
                     if declined(&answer) {
                         return Ok(None);

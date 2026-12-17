@@ -2,18 +2,17 @@
 
 Conformance examples for the built-in math extension: `$…$` renders as
 `<span data-math-style="inline">` and `$$…$$` as
-`<span data-math-style="display">`, with the parsed inline content as
-children. The delimiters follow the declarative tier's
-`[[inline_span]]` semantics — the flanking rules, one-byte runs pairing
-as runs, backslash escapes, and code-span immunity — with the tier's
-inline math border guards on the single-dollar runs. Display runs carry
-no border guards; the flanking rules still gate them. Any output
-change here is a real behavioral change.
+`<span data-math-style="display">`. The content is TeX source, kept as
+written and escaped for HTML, never parsed as Markdown (decision 0082).
+A span is found as a code span is: a run of dollars opens, and the next
+run of exactly as many dollars closes, within the paragraph. A
+backslash makes the byte after it content. No opener is followed by a
+space and no closer follows one, and a single dollar does not open
+next to a digit. Any output change here is a real behavioral change.
 
 ## Examples
 
-The basic inline and display forms render with the parsed content as
-children.
+The basic inline and display forms render their content as written.
 
 ```````````````````````````````` example
 $a+b$ and $$c+d$$
@@ -32,9 +31,8 @@ $a b$ and $ x$ and $5$ and 5$x$ and $x $.
 ````````````````````````````````
 
 Runs of one dollar are inline and runs of two or more are display, and
-a pair matches only within its own kind: the outer runs of a
-three-dollar opener and closer form a display pair around the middle
-single dollar, which becomes the display content.
+a span closes only at a run of its opener's length: a three-dollar
+opener and closer form a display span.
 
 ```````````````````````````````` example
 $$$x$$$
@@ -51,8 +49,8 @@ $$a$b$$
 <p><span data-math-style="display">a$b</span></p>
 ````````````````````````````````
 
-Display runs carry no border guards but keep the flanking rules: a run
-with a space on the outward side cannot open or close.
+The space guard holds for display runs too: a run followed by a space
+does not open, and one after a space does not close.
 
 ```````````````````````````````` example
 $$ x $$ and $$a$$
@@ -60,30 +58,33 @@ $$ x $$ and $$a$$
 <p>$$ x $$ and <span data-math-style="display">a</span></p>
 ````````````````````````````````
 
-Backslash escapes: an escaped opener does not open, and an escaped
-closer inside a span stays literal text of the span's content.
+Backslash escapes: an escaped opener does not open, and inside a span
+a backslash makes the next byte content, so `\$` does not close and
+stays in the source, where TeX reads it as a dollar sign.
 
 ```````````````````````````````` example
 \$a$ and $a\$b$
 .
-<p>$a$ and <span data-math-style="inline">a$b</span></p>
+<p>$a$ and <span data-math-style="inline">a\$b</span></p>
 ````````````````````````````````
 
-Code spans are immune: the dollars inside backticks are text, and a
-code span inside a math span is the span's content.
+Code spans and math spans are both literal, so whichever starts first
+wins: the dollars inside backticks are code, and backticks inside a
+math span are TeX source.
 
 ```````````````````````````````` example
 `$a$` and $`a`$
 .
-<p><code>$a$</code> and <span data-math-style="inline"><code>a</code></span></p>
+<p><code>$a$</code> and <span data-math-style="inline">`a`</span></p>
 ````````````````````````````````
 
-The spans nest with the core emphasis machinery from either side.
+Emphasis may hold a math span, but Markdown inside one is source:
+asterisks, underscores and angle brackets stay as written.
 
 ```````````````````````````````` example
-*$a$* and $*a*$
+*$a$* and $a*b*c$ and $x_1 + y_2$ and $a<b$
 .
-<p><em><span data-math-style="inline">a</span></em> and <span data-math-style="inline"><em>a</em></span></p>
+<p><em><span data-math-style="inline">a</span></em> and <span data-math-style="inline">a*b*c</span> and <span data-math-style="inline">x_1 + y_2</span> and <span data-math-style="inline">a&lt;b</span></p>
 ````````````````````````````````
 
 A closer without an opener stays literal.
@@ -94,9 +95,8 @@ b $ c$
 <p>b $ c$</p>
 ````````````````````````````````
 
-The delimiter stack pairs the first matching closer with the nearest
-opener of its kind; an inline opener that cannot close its position
-stays literal while a later display pair forms.
+A single-dollar opener with no single-dollar closer after it stays
+literal, while a later display span forms.
 
 ```````````````````````````````` example
 $a$$b$$
@@ -104,8 +104,8 @@ $a$$b$$
 <p>$a<span data-math-style="display">b</span></p>
 ````````````````````````````````
 
-Display math may hold a soft break: the span stays open across one
-line break inside a paragraph.
+Display math may hold a soft break: the span stays open across a line
+break inside a paragraph, and the line ending stays in the source.
 
 ```````````````````````````````` example
 $$a
@@ -135,4 +135,13 @@ b
 .
 <p>$a</p>
 <p>b</p>
+````````````````````````````````
+
+A run that does not open stays literal as a whole: no shorter run
+starts inside it.
+
+```````````````````````````````` example
+$$ a$ b$$
+.
+<p>$$ a$ b$$</p>
 ````````````````````````````````

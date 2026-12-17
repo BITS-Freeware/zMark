@@ -363,18 +363,73 @@ fn a_heading_identifier_takes_the_text_of_extension_nodes() {
     );
 }
 
+/// A loaded (not built-in) extension whose `%…%` spans hold inline
+/// content: smart typography treats its nodes as literal.
+struct Keep;
+
+impl zmark_core::extension::Extension for Keep {
+    fn name(&self) -> &str {
+        "keep"
+    }
+
+    fn kinds(&self) -> Vec<zmark_core::extension::KindDecl> {
+        vec![zmark_core::extension::KindDecl {
+            kind: "keep".to_owned(),
+            container: false,
+            inline_text: true,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        b"%"
+    }
+
+    fn inline_trigger(&self, ctx: &mut zmark_core::extension::InlineTriggerCtx<'_, '_, '_, '_>) {
+        let run = ctx.scan_run();
+        if run.can_open || run.can_close {
+            ctx.push_delim(&run, zmark_core::extension::Name::from_static("keep"));
+        }
+    }
+
+    fn render(
+        &self,
+        _node: &zmark_core::extension::ExtNode,
+        children: &[zmark_core::extension::RenderedChild<'_>],
+        out: &mut String,
+    ) {
+        out.push_str("<span class=\"keep\">");
+        for child in children {
+            out.push_str(&child.html);
+        }
+        out.push_str("</span>");
+    }
+}
+
 #[test]
-fn smart_typography_leaves_math_as_written() {
-    // kills: crates/zmark-ext/src/smart_typography.rs:82:5: replace is_replacement -> bool with false
-    // kills: crates/zmark-ext/src/smart_typography.rs:82:5: delete ! in is_replacement
+fn smart_typography_leaves_loaded_nodes_as_written() {
     // kills: crates/zmark-ext/src/smart_typography.rs:93:5: replace is_replaced_source -> bool with false
     // kills: crates/zmark-ext/src/smart_typography.rs:93:5: delete ! in is_replaced_source
     // kills: crates/zmark-ext/src/smart_typography.rs:152:9: replace <impl Extension for SmartTypography>::post_process with ()
-    // kills: crates/zmark-ext/src/smart_typography.rs:155:31: replace && with || in <impl Extension for SmartTypography>::post_process
     // kills: crates/zmark-ext/src/smart_typography.rs:163:17: replace || with && in <impl Extension for SmartTypography>::post_process
-    // Math content follows its own rules (decision 0051): the dashes
+    // A loaded extension's content follows its own rules: the dashes
     // and quotes the triggers made inside it go back to the source's
     // characters, while the prose around it keeps them.
+    let mut options = Options::new();
+    options.extension(zmark_ext::smart_typography());
+    options.extension(std::sync::Arc::new(Keep));
+    assert_eq!(
+        render_with(
+            &parse_with("%a--b \"c\"% and \"d\"--e\n", &options),
+            &options
+        ),
+        "<p><span class=\"keep\">a--b &quot;c&quot;</span> and \u{201c}d\u{201d}\u{2013}e</p>\n"
+    );
+}
+
+#[test]
+fn smart_typography_leaves_math_alone() {
+    // Math content is source: the triggers never see it.
     let mut options = Options::new();
     options.extension(zmark_ext::smart_typography());
     options.extension(zmark_ext::math());
@@ -392,13 +447,13 @@ fn smart_typography_restores_only_what_it_replaced() {
     // kills: crates/zmark-ext/src/smart_typography.rs:93:5: replace is_replaced_source -> bool with true
     // kills: crates/zmark-ext/src/smart_typography.rs:94:9: replace && with || in is_replaced_source
     // An en dash written as a character reference is the source's own
-    // character: math keeps it.
+    // character: a loaded extension's node keeps it.
     let mut options = Options::new();
     options.extension(zmark_ext::smart_typography());
-    options.extension(zmark_ext::math());
+    options.extension(std::sync::Arc::new(Keep));
     assert_eq!(
-        render_with(&parse_with("$a&ndash;b$\n", &options), &options),
-        "<p><span data-math-style=\"inline\">a\u{2013}b</span></p>\n"
+        render_with(&parse_with("%a&ndash;b%\n", &options), &options),
+        "<p><span class=\"keep\">a\u{2013}b</span></p>\n"
     );
 }
 
