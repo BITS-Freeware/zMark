@@ -505,6 +505,85 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       bothRefused = /both `take` and `open`/.test(String(error));
     }
     check("a trigger claim with both take and open is refused", bothRefused);
+
+    // What a step over the whole rendered document needs (decision
+    // 0081): each node's span in UTF-16 code units, slots a hook leaves
+    // that fillSlot fills once the render is over, and a render started
+    // from inside a hook, with other options or the same ones.
+    const spanSource = "ü 😀 `x`\n\n# Café {{name}} #\n";
+    const spans = [];
+    const spanOptions = new Options();
+    spanOptions.enableHost(
+      new HostExtension({
+        name: "spans",
+        renderKinds: ["code_span", "heading"],
+        hooks: {
+          renderKind: (kind, attrs, children, [start, end]) => {
+            spans.push([kind, spanSource.slice(start, end)]);
+            return null;
+          },
+        },
+      }),
+    );
+    renderHtmlWith(spanSource, spanOptions);
+    check(
+      "renderKind gets each node's span in UTF-16 code units",
+      deepEqual(spans, [
+        ["code_span", "`x`"],
+        ["heading", "# Café {{name}} #"],
+      ]),
+      JSON.stringify(spans),
+    );
+
+    let counted = 0;
+    const countOptions = new Options();
+    countOptions.enableHost(
+      new HostExtension({
+        name: "count",
+        renderKinds: ["code_span"],
+        hooks: {
+          renderKind: () => {
+            counted += 1;
+            return `${counted}/\u0000of\u0000`;
+          },
+          beginRender: () => {
+            counted = 0;
+          },
+          fillSlot: (key) => (key === "of" ? String(counted) : null),
+        },
+      }),
+    );
+    const countHtml = renderHtmlWith("`a` `b`\n\n`c`\n", countOptions);
+    check(
+      "slots are filled once the render is over",
+      countHtml === "<p>1/3 2/3</p>\n<p>3/3</p>\n",
+      JSON.stringify(countHtml),
+    );
+
+    const innerOptions = new Options();
+    innerOptions.enableBuiltin("strikethrough");
+    const embedOptions = new Options();
+    embedOptions.enableHost(
+      new HostExtension({
+        name: "embed",
+        renderKinds: ["paragraph"],
+        hooks: {
+          renderKind: (kind, attrs, children) => {
+            if (!deepEqual(children, [["text", "/embed"]])) return null;
+            const embedded = Document.parseWith("~~x~~ /embed\n", innerOptions).html();
+            const again = renderHtmlWith("*same options*\n", embedOptions);
+            return `<section>${embedded}${again}</section>\n`;
+          },
+        },
+      }),
+    );
+    const embedHtml = renderHtmlWith("/embed\n", embedOptions);
+    check(
+      "a hook renders another document, with other options or its own",
+      embedHtml ===
+        "<section><p><del>x</del> /embed</p>\n<p><em>same options</em></p>\n</section>\n",
+      JSON.stringify(embedHtml),
+    );
   }
 
   // ---------------------------------------------------------------------------

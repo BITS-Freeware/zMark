@@ -63,6 +63,7 @@ pub(crate) fn render_reusing(
     out.reserve(source_len + source_len / 4 + 64);
     let mut renderer = Renderer {
         arena: &document.arena,
+        source: document.source,
         extensions: options.extensions(),
         filters: options
             .extensions()
@@ -105,10 +106,67 @@ pub(crate) fn render_reusing(
     for extension in options.extensions() {
         extension.document_suffix(&mut renderer.out);
     }
+    if options
+        .extensions()
+        .iter()
+        .any(|extension| extension.fills_slots())
+        && renderer.out.contains(crate::extension::SLOT_MARK)
+    {
+        *out = fill_slots(&renderer.out, options.extensions());
+        return;
+    }
     // Every block's HTML ends with a newline, as the reference
     // implementations emit it; a document's output therefore ends with
     // one unless the document is empty.
     *out = renderer.out;
+}
+
+/// Puts each filling extension's HTML in place of the slots render
+/// hooks left in `html` (decision 0081). A slot is [`SLOT_MARK`], a
+/// valid key and [`SLOT_MARK`]; any other [`SLOT_MARK`] is a stray and
+/// becomes U+FFFD, as is every one in a filler's output, so the result
+/// holds none.
+///
+/// [`SLOT_MARK`]: crate::extension::SLOT_MARK
+fn fill_slots(
+    html: &str,
+    extensions: &[std::sync::Arc<dyn crate::extension::Extension>],
+) -> String {
+    use crate::extension::SLOT_MARK;
+    let fillers: Vec<&std::sync::Arc<dyn crate::extension::Extension>> = extensions
+        .iter()
+        .filter(|extension| extension.fills_slots())
+        .collect();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = rest.find(SLOT_MARK) {
+        out.push_str(&rest[..at]);
+        let after = &rest[at + SLOT_MARK.len_utf8()..];
+        let key = after
+            .find(SLOT_MARK)
+            .map(|end| &after[..end])
+            .filter(|key| crate::extension::is_slot_key(key));
+        let Some(key) = key else {
+            out.push('\u{FFFD}');
+            rest = after;
+            continue;
+        };
+        let mark = out.len();
+        for filler in &fillers {
+            if filler.fill_slot(key, &mut out) {
+                break;
+            }
+            out.truncate(mark);
+        }
+        if out[mark..].contains(SLOT_MARK) {
+            let filled = out[mark..].replace(SLOT_MARK, "\u{FFFD}");
+            out.truncate(mark);
+            out.push_str(&filled);
+        }
+        rest = &after[key.len() + SLOT_MARK.len_utf8()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The closing tags of headings, by level.
@@ -198,6 +256,9 @@ struct FinishExtension {
 /// `extension` that drive them.
 pub(crate) struct Renderer<'a> {
     pub(crate) arena: &'a Arena<'a>,
+    /// The document's source, which render hooks get with each node's
+    /// span (decision 0081).
+    pub(crate) source: &'a str,
     pub(crate) extensions: &'a [std::sync::Arc<dyn crate::extension::Extension>],
     /// The registered extensions that filter raw HTML output; empty
     /// when none do, which keeps raw literals on their verbatim path.
@@ -633,6 +694,7 @@ impl Renderer<'_> {
             core => core.kind_name().into(),
         };
         let children_ids = self.arena.children(id).to_vec();
+        let (node_span, node_source) = (self.arena.span(id), self.source);
         let extensions = self.extensions;
         for &index in hooks {
             let Some(extension) = extensions.get(index) else {
@@ -647,6 +709,8 @@ impl Renderer<'_> {
             let core = crate::extension::CoreNode {
                 kind: &kind,
                 attrs: &attrs,
+                span: node_span,
+                source: node_source,
             };
             if extension.render_kind(&core, &mut children, buf) {
                 self.forget_children(&children_ids);
@@ -1128,6 +1192,7 @@ impl Renderer<'_> {
         };
         let attrs = self.arena.attrs(id).to_vec();
         let children_ids = self.arena.children(id).to_vec();
+        let (node_span, node_source) = (self.arena.span(id), self.source);
         let mut saved = std::mem::take(&mut self.out);
         let mut children = crate::extension::OverrideChildren {
             renderer: self,
@@ -1137,6 +1202,8 @@ impl Renderer<'_> {
         let core = crate::extension::CoreNode {
             kind,
             attrs: &attrs,
+            span: node_span,
+            source: node_source,
         };
         ext.render_override(&core, &mut children, &mut saved);
         self.out = saved;
@@ -1158,6 +1225,7 @@ impl Renderer<'_> {
         };
         let attrs = self.arena.attrs(id).to_vec();
         let children_ids = self.arena.children(id).to_vec();
+        let (node_span, node_source) = (self.arena.span(id), self.source);
         let mut saved = std::mem::take(&mut self.out);
         let mut children = crate::extension::OverrideChildren {
             renderer: self,
@@ -1167,6 +1235,8 @@ impl Renderer<'_> {
         let core = crate::extension::CoreNode {
             kind,
             attrs: &attrs,
+            span: node_span,
+            source: node_source,
         };
         ext.render_override(&core, &mut children, &mut saved);
         self.out = saved;

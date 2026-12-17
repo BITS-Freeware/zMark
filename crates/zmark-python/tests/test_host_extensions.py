@@ -266,7 +266,7 @@ class GenericHooks(unittest.TestCase):
             end = rest.index("}}")
             return {"kind": "variable", "take": end + 2, "attrs": {"name": rest[2:end]}}
 
-        def render_kind(kind, attrs, children):
+        def render_kind(kind, attrs, children, span):
             if kind == "variable":
                 collected.append(attrs["name"])
                 return f"<var>{attrs['name']}</var>"
@@ -319,7 +319,7 @@ class GenericHooks(unittest.TestCase):
                 {"kind": "note", "open": 2} if line.startswith("^[", pos) else None
             ),
             render_kinds=["note"],
-            render_kind=lambda kind, attrs, children: (
+            render_kind=lambda kind, attrs, children, span: (
                 "<aside>" + "".join(html for _, html in children) + "</aside>"
             ),
         )
@@ -374,7 +374,7 @@ class GenericHooks(unittest.TestCase):
                 "attrs": {"name": line[pos + 1 :].split(" ")[0]},
             },
             render_kinds=["tag"],
-            render_kind=lambda kind, attrs, children: f"<a>#{attrs['name']}</a>",
+            render_kind=lambda kind, attrs, children, span: f"<a>#{attrs['name']}</a>",
         )
         options = zmark.Options()
         options.enable_host(ext)
@@ -391,6 +391,73 @@ class GenericHooks(unittest.TestCase):
         for bad in ("", "- -", "12345678901234567"):
             with self.assertRaises(zmark.ZMarkError, msg=repr(bad)):
                 zmark.Options().enable_host(zmark.HostExtension("bad", front_matter=bad))
+
+
+class WholeDocumentHooks(unittest.TestCase):
+    """What a step over the whole rendered document needs (decision
+    0081): each node's span, slots filled after the render, and a
+    render started from inside a hook."""
+
+    def test_spans_count_characters(self):
+        source = "ü 😀 `x`\n\n# Café {{name}} #\n"
+        seen = []
+
+        def render_kind(kind, attrs, children, span):
+            seen.append((kind, source[span[0] : span[1]]))
+            return None
+
+        options = zmark.Options()
+        options.enable_host(
+            zmark.HostExtension(
+                "spans", render_kinds=["code_span", "heading"], render_kind=render_kind
+            )
+        )
+        zmark.render_html(source, options)
+        self.assertEqual(seen, [("code_span", "`x`"), ("heading", "# Café {{name}} #")])
+
+    def test_slots_are_filled_after_the_render(self):
+        count = [0]
+
+        def render_kind(kind, attrs, children, span):
+            count[0] += 1
+            return f"{count[0]}/\0of\0"
+
+        def begin_render():
+            count[0] = 0
+
+        options = zmark.Options()
+        options.enable_host(
+            zmark.HostExtension(
+                "count",
+                render_kinds=["code_span"],
+                render_kind=render_kind,
+                begin_render=begin_render,
+                fill_slot=lambda key: str(count[0]) if key == "of" else None,
+            )
+        )
+        self.assertEqual(
+            zmark.render_html("`a` `b`\n\n`c`\n", options), "<p>1/3 2/3</p>\n<p>3/3</p>\n"
+        )
+
+    def test_a_hook_renders_another_document(self):
+        inner = zmark.Options()
+        inner.enable_builtin("strikethrough")
+        outer = zmark.Options()
+
+        def render_kind(kind, attrs, children, span):
+            if children != [("text", "/embed")]:
+                return None
+            embedded = zmark.Document("~~x~~ /embed\n", inner).html()
+            again = zmark.render_html("*same options*\n", outer)
+            return f"<section>{embedded}{again}</section>\n"
+
+        outer.enable_host(
+            zmark.HostExtension("embed", render_kinds=["paragraph"], render_kind=render_kind)
+        )
+        self.assertEqual(
+            zmark.render_html("/embed\n", outer),
+            "<section><p><del>x</del> /embed</p>\n<p><em>same options</em></p>\n</section>\n",
+        )
 
 
 class IdPrefix(unittest.TestCase):

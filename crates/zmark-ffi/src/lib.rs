@@ -1552,12 +1552,13 @@ pub mod safe {
     pub use super::highlighter::{HighlightHook, HostHighlighter};
     pub use super::host::{
         BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume, ContinueDecision,
-        ContinueHook, HostError, HostExtension, HostHooks, InitHook, LookHook, NodeClaim,
-        OverrideHook, PostHook, RenderKindHook, RenderNodeHook, StartConsume, StartDecision,
-        StartHook, SuffixHook, TriggerDecision, TriggerHook, ZMarkHookBeginRender,
+        ContinueHook, FillSlotHook, HostError, HostExtension, HostHooks, InitHook, LookHook,
+        NodeClaim, OverrideHook, PostHook, RenderKindHook, RenderNodeHook, SpanUnits, StartConsume,
+        StartDecision, StartHook, SuffixHook, TriggerDecision, TriggerHook, ZMarkHookBeginRender,
         ZMarkHookBracket, ZMarkHookClose, ZMarkHookContinue, ZMarkHookDocumentSuffix,
-        ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess, ZMarkHookRender, ZMarkHookRenderKind,
-        ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger, incremental_from_name,
+        ZMarkHookFillSlot, ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess, ZMarkHookRender,
+        ZMarkHookRenderKind, ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger,
+        incremental_from_name,
     };
     pub use zmark_core::extension::CodeHighlighter;
     pub use zmark_core::extension::{

@@ -9,10 +9,10 @@ use js_sys::{Array, Function, Object, Reflect};
 use wasm_bindgen::prelude::*;
 use zmark_ffi::safe::{
     AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
-    ContinueDecision, ContinueHook, CoreNode, HostExtension as SafeHostExtension, HostHooks,
-    Incremental, InitHook, KindDecl, LookHook, NodeClaim, OptionDecl, OptionValue, OverrideHook,
-    PostHook, RenderKindHook, RenderNodeHook, StartConsume, StartDecision, StartHook, SuffixHook,
-    TriggerDecision, TriggerHook, incremental_from_name,
+    ContinueDecision, ContinueHook, CoreNode, FillSlotHook, HostExtension as SafeHostExtension,
+    HostHooks, Incremental, InitHook, KindDecl, LookHook, NodeClaim, OptionDecl, OptionValue,
+    OverrideHook, PostHook, RenderKindHook, RenderNodeHook, SpanUnits, StartConsume, StartDecision,
+    StartHook, SuffixHook, TriggerDecision, TriggerHook, incremental_from_name,
 };
 
 use crate::{declined, js_message, option_from_js, table_call, table_index};
@@ -518,6 +518,7 @@ struct JsHooks {
     render_kind: Option<Function>,
     begin_render: Option<Function>,
     document_suffix: Option<Function>,
+    fill_slot: Option<Function>,
 }
 
 impl JsHooks {
@@ -549,6 +550,7 @@ impl JsHooks {
             render_kind: read("renderKind", "render-kind")?,
             begin_render: read("beginRender", "begin-render")?,
             document_suffix: read("documentSuffix", "document-suffix")?,
+            fill_slot: read("fillSlot", "fill-slot")?,
         })
     }
 
@@ -558,10 +560,10 @@ impl JsHooks {
     ///
     /// The callbacks live in a per-thread table; the closures capture
     /// only their table indices, which keeps them `Send` and `Sync`
-    /// the way the shared hooks shape requires. A hook must not
-    /// re-enter the engine (for example by calling `parse` from
-    /// inside a hook): the table is borrowed for the duration of each
-    /// call.
+    /// the way the shared hooks shape requires. Each call clones its
+    /// callback out of the table before calling it, so a hook may
+    /// re-enter the engine: parse and render another document, or
+    /// build another extension.
     fn to_hooks(&self) -> HostHooks {
         let init = self.init.as_ref().map(table_index);
         let block_start_look = self.block_start_look.as_ref().map(table_index);
@@ -576,6 +578,7 @@ impl JsHooks {
         let render_kind = self.render_kind.as_ref().map(table_index);
         let begin_render = self.begin_render.as_ref().map(table_index);
         let document_suffix = self.document_suffix.as_ref().map(table_index);
+        let fill_slot = self.fill_slot.as_ref().map(table_index);
 
         {
             let mut built = HostHooks::default();
@@ -778,34 +781,43 @@ impl JsHooks {
             // The declared data is set by `HostExtension::to_extension`.
             built.front_matter_delimiter = None;
             built.render_kinds = Vec::new();
+            built.span_units = SpanUnits::Utf16;
             built.render_kind = render_kind.map(|index| -> RenderKindHook {
-                Box::new(move |node: &CoreNode<'_>, children: &[(String, String)]| {
-                    let hook = table_call(index);
-                    let attrs = node
-                        .attrs
-                        .iter()
-                        .map(|(name, value)| (name.as_str(), value_to_js(value)))
-                        .collect::<Vec<_>>();
-                    let list = children
-                        .iter()
-                        .map(|(kind, html)| {
-                            let pair = Array::new();
-                            pair.push(&JsValue::from(kind.as_str()));
-                            pair.push(&JsValue::from(html.as_str()));
-                            JsValue::from(pair)
-                        })
-                        .collect::<Array>();
-                    optional_string(
-                        hook.call3(
-                            &JsValue::UNDEFINED,
-                            &JsValue::from(node.kind),
-                            &attrs_object(attrs.into_iter()),
-                            &list.into(),
+                Box::new(
+                    move |node: &CoreNode<'_>,
+                          span: (usize, usize),
+                          children: &[(String, String)]| {
+                        let hook = table_call(index);
+                        let attrs = node
+                            .attrs
+                            .iter()
+                            .map(|(name, value)| (name.as_str(), value_to_js(value)))
+                            .collect::<Vec<_>>();
+                        let list = children
+                            .iter()
+                            .map(|(kind, html)| {
+                                let pair = Array::new();
+                                pair.push(&JsValue::from(kind.as_str()));
+                                pair.push(&JsValue::from(html.as_str()));
+                                JsValue::from(pair)
+                            })
+                            .collect::<Array>();
+                        let range = Array::new();
+                        range.push(&JsValue::from(span.0 as f64));
+                        range.push(&JsValue::from(span.1 as f64));
+                        optional_string(
+                            hook.call4(
+                                &JsValue::UNDEFINED,
+                                &JsValue::from(node.kind),
+                                &attrs_object(attrs.into_iter()),
+                                &list.into(),
+                                &range.into(),
+                            )
+                            .map_err(js_message)?,
+                            "render-kind",
                         )
-                        .map_err(js_message)?,
-                        "render-kind",
-                    )
-                })
+                    },
+                )
             });
             built.begin_render = begin_render.map(|index| -> BeginRenderHook {
                 Box::new(move || {
@@ -822,6 +834,16 @@ impl JsHooks {
                             .call0(&JsValue::UNDEFINED)
                             .map_err(js_message)?,
                         "document-suffix",
+                    )
+                })
+            });
+            built.fill_slot = fill_slot.map(|index| -> FillSlotHook {
+                Box::new(move |key: &str| {
+                    optional_string(
+                        table_call(index)
+                            .call1(&JsValue::UNDEFINED, &JsValue::from(key))
+                            .map_err(js_message)?,
+                        "fill-slot",
                     )
                 })
             });
@@ -858,18 +880,25 @@ impl JsHooks {
 /// column, blank)`, `blockClose()`, `inlineTrigger(text, column)`,
 /// `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
 /// children)`, `renderOverride(kind, attrs, children)`,
-/// `renderKind(kind, attrs, children)`, `beginRender()` and
-/// `documentSuffix()`. `inlineTrigger` returns a kind name to tag the
-/// delimiter run at the cursor, `{ kind, take, attrs? }` to claim
-/// `take` characters from the cursor as one node, or `{ kind, open,
-/// attrs? }` to take `open` characters ending with `[` (such as `^[`)
-/// as a bracket whose content, up to the matching `]` and across
-/// lines, becomes the node's children. Its `column`, a claim's `take`
-/// and `open`, and a bracket claim's `end` count UTF-16 code units,
+/// `renderKind(kind, attrs, children, span)`, `beginRender()`,
+/// `documentSuffix()` and `fillSlot(key)`. `inlineTrigger` returns a
+/// kind name to tag the delimiter run at the cursor, `{ kind, take,
+/// attrs? }` to claim `take` characters from the cursor as one node,
+/// or `{ kind, open, attrs? }` to take `open` characters ending with
+/// `[` (such as `^[`) as a bracket whose content, up to the matching
+/// `]` and across lines, becomes the node's children. Its `column`, a
+/// claim's `take` and `open`, and a bracket claim's `end` count UTF-16
+/// code units,
 /// the way JS strings index, so `text.slice(column)` is the rest of
 /// the line. `renderKind` sees the
-/// node's data as attributes and its children as `[kind, html]` pairs,
-/// and returns the node's HTML or `null` to let it render as usual.
+/// node's data as attributes, its children as `[kind, html]` pairs and
+/// its `[start, end]` span in the source, in UTF-16 code units (so
+/// `source.slice(start, end)` is the node as written), and returns the
+/// node's HTML or `null` to let it render as usual. A render hook may
+/// leave a slot, `"\0" + key + "\0"` (a key of 1 to 128 ASCII
+/// letters, digits, `-`, `_`, `.`, `:` and `/`); once the render is
+/// over, `fillSlot(key)` returns its HTML, or `null` to let the next
+/// extension fill it. A hook may parse and render another document.
 /// An absent hook declines; a hook that throws surfaces as a parse
 /// problem.
 #[wasm_bindgen]

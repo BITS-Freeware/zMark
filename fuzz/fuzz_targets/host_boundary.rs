@@ -187,11 +187,14 @@ struct HostVTable {
             usize,
             *const Child,
             usize,
+            usize,
+            usize,
             *mut Rendered,
         ) -> i32,
     >,
     begin_render: Option<unsafe extern "C" fn(*mut c_void) -> i32>,
     document_suffix: Option<unsafe extern "C" fn(*mut c_void, *mut Rendered) -> i32>,
+    fill_slot: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut Rendered) -> i32>,
 }
 
 // The copies above must keep the layout of `zmark.h`: the engine reads
@@ -502,8 +505,11 @@ unsafe extern "C" fn render_kind(
     _attrs_len: usize,
     children: *const Child,
     children_len: usize,
+    source_start: usize,
+    source_end: usize,
     out: *mut Rendered,
 ) -> i32 {
+    assert!(source_start <= source_end, "a node's span ends after it starts");
     let host = unsafe { host(ctx) };
     let status = host.status();
     // Read every child the engine handed over; each span is readable
@@ -530,6 +536,23 @@ unsafe extern "C" fn begin_render(ctx: *mut c_void) -> i32 {
 }
 
 unsafe extern "C" fn document_suffix(ctx: *mut c_void, out: *mut Rendered) -> i32 {
+    let host = unsafe { host(ctx) };
+    let status = host.status();
+    if status == 1 {
+        unsafe { rendered(host, out) };
+    }
+    status
+}
+
+unsafe extern "C" fn fill_slot(
+    ctx: *mut c_void,
+    key: *const u8,
+    key_len: usize,
+    out: *mut Rendered,
+) -> i32 {
+    // The key is readable until the hook returns.
+    let key = unsafe { std::slice::from_raw_parts(key, key_len) };
+    assert!(zmark_core::extension::is_slot_key(std::str::from_utf8(key).unwrap()));
     let host = unsafe { host(ctx) };
     let status = host.status();
     if status == 1 {
@@ -639,6 +662,7 @@ fuzz_target!(|data: &[u8]| {
         render_kind: has(10).then_some(render_kind as _),
         begin_render: has(11).then_some(begin_render as _),
         document_suffix: has(12).then_some(document_suffix as _),
+        fill_slot: has(13).then_some(fill_slot as _),
     };
 
     let options = zmark_ffi::zmark_options_create();

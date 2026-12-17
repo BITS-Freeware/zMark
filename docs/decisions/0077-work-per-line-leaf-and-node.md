@@ -137,9 +137,9 @@ battery as it stands after its own audit of 2026-12-16:
   `TextMap` type. A close hook that moves
   text nodes needs no replacement: the mapping moves with them.
 - The short ways are more code. With decisions 0078 to 0080 the full
-  WebAssembly module grows from 994,709 to 1,008,258 bytes (415,364
-  to 418,805 gzipped) and the HTML module from 414,370 to 422,766
-  (179,277 to 183,738 gzipped), both inside their budgets.
+  WebAssembly module grows from 1,006,193 to 1,015,514 bytes (418,188
+  to 421,817 gzipped) and the HTML module from 418,863 to 426,995
+  (181,708 to 185,064 gzipped), both inside their budgets.
 - The instruction-count baseline in `bench/iai-baseline.txt` is
   refreshed from the pull request's CI counts: the specification goes
   from 20,643,244 to 14,300,103 instructions and the corpus from

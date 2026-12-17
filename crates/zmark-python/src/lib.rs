@@ -26,12 +26,12 @@ use pyo3::types::{PyBool, PyDict, PyList, PyString};
 use std::sync::Arc;
 use zmark_ffi::safe::{
     self, AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
-    ContinueDecision, ContinueHook, CoreNode, Extension, Format, HostError,
+    ContinueDecision, ContinueHook, CoreNode, Extension, FillSlotHook, Format, HostError,
     HostExtension as SafeHostExtension, HostHooks, Incremental, InitHook, KindDecl, LookHook,
     NodeClaim, OptionDecl, OptionValue, Options as SafeOptions, OverrideHook, OwnedDocument,
-    PanicReport, ParseError, PostHook, ProblemReport, RenderKindHook, RenderNodeHook, StartConsume,
-    StartDecision, StartHook, SuffixHook, TriggerDecision, TriggerHook, UnknownBuiltin,
-    UnknownPolicy,
+    PanicReport, ParseError, PostHook, ProblemReport, RenderKindHook, RenderNodeHook, SpanUnits,
+    StartConsume, StartDecision, StartHook, SuffixHook, TriggerDecision, TriggerHook,
+    UnknownBuiltin, UnknownPolicy,
 };
 
 create_exception!(
@@ -723,6 +723,7 @@ struct PyHooks {
     render_kind: Option<Py<PyAny>>,
     begin_render: Option<Py<PyAny>>,
     document_suffix: Option<Py<PyAny>>,
+    fill_slot: Option<Py<PyAny>>,
 }
 
 /// Reads `(name, value)` entries that may arrive as a list of pairs or
@@ -930,15 +931,24 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 /// - `render_override(kind, attrs, children)` — return a claimed core
 ///   node's whole HTML, or `None` to fall back to the built-in; the
 ///   children arrive pre-rendered and the returned HTML is appended.
-/// - `render_kind(kind, attrs, children)` — renders any node of a kind
-///   listed in `render_kinds` (core kinds such as `"link"` or
+/// - `render_kind(kind, attrs, children, span)` — renders any node of a
+///   kind listed in `render_kinds` (core kinds such as `"link"` or
 ///   `"paragraph"`, or another extension's kinds): return its whole
 ///   HTML, or `None` to let it render as usual. `attrs` hold the
-///   node's data (a link's `destination`, raw HTML's `literal`) and
-///   `children` is a list of `(kind, html)` pairs.
+///   node's data (a link's `destination`, raw HTML's `literal`),
+///   `children` is a list of `(kind, html)` pairs, and `span` is the
+///   node's `(start, end)` in the source, in characters, so
+///   `source[start:end]` is the node as written.
 /// - `begin_render()` — called at the start of every render.
 /// - `document_suffix()` — return HTML to follow the document's last
 ///   block, or `None`.
+/// - `fill_slot(key)` — once the render is over, return the HTML for a
+///   slot a render hook left (`"\0" + key + "\0"`), or `None` to let
+///   the next extension fill it.
+///
+/// A hook may parse and render another document, with these options
+/// or others; that render calls `begin_render` and fills its own
+/// slots.
 ///
 /// `front_matter` claims a front matter delimiter such as `"---"`.
 ///
@@ -1160,22 +1170,27 @@ impl HostExtension {
                 });
                 built.front_matter_delimiter = self.front_matter.clone();
                 built.render_kinds = self.render_kinds.clone();
+                built.span_units = SpanUnits::Chars;
                 built.render_kind = hooks.render_kind.clone().map(|hook| -> RenderKindHook {
-                    Box::new(move |node: &CoreNode<'_>, children: &[(String, String)]| {
-                        Python::attach(|py| {
-                            let mapping = PyDict::new(py);
-                            for (name, value) in node.attrs {
-                                mapping
-                                    .set_item(name.as_str(), value_to_py(py, value))
-                                    .map_err(py_message)?;
-                            }
-                            hook.bind(py)
-                                .call1((node.kind, mapping, children.to_vec()))
-                                .map_err(py_message)?
-                                .extract::<Option<String>>()
-                                .map_err(py_message)
-                        })
-                    })
+                    Box::new(
+                        move |node: &CoreNode<'_>,
+                              span: (usize, usize),
+                              children: &[(String, String)]| {
+                            Python::attach(|py| {
+                                let mapping = PyDict::new(py);
+                                for (name, value) in node.attrs {
+                                    mapping
+                                        .set_item(name.as_str(), value_to_py(py, value))
+                                        .map_err(py_message)?;
+                                }
+                                hook.bind(py)
+                                    .call1((node.kind, mapping, children.to_vec(), span))
+                                    .map_err(py_message)?
+                                    .extract::<Option<String>>()
+                                    .map_err(py_message)
+                            })
+                        },
+                    )
                 });
                 built.begin_render = hooks.begin_render.clone().map(|hook| -> BeginRenderHook {
                     Box::new(move || {
@@ -1187,6 +1202,17 @@ impl HostExtension {
                         Python::attach(|py| {
                             hook.bind(py)
                                 .call0()
+                                .map_err(py_message)?
+                                .extract::<Option<String>>()
+                                .map_err(py_message)
+                        })
+                    })
+                });
+                built.fill_slot = hooks.fill_slot.clone().map(|hook| -> FillSlotHook {
+                    Box::new(move |key: &str| {
+                        Python::attach(|py| {
+                            hook.bind(py)
+                                .call1((key,))
                                 .map_err(py_message)?
                                 .extract::<Option<String>>()
                                 .map_err(py_message)
@@ -1228,6 +1254,7 @@ impl HostExtension {
         render_kind = None,
         begin_render = None,
         document_suffix = None,
+        fill_slot = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn new(
@@ -1252,6 +1279,7 @@ impl HostExtension {
         render_kind: Option<Py<PyAny>>,
         begin_render: Option<Py<PyAny>>,
         document_suffix: Option<Py<PyAny>>,
+        fill_slot: Option<Py<PyAny>>,
     ) -> PyResult<Self> {
         let hooks = PyHooks {
             init: callable(py, &name, "init", init)?,
@@ -1267,6 +1295,7 @@ impl HostExtension {
             render_kind: callable(py, &name, "render_kind", render_kind)?,
             begin_render: callable(py, &name, "begin_render", begin_render)?,
             document_suffix: callable(py, &name, "document_suffix", document_suffix)?,
+            fill_slot: callable(py, &name, "fill_slot", fill_slot)?,
         };
         Ok(Self {
             name,

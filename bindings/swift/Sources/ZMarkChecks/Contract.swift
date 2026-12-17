@@ -309,6 +309,8 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
         // bracket every render, and the extension claims a front matter
         // delimiter. Trigger offsets count UTF-8 bytes, as `line.utf8` does.
         var collected: [String] = []
+        var spans: [String] = []
+        let source = "+++\na = 1\n+++\nHi {{user}} [a](x.md) [b](y.html) {{site}}\n"
         let ext = ZMarkHostExtension(
             name: "site",
             kinds: [ZMarkKindSpec(name: "variable", attributes: ["name"])],
@@ -330,7 +332,12 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
             }
             return nil
         }
-        ext.hooks.renderKind = { kind, attributes, children in
+        ext.hooks.renderKind = { kind, attributes, children, span in
+            // The span counts UTF-8 bytes into the rendered source.
+            let bytes = Array(source.utf8)
+            if span.upperBound <= bytes.count {
+                spans.append(String(decoding: bytes[span], as: UTF8.self))
+            }
             let text = { (name: String) -> String? in
                 for attribute in attributes where attribute.name == name {
                     if case .text(let value) = attribute.value { return value }
@@ -354,14 +361,47 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
         }
         let options = try ZMarkOptions()
         try ext.register(on: options)
-        let source = "+++\na = 1\n+++\nHi {{user}} [a](x.md) [b](y.html) {{site}}\n"
         let expected = "<p>Hi <var>user</var> <a href=\"/p/x\">a</a> <a href=\"y.html\">b</a> "
             + "<var>site</var></p>\n<!-- 2 -->\n"
         try requireEqual(try renderHTML(source, options: options), expected, "the first render")
         try requireEqual(try renderHTML(source, options: options), expected, "a second render")
         try requireEqual(
+            spans,
+            ["{{user}}", "[a](x.md)", "[b](y.html)", "{{site}}"]
+                + ["{{user}}", "[a](x.md)", "[b](y.html)", "{{site}}"],
+            "renderKind gets each node's span in UTF-8 bytes")
+        try requireEqual(
             try renderHTML("plain {x}\n", options: options), "<p>plain {x}</p>\n",
             "the suffix declines when nothing was collected")
+    }
+
+    run("slots are filled after the render, and a hook renders another document") {
+        // Decision 0081: a code span renders as `n/` and a slot the fill
+        // hook gives the total, which only the end of the render knows;
+        // an `/embed` paragraph renders another document with options
+        // of its own from inside the hook.
+        var count = 0
+        let ext = ZMarkHostExtension(name: "count", renderKinds: ["code_span", "paragraph"])
+        ext.hooks.renderKind = { kind, _, children, _ in
+            if kind == "code_span" {
+                count += 1
+                return "\(count)/\u{0}of\u{0}"
+            }
+            if kind == "paragraph", children.count == 1, children[0].html == "/embed" {
+                let inner = try ZMarkOptions()
+                try inner.enable(builtin: "strikethrough")
+                return "<section>" + (try renderHTML("~~x~~\n", options: inner)) + "</section>\n"
+            }
+            return nil
+        }
+        ext.hooks.beginRender = { count = 0 }
+        ext.hooks.fillSlot = { key in key == "of" ? String(count) : nil }
+        let options = try ZMarkOptions()
+        try ext.register(on: options)
+        try requireEqual(
+            try renderHTML("`a` `b`\n\n/embed\n\n`c`\n", options: options),
+            "<p>1/3 2/3</p>\n<section><p><del>x</del></p>\n</section>\n<p>3/3</p>\n",
+            "slots and a nested render")
     }
 
     run("heading and footnote ids take a prefix") {
