@@ -22,7 +22,7 @@ use pyo3::IntoPyObjectExt;
 use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::{PyBool, PyDict, PyList};
+use pyo3::types::{PyBool, PyDict, PyList, PyString};
 use std::sync::Arc;
 use zmark_ffi::safe::{
     self, AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
@@ -554,6 +554,47 @@ fn continue_from_py(answer: &Bound<'_, PyAny>) -> Result<ContinueDecision, Strin
 
 /// The byte length of the first `count` characters of `text`; a count
 /// past the end takes the whole text (`u32::MAX` stays the
+/// The line the last inline trigger call converted: its id, the Python
+/// string, and the last byte offset with its character count. Every
+/// trigger on a line reuses the string, and the count advances from the
+/// last offset, so a long line full of triggers costs one copy and one
+/// walk, not one per trigger.
+struct TriggerLineCache {
+    line_id: u64,
+    text: Py<PyString>,
+    byte: usize,
+    chars: usize,
+}
+
+impl TriggerLineCache {
+    /// The Python string for `text` and the character offset of byte
+    /// `at`, refreshing `slot` when the line changed.
+    fn get(
+        slot: &mut Option<TriggerLineCache>,
+        py: Python<'_>,
+        line_id: u64,
+        text: &str,
+        at: usize,
+    ) -> (Py<PyString>, usize) {
+        if !matches!(slot, Some(entry) if entry.line_id == line_id) {
+            *slot = Some(TriggerLineCache {
+                line_id,
+                text: PyString::new(py, text).unbind(),
+                byte: 0,
+                chars: 0,
+            });
+        }
+        let entry = slot.as_mut().expect("filled above");
+        if at < entry.byte {
+            entry.byte = 0;
+            entry.chars = 0;
+        }
+        entry.chars += text[entry.byte..at].chars().count();
+        entry.byte = at;
+        (entry.text.clone_ref(py), entry.chars)
+    }
+}
+
 /// "everything" a claim may ask for).
 fn chars_to_bytes(text: &str, count: u32) -> u32 {
     match text.char_indices().nth(count as usize) {
@@ -581,10 +622,28 @@ fn bracket_from_py(answer: &Bound<'_, PyAny>) -> Result<BracketClaim, String> {
 
 /// Reads an `inline_trigger` answer: a kind name tags the delimiter
 /// run at the cursor; a mapping `{"kind": ..., "take": n, "attrs":
-/// {...}}` claims `take` characters from the cursor as one node.
+/// {...}}` claims `take` characters from the cursor as one node; a
+/// mapping with `"open": n` in place of `"take"` takes `n` characters
+/// ending with `[` as a bracket's marker, and the content up to the
+/// matching `]` becomes the node's children.
 fn trigger_from_py(answer: &Bound<'_, PyAny>) -> Result<TriggerDecision, String> {
     if let Ok(kind) = answer.extract::<String>() {
         return Ok(TriggerDecision::Delimiter(kind));
+    }
+    if let Some(open) = optional_field(answer, "open")? {
+        if optional_field(answer, "take")?.is_some() {
+            return Err("the trigger claim has both 'take' and 'open'".to_string());
+        }
+        return Ok(TriggerDecision::Bracket(NodeClaim {
+            kind: require_field(answer, "kind")?
+                .extract::<String>()
+                .map_err(py_message)?,
+            attrs: match optional_field(answer, "attrs")? {
+                Some(value) => attrs_from_py(&value)?,
+                None => Vec::new(),
+            },
+            take: open.extract::<u32>().map_err(py_message)?,
+        }));
     }
     Ok(TriggerDecision::Node(NodeClaim {
         kind: require_field(answer, "kind")?
@@ -856,9 +915,12 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 /// - `inline_trigger(text, column)` — return the kind to tag the run
 ///   at the cursor with, a claim `{"kind": ..., "take": n, "attrs":
 ///   {...}}` that turns the `n` characters from the cursor into one
-///   node, or `None` to leave the character as text. `column` and `n`
-///   count characters (code points), as `str` indexes, so
-///   `text[column:]` is the rest of the line.
+///   node, a bracket `{"kind": ..., "open": n, "attrs": {...}}` whose
+///   `n` characters, ending with `[` (such as `^[`), open content that
+///   runs to the matching `]`, across lines, as the node's children,
+///   or `None` to leave the character as text. `column` and `n` count
+///   characters (code points), as `str` indexes, so `text[column:]` is
+///   the rest of the line.
 /// - `inline_bracket(text)` — return a claim `{"kind": ..., "end":
 ///   n, "attrs": {...}}` — the content length to keep as the node's
 ///   children, in characters — or `None` to leave the group as text.
@@ -1000,13 +1062,25 @@ impl HostExtension {
                     })
                 });
                 built.inline_trigger = hooks.inline_trigger.clone().map(|hook| -> TriggerHook {
-                    Box::new(move |text: &str, column: u32| {
+                    // The line the last call converted, reused by every
+                    // trigger on it (see `TriggerLineCache`).
+                    let cache: std::sync::Mutex<Option<TriggerLineCache>> =
+                        std::sync::Mutex::new(None);
+                    Box::new(move |text: &str, column: u32, line_id: u64| {
                         // The cursor and a claim's `take` cross in
                         // characters, the units a Python `str` indexes by.
-                        let at = (column as usize).min(text.len());
-                        let chars = text[..at].chars().count();
+                        let mut at = (column as usize).min(text.len());
+                        while !text.is_char_boundary(at) {
+                            at -= 1;
+                        }
                         Python::attach(|py| {
-                            let answer = hook.bind(py).call1((text, chars)).map_err(py_message)?;
+                            let (line, chars) = {
+                                let mut cache = cache.lock().map_err(|_| {
+                                    "inline-trigger: the line cache is poisoned".to_owned()
+                                })?;
+                                TriggerLineCache::get(&mut cache, py, line_id, text, at)
+                            };
+                            let answer = hook.bind(py).call1((line, chars)).map_err(py_message)?;
                             if answer.is_none() {
                                 return Ok(None);
                             }
@@ -1016,6 +1090,10 @@ impl HostExtension {
                                 TriggerDecision::Node(mut claim) => {
                                     claim.take = chars_to_bytes(&text[at..], claim.take);
                                     TriggerDecision::Node(claim)
+                                }
+                                TriggerDecision::Bracket(mut claim) => {
+                                    claim.take = chars_to_bytes(&text[at..], claim.take);
+                                    TriggerDecision::Bracket(claim)
                                 }
                                 delimiter @ TriggerDecision::Delimiter(_) => delimiter,
                             }))

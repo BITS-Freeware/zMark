@@ -140,9 +140,10 @@ fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
 /// character; the sentence punctuation `?!,.:*_'";` is cut; and a
 /// trailing `&name;` entity is cut whole. A `<` inside the match ends
 /// it there.
-fn autolink_delim(data: &[u8], mut link_end: usize) -> usize {
+fn autolink_delim(data: &[u8], mut link_end: usize, in_extension_bracket: bool) -> usize {
     let mut closing = 0usize;
     let mut opening = 0usize;
+    let mut square = 0usize;
 
     for (i, byte) in data.iter().enumerate().take(link_end) {
         match byte {
@@ -152,6 +153,18 @@ fn autolink_delim(data: &[u8], mut link_end: usize) -> usize {
             }
             b'(' => opening += 1,
             b')' => closing += 1,
+            // Inside an extension's bracket, such as an inline note,
+            // an unbalanced `]` closes the bracket, so the URL ends
+            // before it (decision 0082). Balanced pairs, as in an IPv6
+            // host, stay in.
+            b'[' if in_extension_bracket => square += 1,
+            b']' if in_extension_bracket => {
+                if square == 0 {
+                    link_end = i;
+                    break;
+                }
+                square -= 1;
+            }
             _ => {}
         }
     }
@@ -217,7 +230,7 @@ fn www_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         link_end += 1;
     }
 
-    link_end = autolink_delim(data, link_end);
+    link_end = autolink_delim(data, link_end, ctx.in_extension_bracket());
     if link_end == 0 {
         return;
     }
@@ -266,7 +279,7 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         link_end += 1;
     }
 
-    link_end = autolink_delim(data, link_end);
+    link_end = autolink_delim(data, link_end, ctx.in_extension_bracket());
     if link_end == 0 {
         return;
     }
@@ -441,7 +454,7 @@ fn scan_emails(content: &[u8]) -> Vec<EmailSpan> {
                 break 'found_at;
             }
 
-            let trimmed = autolink_delim(&content[at..], link_end);
+            let trimmed = autolink_delim(&content[at..], link_end, false);
             if trimmed == 0 {
                 offset += max_rewind + 1;
                 break 'found_at;
@@ -563,7 +576,7 @@ impl Autolink {
     /// content, for the passes that follow (decision 0067). Merging the
     /// whole run, as the reference does, lost that: smart typography's
     /// pass could no longer find the replacements it makes and undoes
-    /// inside math.
+    /// inside a loaded extension's node.
     fn split_run(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>, run: &[NodeId]) -> Option<Vec<NodeId>> {
         // The run's text, and where each node starts in it; the last
         // entry is the text's end.

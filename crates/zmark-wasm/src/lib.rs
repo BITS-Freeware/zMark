@@ -698,6 +698,7 @@ thread_local! {
     /// shape requires; on WebAssembly the runtime is single-threaded,
     /// so the per-thread table is the one table.
     static JS_HOOKS: RefCell<Vec<Function>> = RefCell::new(Vec::new());
+
 }
 
 /// Registers one callback in the table and returns its index.

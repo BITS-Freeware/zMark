@@ -157,6 +157,21 @@ struct Bracket {
     /// opened: the same author mistake seen twice, so its failure
     /// records no second problem.
     rescued: bool,
+    /// For a bracket an extension's trigger opened (`open_bracket`),
+    /// the node its closing `]` makes and the length of the marker
+    /// before the content, the `[` included.
+    ext: Option<Box<ExtBracket>>,
+    /// Whether this bracket or one below it opens link or image text,
+    /// so a trigger inside it is inside a bracket (`in_bracket`).
+    /// Extension brackets alone do not count.
+    linkish: bool,
+}
+
+/// An extension bracket's node: see `Bracket::ext`.
+struct ExtBracket {
+    kind: crate::extension::Name,
+    attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+    marker: usize,
 }
 
 /// The inline parser state.
@@ -189,8 +204,9 @@ struct Parser<'defs, 'a, 'ext> {
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
     /// The extensions' trigger and skip bytes, built once per parse.
     dispatch: &'defs Dispatch,
-    /// Positions of backtick runs seen while scanning for code-span
-    /// closers, as in the reference parser's memo table, with the
+    /// The furthest position of each length of backtick run seen while
+    /// scanning for code-span closers, as in the reference parser's memo
+    /// table (which keeps the latest instead; see the scanner), with the
     /// recording call's generation in the high bits. Entries persist
     /// across scans, including successful ones that exited early, which
     /// is what the reference implementation does; the generation makes
@@ -228,7 +244,19 @@ struct Parser<'defs, 'a, 'ext> {
     /// the line made a long line full of triggers quadratic; a binary
     /// search over these keeps it linear.
     line_breaks: std::cell::OnceCell<Vec<usize>>,
+    /// Literal-span scans that found no closer: for each trigger byte,
+    /// run length and rule set, the position after which no closer
+    /// exists. The closer test does not depend on the opener, so any
+    /// later opener of the same key fails at once, which keeps a
+    /// paragraph of unclosed openers linear (see `literal_span`).
+    literal_failed: Vec<(u32, usize)>,
+    /// Whether code spans follow cmark 0.31.2's backtick memo.
+    reference_memo: bool,
 }
+
+/// Runs of a literal span's trigger byte longer than this never open,
+/// so the number of distinct run lengths scanned for stays bounded.
+const MAX_LITERAL_RUN: usize = 32;
 
 /// Backtick runs longer than this are never scanned for closers, as in
 /// the reference implementation's `MAXBACKTICKS`.
@@ -276,6 +304,9 @@ pub(crate) struct InlineSession {
     reference_limit: usize,
     /// Whether the parse passed a reference over at the limit.
     reference_capped: bool,
+    /// Whether code spans follow cmark 0.31.2's backtick memo (see
+    /// `Options::reference_code_span_memo`); set for each parse.
+    pub(crate) reference_memo: bool,
 }
 
 /// The least a document's reference links may expand to, in bytes of
@@ -420,6 +451,8 @@ pub(crate) fn parse_inlines_into<'a>(
         problems: Vec::new(),
         rescue_position: None,
         line_breaks: std::cell::OnceCell::new(),
+        literal_failed: Vec::new(),
+        reference_memo: session.reference_memo,
     };
     session.memo_gen = parser.memo_gen;
     parser.run();
@@ -1234,6 +1267,135 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         );
     }
 
+    /// Opens a bracket whose content becomes the children of one
+    /// inline node of `kind`: the `take` bytes at the cursor are its
+    /// marker and must end with `[` (such as `^[` for an inline note).
+    /// The content is parsed as Markdown, across line breaks within
+    /// the paragraph, with links, code, emphasis and other brackets
+    /// inside; the matching `]` closes it, with no link looked for
+    /// after it. A marker never closed stays literal text, as an
+    /// unclosed `[` does. Returns `false`, consuming nothing, when the
+    /// marker does not end with `[` or runs past the subject.
+    pub fn open_bracket(
+        &mut self,
+        take: usize,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+    ) -> bool {
+        let parser = &mut *self.inner.parser;
+        let start = parser.pos;
+        let Some(end) = start.checked_add(take) else {
+            return false;
+        };
+        if take == 0 || end > parser.bytes.len() || parser.bytes[end - 1] != b'[' {
+            return false;
+        }
+        if !parser.input.is_char_boundary(start) {
+            return false;
+        }
+        let node = parser.push_spanned(
+            Kind::Text(Cow::Borrowed(&parser.input[start..end])),
+            start,
+            end,
+        );
+        parser.pos = end;
+        if let Some(last) = parser.brackets.last_mut() {
+            last.bracket_after = true;
+        }
+        parser.brackets.push(Bracket {
+            image: false,
+            node,
+            bang: None,
+            position: end,
+            bracket_after: false,
+            rescued: false,
+            linkish: parser.brackets.last().is_some_and(|b| b.linkish),
+            ext: Some(Box::new(ExtBracket {
+                kind: kind.into(),
+                attrs,
+                marker: take,
+            })),
+        });
+        true
+    }
+
+    /// Finds a literal span opened at the cursor: a run of `open`
+    /// trigger bytes, then content the parser does not read as
+    /// Markdown, then a closing run of exactly `open` trigger bytes,
+    /// anywhere in the rest of the subject (a span may cross line
+    /// breaks within its paragraph). This is the shape of a code span,
+    /// for syntax such as `$…$` math whose content is source text.
+    ///
+    /// With `escapes`, a backslash makes the byte after it content, so
+    /// `\$` does not close. With `space_guard`, a run right after a
+    /// space, tab or line ending does not close. Nothing is consumed;
+    /// the hook claims the span with [`emit_node`](Self::emit_node)
+    /// (`span.len`) or leaves it. Runs longer than 32 bytes never
+    /// open. A scan that finds no closer is remembered for the rest of
+    /// the subject, so a paragraph full of unclosed openers stays
+    /// linear.
+    #[must_use]
+    pub fn literal_span(
+        &mut self,
+        open: usize,
+        escapes: bool,
+        space_guard: bool,
+    ) -> Option<crate::extension::LiteralSpan<'a>> {
+        let parser = &mut *self.inner.parser;
+        let byte = self.inner.byte;
+        let start = parser.pos;
+        let bytes = parser.bytes;
+        if open == 0
+            || open > MAX_LITERAL_RUN
+            || bytes
+                .get(start..start + open)
+                .is_none_or(|run| run.iter().any(|&b| b != byte))
+        {
+            return None;
+        }
+        let key = (u32::from(byte) << 16)
+            | ((open as u32) << 2)
+            | (u32::from(escapes) << 1)
+            | u32::from(space_guard);
+        if parser
+            .literal_failed
+            .iter()
+            .any(|&(k, from)| k == key && from <= start)
+        {
+            return None;
+        }
+        let content_start = start + open;
+        let mut at = content_start;
+        while at < bytes.len() {
+            let b = bytes[at];
+            if escapes && b == b'\\' {
+                at += 2;
+                continue;
+            }
+            if b != byte {
+                at += 1;
+                continue;
+            }
+            let run_start = at;
+            while bytes.get(at) == Some(&byte) {
+                at += 1;
+            }
+            let guarded =
+                space_guard && matches!(bytes[run_start - 1], b' ' | b'\t' | b'\n' | b'\r');
+            if at - run_start == open && run_start > content_start && !guarded {
+                return Some(crate::extension::LiteralSpan {
+                    content: &parser.input[content_start..run_start],
+                    len: at - start,
+                });
+            }
+        }
+        match parser.literal_failed.iter_mut().find(|(k, _)| *k == key) {
+            Some(entry) => entry.1 = entry.1.min(start),
+            None => parser.literal_failed.push((key, start)),
+        }
+        None
+    }
+
     /// Puts the pending run from
     /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run) on
     /// the delimiter stack, tagged with `kind`. When a later run of the
@@ -1294,6 +1456,31 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.line_prefix()
     }
 
+    /// The whole current line, [`line_prefix`](Self::line_prefix) and
+    /// [`rest_of_line`](Self::rest_of_line) together, as one borrowed
+    /// string, with the cursor's byte offset in it and a serial that
+    /// tells the lines of one parse apart. Every trigger on one line
+    /// sees the same text and serial, so a host that converts the line
+    /// into its own string type can do it once per line, which keeps a
+    /// long line full of triggers linear.
+    #[must_use]
+    pub fn line(&self) -> crate::extension::TriggerLine<'a> {
+        let parser = &*self.inner.parser;
+        let at = parser.pos;
+        let breaks = parser.line_breaks();
+        let index = breaks.partition_point(|&brk| brk < at);
+        let start = match index {
+            0 => 0,
+            index => breaks[index - 1] + 1,
+        };
+        let end = breaks.get(index).copied().unwrap_or(parser.bytes.len());
+        crate::extension::TriggerLine {
+            text: &parser.input[start..end],
+            column: at - start,
+            serial: (parser.memo_gen << 32) | (index as u64 & 0xffff_ffff),
+        }
+    }
+
     /// The byte before the cursor, when there is one.
     #[must_use]
     pub fn preceding(&self) -> Option<u8> {
@@ -1302,10 +1489,24 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
 
     /// Whether an open link or image bracket encloses the position.
     /// Matches never fire inside brackets, so a bare URL in unresolved
-    /// or resolved link syntax stays literal.
+    /// or resolved link syntax stays literal. A bracket an extension
+    /// opened (`open_bracket`) does not count on its own.
     #[must_use]
     pub fn in_bracket(&self) -> bool {
         self.inner.in_bracket()
+    }
+
+    /// Whether the innermost open bracket is one an extension opened
+    /// (`open_bracket`). Its `]` will close it, so a match that could
+    /// run over a `]`, such as a bare URL, stops before an unbalanced
+    /// one.
+    #[must_use]
+    pub fn in_extension_bracket(&self) -> bool {
+        self.inner
+            .parser
+            .brackets
+            .last()
+            .is_some_and(|bracket| bracket.ext.is_some())
     }
 
     /// Unwrites `n` bytes of trailing text: walks back over the text
@@ -1373,7 +1574,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     /// in-bracket flags accumulate over the whole bracket stack, and
     /// both match kinds decline when either is set.
     fn in_bracket(&self) -> bool {
-        !self.parser.brackets.is_empty()
+        self.parser.brackets.last().is_some_and(|b| b.linkish)
     }
 
     /// Unwrites `n` bytes of trailing text, walking back over text
@@ -1710,6 +1911,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             position: self.pos,
             bracket_after: false,
             rescued,
+            ext: None,
+            linkish: true,
         });
         if !image {
             self.no_link_openers = false;
@@ -1913,8 +2116,23 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     if self.backticks_memo.len() <= numticks {
                         self.backticks_memo.resize(numticks + 1, 0);
                     }
-                    self.backticks_memo[numticks] =
-                        (self.memo_gen << 40) | (run_start as u64 & MEMO_POS_MASK);
+                    // Keep the furthest run of each length. A scan that
+                    // starts after an earlier full scan sees only runs
+                    // before the ones that scan recorded; overwriting
+                    // them would make the optimistic check reject a
+                    // later run that does have a closer (`` ```a `c` `c` ``
+                    // left the second span literal), which the reference
+                    // parser does too, though the specification and
+                    // commonmark.js do not.
+                    let slot = &mut self.backticks_memo[numticks];
+                    let current = if *slot >> 40 == self.memo_gen {
+                        (*slot & MEMO_POS_MASK) as usize
+                    } else {
+                        0
+                    };
+                    if self.reference_memo || run_start >= current {
+                        *slot = (self.memo_gen << 40) | (run_start as u64 & MEMO_POS_MASK);
+                    }
                 }
                 if numticks == length {
                     self.pos = pos;
@@ -2086,6 +2304,52 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.push_bracket(false, id, None);
     }
 
+    /// Closes a bracket an extension's trigger opened: everything after
+    /// its marker becomes the children of the extension's node, which
+    /// spans the marker through the `]`. No link is looked for, and the
+    /// brackets before it stay as they were.
+    fn close_ext_bracket(&mut self, opener_index: usize, end: usize) {
+        let bracket = self.brackets.pop().expect("the opener is on the stack");
+        let ExtBracket {
+            kind,
+            attrs,
+            marker,
+        } = *bracket.ext.expect("an extension bracket");
+        let opener_node = bracket.node;
+        let opener_position = bracket.position;
+        debug_assert_eq!(opener_index, self.brackets.len());
+        let ext_id = self.alloc(Kind::Ext(Box::new(crate::extension::ExtNode {
+            kind,
+            attrs,
+        })));
+        {
+            let cell = &mut self.pool[ext_id as usize];
+            cell.start = opener_position.saturating_sub(marker) as u32;
+            cell.end = end as u32;
+        }
+        let first = self.pool[opener_node as usize].next;
+        let last = self.tail;
+        if let Some(f) = first {
+            self.pool[ext_id as usize].first_child = Some(f);
+            self.pool[ext_id as usize].last_child = last;
+            self.pool[f as usize].prev = None;
+            let mut id = Some(f);
+            while let Some(current) = id {
+                self.pool[current as usize].parent = Some(ext_id);
+                id = self.pool[current as usize].next;
+            }
+            if let Some(l) = last {
+                self.pool[l as usize].next = None;
+            }
+        }
+        self.pool[opener_node as usize].next = None;
+        self.tail = Some(opener_node);
+        self.insert_before(ext_id, opener_node);
+        self.kill(opener_node);
+        // Emphasis inside the brackets pairs inside them, as in a link.
+        self.process_emphasis(opener_position);
+    }
+
     /// Closes a bracket: an inline link, a reference link, or plain text.
     fn handle_close_bracket(&mut self) {
         self.pos += 1;
@@ -2094,6 +2358,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
             return;
         };
+        if self.brackets[opener_index].ext.is_some() {
+            self.close_ext_bracket(opener_index, initial_pos);
+            return;
+        }
         let is_image = self.brackets[opener_index].image;
         if !is_image && self.no_link_openers {
             self.brackets.pop();

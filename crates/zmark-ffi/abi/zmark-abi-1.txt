@@ -17,6 +17,7 @@ define ZMARK_FORMAT_MDAST: define ZMARK_FORMAT_MDAST 2
 define ZMARK_INCREMENTAL_BLOCK_LOCAL: define ZMARK_INCREMENTAL_BLOCK_LOCAL 1
 define ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS: define ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS 2
 define ZMARK_INCREMENTAL_FULL_PARSE: define ZMARK_INCREMENTAL_FULL_PARSE 0
+define ZMARK_INLINE_BRACKET: define ZMARK_INLINE_BRACKET 3
 define ZMARK_INLINE_DELIMITER: define ZMARK_INLINE_DELIMITER 1
 define ZMARK_INLINE_LITERAL: define ZMARK_INLINE_LITERAL 0
 define ZMARK_INLINE_NODE: define ZMARK_INLINE_NODE 2
@@ -50,7 +51,7 @@ typedef zmark_hook_render: typedef int32_t (*zmark_hook_render)(void *ctx, const
 typedef zmark_hook_render_kind: typedef int32_t (*zmark_hook_render_kind)(void *ctx, const uint8_t *kind, size_t kind_len, const struct zmark_attr *attrs, size_t attrs_len, const struct zmark_child *children, size_t children_len, size_t source_start, size_t source_end, struct zmark_rendered *out)
 typedef zmark_hook_render_override: typedef int32_t (*zmark_hook_render_override)(void *ctx, const uint8_t *kind, size_t kind_len, const struct zmark_attr *attrs, size_t attrs_len, uint32_t n_children, zmark_child_fetch fetch, void *fetch_ctx, struct zmark_rendered *out)
 typedef zmark_hook_start: typedef int32_t (*zmark_hook_start)(void *ctx, const uint8_t *line, size_t line_len, int32_t indented, uint32_t column, const uint8_t *container_kind, size_t container_kind_len, struct zmark_start_decision *out)
-typedef zmark_hook_trigger: typedef int32_t (*zmark_hook_trigger)(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos, struct zmark_inline_decision *out)
+typedef zmark_hook_trigger: typedef int32_t (*zmark_hook_trigger)(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos, uint64_t line_id, struct zmark_inline_decision *out)
 typedef zmark_options: typedef struct zmark_options zmark_options
 typedef zmark_status: typedef int32_t zmark_status
 enum zmark_status: enum zmark_status { ZMARK_OK = 0, ZMARK_ERR_NULL = 1, ZMARK_ERR_UTF8 = 2, ZMARK_ERR_UNKNOWN_EXT = 3, ZMARK_ERR_OUTPUT = 4, ZMARK_ERR_PANIC = 5, ZMARK_ERR_INVALID = 6, ZMARK_ERR_UNSUPPORTED = 7, ZMARK_ERR_TOO_LARGE = 8 }

@@ -177,6 +177,11 @@ pub struct ZMarkContinueDecision {
 ///   least the trigger byte, at most the rest of the line) as one
 ///   inline node of `kind` with no children, the attributes carrying
 ///   what the span holds (decision 0061).
+/// * [`ZMARK_INLINE_BRACKET`] — from the `inline-trigger` hook, take
+///   the `end` bytes from the cursor, which must end with `[`, as the
+///   marker of a bracket: the content up to its matching `]`, across
+///   line breaks, becomes the children of one inline node of `kind`
+///   (decision 0082). A marker never closed stays text.
 #[repr(C)]
 pub struct ZMarkInlineDecision {
     /// Which action the decision names.
@@ -185,7 +190,8 @@ pub struct ZMarkInlineDecision {
     pub kind: ZMarkSpan,
     /// For the node tag: the content length to keep from a bracket
     /// group (the whole group when it reaches past the content), or the
-    /// span length to claim from a trigger.
+    /// span length to claim from a trigger. For the bracket tag: the
+    /// marker's length.
     pub end: u32,
     /// The typed attributes for the node tag, read as
     /// `zmark_attr` describes; null with zero length for none. Ignored
@@ -253,6 +259,9 @@ pub const ZMARK_INLINE_LITERAL: i32 = 0;
 pub const ZMARK_INLINE_DELIMITER: i32 = 1;
 /// Inline: claim the bracket group's content as a node.
 pub const ZMARK_INLINE_NODE: i32 = 2;
+/// Inline (`inline-trigger` only): open a bracket whose content
+/// becomes a node's children.
+pub const ZMARK_INLINE_BRACKET: i32 = 3;
 
 /// A hook outcome: no HTML, no decision, decline.
 ///
@@ -420,13 +429,18 @@ pub type ZMarkHookClose =
 /// Writes a `zmark_inline_decision` into `out` and returns `1`,
 /// returns `0` to leave the byte as text, or returns negative on
 /// failure. `pos` is the prefix's length: the line is the prefix
-/// before the cursor joined with the rest of the line.
+/// before the cursor joined with the rest of the line. `line_id` is
+/// the same for every call on one line and never repeats for this
+/// extension, so a host that copies the line into its own string type
+/// can copy it once per line; the `line` pointer itself is valid for
+/// the call only.
 pub type ZMarkHookTrigger = Option<
     unsafe extern "C" fn(
         ctx: *mut c_void,
         line: *const u8,
         line_len: usize,
         pos: u32,
+        line_id: u64,
         out: *mut ZMarkInlineDecision,
     ) -> i32,
 >;
@@ -730,6 +744,12 @@ pub enum TriggerDecision {
     /// Claim a whole span from the cursor as one inline node with no
     /// children (decision 0061).
     Node(NodeClaim),
+    /// Open a bracket: the claim's `take` bytes from the cursor, which
+    /// must end with `[`, are its marker, and the content up to the
+    /// matching `]`, across line breaks, becomes the children of one
+    /// inline node of the claim's kind (decision 0082). A marker never
+    /// closed stays text.
+    Bracket(NodeClaim),
 }
 
 /// A trigger's span claim: `take` bytes from the cursor (at least the
@@ -766,10 +786,10 @@ pub type ContinueHook =
 /// node with its children rendered as a plain container renders them.
 pub type CloseHook = Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
-/// The `inline-trigger` hook: a delimiter tag or a span claim, or
+/// The `inline-trigger` hook: a delimiter tag, a span claim or a bracket, or
 /// `None` to leave the byte as text.
 pub type TriggerHook =
-    Box<dyn Fn(&str, u32) -> Result<Option<TriggerDecision>, String> + Send + Sync>;
+    Box<dyn Fn(&str, u32, u64) -> Result<Option<TriggerDecision>, String> + Send + Sync>;
 
 /// The `inline-bracket` hook: a claim, or `None` to leave the group
 /// as text.
@@ -1185,9 +1205,37 @@ pub struct HostExtension {
     /// The latched error, if any: shared with the C-adapted callbacks
     /// so a negative return latches the same way a panic does.
     error: Arc<Mutex<Option<String>>>,
+    /// Numbers the lines the trigger hook fires on (see `LineIds`).
+    line_ids: Mutex<LineIds>,
     /// The source the last span conversion indexed, for spans in
     /// units other than bytes; cleared at every render's start.
     offsets: Mutex<Option<OffsetIndex>>,
+}
+
+/// Gives every line the trigger hook fires on a number of its own for
+/// this extension's lifetime: the parse count and the engine's line
+/// serial, which is unique within one parse, map to a counter that
+/// only grows. A binding keys its converted copy of the line by it.
+#[derive(Debug, Default)]
+struct LineIds {
+    /// Parses begun so far.
+    parse: u64,
+    /// The parse and serial of the line the last id went to.
+    last: Option<(u64, u64)>,
+    /// The last id given out.
+    id: u64,
+}
+
+impl LineIds {
+    /// The id of the line `serial` names in the current parse.
+    fn id(&mut self, serial: u64) -> u64 {
+        let key = (self.parse, serial);
+        if self.last != Some(key) {
+            self.last = Some(key);
+            self.id += 1;
+        }
+        self.id
+    }
 }
 
 // The contract this type exists for: the host's context pointer is
@@ -1506,6 +1554,7 @@ impl HostExtension {
             hooks,
             cleanup,
             error,
+            line_ids: Mutex::new(LineIds::default()),
             offsets: Mutex::new(None),
         })
     }
@@ -1886,12 +1935,22 @@ unsafe fn hooks_from_vtable(
         inline_trigger: vtable.inline_trigger.map(|hook| {
             let error = Arc::clone(&error);
             Box::new(
-                move |line: &str, pos: u32| -> Result<Option<TriggerDecision>, String> {
+                move |line: &str,
+                      pos: u32,
+                      line_id: u64|
+                      -> Result<Option<TriggerDecision>, String> {
                     let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::uninit();
                     // SAFETY: the host contract; a return of 1 means
                     // the hook wrote the decision.
                     let status = unsafe {
-                        hook(ctx.ptr(), line.as_ptr(), line.len(), pos, slot.as_mut_ptr())
+                        hook(
+                            ctx.ptr(),
+                            line.as_ptr(),
+                            line.len(),
+                            pos,
+                            line_id,
+                            slot.as_mut_ptr(),
+                        )
                     };
                     if status < 0 {
                         return Err(latch_shared(
@@ -1912,7 +1971,7 @@ unsafe fn hooks_from_vtable(
                                 Err(latch_shared(&error, format!("inline-trigger: {reason}")))
                             }
                         },
-                        ZMARK_INLINE_NODE => {
+                        ZMARK_INLINE_NODE | ZMARK_INLINE_BRACKET => {
                             // SAFETY: the contract — a node decision's
                             // kind span and attribute array are valid
                             // reads until the hook's next call.
@@ -1926,17 +1985,24 @@ unsafe fn hooks_from_vtable(
                                     "inline-trigger: malformed attributes".to_string(),
                                 )
                             })?;
-                            Ok(Some(TriggerDecision::Node(NodeClaim {
+                            let claim = NodeClaim {
                                 kind: kind.to_owned(),
                                 attrs,
                                 take: decision.end,
-                            })))
+                            };
+                            Ok(Some(if decision.tag == ZMARK_INLINE_BRACKET {
+                                TriggerDecision::Bracket(claim)
+                            } else {
+                                TriggerDecision::Node(claim)
+                            }))
                         }
                         _ => Ok(None),
                     }
                 },
             )
-                as Box<dyn Fn(&str, u32) -> Result<Option<TriggerDecision>, String> + Send + Sync>
+                as Box<
+                    dyn Fn(&str, u32, u64) -> Result<Option<TriggerDecision>, String> + Send + Sync,
+                >
         }),
         inline_bracket: vtable.inline_bracket.map(|hook| {
             let error = Arc::clone(&error);
@@ -2269,6 +2335,10 @@ impl Extension for HostExtension {
     /// Starts a parse with the option values the host set: `init`
     /// receives them.
     fn begin_parse_with(&self, values: &[(String, OptionValue)]) {
+        self.line_ids
+            .lock()
+            .expect("the line id mutex stays sound")
+            .parse += 1;
         if self.latched() {
             return;
         }
@@ -2471,24 +2541,29 @@ impl Extension for HostExtension {
 
     /// The `inline-trigger` call. The engine only reaches it for the
     /// bytes `inline_triggers` registers. The line is the prefix
-    /// before the cursor joined with the rest of the line, and `pos`
-    /// is the prefix's length. A kind answer tags the run at the
-    /// cursor; anything else leaves the byte as text, the way tier 2
-    /// treats literal and node decisions.
+    /// before the cursor joined with the rest of the line, borrowed,
+    /// and `pos` is the prefix's length; `line_id` is the same for
+    /// every trigger on one line and never repeats for this extension,
+    /// so a binding converts each line once. A kind answer tags the
+    /// run at the cursor; anything else leaves the byte as text, the
+    /// way tier 2 treats literal and node decisions.
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let Some(hook) = &self.hooks.inline_trigger else {
             return;
         };
-        let pos = u32::try_from(ctx.line_prefix().len()).unwrap_or(u32::MAX);
-        let prefix = String::from_utf8_lossy(ctx.line_prefix());
-        let rest = String::from_utf8_lossy(ctx.rest_of_line());
-        let line = format!("{prefix}{rest}");
-        let Some(decision) = self.call_result(|| hook(&line, pos)) else {
+        let line = ctx.line();
+        let pos = u32::try_from(line.column).unwrap_or(u32::MAX);
+        let line_id = self
+            .line_ids
+            .lock()
+            .expect("the line id mutex stays sound")
+            .id(line.serial);
+        let Some(decision) = self.call_result(|| hook(line.text, pos, line_id)) else {
             return;
         };
         let kind = match &decision {
             TriggerDecision::Delimiter(kind) => kind,
-            TriggerDecision::Node(claim) => &claim.kind,
+            TriggerDecision::Node(claim) | TriggerDecision::Bracket(claim) => &claim.kind,
         };
         if !self.owns_kind(kind) {
             self.latch(format!(
@@ -2508,6 +2583,19 @@ impl Extension for HostExtension {
                 let rest = ctx.rest_of_line().len();
                 let take = (claim.take as usize).clamp(1, rest.max(1));
                 ctx.emit_node(take, &claim.kind, claim.attrs);
+            }
+            TriggerDecision::Bracket(claim) => {
+                // The marker lies on the line and ends with `[`;
+                // anything else is the host's mistake.
+                let take = claim.take as usize;
+                if take > ctx.rest_of_line().len()
+                    || !ctx.open_bracket(take, &claim.kind, claim.attrs)
+                {
+                    self.latch(format!(
+                        "extension `{}` answered inline-trigger with a bracket marker of {take} bytes that does not end with `[` on the line",
+                        self.name
+                    ));
+                }
             }
         }
     }

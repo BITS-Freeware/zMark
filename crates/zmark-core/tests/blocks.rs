@@ -145,16 +145,23 @@ fn nul_replacement_lines() {
 
 #[test]
 fn code_span_backtick_memo() {
-    // The reference parser's backtick memo table: after an unmatched
-    // longer run has scanned the subject, later runs of a length whose
-    // last recorded position is at or before the current position are
-    // treated as literal, even when a closer would exist.
-    assert_eq!(html("``a`b`c`d`"), "<p>``a<code>b</code>c`d`</p>");
+    // The backtick memo table: after an unmatched longer run has
+    // scanned the subject, a later scan for a shorter span's closer
+    // must not overwrite the furthest run it recorded, or the next
+    // span of that length stays literal. cmark 0.31.2 does overwrite
+    // it; the specification and commonmark.js form every span
+    // (decision 0082).
+    assert_eq!(
+        html("``a`b`c`d`"),
+        "<p>``a<code>b</code>c<code>d</code></p>"
+    );
     assert_eq!(html("a`b`c`d`"), "<p>a<code>b</code>c<code>d</code></p>");
     assert_eq!(
         html("``\u{0}`F`\u{0}`F`"),
-        "<p>``\u{fffd}<code>F</code>\u{fffd}`F`</p>"
+        "<p>``\u{fffd}<code>F</code>\u{fffd}<code>F</code></p>"
     );
+    // A run with no closer at all still stays literal.
+    assert_eq!(html("``a`b`c`d"), "<p>``a<code>b</code>c`d</p>");
 }
 
 #[test]

@@ -282,7 +282,15 @@ fn without_lazy_whitespace(html: &str) -> String {
 ///   0.31.2 steps over the line ending and writes it into the link. Its
 ///   output then has a destination with an escaped backslash and line
 ///   ending that zMark's has not.
+/// - A code span follows a run of backticks that has no closer. cmark
+///   0.31.2 overwrites its memo of the furthest run of each length
+///   while scanning for that span's closer, so later spans of the same
+///   length stay literal; the specification and commonmark.js form
+///   them (decision 0082). See [`code_span_memo`].
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
+    if code_span_memo(input, theirs, false) {
+        return true;
+    }
     if input.contains("\\\n")
         && url_attributes(theirs).any(|url| url.contains("%5C%0A"))
         && !url_attributes(ours).any(|url| url.contains("%5C%0A"))
@@ -310,6 +318,23 @@ fn explained(input: &str, ours: &str, theirs: &str) -> bool {
         .iter()
         .any(|def| !def.titled);
     dropped_title && without_titles(ours) == without_titles(theirs)
+}
+
+/// Whether `input` renders as `theirs` once zMark follows cmark
+/// 0.31.2's backtick memo, so the code spans that bug leaves literal
+/// are the whole difference. `omit` selects the raw HTML policy the
+/// comparison uses.
+fn code_span_memo(input: &str, theirs: &str, omit: bool) -> bool {
+    let mut options = zmark_core::extension::Options::new();
+    options.reference_code_span_memo(true);
+    if omit {
+        options.raw_html(zmark_core::extension::RawHtml::Omit);
+    }
+    let html = zmark_core::basic_html::render_with(
+        &zmark_core::parser::parse_with(input, &options),
+        &options,
+    );
+    html == theirs
 }
 
 #[test]
@@ -377,7 +402,7 @@ fn omit_policy_against_reference_safe_mode() {
             &zmark_core::parser::parse_with(&input, &options),
             &options,
         );
-        if ours != theirs {
+        if ours != theirs && !code_span_memo(&input, &theirs, true) {
             failures += 1;
             if first_difference.is_none() {
                 first_difference = Some((input, ours, theirs));

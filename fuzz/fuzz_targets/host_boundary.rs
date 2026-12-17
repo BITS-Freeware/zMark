@@ -145,7 +145,7 @@ struct HostVTable {
     >,
     block_close: Option<unsafe extern "C" fn(*mut c_void, *mut Rendered) -> i32>,
     inline_trigger: Option<
-        unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, *mut InlineDecision) -> i32,
+        unsafe extern "C" fn(*mut c_void, *const u8, usize, u32, u64, *mut InlineDecision) -> i32,
     >,
     inline_bracket:
         Option<unsafe extern "C" fn(*mut c_void, *const u8, usize, *mut InlineDecision) -> i32>,
@@ -415,6 +415,7 @@ unsafe extern "C" fn trigger(
     _line: *const u8,
     _len: usize,
     _pos: u32,
+    _line_id: u64,
     out: *mut InlineDecision,
 ) -> i32 {
     let host = unsafe { host(ctx) };

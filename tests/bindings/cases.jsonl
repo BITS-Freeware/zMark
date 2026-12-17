@@ -1163,12 +1163,13 @@
 {"name": "math 5", "options": ["math"], "source": "$$ x $$ and $$a$$\n"}
 {"name": "math 6", "options": ["math"], "source": "\\$a$ and $a\\$b$\n"}
 {"name": "math 7", "options": ["math"], "source": "`$a$` and $`a`$\n"}
-{"name": "math 8", "options": ["math"], "source": "*$a$* and $*a*$\n"}
+{"name": "math 8", "options": ["math"], "source": "*$a$* and $a*b*c$ and $x_1 + y_2$ and $a<b$\n"}
 {"name": "math 9", "options": ["math"], "source": "b $ c$\n"}
 {"name": "math 10", "options": ["math"], "source": "$a$$b$$\n"}
 {"name": "math 11", "options": ["math"], "source": "$$a\nb$$\n"}
 {"name": "math 12", "options": ["math"], "source": "$a\nb$\n"}
 {"name": "math 13", "options": ["math"], "source": "$a\n\nb\n"}
+{"name": "math 14", "options": ["math"], "source": "$$ a$ b$$\n"}
 {"name": "wiki_links 1", "options": ["wiki_links"], "source": "[[Page]]\n"}
 {"name": "wiki_links 2", "options": ["wiki_links"], "source": "[[Page|see the page]]\n"}
 {"name": "wiki_links 3", "options": ["wiki_links"], "source": "[[Page]](x)\n"}

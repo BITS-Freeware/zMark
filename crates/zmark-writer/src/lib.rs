@@ -1682,12 +1682,33 @@ impl<'a, 's> Writer<'a, 's> {
                     },
                 ));
             }
+            Node::Extension(ext)
+                if matches!(
+                    self.syntax.builtin(&ext.kind),
+                    Some(Builtin::MathInline | Builtin::MathDisplay)
+                ) =>
+            {
+                // Math holds its source in `value` (decision 0082), which
+                // is written as it was read, between dollar runs no run
+                // inside it can close.
+                let value = ext
+                    .attrs
+                    .iter()
+                    .find(|(name, _)| name.as_str() == "value")
+                    .and_then(|(_, value)| match value {
+                        zmark_core::extension::AttrValue::Str(text) => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or("");
+                out.push_str(&encode_math(
+                    value,
+                    self.syntax.builtin(&ext.kind) == Some(Builtin::MathDisplay),
+                ));
+            }
             Node::Extension(ext) => {
                 let delimiter = match self.syntax.builtin(&ext.kind) {
                     Some(Builtin::Strikethrough) => Some("~~"),
                     Some(Builtin::Mark) => Some("=="),
-                    Some(Builtin::MathInline) => Some("$"),
-                    Some(Builtin::MathDisplay) => Some("$$"),
                     _ => None,
                 };
                 let kids = arena.children(id);
@@ -2396,6 +2417,37 @@ fn longest_run(text: &str, ch: char) -> usize {
         }
     }
     longest
+}
+
+/// Writes a math span's source between dollar runs: one dollar for
+/// inline math, and for display math the shortest run of two or more
+/// that no run of dollars in the source matches, so none closes early.
+fn encode_math(value: &str, display: bool) -> String {
+    let mut fence = 1;
+    if display {
+        fence = 2;
+        let runs = dollar_runs(value);
+        while runs.contains(&fence) {
+            fence += 1;
+        }
+    }
+    let fence = "$".repeat(fence);
+    format!("{fence}{value}{fence}")
+}
+
+/// The lengths of the runs of dollar signs in `text`.
+fn dollar_runs(text: &str) -> Vec<usize> {
+    let mut runs = Vec::new();
+    let mut current = 0usize;
+    for c in text.chars().chain(std::iter::once(' ')) {
+        if c == '$' {
+            current += 1;
+        } else if current > 0 {
+            runs.push(current);
+            current = 0;
+        }
+    }
+    runs
 }
 
 /// Wraps raw code span content in a backtick fence that cannot collide with

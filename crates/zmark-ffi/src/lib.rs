@@ -45,15 +45,15 @@ pub use highlighter::{ZMarkHighlight, ZMarkHighlighter};
 pub use host::{
     ZMARK_ATTR_BOOL, ZMARK_ATTR_INT, ZMARK_ATTR_STR, ZMARK_CONTINUE_CLOSE_LINE,
     ZMARK_CONTINUE_KEEP, ZMARK_INCREMENTAL_BLOCK_LOCAL, ZMARK_INCREMENTAL_BLOCK_LOCAL_PASS,
-    ZMARK_INCREMENTAL_FULL_PARSE, ZMARK_INLINE_DELIMITER, ZMARK_INLINE_LITERAL, ZMARK_INLINE_NODE,
-    ZMARK_OPTION_BOOL, ZMARK_OPTION_NUMBER, ZMARK_OPTION_STRING, ZMARK_OUT_HTML, ZMARK_OUT_NONE,
-    ZMARK_START_CLAIM, ZMARK_START_COLUMNS, ZMARK_START_REST, ZMARK_START_WHOLE_LINE, ZMarkAttr,
-    ZMarkChild, ZMarkChildFetch, ZMarkContinueDecision, ZMarkFreeCtx, ZMarkHookBeginRender,
-    ZMarkHookBracket, ZMarkHookClose, ZMarkHookContinue, ZMarkHookDocumentSuffix, ZMarkHookInit,
-    ZMarkHookLook, ZMarkHookPostProcess, ZMarkHookRender, ZMarkHookRenderKind,
-    ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger, ZMarkHostVTable,
-    ZMarkInlineDecision, ZMarkKindDecl, ZMarkOptionValue, ZMarkRendered, ZMarkSpan,
-    ZMarkStartDecision,
+    ZMARK_INCREMENTAL_FULL_PARSE, ZMARK_INLINE_BRACKET, ZMARK_INLINE_DELIMITER,
+    ZMARK_INLINE_LITERAL, ZMARK_INLINE_NODE, ZMARK_OPTION_BOOL, ZMARK_OPTION_NUMBER,
+    ZMARK_OPTION_STRING, ZMARK_OUT_HTML, ZMARK_OUT_NONE, ZMARK_START_CLAIM, ZMARK_START_COLUMNS,
+    ZMARK_START_REST, ZMARK_START_WHOLE_LINE, ZMarkAttr, ZMarkChild, ZMarkChildFetch,
+    ZMarkContinueDecision, ZMarkFreeCtx, ZMarkHookBeginRender, ZMarkHookBracket, ZMarkHookClose,
+    ZMarkHookContinue, ZMarkHookDocumentSuffix, ZMarkHookInit, ZMarkHookLook, ZMarkHookPostProcess,
+    ZMarkHookRender, ZMarkHookRenderKind, ZMarkHookRenderOverride, ZMarkHookStart,
+    ZMarkHookTrigger, ZMarkHostVTable, ZMarkInlineDecision, ZMarkKindDecl, ZMarkOptionValue,
+    ZMarkRendered, ZMarkSpan, ZMarkStartDecision,
 };
 
 /// The outcome of an FFI call.

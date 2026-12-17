@@ -87,9 +87,10 @@ static const zmark_attr *find_attr(const zmark_attr *attrs, size_t len, const ch
 }
 
 static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos,
-                        zmark_inline_decision *out) {
+                        uint64_t line_id, zmark_inline_decision *out) {
     static zmark_attr attr;
     (void)ctx;
+    (void)line_id;
     if (pos + 2 > line_len || line[pos + 1] != '{') {
         return 0;
     }
@@ -111,6 +112,53 @@ static int site_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_
         }
     }
     return 0;
+}
+
+/* `^[` opens an inline note's bracket (decision 0082). */
+static int note_trigger(void *ctx, const uint8_t *line, size_t line_len, uint32_t pos,
+                        uint64_t line_id, zmark_inline_decision *out) {
+    (void)ctx;
+    (void)line_id;
+    if (pos + 2 > line_len || line[pos + 1] != '[') {
+        return 0;
+    }
+    out->tag = ZMARK_INLINE_BRACKET;
+    out->kind.data = (const uint8_t *)"note";
+    out->kind.len = 4;
+    out->end = 2;
+    out->attrs = NULL;
+    out->attrs_len = 0;
+    return 1;
+}
+
+static char note_buffer[256];
+
+static int note_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
+                            const zmark_attr *attrs, size_t attrs_len,
+                            const zmark_child *children, size_t children_len,
+                            size_t source_start, size_t source_end, zmark_rendered *out) {
+    size_t used = 0;
+    (void)ctx;
+    (void)source_start;
+    (void)source_end;
+    (void)attrs;
+    (void)attrs_len;
+    if (kind_len != 4 || memcmp(kind, "note", 4) != 0) {
+        return 0;
+    }
+    used += (size_t)snprintf(note_buffer, sizeof(note_buffer), "<aside>");
+    for (size_t i = 0; i < children_len && used < sizeof(note_buffer); i++) {
+        used += (size_t)snprintf(note_buffer + used, sizeof(note_buffer) - used, "%.*s",
+                                 (int)children[i].html.len,
+                                 (const char *)children[i].html.data);
+    }
+    if (used < sizeof(note_buffer)) {
+        used += (size_t)snprintf(note_buffer + used, sizeof(note_buffer) - used, "</aside>");
+    }
+    out->tag = ZMARK_OUT_HTML;
+    out->html.data = (const uint8_t *)note_buffer;
+    out->html.len = used < sizeof(note_buffer) ? used : sizeof(note_buffer) - 1;
+    return 1;
 }
 
 static int site_render_kind(void *ctx, const uint8_t *kind, size_t kind_len,
@@ -783,6 +831,36 @@ int main(void) {
         status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
         CHECK(status == ZMARK_ERR_INVALID && strstr(err, "document") != NULL,
               "rendering the document kind is refused: %s", err);
+        zmark_options_free(options);
+    }
+
+    /* A trigger opens a bracket whose content spans lines (decision 0082). */
+    {
+        zmark_kind_decl kind = {{(const uint8_t *)"note", 4}, 1, 1, NULL, 0};
+        zmark_span kinds_rendered[1] = {{(const uint8_t *)"note", 4}};
+        static const uint8_t triggers[1] = {'^'};
+        zmark_host_vtable vtable;
+        memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
+        vtable.name.data = (const uint8_t *)"notes";
+        vtable.name.len = 5;
+        vtable.kinds = &kind;
+        vtable.kinds_len = 1;
+        vtable.triggers = triggers;
+        vtable.triggers_len = 1;
+        vtable.inline_trigger = note_trigger;
+        vtable.render_kinds = kinds_rendered;
+        vtable.render_kinds_len = 1;
+        vtable.render_kind = note_render_kind;
+        zmark_options *options = zmark_options_create();
+        err[0] = '\0';
+        status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "a note extension is enabled: %s", err);
+        const char *source = "Soft ^[line one\nline two *em*] here\n";
+        html = render_with(options, source, strlen(source), err, sizeof(err), &len);
+        CHECK(html != NULL &&
+                  strcmp(html, "<p>Soft <aside>line one\nline two <em>em</em></aside> here</p>\n") == 0,
+              "a bracket trigger keeps inline children across lines: %s", html ? html : err);
         zmark_options_free(options);
     }
 

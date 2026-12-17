@@ -75,6 +75,10 @@
     "thematic-break-blank": {
       "label": "cmark-gfm-bug",
       "reason": "A thematic break in a list item followed by a blank line and another block. cmark-gfm keeps the break open across the blank line, so the break never records it, and leaves the list tight. The specification's looseness rule makes the list loose, as cmark 0.31.2, commonmark.js and zMark do."
+    },
+    "code-span-memo": {
+      "label": "reference-bug",
+      "reason": "After a run of backticks with no closer, cmark-gfm and cmark 0.31.2 overwrite their memo of the furthest run of each length while scanning for a later code span's closer, so every code span after the first one in that paragraph stays literal (```` ```a `c` `c` ```` forms only the first). The specification and commonmark.js form every span, and so does zMark (decision 0082)."
     }
   },
   "cases": {
@@ -398,6 +402,13 @@
     "structured 747": "lazy-whitespace",
     "structured 758": "fence-tab-indent",
     "structured 776": "lazy-whitespace",
-    "structured 803": "lazy-whitespace"
+    "structured 803": "lazy-whitespace",
+    "generated 1187": "code-span-memo",
+    "generated 1238": "code-span-memo",
+    "fuzz to_html 12cf2131d66c": "code-span-memo",
+    "fuzz to_html 368678b03588": "code-span-memo",
+    "fuzz to_html 94948b46f91b": "code-span-memo",
+    "fuzz to_html d02584727d3b": "code-span-memo",
+    "fuzz parse_document be1d78830819": "code-span-memo"
   }
 }

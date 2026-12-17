@@ -308,6 +308,45 @@ class GenericHooks(unittest.TestCase):
         )
         self.assertEqual(zmark.render_html("plain {x}\n", options), "<p>plain {x}</p>\n")
 
+    def test_a_trigger_opens_a_bracket_across_lines(self):
+        # Decision 0082: the content up to the matching `]` becomes the
+        # node's children, inline markup and line breaks included.
+        ext = zmark.HostExtension(
+            "notes",
+            {"note": []},
+            ["^"],
+            inline_trigger=lambda line, pos: (
+                {"kind": "note", "open": 2} if line.startswith("^[", pos) else None
+            ),
+            render_kinds=["note"],
+            render_kind=lambda kind, attrs, children, span: (
+                "<aside>" + "".join(html for _, html in children) + "</aside>"
+            ),
+        )
+        options = zmark.Options()
+        options.enable_host(ext)
+        self.assertEqual(
+            zmark.render_html("é ^[line one\nline two *em* [^1]] here\n", options),
+            "<p>é <aside>line one\nline two <em>em</em> [^1]</aside> here</p>\n",
+        )
+        self.assertEqual(zmark.render_html("a ^[b\n", options), "<p>a ^[b</p>\n")
+
+    def test_a_trigger_claim_cannot_both_take_and_open(self):
+        ext = zmark.HostExtension(
+            "both",
+            {"note": []},
+            ["^"],
+            inline_trigger=lambda line, pos: {"kind": "note", "take": 2, "open": 2},
+        )
+        options = zmark.Options()
+        options.enable_host(ext)
+        document = zmark.Document("^[a]\n", options)
+        self.assertEqual(document.html(), "<p>^[a]</p>\n")
+        self.assertTrue(
+            any("both 'take' and 'open'" in problem.message for problem in document.problems()),
+            document.problems(),
+        )
+
     def test_a_trigger_claim_needs_a_declared_kind(self):
         ext = zmark.HostExtension(
             "loose",

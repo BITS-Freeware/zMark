@@ -291,10 +291,14 @@ if (Symbol.dispose) Document.prototype[Symbol.dispose] = Document.prototype.free
  * `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
  * children)`, `renderOverride(kind, attrs, children)`,
  * `renderKind(kind, attrs, children, span)`, `beginRender()`,
- * `documentSuffix()` and `fillSlot(key)`. `inlineTrigger` returns a kind name to tag the
- * delimiter run at the cursor, or `{ kind, take, attrs? }` to claim
- * `take` characters from the cursor as one node. Its `column`, a
- * claim's `take` and a bracket claim's `end` count UTF-16 code units,
+ * `documentSuffix()` and `fillSlot(key)`. `inlineTrigger` returns a
+ * kind name to tag the delimiter run at the cursor, `{ kind, take,
+ * attrs? }` to claim `take` characters from the cursor as one node,
+ * or `{ kind, open, attrs? }` to take `open` characters ending with
+ * `[` (such as `^[`) as a bracket whose content, up to the matching
+ * `]` and across lines, becomes the node's children. Its `column`, a
+ * claim's `take` and `open`, and a bracket claim's `end` count UTF-16
+ * code units,
  * the way JS strings index, so `text.slice(column)` is the rest of
  * the line. `renderKind` sees the
  * node's data as attributes, its children as `[kind, html]` pairs and

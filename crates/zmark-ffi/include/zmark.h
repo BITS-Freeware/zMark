@@ -125,6 +125,12 @@
 #define ZMARK_INLINE_NODE 2
 
 /**
+ * Inline (`inline-trigger` only): open a bracket whose content
+ * becomes a node's children.
+ */
+#define ZMARK_INLINE_BRACKET 3
+
+/**
  * A hook outcome: no HTML, no decision, decline.
  *
  * A C-surface value only: the Rust side declines by returning `None`.
@@ -512,6 +518,11 @@ typedef int32_t (*zmark_hook_close)(void *ctx, struct zmark_rendered *out);
  *   least the trigger byte, at most the rest of the line) as one
  *   inline node of `kind` with no children, the attributes carrying
  *   what the span holds (decision 0061).
+ * * [`ZMARK_INLINE_BRACKET`] — from the `inline-trigger` hook, take
+ *   the `end` bytes from the cursor, which must end with `[`, as the
+ *   marker of a bracket: the content up to its matching `]`, across
+ *   line breaks, becomes the children of one inline node of `kind`
+ *   (decision 0082). A marker never closed stays text.
  */
 typedef struct zmark_inline_decision {
   /**
@@ -525,7 +536,8 @@ typedef struct zmark_inline_decision {
   /**
    * For the node tag: the content length to keep from a bracket
    * group (the whole group when it reaches past the content), or the
-   * span length to claim from a trigger.
+   * span length to claim from a trigger. For the bracket tag: the
+   * marker's length.
    */
   uint32_t end;
   /**
@@ -545,12 +557,17 @@ typedef struct zmark_inline_decision {
  * Writes a `zmark_inline_decision` into `out` and returns `1`,
  * returns `0` to leave the byte as text, or returns negative on
  * failure. `pos` is the prefix's length: the line is the prefix
- * before the cursor joined with the rest of the line.
+ * before the cursor joined with the rest of the line. `line_id` is
+ * the same for every call on one line and never repeats for this
+ * extension, so a host that copies the line into its own string type
+ * can copy it once per line; the `line` pointer itself is valid for
+ * the call only.
  */
 typedef int32_t (*zmark_hook_trigger)(void *ctx,
                                       const uint8_t *line,
                                       size_t line_len,
                                       uint32_t pos,
+                                      uint64_t line_id,
                                       struct zmark_inline_decision *out);
 
 /**

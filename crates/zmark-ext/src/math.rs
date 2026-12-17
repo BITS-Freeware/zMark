@@ -1,25 +1,31 @@
 //! Built-in inline math: `$…$` renders as an inline math span and
-//! `$$…$$` as a display math span, with the parsed inline content as
-//! the node's children.
+//! `$$…$$` as a display math span. The content between the dollar runs
+//! is TeX source, kept as written, as pandoc, GitHub, comrak and
+//! micromark keep it: `$a*b*c$` holds `a*b*c`, not emphasis
+//! (decision 0082, which replaces decision 0047's parsed content).
 //!
-//! The semantics are the declarative tier's `[[inline_span]]` rules,
-//! applied to the dollar delimiters, plus the shape decision 0047
-//! records: a run of dollars pushes one delimiter tagged with the kind
-//! its length selects — `math_inline` for a single dollar,
-//! `math_display` for two or more — and a pair matches only when both
-//! runs are the same byte and the same kind. That keeps `$` and `$$`
-//! apart by construction: `$$$x$$$` is a display pair, `$x$` an inline
-//! pair, and neither half of one can close the other.
+//! A span is found the way a code span is: a run of dollars opens, and
+//! the next run of exactly as many dollars closes, anywhere in the rest
+//! of the paragraph, so a span may cross soft breaks. One dollar is the
+//! inline kind (`math_inline`), two or more the display kind
+//! (`math_display`); `$$$x$$$` is a display span and a lone `$` inside
+//! `$$a$b$$` is content. A backslash makes the byte after it content,
+//! so `\$` does not close and stays in the TeX source, where it means
+//! a dollar sign.
 //!
-//! Inline `$…$` follows the tier's border guards exactly (`$ x$`,
-//! `$5$`, `5$x$` and `$x $` stay literal; interior spaces are fine).
-//! Display `$$` runs carry no border guards — the reference scanner
-//! has none for two or more dollars — but the ordinary flanking rules
-//! still gate them, so `$$ $$` stays literal. Spans may cross soft
-//! breaks inside one paragraph (the `multiline` default), which is
-//! what lets display math hold a multi-line body.
+//! The border guards: no opener is followed by a space or line ending,
+//! and no closer follows one, so `$ x$`, `$x $` and `$$ x $$` stay
+//! literal. A single dollar also does not open before a digit or after
+//! one, so `$5$` and `5$x$` stay literal. A run that does not open
+//! stays literal as a whole.
+//!
+//! The node holds the source in its `value` attribute and has no
+//! children, so no pass (autolink, smart typography, an extension's
+//! post-process hook) rewrites a formula.
 
-use zmark_core::extension::{Extension, InlineTriggerCtx, KindDecl, Name, Run, StreamNode};
+use zmark_core::extension::{
+    AttrValue, ExtNode, Extension, InlineTriggerCtx, KindDecl, Name, StreamNode,
+};
 
 /// The built-in math extension.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +52,7 @@ impl Extension for Math {
     }
 
     fn block_start_bytes(&self) -> Option<&[u8]> {
-        // An inline delimiter only.
+        // An inline span only.
         Some(&[])
     }
 
@@ -59,14 +65,14 @@ impl Extension for Math {
             KindDecl {
                 kind: Self::INLINE.to_owned(),
                 container: false,
-                inline_text: true,
-                attrs: Vec::new(),
+                inline_text: false,
+                attrs: vec!["value".to_owned()],
             },
             KindDecl {
                 kind: Self::DISPLAY.to_owned(),
                 container: false,
-                inline_text: true,
-                attrs: Vec::new(),
+                inline_text: false,
+                attrs: vec!["value".to_owned()],
             },
         ]
     }
@@ -76,29 +82,34 @@ impl Extension for Math {
     }
 
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
-        let mut run: Run = ctx.scan_run();
-        // One dollar is the inline kind; two or more are display, per
-        // the shape decision 0047 records. The stack cell's kind is
-        // what a matching run must agree on, so the pair never mixes.
-        let kind = if run.length == 1 {
+        let rest = ctx.rest_of_line();
+        let length = rest.iter().take_while(|&&byte| byte == b'$').count();
+        if length == 0 {
+            return;
+        }
+        let kind = if length == 1 {
             Self::INLINE
         } else {
             Self::DISPLAY
         };
-        if run.length == 1 && run.can_open && !math_open_allowed(ctx, run.length) {
-            // The tier's border guards: an opener needs a non-space,
-            // non-digit character right after the run and no digit
-            // right before it; a closer needs a non-space character
-            // right before it. The flanking verdicts already hold the
-            // space halves (a left-flanking run is followed by a
-            // non-space, a right-flanking one preceded by one, and the
-            // line ends count as space), so only the digits remain. A
-            // narrowed run must not match as the side the guard
-            // declined.
-            run.can_open = false;
-        }
-        if run.can_open || run.can_close {
-            ctx.push_delim(&run, Name::from_static(kind));
+        let opens = match rest.get(length) {
+            None | Some(b' ' | b'\t' | b'\n' | b'\r') => false,
+            // A run that ends its line is followed by a line ending.
+            Some(_) => length > 1 || math_open_allowed(ctx, rest[length]),
+        };
+        let span = if opens {
+            ctx.literal_span(length, true, true)
+        } else {
+            None
+        };
+        match span {
+            Some(span) => {
+                let value = AttrValue::Str(span.content.to_owned());
+                ctx.emit_node(span.len, kind, vec![(Name::from_static("value"), value)]);
+            }
+            // The run stays literal as a whole, so no shorter run
+            // starts inside it.
+            None => ctx.emit_text(length, "$".repeat(length)),
         }
     }
 
@@ -107,10 +118,17 @@ impl Extension for Math {
     }
 
     fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
-        match node.node().kind.as_str() {
-            Self::INLINE => out.push_str("<span data-math-style=\"inline\">"),
-            Self::DISPLAY => out.push_str("<span data-math-style=\"display\">"),
-            _ => {}
+        let node = node.node();
+        let style = match node.kind.as_str() {
+            Self::INLINE => "inline",
+            Self::DISPLAY => "display",
+            _ => return,
+        };
+        out.push_str("<span data-math-style=\"");
+        out.push_str(style);
+        out.push_str("\">");
+        if let Some(value) = math_value(node) {
+            zmark_core::basic_html::escape_html_into(out, value);
         }
     }
 
@@ -121,22 +139,20 @@ impl Extension for Math {
     }
 }
 
-/// The digit half of the inline math rule for an opening delimiter:
-/// the character right after the run must not be a digit, nor the one
-/// right before it — `$5$` and `5$x$` stay literal. That is the border
-/// form of the rule that math content never starts with or follows a
-/// digit. The space half (`$ x$`) is the flanking rule's.
-fn math_open_allowed(ctx: &InlineTriggerCtx<'_, '_, '_, '_>, run_len: usize) -> bool {
-    if ctx
-        .rest_of_line()
-        .first()
-        .is_some_and(|byte| byte.is_ascii_digit())
-    {
-        return false;
-    }
-    let before = ctx.line_prefix();
-    match before.len().checked_sub(run_len + 1) {
-        Some(at) => !before[at].is_ascii_digit(),
-        None => true,
-    }
+/// A math node's TeX source, its `value` attribute.
+fn math_value(node: &ExtNode) -> Option<&str> {
+    node.attrs
+        .iter()
+        .find(|(name, _)| name.as_str() == "value")
+        .and_then(|(_, value)| match value {
+            AttrValue::Str(text) => Some(text.as_str()),
+            _ => None,
+        })
+}
+
+/// The digit guard of a single-dollar opener: the byte after the run
+/// (`next`) must not be a digit, nor the byte before it, so `$5$` and
+/// `5$x$` stay literal.
+fn math_open_allowed(ctx: &InlineTriggerCtx<'_, '_, '_, '_>, next: u8) -> bool {
+    !next.is_ascii_digit() && !ctx.preceding().is_some_and(|byte| byte.is_ascii_digit())
 }

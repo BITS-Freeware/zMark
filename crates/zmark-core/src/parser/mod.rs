@@ -260,6 +260,7 @@ pub(crate) fn parse_reusing<'a>(
     }
     let mut parser = Parser::new(src, scratch).extensions(extensions);
     parser.max_nesting = options.nesting_limit();
+    parser.reference_code_span_memo = options.uses_reference_code_span_memo();
     let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
     if !options.is_empty() {
         for ext in options.extensions() {
@@ -596,6 +597,9 @@ struct Parser<'a, 'ext> {
     /// it was empty below a list that the previous line also reached
     /// blank, so nothing below the list changed.
     blank_repeat: bool,
+    /// See `Options::reference_code_span_memo`; the differential tests'
+    /// switch, off otherwise.
+    pub(crate) reference_code_span_memo: bool,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -1061,6 +1065,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             extensions: None,
             max_nesting: None,
             thematic_dead: std::cell::Cell::new((0, 0)),
+            reference_code_span_memo: false,
             extension_frames: std::mem::take(&mut scratch.extension_frames),
             blank_repeat: false,
             visited_paragraphs: std::mem::take(&mut scratch.visited_paragraphs),
@@ -1835,6 +1840,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Runs the registered extensions' block-start hooks for the
     /// current line, in registration order, until one opens a block.
     /// Returns the new block's node then.
+    ///
+    /// When the deepest open block is a leaf block of an extension (one
+    /// that holds no blocks, such as a table), its owner is offered the
+    /// line last: a block another extension starts there interrupts it,
+    /// as a core block start does, and the owner's own continuation is
+    /// the fallback, as a paragraph's is (decision 0082). So a footnote
+    /// definition under a table row ends the table, as in cmark-gfm.
     fn extension_starts(
         &mut self,
         cursor: &mut Cursor<'_>,
@@ -1876,7 +1888,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 .visited_paragraphs
                 .contains(&self.open.last().unwrap().id);
         let container_fits = self.may_open_container(self.open.len());
-        for (index, extension) in extensions.iter().enumerate() {
+        let leaf_owner = match self.open.last().unwrap().kind {
+            OpenKind::Extension { index, .. }
+                if extensions
+                    .get(index)
+                    .is_some_and(|owner| !owner.contains_blocks()) =>
+            {
+                Some(index)
+            }
+            _ => None,
+        };
+        let order = (0..extensions.len())
+            .filter(|&index| Some(index) != leaf_owner)
+            .chain(leaf_owner);
+        for index in order {
+            let extension = &extensions[index];
             if visited {
                 break;
             }
@@ -2285,6 +2311,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let session = &mut scratch.inline;
         // The extensions' dispatch tables belong to this parse's options.
         session.begin_parse(self.src.len());
+        session.reference_memo = self.reference_code_span_memo;
         // One join buffer reused across every leaf block's inline text.
         let text = &mut scratch.join;
         // Which extension kinds hold inline text, from their

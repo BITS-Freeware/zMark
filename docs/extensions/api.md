@@ -343,6 +343,26 @@ kind: `#tag`, `{{variable}}`, `@mention`. The claim takes at least the
 trigger byte and at most the rest of the line, and its attributes
 carry what the span holds.
 
+## Opening a bracket
+
+Syntax whose content is Markdown, such as an inline note `^[...]`,
+needs children rather than attributes. A trigger hook calls
+`InlineTriggerCtx::open_bracket(take, kind, attrs)` with a marker that
+ends with `[`. The engine treats it as a link's opening bracket: the
+content is parsed as usual, across line breaks within the paragraph,
+with code, links, emphasis and nested brackets inside, and the
+matching `]` makes one node of `kind` whose children are that content.
+No link is looked for after the `]`, emphasis never pairs across it,
+and a marker never closed stays text, as an unclosed `[` does. A
+bracket opened this way does not count for `in_bracket`, so autolinks
+still form inside a note; `in_extension_bracket` tells a match that
+the next unbalanced `]` closes the bracket, and the built-in autolink
+ends a URL before it. Footnote references inside resolve against the
+page's definitions. Host bindings reach it through the trigger
+hook's bracket decision: `ZMARK_INLINE_BRACKET` in C, `{ kind, open }`
+in JS, `{"kind": ..., "open": n}` in Python and `.bracket` in Swift
+(decision 0082).
+
 ## Before and after a render
 
 `begin_render` runs before any node of a render, so a hook can reset

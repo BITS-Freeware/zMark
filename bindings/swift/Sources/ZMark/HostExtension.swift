@@ -90,8 +90,10 @@ public enum ZMarkContinue: Equatable {
 }
 
 /// An inline decision: leave the bytes as text, tag the scanned run with
-/// a kind, or claim a node — from `inlineBracket`, the bracket group's
-/// content; from `inlineTrigger`, a whole span from the cursor.
+/// a kind, claim a node — from `inlineBracket`, the bracket group's
+/// content; from `inlineTrigger`, a whole span from the cursor — or,
+/// from `inlineTrigger`, open a bracket whose content becomes a node's
+/// children.
 public enum ZMarkInline: Equatable {
     /// Leave the bytes as text.
     case literal
@@ -105,6 +107,12 @@ public enum ZMarkInline: Equatable {
     /// rest of the line) as one node with no children, its attributes
     /// carrying what the span holds.
     case node(kind: String, end: UInt32, attributes: [ZMarkAttribute])
+    /// From `inlineTrigger` only: take the `open` bytes from the cursor,
+    /// which must end with `[`, as a bracket's marker (such as `^[`);
+    /// the content up to the matching `]`, across line breaks, becomes
+    /// the children of one node of the kind. A marker never closed stays
+    /// text (decision 0082).
+    case bracket(kind: String, open: UInt32, attributes: [ZMarkAttribute])
 }
 
 /// The extension's hooks. Each is optional; a `nil` hook declines
@@ -376,8 +384,8 @@ extension ZMarkOptions {
             inline_trigger:
                 box.hooks.inlineTrigger == nil
                     ? nil
-                    : { ctx, line, len, pos, out in
-                        hostInlineTrigger(ctx, line, len, pos, out)
+                    : { ctx, line, len, pos, lineID, out in
+                        hostInlineTrigger(ctx, line, len, pos, lineID, out)
                     },
             inline_bracket:
                 box.hooks.inlineBracket == nil
@@ -445,6 +453,10 @@ extension ZMarkOptions {
 final class HostBox {
     let hooks: ZMarkHostHooks
     private var pending: [UnsafeMutableRawPointer] = []
+    /// The line the last `inlineTrigger` call decoded, by the engine's
+    /// line id: every trigger on one line reuses it, so a long line
+    /// full of triggers is decoded once, not once per trigger.
+    var triggerLine: (id: UInt64, text: String)?
 
     init(hooks: ZMarkHostHooks) { self.hooks = hooks }
 
@@ -700,20 +712,35 @@ private func inlineDecision(_ decision: ZMarkInline, _ box: HostBox)
             tag: ZMARK_INLINE_NODE,
             kind: zmark_span(data: box.copy(bytes), len: bytes.count),
             end: end, attrs: attrs.ptr, attrs_len: attrs.len)
+    case .bracket(let kind, let open, let attributes):
+        let bytes = Array(kind.utf8)
+        let attrs = box.attributes(attributes)
+        return zmark_inline_decision(
+            tag: ZMARK_INLINE_BRACKET,
+            kind: zmark_span(data: box.copy(bytes), len: bytes.count),
+            end: open, attrs: attrs.ptr, attrs_len: attrs.len)
     }
 }
 
 private func hostInlineTrigger(
     _ ctx: UnsafeMutableRawPointer?,
     _ line: UnsafePointer<UInt8>?, _ lineLen: Int, _ pos: UInt32,
+    _ lineID: UInt64,
     _ out: UnsafeMutablePointer<zmark_inline_decision>?
 ) -> Int32 {
     let box = Unmanaged<HostBox>.fromOpaque(ctx!).takeUnretainedValue()
     box.clearPending()
-    guard let hook = box.hooks.inlineTrigger, let out,
-          let text = text(line, lineLen) else { return 0 }
+    guard let hook = box.hooks.inlineTrigger, let out else { return 0 }
+    let lineText: String
+    if let cached = box.triggerLine, cached.id == lineID {
+        lineText = cached.text
+    } else {
+        guard let decoded = text(line, lineLen) else { return 0 }
+        box.triggerLine = (lineID, decoded)
+        lineText = decoded
+    }
     do {
-        guard let decision = try hook(text, Int(pos)) else { return 0 }
+        guard let decision = try hook(lineText, Int(pos)) else { return 0 }
         out.pointee = inlineDecision(decision, box)
         return 1
     } catch { return fail(error) }

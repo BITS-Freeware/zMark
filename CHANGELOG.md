@@ -10,6 +10,19 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- Extension brackets (decision 0082): an inline trigger opens a
+  bracket with `InlineTriggerCtx::open_bracket(take, kind, attrs)`,
+  and the content up to its matching `]`, across line breaks, becomes
+  the children of one node, as an inline note `^[...]` needs. Hosts
+  reach it through the trigger hook's bracket decision
+  (`ZMARK_INLINE_BRACKET` in C, `{ kind, open }` in JavaScript,
+  `{"kind": ..., "open": n}` in Python, `.bracket` in Swift).
+  `InlineTriggerCtx::in_extension_bracket` tells a match that the next
+  unbalanced `]` closes such a bracket; the autolink ends a URL there.
+- `InlineTriggerCtx::literal_span` finds a span closed by a run of
+  exactly as many trigger bytes, as a code span is found, in linear
+  time; `InlineTriggerCtx::line` gives a trigger the borrowed line and
+  a serial that is the same for every trigger on it (decision 0082).
 - `Extension::inline_trigger_follow` and `Extension::block_start_bytes`
   (decision 0079): an extension declares the bytes that must follow
   one of its trigger bytes, and the bytes a line must begin with, for
@@ -167,6 +180,16 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Math content is TeX source (decision 0082): `$…$` and `$$…$$` are
+  found as code spans are, never parsed as Markdown, and the node is
+  childless with the source in a `value` attribute. Breaking, before
+  1.0. The CommonMark writer writes math back.
+- The inline trigger hook gets a line id (decision 0082): the C hook
+  `zmark_hook_trigger` takes `uint64_t line_id` before its out
+  parameter and the Rust `TriggerHook` takes three arguments. The
+  JavaScript, Python and Swift bindings convert each line once, so a
+  long line full of triggers is linear where it was quadratic (40,000
+  triggers: 3.3 s to 14 ms in JavaScript). Breaking, before 1.0.
 - Less work per line, per leaf block, and per inline node (decision
   0077). A text that is one stretch of the source maps to it by its
   start and keeps no line record, a line of prose skips the walk over
@@ -364,6 +387,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- Code spans after an unmatched backtick run, as in
+  ``` ``x `a` and `b` ```, rendered as literal text, following a memo
+  bug shared with cmark 0.31.2 and cmark-gfm; they are now code spans,
+  as in the specification and commonmark.js (decision 0082).
+- A footnote definition, or any extension's block start, under a table
+  row became a row; it now ends the table, as in cmark-gfm, whatever
+  order the extensions were registered in (decision 0082).
 - A run of unclosed `<![CDATA[` openers took time quadratic in its
   length (464 ms for 144 KB); an unclosed section is now remembered,
   as unclosed comments already were (decision 0080).
