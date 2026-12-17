@@ -480,6 +480,93 @@ fn trigger_claims_a_whole_span_as_one_node() {
     );
 }
 
+/// `^[` opens a bracket: the note's content, up to its `]` on a later
+/// line, keeps its inline markup as the node's children.
+fn note_hooks() -> HostHooks {
+    let mut built = HostHooks::default();
+    built.inline_trigger = Some(Box::new(|line: &str, pos: u32, _line_id: u64| {
+        if line[pos as usize..].starts_with("^[") {
+            Ok(Some(TriggerDecision::Bracket(NodeClaim {
+                kind: "note".to_string(),
+                attrs: vec![("class".into(), AttrValue::Str("inline".to_string()))],
+                take: 2,
+            })))
+        } else {
+            Ok(None)
+        }
+    }));
+    built.render = Some(Box::new(
+        |kind: &str, attrs: &[(String, String)], children: &str| {
+            assert_eq!(kind, "note");
+            Ok(Some(format!(
+                "<aside class=\"{}\">{children}</aside>",
+                attrs[0].1
+            )))
+        },
+    ));
+    built
+}
+
+fn note_kinds() -> Vec<KindDecl> {
+    vec![KindDecl {
+        kind: "note".to_string(),
+        container: true,
+        inline_text: true,
+        attrs: vec!["class".to_string()],
+    }]
+}
+
+#[test]
+fn trigger_opens_a_bracket_across_lines() {
+    let mut options = Options::new();
+    options
+        .enable_host(extension("notes", note_kinds(), vec![b'^'], note_hooks()))
+        .unwrap();
+    assert_eq!(
+        render("Soft ^[line one\nline two *em* [^1]] here\n", &options),
+        "<p>Soft <aside class=\"inline\">line one\nline two <em>em</em> [^1]</aside> here</p>\n"
+    );
+    // A marker never closed stays text.
+    assert_eq!(render("a ^[b\n", &options), "<p>a ^[b</p>\n");
+}
+
+/// A bracket marker must end with `[` on the line; anything else
+/// latches and leaves the text alone.
+#[test]
+fn trigger_bracket_markers_must_end_with_a_bracket() {
+    for take in [1, 3, u32::MAX] {
+        let hooks = {
+            let mut built = HostHooks::default();
+            built.inline_trigger = Some(Box::new(move |_line: &str, _pos: u32, _line_id: u64| {
+                Ok(Some(TriggerDecision::Bracket(NodeClaim {
+                    kind: "note".to_string(),
+                    attrs: vec![],
+                    take,
+                })))
+            }));
+            built
+        };
+        let mut options = Options::new();
+        options
+            .enable_host(extension("notes", note_kinds(), vec![b'^'], hooks))
+            .unwrap();
+        let document = OwnedDocument::parse("a ^[b]\n", Some(&options)).unwrap();
+        assert_eq!(
+            document.render_html().unwrap(),
+            "<p>a ^[b]</p>\n",
+            "take {take}"
+        );
+        assert!(
+            document
+                .problems()
+                .iter()
+                .any(|problem| problem.message.contains("bracket marker")),
+            "take {take}: {:?}",
+            document.problems()
+        );
+    }
+}
+
 /// A trigger claim for an undeclared kind latches like any other
 /// undeclared kind.
 #[test]

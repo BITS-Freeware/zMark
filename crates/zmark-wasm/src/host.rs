@@ -209,7 +209,6 @@ fn continue_from_js(answer: &JsValue) -> Result<ContinueDecision, String> {
     Ok(ContinueDecision::Keep(continue_consume_from_js(&consume)?))
 }
 
-
 thread_local! {
     /// The line the last trigger hook call converted: which hook, the
     /// line's id, the JavaScript string, and the last byte offset with
@@ -248,9 +247,7 @@ fn trigger_line(hook: usize, line_id: u64, text: &str, at: usize) -> (JsValue, u
             entry.byte = 0;
             entry.units = 0;
         }
-        entry.units = entry
-            .units
-            .saturating_add(utf16_len(&text[entry.byte..at]));
+        entry.units = entry.units.saturating_add(utf16_len(&text[entry.byte..at]));
         entry.byte = at;
         (entry.text.clone(), entry.units)
     })
@@ -298,7 +295,9 @@ fn bracket_from_js(answer: &JsValue) -> Result<BracketClaim, String> {
 
 /// Reads an inline-trigger answer: a kind name tags the delimiter run
 /// at the cursor; `{ kind, take, attrs? }` claims `take` UTF-16 code
-/// units from the cursor as one node.
+/// units from the cursor as one node; `{ kind, open, attrs? }` takes
+/// `open` units ending with `[` as a bracket's marker, and the content
+/// up to the matching `]` becomes the node's children.
 fn trigger_from_js(answer: &JsValue) -> Result<TriggerDecision, String> {
     if let Some(kind) = answer.as_string() {
         return Ok(TriggerDecision::Delimiter(kind));
@@ -309,12 +308,19 @@ fn trigger_from_js(answer: &JsValue) -> Result<TriggerDecision, String> {
     let kind = require_field(answer, "kind", "the trigger claim")?
         .as_string()
         .ok_or_else(|| "the trigger claim's `kind` must be a string".to_string())?;
-    let take = require_field(answer, "take", "the trigger claim")?;
-    let take = column_count(&take, "take")?;
     let attrs = match field(answer, "attrs") {
         Some(value) => attrs_from_js(&value)?,
         None => Vec::new(),
     };
+    if let Some(open) = field(answer, "open") {
+        if field(answer, "take").is_some() {
+            return Err("the trigger claim has both `take` and `open`".to_string());
+        }
+        let take = column_count(&open, "open")?;
+        return Ok(TriggerDecision::Bracket(NodeClaim { kind, attrs, take }));
+    }
+    let take = require_field(answer, "take", "the trigger claim")?;
+    let take = column_count(&take, "take")?;
     Ok(TriggerDecision::Node(NodeClaim { kind, attrs, take }))
 }
 
@@ -674,6 +680,10 @@ impl JsHooks {
                             claim.take = utf16_to_bytes(&text[at..], claim.take);
                             TriggerDecision::Node(claim)
                         }
+                        TriggerDecision::Bracket(mut claim) => {
+                            claim.take = utf16_to_bytes(&text[at..], claim.take);
+                            TriggerDecision::Bracket(claim)
+                        }
                         delimiter @ TriggerDecision::Delimiter(_) => delimiter,
                     }))
                 })
@@ -850,9 +860,12 @@ impl JsHooks {
 /// children)`, `renderOverride(kind, attrs, children)`,
 /// `renderKind(kind, attrs, children)`, `beginRender()` and
 /// `documentSuffix()`. `inlineTrigger` returns a kind name to tag the
-/// delimiter run at the cursor, or `{ kind, take, attrs? }` to claim
-/// `take` characters from the cursor as one node. Its `column`, a
-/// claim's `take` and a bracket claim's `end` count UTF-16 code units,
+/// delimiter run at the cursor, `{ kind, take, attrs? }` to claim
+/// `take` characters from the cursor as one node, or `{ kind, open,
+/// attrs? }` to take `open` characters ending with `[` (such as `^[`)
+/// as a bracket whose content, up to the matching `]` and across
+/// lines, becomes the node's children. Its `column`, a claim's `take`
+/// and `open`, and a bracket claim's `end` count UTF-16 code units,
 /// the way JS strings index, so `text.slice(column)` is the rest of
 /// the line. `renderKind` sees the
 /// node's data as attributes and its children as `[kind, html]` pairs,

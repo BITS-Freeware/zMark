@@ -151,7 +151,10 @@ fn code_span_backtick_memo() {
     // span of that length stays literal. cmark 0.31.2 does overwrite
     // it; the specification and commonmark.js form every span
     // (decision 0082).
-    assert_eq!(html("``a`b`c`d`"), "<p>``a<code>b</code>c<code>d</code></p>");
+    assert_eq!(
+        html("``a`b`c`d`"),
+        "<p>``a<code>b</code>c<code>d</code></p>"
+    );
     assert_eq!(html("a`b`c`d`"), "<p>a<code>b</code>c<code>d</code></p>");
     assert_eq!(
         html("``\u{0}`F`\u{0}`F`"),

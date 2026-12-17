@@ -157,6 +157,21 @@ struct Bracket {
     /// opened: the same author mistake seen twice, so its failure
     /// records no second problem.
     rescued: bool,
+    /// For a bracket an extension's trigger opened (`open_bracket`),
+    /// the node its closing `]` makes and the length of the marker
+    /// before the content, the `[` included.
+    ext: Option<Box<ExtBracket>>,
+    /// Whether this bracket or one below it opens link or image text,
+    /// so a trigger inside it is inside a bracket (`in_bracket`).
+    /// Extension brackets alone do not count.
+    linkish: bool,
+}
+
+/// An extension bracket's node: see `Bracket::ext`.
+struct ExtBracket {
+    kind: crate::extension::Name,
+    attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+    marker: usize,
 }
 
 /// The inline parser state.
@@ -1252,6 +1267,58 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         );
     }
 
+    /// Opens a bracket whose content becomes the children of one
+    /// inline node of `kind`: the `take` bytes at the cursor are its
+    /// marker and must end with `[` (such as `^[` for an inline note).
+    /// The content is parsed as Markdown, across line breaks within
+    /// the paragraph, with links, code, emphasis and other brackets
+    /// inside; the matching `]` closes it, with no link looked for
+    /// after it. A marker never closed stays literal text, as an
+    /// unclosed `[` does. Returns `false`, consuming nothing, when the
+    /// marker does not end with `[` or runs past the subject.
+    pub fn open_bracket(
+        &mut self,
+        take: usize,
+        kind: impl Into<crate::extension::Name>,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+    ) -> bool {
+        let parser = &mut *self.inner.parser;
+        let start = parser.pos;
+        let Some(end) = start.checked_add(take) else {
+            return false;
+        };
+        if take == 0 || end > parser.bytes.len() || parser.bytes[end - 1] != b'[' {
+            return false;
+        }
+        if !parser.input.is_char_boundary(start) {
+            return false;
+        }
+        let node = parser.push_spanned(
+            Kind::Text(Cow::Borrowed(&parser.input[start..end])),
+            start,
+            end,
+        );
+        parser.pos = end;
+        if let Some(last) = parser.brackets.last_mut() {
+            last.bracket_after = true;
+        }
+        parser.brackets.push(Bracket {
+            image: false,
+            node,
+            bang: None,
+            position: end,
+            bracket_after: false,
+            rescued: false,
+            linkish: parser.brackets.last().is_some_and(|b| b.linkish),
+            ext: Some(Box::new(ExtBracket {
+                kind: kind.into(),
+                attrs,
+                marker: take,
+            })),
+        });
+        true
+    }
+
     /// Finds a literal span opened at the cursor: a run of `open`
     /// trigger bytes, then content the parser does not read as
     /// Markdown, then a closing run of exactly `open` trigger bytes,
@@ -1280,7 +1347,9 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let bytes = parser.bytes;
         if open == 0
             || open > MAX_LITERAL_RUN
-            || bytes.get(start..start + open).is_none_or(|run| run.iter().any(|&b| b != byte))
+            || bytes
+                .get(start..start + open)
+                .is_none_or(|run| run.iter().any(|&b| b != byte))
         {
             return None;
         }
@@ -1311,8 +1380,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             while bytes.get(at) == Some(&byte) {
                 at += 1;
             }
-            let guarded = space_guard
-                && matches!(bytes[run_start - 1], b' ' | b'\t' | b'\n' | b'\r');
+            let guarded =
+                space_guard && matches!(bytes[run_start - 1], b' ' | b'\t' | b'\n' | b'\r');
             if at - run_start == open && run_start > content_start && !guarded {
                 return Some(crate::extension::LiteralSpan {
                     content: &parser.input[content_start..run_start],
@@ -1420,7 +1489,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
 
     /// Whether an open link or image bracket encloses the position.
     /// Matches never fire inside brackets, so a bare URL in unresolved
-    /// or resolved link syntax stays literal.
+    /// or resolved link syntax stays literal. A bracket an extension
+    /// opened (`open_bracket`) does not count on its own.
     #[must_use]
     pub fn in_bracket(&self) -> bool {
         self.inner.in_bracket()
@@ -1491,7 +1561,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     /// in-bracket flags accumulate over the whole bracket stack, and
     /// both match kinds decline when either is set.
     fn in_bracket(&self) -> bool {
-        !self.parser.brackets.is_empty()
+        self.parser.brackets.last().is_some_and(|b| b.linkish)
     }
 
     /// Unwrites `n` bytes of trailing text, walking back over text
@@ -1828,6 +1898,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             position: self.pos,
             bracket_after: false,
             rescued,
+            ext: None,
+            linkish: true,
         });
         if !image {
             self.no_link_openers = false;
@@ -2219,6 +2291,52 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.push_bracket(false, id, None);
     }
 
+    /// Closes a bracket an extension's trigger opened: everything after
+    /// its marker becomes the children of the extension's node, which
+    /// spans the marker through the `]`. No link is looked for, and the
+    /// brackets before it stay as they were.
+    fn close_ext_bracket(&mut self, opener_index: usize, end: usize) {
+        let bracket = self.brackets.pop().expect("the opener is on the stack");
+        let ExtBracket {
+            kind,
+            attrs,
+            marker,
+        } = *bracket.ext.expect("an extension bracket");
+        let opener_node = bracket.node;
+        let opener_position = bracket.position;
+        debug_assert_eq!(opener_index, self.brackets.len());
+        let ext_id = self.alloc(Kind::Ext(Box::new(crate::extension::ExtNode {
+            kind,
+            attrs,
+        })));
+        {
+            let cell = &mut self.pool[ext_id as usize];
+            cell.start = opener_position.saturating_sub(marker) as u32;
+            cell.end = end as u32;
+        }
+        let first = self.pool[opener_node as usize].next;
+        let last = self.tail;
+        if let Some(f) = first {
+            self.pool[ext_id as usize].first_child = Some(f);
+            self.pool[ext_id as usize].last_child = last;
+            self.pool[f as usize].prev = None;
+            let mut id = Some(f);
+            while let Some(current) = id {
+                self.pool[current as usize].parent = Some(ext_id);
+                id = self.pool[current as usize].next;
+            }
+            if let Some(l) = last {
+                self.pool[l as usize].next = None;
+            }
+        }
+        self.pool[opener_node as usize].next = None;
+        self.tail = Some(opener_node);
+        self.insert_before(ext_id, opener_node);
+        self.kill(opener_node);
+        // Emphasis inside the brackets pairs inside them, as in a link.
+        self.process_emphasis(opener_position);
+    }
+
     /// Closes a bracket: an inline link, a reference link, or plain text.
     fn handle_close_bracket(&mut self) {
         self.pos += 1;
@@ -2227,6 +2345,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
             return;
         };
+        if self.brackets[opener_index].ext.is_some() {
+            self.close_ext_bracket(opener_index, initial_pos);
+            return;
+        }
         let is_image = self.brackets[opener_index].image;
         if !is_image && self.no_link_openers {
             self.brackets.pop();

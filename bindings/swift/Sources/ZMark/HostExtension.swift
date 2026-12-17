@@ -90,8 +90,10 @@ public enum ZMarkContinue: Equatable {
 }
 
 /// An inline decision: leave the bytes as text, tag the scanned run with
-/// a kind, or claim a node — from `inlineBracket`, the bracket group's
-/// content; from `inlineTrigger`, a whole span from the cursor.
+/// a kind, claim a node — from `inlineBracket`, the bracket group's
+/// content; from `inlineTrigger`, a whole span from the cursor — or,
+/// from `inlineTrigger`, open a bracket whose content becomes a node's
+/// children.
 public enum ZMarkInline: Equatable {
     /// Leave the bytes as text.
     case literal
@@ -105,6 +107,12 @@ public enum ZMarkInline: Equatable {
     /// rest of the line) as one node with no children, its attributes
     /// carrying what the span holds.
     case node(kind: String, end: UInt32, attributes: [ZMarkAttribute])
+    /// From `inlineTrigger` only: take the `open` bytes from the cursor,
+    /// which must end with `[`, as a bracket's marker (such as `^[`);
+    /// the content up to the matching `]`, across line breaks, becomes
+    /// the children of one node of the kind. A marker never closed stays
+    /// text (decision 0082).
+    case bracket(kind: String, open: UInt32, attributes: [ZMarkAttribute])
 }
 
 /// The extension's hooks. Each is optional; a `nil` hook declines
@@ -691,6 +699,13 @@ private func inlineDecision(_ decision: ZMarkInline, _ box: HostBox)
             tag: ZMARK_INLINE_NODE,
             kind: zmark_span(data: box.copy(bytes), len: bytes.count),
             end: end, attrs: attrs.ptr, attrs_len: attrs.len)
+    case .bracket(let kind, let open, let attributes):
+        let bytes = Array(kind.utf8)
+        let attrs = box.attributes(attributes)
+        return zmark_inline_decision(
+            tag: ZMARK_INLINE_BRACKET,
+            kind: zmark_span(data: box.copy(bytes), len: bytes.count),
+            end: open, attrs: attrs.ptr, attrs_len: attrs.len)
     }
 }
 

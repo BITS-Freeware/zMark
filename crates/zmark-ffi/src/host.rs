@@ -177,6 +177,11 @@ pub struct ZMarkContinueDecision {
 ///   least the trigger byte, at most the rest of the line) as one
 ///   inline node of `kind` with no children, the attributes carrying
 ///   what the span holds (decision 0061).
+/// * [`ZMARK_INLINE_BRACKET`] — from the `inline-trigger` hook, take
+///   the `end` bytes from the cursor, which must end with `[`, as the
+///   marker of a bracket: the content up to its matching `]`, across
+///   line breaks, becomes the children of one inline node of `kind`
+///   (decision 0082). A marker never closed stays text.
 #[repr(C)]
 pub struct ZMarkInlineDecision {
     /// Which action the decision names.
@@ -185,7 +190,8 @@ pub struct ZMarkInlineDecision {
     pub kind: ZMarkSpan,
     /// For the node tag: the content length to keep from a bracket
     /// group (the whole group when it reaches past the content), or the
-    /// span length to claim from a trigger.
+    /// span length to claim from a trigger. For the bracket tag: the
+    /// marker's length.
     pub end: u32,
     /// The typed attributes for the node tag, read as
     /// `zmark_attr` describes; null with zero length for none. Ignored
@@ -253,6 +259,9 @@ pub const ZMARK_INLINE_LITERAL: i32 = 0;
 pub const ZMARK_INLINE_DELIMITER: i32 = 1;
 /// Inline: claim the bracket group's content as a node.
 pub const ZMARK_INLINE_NODE: i32 = 2;
+/// Inline (`inline-trigger` only): open a bracket whose content
+/// becomes a node's children.
+pub const ZMARK_INLINE_BRACKET: i32 = 3;
 
 /// A hook outcome: no HTML, no decision, decline.
 ///
@@ -713,6 +722,12 @@ pub enum TriggerDecision {
     /// Claim a whole span from the cursor as one inline node with no
     /// children (decision 0061).
     Node(NodeClaim),
+    /// Open a bracket: the claim's `take` bytes from the cursor, which
+    /// must end with `[`, are its marker, and the content up to the
+    /// matching `]`, across line breaks, becomes the children of one
+    /// inline node of the claim's kind (decision 0082). A marker never
+    /// closed stays text.
+    Bracket(NodeClaim),
 }
 
 /// A trigger's span claim: `take` bytes from the cursor (at least the
@@ -749,7 +764,7 @@ pub type ContinueHook =
 /// node with its children rendered as a plain container renders them.
 pub type CloseHook = Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>;
 
-/// The `inline-trigger` hook: a delimiter tag or a span claim, or
+/// The `inline-trigger` hook: a delimiter tag, a span claim or a bracket, or
 /// `None` to leave the byte as text.
 pub type TriggerHook =
     Box<dyn Fn(&str, u32, u64) -> Result<Option<TriggerDecision>, String> + Send + Sync>;
@@ -1864,7 +1879,10 @@ unsafe fn hooks_from_vtable(
         inline_trigger: vtable.inline_trigger.map(|hook| {
             let error = Arc::clone(&error);
             Box::new(
-                move |line: &str, pos: u32, line_id: u64| -> Result<Option<TriggerDecision>, String> {
+                move |line: &str,
+                      pos: u32,
+                      line_id: u64|
+                      -> Result<Option<TriggerDecision>, String> {
                     let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::uninit();
                     // SAFETY: the host contract; a return of 1 means
                     // the hook wrote the decision.
@@ -1897,7 +1915,7 @@ unsafe fn hooks_from_vtable(
                                 Err(latch_shared(&error, format!("inline-trigger: {reason}")))
                             }
                         },
-                        ZMARK_INLINE_NODE => {
+                        ZMARK_INLINE_NODE | ZMARK_INLINE_BRACKET => {
                             // SAFETY: the contract — a node decision's
                             // kind span and attribute array are valid
                             // reads until the hook's next call.
@@ -1911,20 +1929,23 @@ unsafe fn hooks_from_vtable(
                                     "inline-trigger: malformed attributes".to_string(),
                                 )
                             })?;
-                            Ok(Some(TriggerDecision::Node(NodeClaim {
+                            let claim = NodeClaim {
                                 kind: kind.to_owned(),
                                 attrs,
                                 take: decision.end,
-                            })))
+                            };
+                            Ok(Some(if decision.tag == ZMARK_INLINE_BRACKET {
+                                TriggerDecision::Bracket(claim)
+                            } else {
+                                TriggerDecision::Node(claim)
+                            }))
                         }
                         _ => Ok(None),
                     }
                 },
             )
                 as Box<
-                    dyn Fn(&str, u32, u64) -> Result<Option<TriggerDecision>, String>
-                        + Send
-                        + Sync,
+                    dyn Fn(&str, u32, u64) -> Result<Option<TriggerDecision>, String> + Send + Sync,
                 >
         }),
         inline_bracket: vtable.inline_bracket.map(|hook| {
@@ -2458,7 +2479,7 @@ impl Extension for HostExtension {
         };
         let kind = match &decision {
             TriggerDecision::Delimiter(kind) => kind,
-            TriggerDecision::Node(claim) => &claim.kind,
+            TriggerDecision::Node(claim) | TriggerDecision::Bracket(claim) => &claim.kind,
         };
         if !self.owns_kind(kind) {
             self.latch(format!(
@@ -2478,6 +2499,19 @@ impl Extension for HostExtension {
                 let rest = ctx.rest_of_line().len();
                 let take = (claim.take as usize).clamp(1, rest.max(1));
                 ctx.emit_node(take, &claim.kind, claim.attrs);
+            }
+            TriggerDecision::Bracket(claim) => {
+                // The marker lies on the line and ends with `[`;
+                // anything else is the host's mistake.
+                let take = claim.take as usize;
+                if take > ctx.rest_of_line().len()
+                    || !ctx.open_bracket(take, &claim.kind, claim.attrs)
+                {
+                    self.latch(format!(
+                        "extension `{}` answered inline-trigger with a bracket marker of {take} bytes that does not end with `[` on the line",
+                        self.name
+                    ));
+                }
             }
         }
     }

@@ -466,6 +466,45 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       check(`invalid generic-hook data is refused: ${JSON.stringify(bad)}`, refused);
     }
 
+    // A trigger opens a bracket whose content spans lines and keeps
+    // its inline markup (decision 0082); `open` counts UTF-16 units.
+    const inlineNotes = new HostExtension({
+      name: "inline-notes",
+      kinds: { note: [] },
+      triggers: ["^"],
+      renderKinds: ["note"],
+      hooks: {
+        inlineTrigger: (line, column) =>
+          line.startsWith("^[", column) ? { kind: "note", open: 2 } : null,
+        renderKind: (kind, attrs, children) =>
+          `<aside>${children.map(([, html]) => html).join("")}</aside>`,
+      },
+    });
+    const inlineNotesOptions = new Options();
+    inlineNotesOptions.enableHost(inlineNotes);
+    const notesHtml = renderHtmlWith("😀 ^[line one\nline two *em* [^1]] here\n", inlineNotesOptions);
+    check(
+      "a trigger's bracket keeps inline children across lines",
+      notesHtml === "<p>😀 <aside>line one\nline two <em>em</em> [^1]</aside> here</p>\n",
+      JSON.stringify(notesHtml),
+    );
+    let bothRefused = false;
+    try {
+      const both = new Options();
+      both.enableHost(
+        new HostExtension({
+          name: "both",
+          kinds: { note: [] },
+          triggers: ["^"],
+          hooks: { inlineTrigger: () => ({ kind: "note", open: 2, take: 2 }) },
+        }),
+      );
+      const document = Document.parseWith("^[a]\n", both);
+      bothRefused = document.problems().some((problem) => /both `take` and `open`/.test(problem.message));
+    } catch (error) {
+      bothRefused = /both `take` and `open`/.test(String(error));
+    }
+    check("a trigger claim with both take and open is refused", bothRefused);
   }
 
   // ---------------------------------------------------------------------------

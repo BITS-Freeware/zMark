@@ -622,10 +622,28 @@ fn bracket_from_py(answer: &Bound<'_, PyAny>) -> Result<BracketClaim, String> {
 
 /// Reads an `inline_trigger` answer: a kind name tags the delimiter
 /// run at the cursor; a mapping `{"kind": ..., "take": n, "attrs":
-/// {...}}` claims `take` characters from the cursor as one node.
+/// {...}}` claims `take` characters from the cursor as one node; a
+/// mapping with `"open": n` in place of `"take"` takes `n` characters
+/// ending with `[` as a bracket's marker, and the content up to the
+/// matching `]` becomes the node's children.
 fn trigger_from_py(answer: &Bound<'_, PyAny>) -> Result<TriggerDecision, String> {
     if let Ok(kind) = answer.extract::<String>() {
         return Ok(TriggerDecision::Delimiter(kind));
+    }
+    if let Some(open) = optional_field(answer, "open")? {
+        if optional_field(answer, "take")?.is_some() {
+            return Err("the trigger claim has both 'take' and 'open'".to_string());
+        }
+        return Ok(TriggerDecision::Bracket(NodeClaim {
+            kind: require_field(answer, "kind")?
+                .extract::<String>()
+                .map_err(py_message)?,
+            attrs: match optional_field(answer, "attrs")? {
+                Some(value) => attrs_from_py(&value)?,
+                None => Vec::new(),
+            },
+            take: open.extract::<u32>().map_err(py_message)?,
+        }));
     }
     Ok(TriggerDecision::Node(NodeClaim {
         kind: require_field(answer, "kind")?
@@ -896,9 +914,12 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 /// - `inline_trigger(text, column)` — return the kind to tag the run
 ///   at the cursor with, a claim `{"kind": ..., "take": n, "attrs":
 ///   {...}}` that turns the `n` characters from the cursor into one
-///   node, or `None` to leave the character as text. `column` and `n`
-///   count characters (code points), as `str` indexes, so
-///   `text[column:]` is the rest of the line.
+///   node, a bracket `{"kind": ..., "open": n, "attrs": {...}}` whose
+///   `n` characters, ending with `[` (such as `^[`), open content that
+///   runs to the matching `]`, across lines, as the node's children,
+///   or `None` to leave the character as text. `column` and `n` count
+///   characters (code points), as `str` indexes, so `text[column:]` is
+///   the rest of the line.
 /// - `inline_bracket(text)` — return a claim `{"kind": ..., "end":
 ///   n, "attrs": {...}}` — the content length to keep as the node's
 ///   children, in characters — or `None` to leave the group as text.
@@ -1044,9 +1065,9 @@ impl HostExtension {
                         }
                         Python::attach(|py| {
                             let (line, chars) = {
-                                let mut cache = cache
-                                    .lock()
-                                    .map_err(|_| "inline-trigger: the line cache is poisoned".to_owned())?;
+                                let mut cache = cache.lock().map_err(|_| {
+                                    "inline-trigger: the line cache is poisoned".to_owned()
+                                })?;
                                 TriggerLineCache::get(&mut cache, py, line_id, text, at)
                             };
                             let answer = hook.bind(py).call1((line, chars)).map_err(py_message)?;
@@ -1059,6 +1080,10 @@ impl HostExtension {
                                 TriggerDecision::Node(mut claim) => {
                                     claim.take = chars_to_bytes(&text[at..], claim.take);
                                     TriggerDecision::Node(claim)
+                                }
+                                TriggerDecision::Bracket(mut claim) => {
+                                    claim.take = chars_to_bytes(&text[at..], claim.take);
+                                    TriggerDecision::Bracket(claim)
                                 }
                                 delimiter @ TriggerDecision::Delimiter(_) => delimiter,
                             }))

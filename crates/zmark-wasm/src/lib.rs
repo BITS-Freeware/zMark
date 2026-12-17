@@ -701,7 +701,6 @@ thread_local! {
 
 }
 
-
 /// Registers one callback in the table and returns its index.
 fn table_index(function: &Function) -> usize {
     JS_HOOKS.with(|table| {
