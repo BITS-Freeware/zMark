@@ -118,7 +118,7 @@ from `root`, when the parse cannot vouch for the list: a declared byte
 is a core special character, a trigger byte, or not ASCII; a block
 hook put a text node with one outside every leaf block; an earlier
 extension's pass wrote to the tree; or a driver built the context
-with `TreeCtx::new` (decision 0085).
+with `TreeCtx::new` (decision 0086).
 
 ## Text nodes
 

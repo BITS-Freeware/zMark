@@ -1,5 +1,5 @@
 //! The leaf blocks the inline parser lists for the extensions' text
-//! marks (decision 0085): every text node that holds a mark byte lies
+//! marks (decision 0086): every text node that holds a mark byte lies
 //! in a listed block, and the list is withheld wherever the parse
 //! cannot vouch for that.
 

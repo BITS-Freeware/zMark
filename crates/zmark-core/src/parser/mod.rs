@@ -2316,7 +2316,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let prepared = self.prepared;
         let dispatch = &prepared.dispatch;
         // The leaves whose text holds a mark byte, noted as the inline
-        // parser reads them (decision 0085).
+        // parser reads them (decision 0086).
         let marked = &mut scratch.marked;
         marked.clear();
         let mut vouched = dispatch.marking;

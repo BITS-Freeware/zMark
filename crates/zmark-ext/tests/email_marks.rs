@@ -1,5 +1,5 @@
 //! The email pass visits only the blocks whose text holds an `@`
-//! (decision 0085). Its output must be exactly the walk of the whole
+//! (decision 0086). Its output must be exactly the walk of the whole
 //! tree's, which it still takes when an earlier pass changed the tree;
 //! these tests force that walk and compare.
 

@@ -877,7 +877,7 @@ pub trait Extension: Send + Sync {
     /// (`\`, `` ` ``, `&`, `<`, `*`, `_`, `[`, `!`, `]`, line breaks)
     /// and any extension's [`inline_triggers`](Extension::inline_triggers)
     /// can be noted; declaring another byte, by any extension, leaves
-    /// [`TreeCtx::marked_leaves`] `None`. Default none (decision 0085).
+    /// [`TreeCtx::marked_leaves`] `None`. Default none (decision 0086).
     fn text_marks(&self) -> &[u8] {
         &[]
     }
@@ -1221,7 +1221,7 @@ impl<'ctx, 'doc, 'opts, 'problems> TreeCtx<'ctx, 'doc, 'opts, 'problems> {
     /// came from [`TreeCtx::new`], a declared byte is one the inline
     /// parser cannot note, a hook made a text node with one outside
     /// the leaf blocks, or an earlier extension's pass changed the
-    /// tree (decision 0085).
+    /// tree (decision 0086).
     #[must_use]
     pub fn marked_leaves(&self) -> Option<&'ctx [crate::arena::NodeId]> {
         self.marked

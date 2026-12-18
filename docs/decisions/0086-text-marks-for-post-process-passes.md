@@ -1,4 +1,4 @@
-# 0085 — Text marks: post-process passes visit only the blocks that need them
+# 0086 — Text marks: post-process passes visit only the blocks that need them
 
 ## Context
 
@@ -20,7 +20,7 @@ for costs it nothing where they are absent.
 - **Extensions declare their marks.** `Extension::text_marks` returns
   the bytes a post-process pass looks for in text, such as autolink's
   `@`. Like the other declarations it is read once per set of options
-  (decision 0083). Default none.
+  (decision 0084). Default none.
 - **The inline parser notes the leaf blocks that hold one.** A mark is
   a guarded stop byte with no trigger: a text run reads past it and
   notes that it did. Text that a run does not read is checked where it

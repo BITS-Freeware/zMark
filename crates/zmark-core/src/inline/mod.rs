@@ -541,7 +541,7 @@ pub(crate) struct Dispatch {
     pub(crate) marks: [bool; 256],
     /// Whether the parse notes the leaf blocks whose text holds a mark
     /// byte: some extension declared marks, and every one is a byte the
-    /// inline parser can note (decision 0085).
+    /// inline parser can note (decision 0086).
     pub(crate) marking: bool,
 }
 
