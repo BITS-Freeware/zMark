@@ -704,12 +704,12 @@ pub trait Extension: Send + Sync {
     /// The bytes the emphasis flanking rules step over when they look
     /// at the characters around a delimiter run, as the reference
     /// steps over the special characters of an emphasis-like
-    /// extension. The default is [`inline_triggers`](Extension::inline_triggers);
-    /// an extension whose trigger bytes are ordinary punctuation, as
-    /// smart typography's quotes, dashes and periods are, returns none,
-    /// so emphasis next to them keeps its plain CommonMark flanking.
+    /// extension: strikethrough's `~`, whose runs pair as emphasis
+    /// does. The default is none, so a trigger byte is an ordinary
+    /// character to the flanking rules, as it is with no extension
+    /// loaded, whether its hook takes it or declines (decision 0083).
     fn inline_skip_bytes(&self) -> &[u8] {
-        self.inline_triggers()
+        &[]
     }
 
     /// Runs when the inline parser reaches one of this extension's
