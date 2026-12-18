@@ -240,10 +240,18 @@ impl<'t> Cursor<'t> {
         }
     }
 
-    /// Advances to the end of the line.
+    /// Advances to the end of the line. Without a tab in the rest of
+    /// the line, the column moves on by its length in one step.
     pub(super) fn bump_all(&mut self) {
-        while !self.at_end() {
-            self.bump();
+        let rest = self.line.get(self.pos..).unwrap_or_default();
+        if rest.contains(&b'\t') {
+            while !self.at_end() {
+                self.bump();
+            }
+        } else if !rest.is_empty() {
+            self.col += rest.len();
+            self.pos = self.line.len();
+            self.partial_tab = 0;
         }
     }
 
@@ -283,6 +291,38 @@ impl<'t> Cursor<'t> {
             out
         } else {
             self.line[self.pos..].to_vec()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cursor;
+
+    #[test]
+    fn bump_all_ends_where_bumping_each_byte_ends() {
+        let lines: [&[u8]; 6] = [b"", b"abc", b"a\tb", b"\t\tx", b"  \t", b"x y z\t"];
+        for line in lines {
+            for start in 0..=line.len() {
+                // From a partly consumed tab as well as from a byte.
+                for cols in [0, 1] {
+                    let mut one = Cursor::new(line);
+                    one.bump_n(start);
+                    one.advance_cols(cols);
+                    let mut each = Cursor::new(line);
+                    each.bump_n(start);
+                    each.advance_cols(cols);
+                    one.bump_all();
+                    while !each.at_end() {
+                        each.bump();
+                    }
+                    assert_eq!(
+                        (one.pos(), one.col(), one.partial_tab),
+                        (each.pos(), each.col(), each.partial_tab),
+                        "{line:?} from {start}, {cols} columns on"
+                    );
+                }
+            }
         }
     }
 }
