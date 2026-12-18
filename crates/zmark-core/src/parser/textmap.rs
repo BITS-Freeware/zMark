@@ -183,7 +183,21 @@ impl TextMap {
         // The span starts at the range's first byte's own offset, which at
         // a line join sits past the whitespace the join dropped, exactly
         // where the reference puts the node.
-        Span::new(self.map_byte(start), self.map_byte(end - 1) + 1)
+        if self.anchors.is_empty() {
+            return Span::new(0, 1);
+        }
+        let first = self.line_of(start);
+        // The last byte sits on the first byte's line or a later one,
+        // most often the same or the next: step forward from there.
+        let mut last = first;
+        while self
+            .anchors
+            .get(last + 1)
+            .is_some_and(|next| next.buf_start < end)
+        {
+            last += 1;
+        }
+        Span::new(self.map_on(first, start), self.map_on(last, end - 1) + 1)
     }
 
     /// The source offset of the byte just before buffer offset `o`,
@@ -259,10 +273,21 @@ impl TextMap {
         if self.anchors.is_empty() {
             return 0;
         }
-        let index = match self.anchors.partition_point(|anchor| anchor.buf_start <= o) {
+        self.map_on(self.line_of(o), o)
+    }
+
+    /// The index of the anchor of the line that holds buffer byte `o`;
+    /// the anchors must not be empty.
+    fn line_of(&self, o: usize) -> usize {
+        match self.anchors.partition_point(|anchor| anchor.buf_start <= o) {
             0 => 0,
             i => i - 1,
-        };
+        }
+    }
+
+    /// The source offset of buffer byte `o`, which the line at anchor
+    /// `index` holds (see [`line_of`](Self::line_of)).
+    fn map_on(&self, index: usize, o: usize) -> usize {
         let anchor = &self.anchors[index];
         let within = o - anchor.buf_start;
         let line_len = self.line_len_at(index);
@@ -303,7 +328,19 @@ impl SpanMap<'_> {
     /// The source span of the buffer range `[start, end)`: the source
     /// offset of the range's first byte through the offset past its
     /// last byte. An empty range sits just past the byte before it.
+    #[inline]
     pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
+        match *self {
+            SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
+            _ => self.map_span_mapped(start, end),
+        }
+    }
+
+    /// [`map_span`](Self::map_span) for a buffer that is not one
+    /// stretch of the source, kept out of line so the stretch's case
+    /// stays small where it is inlined.
+    #[inline(never)]
+    fn map_span_mapped(&self, start: usize, end: usize) -> Span {
         match *self {
             SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
             SpanMap::Anchors(map) => map.map_span(start, end),
