@@ -18,6 +18,10 @@
 
 use std::borrow::Cow;
 
+/// The room a copied text keeps past a newline for the line that
+/// follows it, so a short line appends without growing the copy.
+const LINE_ROOM: usize = 64;
+
 /// Text gathered from a block's lines, borrowed from the source while
 /// it is a stretch of it.
 #[derive(Debug)]
@@ -78,13 +82,28 @@ impl<'a> Gathered<'a> {
             }
         }
         match source.get(from..to) {
-            Some(piece) => self.text.to_mut().push_str(piece),
-            None => self
-                .text
-                .to_mut()
-                .push_str(&String::from_utf8_lossy(&source.as_bytes()[from..to])),
+            Some(piece) => self.owned(piece.len()).push_str(piece),
+            None => {
+                let piece = String::from_utf8_lossy(&source.as_bytes()[from..to]);
+                self.owned(piece.len()).push_str(&piece);
+            }
         }
         false
+    }
+
+    /// The text as an owned string with room for `extra` more bytes. A
+    /// borrowed text is copied into a string sized for itself and those
+    /// bytes, so the piece that ends the stretch, most often a block's
+    /// second line, is appended without growing the copy again.
+    fn owned(&mut self, extra: usize) -> &mut String {
+        if let Cow::Borrowed(text) = self.text {
+            let mut owned = String::with_capacity(text.len() + extra);
+            owned.push_str(text);
+            self.text = Cow::Owned(owned);
+        }
+        let owned = self.text.to_mut();
+        owned.reserve(extra);
+        owned
     }
 
     /// Appends the newline that ends a line whose content ended at
@@ -106,7 +125,8 @@ impl<'a> Gathered<'a> {
                 }
             }
         }
-        self.text.to_mut().push('\n');
+        // A line follows the newline: room for a short one.
+        self.owned(1 + LINE_ROOM).push('\n');
         false
     }
 
@@ -123,7 +143,7 @@ impl<'a> Gathered<'a> {
                 }
             }
         }
-        self.text.to_mut().push('\n');
+        self.owned(1 + LINE_ROOM).push('\n');
         false
     }
 
@@ -131,7 +151,7 @@ impl<'a> Gathered<'a> {
     /// line rebuilt around an expanded tab or a replaced NUL. The text
     /// is a copy from here on.
     pub(crate) fn push_copied(&mut self, piece: &str) {
-        self.text.to_mut().push_str(piece);
+        self.owned(piece.len()).push_str(piece);
     }
 
     /// Appends one whole line and its `\n`, as a code block's or an
@@ -147,8 +167,9 @@ impl<'a> Gathered<'a> {
     ) {
         match rebuilt {
             Some(piece) => {
-                self.text.to_mut().push_str(piece);
-                self.text.to_mut().push('\n');
+                let owned = self.owned(piece.len() + 1 + LINE_ROOM);
+                owned.push_str(piece);
+                owned.push('\n');
             }
             None => {
                 self.push_source(source, from, from + len);
