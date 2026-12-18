@@ -68,7 +68,9 @@ fn ext_under(doc: &Document<'_>, para: NodeId) -> (String, NodeId, Vec<String>) 
 }
 
 /// Registers `%` as an inline trigger byte whose hook does nothing, so
-/// the byte stays literal text while splitting text runs at it.
+/// the byte stays literal text while splitting text runs at it. It
+/// declares `%` a skip byte, as an emphasis-like extension does, so the
+/// flanking walk steps over it (decision 0083).
 struct Pct;
 
 impl Extension for Pct {
@@ -77,6 +79,10 @@ impl Extension for Pct {
     }
 
     fn inline_triggers(&self) -> &[u8] {
+        b"%"
+    }
+
+    fn inline_skip_bytes(&self) -> &[u8] {
         b"%"
     }
 }

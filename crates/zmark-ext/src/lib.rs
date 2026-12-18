@@ -55,6 +55,12 @@ impl Extension for Strikethrough {
         b"~"
     }
 
+    fn inline_skip_bytes(&self) -> &[u8] {
+        // Emphasis looks through tildes, as in the reference: a
+        // strikethrough run pairs as an emphasis run does.
+        b"~"
+    }
+
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let run: Run = ctx.scan_run();
         // The reference implementation pushes runs of one or two tildes
