@@ -17,6 +17,7 @@ pub mod extension;
 mod inline;
 pub mod node;
 pub mod parser;
+mod prepared;
 pub mod problems;
 mod scan;
 pub mod session;

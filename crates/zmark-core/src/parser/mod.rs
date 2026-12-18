@@ -246,19 +246,11 @@ pub(crate) fn parse_reusing<'a>(
         "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
         src.len()
     );
-    let extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]> =
-        if options.is_empty() {
-            None
-        } else {
-            Some(options.extensions())
-        };
     // A parse begins: every extension gets the signal before the first
     // line, so per-parse state — a sandboxed component's instance, say —
     // is set up exactly once, in registration order.
-    if extensions.is_some() {
-        options.begin_parse();
-    }
-    let mut parser = Parser::new(src, scratch).extensions(extensions);
+    options.begin_parse();
+    let mut parser = Parser::new(src, scratch).extensions(options);
     parser.max_nesting = options.nesting_limit();
     parser.reference_code_span_memo = options.uses_reference_code_span_memo();
     let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
@@ -413,14 +405,8 @@ pub fn sort_problems(problems: &mut Vec<crate::problems::Problem>) {
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> Document<'a> {
-    let extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]> =
-        if options.is_empty() {
-            None
-        } else {
-            Some(options.extensions())
-        };
     let mut scratch = Scratch::default();
-    let mut parser = Parser::new(src, &mut scratch).extensions(extensions);
+    let mut parser = Parser::new(src, &mut scratch).extensions(options);
     parser.claim_prologue = false;
     parser.max_nesting = options.nesting_limit();
     let (arena, root, link_defs, problems, defs) = parser.run(&mut scratch);
@@ -618,17 +604,13 @@ struct Parser<'a, 'ext> {
     /// prologue at the source's start: true for a document, false for
     /// a fragment (see [`parse_fragment`]).
     claim_prologue: bool,
-    /// For each byte, the extensions whose `try_start` may act on a
-    /// line whose content begins with it, one bit per extension in
-    /// registration order (see `Extension::block_start_bytes`); `None`
-    /// without extensions.
-    extension_start_bytes: Option<Box<[u32; 256]>>,
+    /// The registered extensions' declarations (decision 0084), empty
+    /// without extensions: the table of block start bytes and the
+    /// inline phase's trigger tables among them.
+    prepared: &'ext crate::prepared::Prepared,
 }
 
-/// How many extensions have a bit of their own in the table of block
-/// start bytes; every extension registered past these shares the last
-/// bit and is asked about every line.
-const EXTENSION_START_BITS: usize = 31;
+use crate::prepared::EXTENSION_START_BITS;
 
 /// How many extension blocks one line may open. Legitimate chains are
 /// short (`: - item` opens two); anything past the cap cannot advance
@@ -1073,34 +1055,17 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             line_consumed: false,
             extension_opens: 0,
             claim_prologue: true,
-            extension_start_bytes: None,
+            prepared: &crate::prepared::PLAIN,
         }
     }
 
-    /// Sets the registered extensions for the parse; `None` (the
-    /// default from [`Parser::new`]) keeps the plain path.
-    fn extensions(
-        mut self,
-        extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
-    ) -> Self {
-        self.extensions = extensions;
-        self.extension_start_bytes = extensions.map(|extensions| {
-            let mut table = Box::new([0u32; 256]);
-            for (index, extension) in extensions.iter().enumerate() {
-                // The last bit stands for every extension past the
-                // thirty-first, which are always asked.
-                let bit = 1u32 << index.min(EXTENSION_START_BITS);
-                match extension.block_start_bytes() {
-                    Some(bytes) if index < EXTENSION_START_BITS => {
-                        for &byte in bytes {
-                            table[usize::from(byte)] |= bit;
-                        }
-                    }
-                    _ => table.iter_mut().for_each(|entry| *entry |= bit),
-                }
-            }
-            table
-        });
+    /// Sets the parse's registered extensions from `options`; options
+    /// with none (as [`Parser::new`] starts) keep the plain path.
+    fn extensions(mut self, options: &'ext crate::extension::Options) -> Self {
+        if !options.is_empty() {
+            self.extensions = Some(options.extensions());
+            self.prepared = options.prepared();
+        }
         self
     }
 
@@ -1343,11 +1308,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         };
         // An extension's block start may act on the line at any
         // indentation, so its bytes rule the short way out first.
-        if self
-            .extension_start_bytes
-            .as_ref()
-            .is_some_and(|table| table[usize::from(first)] != 0)
-        {
+        if self.prepared.start_bytes[usize::from(first)] != 0 {
             return false;
         }
         let indent = col - cursor.col();
@@ -1870,10 +1831,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // The hooks this line's first byte lets through, and the one
         // extension whose own block is innermost, which is asked about
         // every line.
-        let asked = self
-            .extension_start_bytes
-            .as_ref()
-            .map_or(u32::MAX, |table| table[usize::from(line[0])]);
+        let asked = self.prepared.start_bytes[usize::from(line[0])];
         let own = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. } => Some(index),
             _ => None,
@@ -2111,6 +2069,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         });
     }
 
+    /// Gives a closing code block its data, in the box the block
+    /// opened with rather than a new one.
+    fn set_code_block(&mut self, id: NodeId, data: CodeBlockData<'a>) {
+        match self.arena.kind_mut(id) {
+            Node::CodeBlock(existing) => **existing = data,
+            other => *other = Node::CodeBlock(Box::new(data)),
+        }
+    }
+
     /// Opens an indented code block under the deepest container.
     /// `at_indent` is the source offset of the block's own four-space
     /// indent, where the block's span starts.
@@ -2314,18 +2281,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         session.reference_memo = self.reference_code_span_memo;
         // One join buffer reused across every leaf block's inline text.
         let text = &mut scratch.join;
-        // Which extension kinds hold inline text, from their
-        // declarations.
-        let mut inline_kinds: Vec<String> = Vec::new();
-        if let Some(extensions) = self.extensions {
-            for extension in extensions {
-                for decl in extension.kinds() {
-                    if decl.inline_text && !inline_kinds.contains(&decl.kind) {
-                        inline_kinds.push(decl.kind);
-                    }
-                }
-            }
-        }
+        let prepared = self.prepared;
         // Leaves are visited in document order (children pushed in
         // reverse), so the problems they record come out in document
         // order too.
@@ -2335,7 +2291,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         while let Some(id) = stack.pop() {
             let is_leaf = match self.arena.kind(id) {
                 Node::Paragraph | Node::Heading(_) => true,
-                Node::Extension(ext) => inline_kinds.iter().any(|k| k == &ext.kind),
+                Node::Extension(ext) => prepared.is_inline_kind(&ext.kind),
                 _ => false,
             };
             if is_leaf {
@@ -2376,9 +2332,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // the text node stays, less its trailing whitespace.
                 if let Some(only) = lone {
                     let plain = match self.arena.kind(only) {
-                        Node::Text(text) => {
-                            crate::inline::plain_run(session, text, self.extensions)
-                        }
+                        Node::Text(text) => crate::inline::plain_run(text, &self.prepared.dispatch),
                         _ => None,
                     };
                     if let Some(len) = plain {
@@ -2423,6 +2377,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     block_span,
                     &mut self.problems,
                     self.extensions,
+                    &self.prepared.dispatch,
                     span_map,
                     lone,
                 );
@@ -2895,12 +2850,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let index = id.index();
         match self.last_line_blank.get_mut(index) {
             Some(flag) => *flag = blank,
-            None if blank => {
-                self.last_line_blank.resize(index + 1, false);
-                self.last_line_blank[index] = true;
-            }
+            None if blank => self.grow_last_line_blank(index),
             None => {}
         }
+    }
+
+    /// Sets the flag of node `index` past the end of the flags. They
+    /// grow to room for a flag every eight bytes of source, more nodes
+    /// than most documents make, so they seldom grow twice.
+    #[cold]
+    #[inline(never)]
+    fn grow_last_line_blank(&mut self, index: usize) {
+        let room = (index + 1).max(self.src.len() / 8 + 16);
+        self.last_line_blank
+            .reserve(room - self.last_line_blank.len());
+        self.last_line_blank.resize(index + 1, false);
+        self.last_line_blank[index] = true;
     }
 
     /// Records whether a node's last processed line was blank, clearing the
@@ -3070,14 +3035,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         owned.truncate(cut);
                         owned.push('\n');
                     }
-                    self.arena.set_kind(
+                    self.set_code_block(
                         frame.id,
-                        Node::CodeBlock(Box::new(CodeBlockData {
+                        CodeBlockData {
                             fenced: false,
                             fence_char: 0,
                             info: None,
                             literal: text,
-                        })),
+                        },
                     );
                 }
             }
@@ -3098,14 +3063,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 });
                 let len = text.len();
                 gathered::drop_front(&mut text, (end + 1).min(len));
-                self.arena.set_kind(
+                self.set_code_block(
                     frame.id,
-                    Node::CodeBlock(Box::new(CodeBlockData {
+                    CodeBlockData {
                         fenced: true,
                         fence_char,
                         info,
                         literal: text,
-                    })),
+                    },
                 );
             }
             OpenKind::HtmlBlock { kind, literal } => {

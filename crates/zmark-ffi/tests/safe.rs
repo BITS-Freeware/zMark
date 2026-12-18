@@ -452,3 +452,70 @@ fn an_in_place_update_matches_a_copying_one() {
         updated.owned.render_html().unwrap()
     );
 }
+
+/// Documents of every shape and size, the large one past the length
+/// the one-call path converts in its options' session.
+fn stream() -> Vec<String> {
+    let mut sources: Vec<String> = [
+        "Thanks! This fixes *most* of it, but `parse()` fails on [x](https://example.com).\n",
+        "# Title\n\n| a | b |\n|---|---|\n| 1 | ~~2~~ |\n\n- [ ] task\n- [x] done\n",
+        "```rust\nfn main() {}\n```\n\n> quote with www.example.com\n",
+        "[ref]\n\n[ref]: /url \"title\"\n",
+        "",
+        "plain\n",
+    ]
+    .iter()
+    .map(|source| (*source).to_string())
+    .collect();
+    sources.push("Paragraph with *emphasis*, `code`, and a [link](/u).\n\n".repeat(2_000));
+    sources.push("after the large one\n".to_string());
+    sources
+}
+
+#[test]
+fn the_one_shot_path_renders_each_document_as_a_fresh_parse_does() {
+    let mut options = Options::new();
+    options.enable_builtin("gfm").expect("gfm is a valid name");
+    for _ in 0..2 {
+        for source in stream() {
+            let fresh = OwnedDocument::parse(&source, Some(&options))
+                .expect("parse cannot fail")
+                .render_html()
+                .expect("render cannot fail");
+            assert_eq!(
+                render_html(&source, Some(&options)).expect("render cannot fail"),
+                fresh
+            );
+        }
+    }
+}
+
+#[test]
+fn the_one_shot_path_shares_its_options_between_threads() {
+    let mut options = Options::new();
+    options.enable_builtin("gfm").expect("gfm is a valid name");
+    let options = std::sync::Arc::new(options);
+    let expected: Vec<String> = stream()
+        .iter()
+        .map(|source| render_html(source, Some(&options)).expect("render cannot fail"))
+        .collect();
+    let threads: Vec<_> = (0..4)
+        .map(|offset| {
+            let options = std::sync::Arc::clone(&options);
+            let expected = expected.clone();
+            std::thread::spawn(move || {
+                let sources = stream();
+                for round in 0..50 {
+                    let index = (round + offset) % sources.len();
+                    assert_eq!(
+                        render_html(&sources[index], Some(&options)).expect("render cannot fail"),
+                        expected[index]
+                    );
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().expect("no thread panicked");
+    }
+}

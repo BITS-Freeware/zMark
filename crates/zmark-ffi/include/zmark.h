@@ -1384,6 +1384,13 @@ void zmark_document_free(struct zmark_document *document);
  * this function. Semantics match `zmark_parse` followed by
  * `zmark_document_html`.
  *
+ * Sources up to 64 KiB convert in working storage the options handle
+ * keeps between calls, so a stream of short documents allocates little
+ * after the first. The handle holds the storage the largest of them
+ * needed until `zmark_options_free`. Calls on one handle from several
+ * threads at once stay safe: a call that finds the storage in use
+ * converts without it.
+ *
  * # Safety
  * `data` must be readable for `len` bytes for the duration of the
  * call, or null when `len` is zero; `out` must be writable; `err` must
