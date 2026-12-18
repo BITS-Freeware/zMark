@@ -1804,7 +1804,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // further blocks — `: - item` opens the list inside the
             // definition.
             if self.extensions.is_some() {
-                if let Some(id) = self.extension_starts(cursor, line_offset, line_stop, indent) {
+                if let Some(id) =
+                    self.extension_starts(cursor, line_offset, line_stop, indent, pos)
+                {
                     opened = Some(id);
                     maybe_lazy = false;
                     continue;
@@ -1826,29 +1828,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// as a core block start does, and the owner's own continuation is
     /// the fallback, as a paragraph's is (decision 0082). So a footnote
     /// definition under a table row ends the table, as in cmark-gfm.
+    ///
+    /// `pos` is the line's first non-space byte from the cursor, which
+    /// the caller found before a byte that is not a space or tab.
     fn extension_starts(
         &mut self,
         cursor: &mut Cursor<'_>,
         line_offset: usize,
         line_stop: usize,
         indent: usize,
+        pos: usize,
     ) -> Option<NodeId> {
-        // The per-line cap: past it, this line opens no further
-        // extension blocks, so a hook that re-matches text it did not
-        // consume cannot spin the parse.
-        if self.extension_opens >= EXTENSION_OPENS_PER_LINE {
-            return None;
-        }
-        let (pos, _) = cursor.find_nonspace();
-        if pos >= cursor.line().len() {
-            return None;
-        }
-        let line_blank = cursor.blank_from_here();
         let line = &cursor.line()[pos..];
-        let extensions = self.extensions.unwrap();
         // The hooks this line's first byte lets through, and the one
         // extension whose own block is innermost, which is asked about
-        // every line.
+        // every line. Most lines are for none of them.
         let asked = self.prepared.start_bytes[usize::from(line[0])];
         let own = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. } => Some(index),
@@ -1857,12 +1851,24 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if asked == 0 && own.is_none() {
             return None;
         }
+        // The per-line cap: past it, this line opens no further
+        // extension blocks, so a hook that re-matches text it did not
+        // consume cannot spin the parse.
+        if self.extension_opens >= EXTENSION_OPENS_PER_LINE {
+            return None;
+        }
         // A paragraph that already declined a hook is not offered to
         // hooks again.
-        let visited = matches!(self.open.last().unwrap().kind, OpenKind::Paragraph { .. })
+        if matches!(self.open.last().unwrap().kind, OpenKind::Paragraph { .. })
             && self
                 .visited_paragraphs
-                .contains(&self.open.last().unwrap().id);
+                .contains(&self.open.last().unwrap().id)
+        {
+            return None;
+        }
+        // The rest of the line holds a byte that is not a space or tab.
+        let line_blank = false;
+        let extensions = self.extensions.unwrap();
         let container_fits = self.may_open_container(self.open.len());
         let leaf_owner = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. }
@@ -1879,9 +1885,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             .chain(leaf_owner);
         for index in order {
             let extension = &extensions[index];
-            if visited {
-                break;
-            }
             if asked & (1u32 << index.min(EXTENSION_START_BITS)) == 0 && own != Some(index) {
                 continue;
             }
