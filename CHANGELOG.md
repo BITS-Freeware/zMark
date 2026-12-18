@@ -180,6 +180,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Extension declarations are read once per set of options (decision
+  0083): the hooks that declare rather than act (`kinds`,
+  `inline_triggers`, `block_start_bytes`, `stream_kinds`,
+  `render_kinds`, `filters_html`, `option_decls` and the like) are
+  read on the first parse or render and kept until an extension is
+  registered or an option value is set. A short document with the GFM
+  extensions takes a third fewer instructions.
 - Math content is TeX source (decision 0082): `$…$` and `$$…$$` are
   found as code spans are, never parsed as Markdown, and the node is
   childless with the source in a `value` attribute. Breaking, before

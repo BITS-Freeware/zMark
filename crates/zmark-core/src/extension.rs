@@ -642,6 +642,20 @@ pub fn slot(key: &str) -> Option<String> {
 ///
 /// Every hook has a default implementation, so an extension enables
 /// only what it needs. Extensions run in registration order.
+///
+/// The hooks that declare rather than act ([`kinds`](Self::kinds),
+/// [`inline_triggers`](Self::inline_triggers),
+/// [`inline_trigger_follow`](Self::inline_trigger_follow),
+/// [`inline_skip_bytes`](Self::inline_skip_bytes),
+/// [`block_start_bytes`](Self::block_start_bytes),
+/// [`stream_kinds`](Self::stream_kinds),
+/// [`render_kinds`](Self::render_kinds),
+/// [`filters_html`](Self::filters_html) and
+/// [`option_decls`](Self::option_decls)) are read the first time a
+/// set of [`Options`] parses or renders and kept with them; later
+/// parses and renders with those options, or a clone of them, do not
+/// ask again (decision 0083). Registering an extension or setting an
+/// option value reads them afresh.
 pub trait Extension: Send + Sync {
     /// The extension's name, unique among the registered extensions.
     fn name(&self) -> &str;
@@ -1598,6 +1612,10 @@ pub struct Options {
     /// Whether code spans follow cmark 0.31.2's backtick memo bug, for
     /// the differential tests only (decision 0082).
     reference_code_span_memo: bool,
+    /// The extensions' declarations, read on the first parse or render
+    /// and kept until an extension or an option value changes
+    /// (decision 0083).
+    prepared: std::sync::OnceLock<Arc<crate::prepared::Prepared>>,
 }
 
 /// Highlights one fenced code block's text, given the language token
@@ -1734,6 +1752,7 @@ impl Options {
     /// order.
     pub fn extension(&mut self, ext: Arc<dyn Extension>) -> &mut Self {
         self.extensions.push(ext);
+        self.prepared = std::sync::OnceLock::new();
         self
     }
 
@@ -1806,6 +1825,7 @@ impl Options {
             .retain(|(ext, option, _)| !(ext == extension && option == name));
         self.option_values
             .push((extension.to_string(), name.to_string(), value));
+        self.prepared = std::sync::OnceLock::new();
         Ok(self)
     }
 
@@ -1836,19 +1856,46 @@ impl Options {
     /// calls this once before the first line.
     #[doc(hidden)]
     pub fn begin_parse(&self) {
-        for ext in &self.extensions {
-            let decls = ext.option_decls();
-            if decls.is_empty() {
-                ext.begin_parse();
-            } else {
-                let name = ext.name();
-                let values: Vec<(String, OptionValue)> = decls
-                    .into_iter()
-                    .map(|decl| (decl.name.clone(), self.resolved(name, decl)))
-                    .collect();
-                ext.begin_parse_with(&values);
+        if self.extensions.is_empty() {
+            return;
+        }
+        let prepared = self.prepared();
+        for (ext, values) in self.extensions.iter().zip(&prepared.option_values) {
+            match values {
+                None => ext.begin_parse(),
+                Some(values) => ext.begin_parse_with(values),
             }
         }
+    }
+
+    /// The option values `extension`'s `begin_parse_with` receives, or
+    /// `None` when it declares no options.
+    pub(crate) fn resolved_values(
+        &self,
+        extension: &dyn Extension,
+    ) -> Option<Vec<(String, OptionValue)>> {
+        let decls = extension.option_decls();
+        if decls.is_empty() {
+            return None;
+        }
+        let name = extension.name();
+        Some(
+            decls
+                .into_iter()
+                .map(|decl| (decl.name.clone(), self.resolved(name, decl)))
+                .collect(),
+        )
+    }
+
+    /// The registered extensions' declarations, read the first time
+    /// they are needed and kept until an extension or option value
+    /// changes (decision 0083).
+    pub(crate) fn prepared(&self) -> &crate::prepared::Prepared {
+        if self.extensions.is_empty() {
+            return &crate::prepared::PLAIN;
+        }
+        self.prepared
+            .get_or_init(|| Arc::new(crate::prepared::Prepared::new(self)))
     }
 }
 
@@ -1863,6 +1910,7 @@ impl Clone for Options {
             max_highlight_bytes: self.max_highlight_bytes,
             option_values: self.option_values.clone(),
             reference_code_span_memo: self.reference_code_span_memo,
+            prepared: self.prepared.clone(),
         }
     }
 }

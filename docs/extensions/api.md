@@ -94,6 +94,18 @@ registration order until one moves the cursor. A hook that takes
 nothing leaves the byte to the next, and a byte none took is literal
 text.
 
+## Declarations are read once
+
+The hooks that describe an extension rather than act on a document
+(`kinds`, `inline_triggers`, `inline_trigger_follow`,
+`inline_skip_bytes`, `block_start_bytes`, `stream_kinds`,
+`render_kinds`, `filters_html`, and `option_decls`) are read the first
+time a set of `Options` parses or renders, and kept with those options
+(decision 0083). Later parses and renders with the same options, or a
+clone of them, do not ask again; registering an extension or setting
+an option value reads them afresh. An extension whose declarations
+change must be registered on new options.
+
 ## Text nodes
 
 A stretch of plain text between two constructs is one text node
