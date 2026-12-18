@@ -1,4 +1,4 @@
-# 0083 — Extension declarations are read once per set of options
+# 0084 — Extension declarations are read once per set of options
 
 ## Context
 

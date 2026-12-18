@@ -1,4 +1,4 @@
-# 0084 — A session behind the bindings' one-call HTML path
+# 0085 — A session behind the bindings' one-call HTML path
 
 ## Context
 
@@ -40,7 +40,7 @@ conversion passes one.
 - A stream of short documents through the bindings costs what
   `Session` costs in Rust. Instructions for one conversion through
   `safe::render_html`, the path every binding takes, before and after
-  this decision and 0083:
+  this decision and 0084:
 
   | Document | CommonMark | GFM |
   |---|---|---|

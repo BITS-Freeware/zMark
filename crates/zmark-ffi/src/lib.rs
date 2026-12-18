@@ -221,7 +221,7 @@ pub struct ZMarkChangeList {
 #[cfg(feature = "c-abi")]
 pub struct OptionsHandle {
     options: Options,
-    /// The one-call HTML path's working storage (decision 0084).
+    /// The one-call HTML path's working storage (decision 0085).
     session: safe::SessionSlot,
 }
 
@@ -1747,7 +1747,7 @@ pub mod safe {
     #[derive(Debug, Clone, Default)]
     pub struct Options {
         pub(crate) inner: CoreOptions,
-        /// The one-call HTML path's working storage (decision 0084).
+        /// The one-call HTML path's working storage (decision 0085).
         pub(crate) session: SessionSlot,
     }
 
@@ -1759,7 +1759,7 @@ pub mod safe {
 
     /// Working storage for the one-call HTML path, kept with a set of
     /// options so that a stream of short documents reuses it (decision
-    /// 0084). A clone starts with none of its own.
+    /// 0085). A clone starts with none of its own.
     #[derive(Default)]
     pub struct SessionSlot(Mutex<zmark_core::Session>);
 
@@ -2515,7 +2515,7 @@ pub mod safe {
     ///
     /// Sources up to 64 KiB convert in working storage the options keep
     /// between calls, so a stream of short documents allocates little
-    /// after the first (decision 0084). The options hold the storage
+    /// after the first (decision 0085). The options hold the storage
     /// the largest of them needed until they are dropped; a clone
     /// starts with none.
     ///

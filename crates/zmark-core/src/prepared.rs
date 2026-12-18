@@ -1,6 +1,6 @@
 //! What the registered extensions declare, read once for a set of
 //! [`Options`](crate::extension::Options) and kept with them (decision
-//! 0083): the parser's table of block start bytes, the inline phase's
+//! 0084): the parser's table of block start bytes, the inline phase's
 //! trigger tables, the renderer's kind lists, and the option values
 //! each parse hands the extensions. A parse or render reads these
 //! instead of asking every extension again, so a short document costs

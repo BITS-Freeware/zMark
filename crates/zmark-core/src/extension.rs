@@ -654,7 +654,7 @@ pub fn slot(key: &str) -> Option<String> {
 /// [`option_decls`](Self::option_decls)) are read the first time a
 /// set of [`Options`] parses or renders and kept with them; later
 /// parses and renders with those options, or a clone of them, do not
-/// ask again (decision 0083). Registering an extension or setting an
+/// ask again (decision 0084). Registering an extension or setting an
 /// option value reads them afresh.
 pub trait Extension: Send + Sync {
     /// The extension's name, unique among the registered extensions.
@@ -1614,7 +1614,7 @@ pub struct Options {
     reference_code_span_memo: bool,
     /// The extensions' declarations, read on the first parse or render
     /// and kept until an extension or an option value changes
-    /// (decision 0083).
+    /// (decision 0084).
     prepared: std::sync::OnceLock<Arc<crate::prepared::Prepared>>,
 }
 
@@ -1889,7 +1889,7 @@ impl Options {
 
     /// The registered extensions' declarations, read the first time
     /// they are needed and kept until an extension or option value
-    /// changes (decision 0083).
+    /// changes (decision 0084).
     pub(crate) fn prepared(&self) -> &crate::prepared::Prepared {
         if self.extensions.is_empty() {
             return &crate::prepared::PLAIN;

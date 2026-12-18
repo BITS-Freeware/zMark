@@ -183,10 +183,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 - The bindings' one-call HTML conversion (`renderHtmlWith`,
   `render_html`, `zmark_render_html`) parses and renders sources up to
   64 KiB in working storage the options keep between calls, and no
-  longer copies the source (decision 0084). A short comment with the
+  longer copies the source (decision 0085). A short comment with the
   GFM extensions takes half the instructions it did.
 - Extension declarations are read once per set of options (decision
-  0083): the hooks that declare rather than act (`kinds`,
+  0084): the hooks that declare rather than act (`kinds`,
   `inline_triggers`, `block_start_bytes`, `stream_kinds`,
   `render_kinds`, `filters_html`, `option_decls` and the like) are
   read on the first parse or render and kept until an extension is

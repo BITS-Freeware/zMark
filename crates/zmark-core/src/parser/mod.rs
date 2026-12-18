@@ -604,7 +604,7 @@ struct Parser<'a, 'ext> {
     /// prologue at the source's start: true for a document, false for
     /// a fragment (see [`parse_fragment`]).
     claim_prologue: bool,
-    /// The registered extensions' declarations (decision 0083), empty
+    /// The registered extensions' declarations (decision 0084), empty
     /// without extensions: the table of block start bytes and the
     /// inline phase's trigger tables among them.
     prepared: &'ext crate::prepared::Prepared,

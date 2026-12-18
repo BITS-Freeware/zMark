@@ -1,5 +1,5 @@
 //! The extensions' declarations are read once for a set of options and
-//! kept with them (decision 0083): later parses and renders with the
+//! kept with them (decision 0084): later parses and renders with the
 //! same options do not ask again, while registering an extension or
 //! setting an option value reads them afresh.
 
