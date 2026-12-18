@@ -71,8 +71,10 @@ pub(crate) fn render_reusing(
         highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
         kind_hooks: &prepared.kind_hooks,
-        inline_text_kinds: &prepared.inline_kinds,
         stream_kinds: &prepared.stream_kinds,
+        kinds: &prepared.kinds,
+        core_hooks: &prepared.core_hooks,
+        kind_cache: Default::default(),
         fresh: None,
         stream_at: None,
         prerendered: std::collections::HashMap::new(),
@@ -209,8 +211,9 @@ enum Step {
     /// position among its siblings.
     Stream(NodeId, bool, u32),
     /// Writes a streamed extension node's closing through the close
-    /// hooks. `wrapper` is as for [`Step::FinishExtension`].
-    StreamClose(NodeId, Option<(usize, usize)>),
+    /// hooks, those of the kind at the second field's place among the
+    /// streamed kinds. `wrapper` is as for [`Step::FinishExtension`].
+    StreamClose(NodeId, u32, Option<(usize, usize)>),
     /// Offers an inline node to the extensions that render its kind,
     /// in document order, and expands it as usual when they decline.
     InlineKind(NodeId),
@@ -266,13 +269,20 @@ pub(crate) struct Renderer<'a> {
     /// empty when none list any, which keeps every node on its
     /// ordinary path.
     pub(crate) kind_hooks: &'a [(String, Vec<usize>)],
-    /// The extension kinds declared as inline text, read once per
-    /// render: an extension builds its declarations on every call.
-    pub(crate) inline_text_kinds: &'a [String],
     /// The extension kinds that render as a stream, each with the
     /// indices of the listing extensions in registration order; read
     /// once per render (decision 0076).
     pub(crate) stream_kinds: &'a [(String, Vec<usize>)],
+    /// Every kind named as inline text, streamed, or rendered through
+    /// `render_kind`, with its places in those lists, so an extension
+    /// node's kind is looked up once (see [`Self::kind_entry`]).
+    pub(crate) kinds: &'a [(String, crate::prepared::KindEntry)],
+    /// Each core kind's place in `kind_hooks`, by
+    /// [`Node::kind_index`].
+    pub(crate) core_hooks: &'a [Option<u32>; crate::node::KIND_NAMES.len()],
+    /// The extension kinds found last, by where their names are stored
+    /// (see [`Self::kind_entry`]).
+    pub(crate) kind_cache: KindCache,
     /// Where a streamed node's child began: the output's length and
     /// the depth of set-aside outputs then. A conditional newline that
     /// meets the output at exactly this place writes nothing, as it
@@ -303,6 +313,36 @@ pub(crate) struct Renderer<'a> {
     /// Children's HTML captured for extension nodes whose finish step
     /// has not run yet, in document order, innermost node's last.
     pub(crate) captured: Vec<String>,
+}
+
+/// The extension kinds a render found last, each by the address and
+/// length of the name it looked up (see [`Renderer::kind_entry`]).
+/// Those names live as long as the document the render borrows, so
+/// while the cache does no two different names share an address and
+/// length. An empty slot holds address zero, which no name has.
+#[derive(Default)]
+pub(crate) struct KindCache {
+    keys: [std::cell::Cell<(usize, usize)>; 4],
+    entries: [std::cell::Cell<crate::prepared::KindEntry>; 4],
+    /// The slot the next new kind takes, round the slots in turn.
+    next: std::cell::Cell<usize>,
+}
+
+impl KindCache {
+    /// What was found for the name at `key`, if it is kept.
+    fn get(&self, key: (usize, usize)) -> Option<crate::prepared::KindEntry> {
+        let at = self.keys.iter().position(|kept| kept.get() == key)?;
+        Some(self.entries[at].get())
+    }
+
+    /// Keeps what was found for the name at `key`, in place of the
+    /// kind kept longest.
+    fn put(&self, key: (usize, usize), entry: crate::prepared::KindEntry) {
+        let at = self.next.get() % self.keys.len();
+        self.keys[at].set(key);
+        self.entries[at].set(entry);
+        self.next.set(at + 1);
+    }
 }
 
 /// One child's rendering, as the override children produced it.
@@ -373,11 +413,28 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// Whether nodes of this kind declared their content as inline
-    /// text, which decides how the node's children render and whether
-    /// the inline phase parses its text child.
-    fn kind_is_inline_text(&self, kind: &str) -> bool {
-        self.inline_text_kinds.iter().any(|listed| listed == kind)
+    /// What the extensions declared about an extension kind: whether
+    /// its nodes hold inline text, which decides how the node's
+    /// children render, and its places among the streamed and hooked
+    /// kinds. The nodes of a kind usually share one stored name, so the
+    /// kinds found last are kept by where their names are stored, and
+    /// the lists are searched only for a name not seen there.
+    fn kind_entry(&self, kind: &'a str) -> crate::prepared::KindEntry {
+        if self.kinds.is_empty() {
+            return crate::prepared::KindEntry::default();
+        }
+        let key = (kind.as_ptr() as usize, kind.len());
+        if let Some(entry) = self.kind_cache.get(key) {
+            return entry;
+        }
+        let entry = self
+            .kinds
+            .iter()
+            .find(|(listed, _)| listed == kind)
+            .map(|(_, entry)| *entry)
+            .unwrap_or_default();
+        self.kind_cache.put(key, entry);
+        entry
     }
 
     /// Schedules an extension node: each child renders into its own
@@ -392,15 +449,13 @@ impl<'a> Renderer<'a> {
         wrapper: Option<(usize, usize)>,
         stack: &mut Vec<Step>,
     ) {
-        let (inline, streamed) = match self.arena.kind(id) {
-            Node::Extension(ext) => (
-                self.kind_is_inline_text(&ext.kind),
-                self.stream_entry(&ext.kind),
-            ),
-            _ => (false, None),
+        let entry = match self.arena.kind(id) {
+            Node::Extension(ext) => self.kind_entry(&ext.kind),
+            _ => crate::prepared::KindEntry::default(),
         };
-        if let Some(entry) = streamed {
-            stack.push(Step::StreamClose(id, wrapper));
+        let inline = entry.inline;
+        if let Some(entry) = entry.stream {
+            stack.push(Step::StreamClose(id, entry, wrapper));
             for (index, child) in self.arena.children(id).iter().enumerate().rev() {
                 // Positions fit: a node id, and so a child count, is 32 bits.
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
@@ -418,20 +473,9 @@ impl<'a> Renderer<'a> {
         }
     }
 
-    /// The position of `kind` among the streamed kinds, if any
-    /// extension streams it.
-    fn stream_entry(&self, kind: &str) -> Option<usize> {
-        if self.stream_kinds.is_empty() {
-            return None;
-        }
-        self.stream_kinds
-            .iter()
-            .position(|(listed, _)| listed == kind)
-    }
-
     /// Runs a streamed node's open or close hooks, in registration
     /// order, straight into the output.
-    fn stream_hooks(&mut self, id: NodeId, entry: usize, open: bool) {
+    fn stream_hooks(&mut self, id: NodeId, entry: u32, open: bool) {
         let arena = self.arena;
         let Node::Extension(ext) = arena.kind(id) else {
             return;
@@ -441,7 +485,8 @@ impl<'a> Renderer<'a> {
             .filter(|&(child, _)| child == id)
             .map(|(_, index)| index);
         let node = crate::extension::StreamNode::new(arena, id, ext, index);
-        for &index in &self.stream_kinds[entry].1 {
+        let stream_kinds: &'a [(String, Vec<usize>)] = self.stream_kinds;
+        for &index in &stream_kinds[entry as usize].1 {
             let extension = &self.extensions[index];
             if open {
                 extension.render_open(node, &mut self.out);
@@ -463,14 +508,8 @@ impl<'a> Renderer<'a> {
     }
 
     /// Ends a streamed node (see [`Step::StreamClose`]).
-    fn stream_close(&mut self, id: NodeId, wrapper: Option<(usize, usize)>) {
-        let entry = match self.arena.kind(id) {
-            Node::Extension(ext) => self.stream_entry(&ext.kind),
-            _ => None,
-        };
-        if let Some(entry) = entry {
-            self.stream_hooks(id, entry, false);
-        }
+    fn stream_close(&mut self, id: NodeId, entry: u32, wrapper: Option<(usize, usize)>) {
+        self.stream_hooks(id, entry, false);
         self.fresh = None;
         if let Some((before, opened)) = wrapper {
             if self.out.len() == opened {
@@ -569,15 +608,12 @@ impl<'a> Renderer<'a> {
         {
             return None;
         }
-        let kind = match node {
-            Node::Extension(ext) => ext.kind.as_str(),
-            core => core.kind_name(),
-        };
+        let entry = match node {
+            Node::Extension(ext) => self.kind_entry(&ext.kind).hooks,
+            core => self.core_hooks[core.kind_index()],
+        }?;
         let kind_hooks: &'a [(String, Vec<usize>)] = self.kind_hooks;
-        kind_hooks
-            .iter()
-            .find(|(listed, _)| listed == kind)
-            .map(|(_, indices)| indices.as_slice())
+        Some(kind_hooks[entry as usize].1.as_slice())
     }
 
     /// The attributes a `render_kind` hook sees for a node: the node's
@@ -693,7 +729,7 @@ impl<'a> Renderer<'a> {
                 (ChildMode::Inline, false)
             }
             Node::Extension(ext) => (
-                inline_mode(inline || self.kind_is_inline_text(&ext.kind)),
+                inline_mode(inline || self.kind_entry(&ext.kind).inline),
                 false,
             ),
             _ => (inline_mode(inline), false),
@@ -846,7 +882,7 @@ impl<'a> Renderer<'a> {
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
             Step::Stream(child, inline, index) => self.stream_child(child, inline, index, stack),
-            Step::StreamClose(id, wrapper) => self.stream_close(id, wrapper),
+            Step::StreamClose(id, entry, wrapper) => self.stream_close(id, entry, wrapper),
             Step::FinishExtension(finish) => self.finish_extension(&finish),
             Step::InlineKind(id) => {
                 if self.replay(id) {

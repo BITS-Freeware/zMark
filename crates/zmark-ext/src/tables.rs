@@ -561,7 +561,6 @@ fn is_trim_space(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
 }
 
-
 /// A cell's bytes as text. They are a slice of a `str` cut at ASCII
 /// bytes, less the backslashes of escapes, so they are UTF-8; a lossy
 /// conversion only guards the impossible case.
@@ -893,12 +892,7 @@ mod tests {
                     (trimmed.to_vec(), None)
                 };
                 let text = String::from_utf8(text).expect("cut at ASCII bytes");
-                cells.push((
-                    text,
-                    offsets,
-                    offset + lead,
-                    offset + cell_matched - trail,
-                ));
+                cells.push((text, offsets, offset + lead, offset + cell_matched - trail));
             }
             offset += cell_matched + pipe_matched;
             if pipe_matched > 0 {

@@ -1816,8 +1816,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // further blocks — `: - item` opens the list inside the
             // definition.
             if self.extensions.is_some() {
-                if let Some(id) =
-                    self.extension_starts(cursor, line_offset, line_stop, indent, pos)
+                if let Some(id) = self.extension_starts(cursor, line_offset, line_stop, indent, pos)
                 {
                     opened = Some(id);
                     maybe_lazy = false;
