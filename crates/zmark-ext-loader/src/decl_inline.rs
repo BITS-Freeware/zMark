@@ -210,6 +210,12 @@ impl Extension for InlineTier {
         &self.triggers
     }
 
+    fn inline_skip_bytes(&self) -> &[u8] {
+        // Every trigger byte opens or closes a span entry, and spans
+        // pair as emphasis does, so emphasis looks through them.
+        &self.triggers
+    }
+
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let byte = ctx.byte();
         let mut run: Run = ctx.scan_run();

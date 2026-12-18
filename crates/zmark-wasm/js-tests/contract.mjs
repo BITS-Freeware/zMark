@@ -506,6 +506,19 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
     }
     check("a trigger claim with both take and open is refused", bothRefused);
 
+    // A trigger that declines leaves emphasis around its byte as plain
+    // CommonMark has it (decision 0083).
+    const declining = new Options();
+    declining.enableHost(
+      new HostExtension({ name: "declines", triggers: ["^", "$"], hooks: { inlineTrigger: () => null } }),
+    );
+    const declinedHtml = renderHtmlWith("_a ^_ b and *c $* d\n", declining);
+    check(
+      "a declined trigger keeps plain emphasis flanking",
+      declinedHtml === "<p><em>a ^</em> b and <em>c $</em> d</p>\n",
+      JSON.stringify(declinedHtml),
+    );
+
     // What a step over the whole rendered document needs (decision
     // 0081): each node's span in UTF-16 code units, slots a hook leaves
     // that fillSlot fills once the render is over, and a render started

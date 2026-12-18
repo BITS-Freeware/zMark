@@ -387,6 +387,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- A trigger byte whose hook declined was invisible to the emphasis
+  flanking rules, so with a host extension on `^`, `_a ^_ b` stayed
+  literal text. `Extension::inline_skip_bytes` now defaults to none;
+  strikethrough, highlight and declarative package spans declare their
+  delimiter bytes (decision 0083). Breaking, before 1.0, for a Rust
+  extension that relied on the old default.
 - Code spans after an unmatched backtick run, as in
   ``` ``x `a` and `b` ```, rendered as literal text, following a memo
   bug shared with cmark 0.31.2 and cmark-gfm; they are now code spans,

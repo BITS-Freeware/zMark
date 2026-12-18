@@ -149,6 +149,10 @@ impl Extension for Compiled {
         self.inline.inline_triggers()
     }
 
+    fn inline_skip_bytes(&self) -> &[u8] {
+        self.inline.inline_skip_bytes()
+    }
+
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         self.inline.inline_trigger(ctx);
     }

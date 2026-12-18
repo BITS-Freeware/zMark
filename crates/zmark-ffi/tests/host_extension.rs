@@ -567,6 +567,29 @@ fn trigger_bracket_markers_must_end_with_a_bracket() {
     }
 }
 
+/// A trigger that declines leaves emphasis around its byte as plain
+/// `CommonMark` has it (decision 0083): the closer after `^` sees `^`,
+/// not the space before it.
+#[test]
+fn a_declined_trigger_keeps_plain_flanking() {
+    let hooks = {
+        let mut built = HostHooks::default();
+        built.inline_trigger = Some(Box::new(|_line: &str, _pos: u32, _line_id: u64| Ok(None)));
+        built
+    };
+    let mut options = Options::new();
+    options
+        .enable_host(extension("declines", vec![], vec![b'^', b'$'], hooks))
+        .unwrap();
+    for (source, expected) in [
+        ("_a ^_ b\n", "<p><em>a ^</em> b</p>\n"),
+        ("*a $* b\n", "<p><em>a $</em> b</p>\n"),
+        ("a _b ^_ c\n", "<p>a <em>b ^</em> c</p>\n"),
+    ] {
+        assert_eq!(render(source, &options), expected, "{source:?}");
+    }
+}
+
 /// A trigger claim for an undeclared kind latches like any other
 /// undeclared kind.
 #[test]

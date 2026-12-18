@@ -59,6 +59,12 @@ impl Extension for Highlight {
         b"="
     }
 
+    fn inline_skip_bytes(&self) -> &[u8] {
+        // A highlight run pairs as an emphasis run does, so emphasis
+        // looks through it, as through strikethrough's tildes.
+        b"="
+    }
+
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let run: Run = ctx.scan_run();
         // A run shorter than the delimiter is not an occurrence of it:
