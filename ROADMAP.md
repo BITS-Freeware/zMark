@@ -672,3 +672,115 @@ Kotlin for Android is the first candidate if the editor ships there.
 
 A language server, new syntax, and new output formats are new
 features, not completion, and stay out of this roadmap.
+
+## M23+: Toward the Top of the Charts
+
+The cross-engine battery (the public Markdown-Bench repository) puts
+zMark at 240 MiB/s on READMEs in CommonMark and 172 with GFM, against
+375 and 364 for pulldown-cmark's SIMD build; a 98-byte comment takes
+1.4 µs against 0.65. The 2026-12-16 audit removed the concentrated
+costs, so what remains is spread out: 1.24 times pulldown-cmark's
+instructions and about 1.8 times its mispredicted branches, with GFM
+adding 25% where it adds 1% to pulldown-cmark. The milestones below
+are ordered by the gain each is expected to bring to the chart it
+targets. Every one is internal to the engine or an addition the 1.0
+promises allow; none changes `Node`, the C ABI, or the bindings'
+existing calls. They land after the `v1.0.0` tag, as 1.x releases.
+
+Every milestone keeps the same gates: HTML byte-identical on the audit
+harness's documents, the spec at 652 of 652, the incremental update
+sweep, the extension hooks' behavior, the wasm budget, and
+`scripts/check.sh` green. Each one ends with a measurement on the
+battery harness (instruction counts on the fixed 256 KiB document,
+simulated branch mispredictions, the 120 timed READMEs, the comment,
+and the per-construct micro documents against pulldown-cmark), recorded
+in its decision, and work stops there until Mahler has seen the
+results.
+
+### M23: Fixed cost and allocation shape
+
+- Build each extension set's dispatch tables, kind declarations,
+  stream lists, and block-start bytes once per `Options`, not on every
+  parse and render.
+- Cut a one-off call's allocations: one block of storage for the
+  arena's parallel vectors, pools made only when needed, and small
+  first capacities.
+- Grow large buffers geometrically from a modest start, so a large
+  one-off parse no longer maps and returns memory on every call, and
+  size the arena and output reservations from measurements.
+- A reusable session in the bindings, which decision 0074 deferred
+  until a measurement asked for it.
+
+**Done when:** the comment's one-off cost is within 1.2 times
+pulldown-cmark's instructions, the GFM comment costs no more than 1.1
+times the CommonMark one, and memory per input byte is below
+pulldown-cmark's.
+
+### M24: GFM at CommonMark cost
+
+- Email autolinks found in the inline scan through a defaulted hook
+  that lets a trigger claim text before its byte, replacing the pass
+  that walks the finished tree.
+- Tables tested only where one can begin (a paragraph's second line
+  that can be a delimiter row), each row scanned once, and nothing
+  allocated per cell beyond the node itself.
+- Streamed extension rendering through a table indexed by kind, and
+  triggers for `www.`, `http`, and `~` that let ordinary text pass.
+
+**Done when:** a GFM parse and render costs at most 1.05 times the
+CommonMark one on the 256 KiB document (1.25 before).
+
+### M25: Block-phase fast paths
+
+- Lines inside an open fenced code block check for the closing fence
+  and append, with no walk over the containers.
+- A line that repeats the previous line's container markers and
+  indentation reuses that match (list items and block quotes cost 2.2
+  and 1.8 times pulldown-cmark's instructions).
+- Blank lines update the last-line-blank flags in constant time.
+
+**Done when:** code, list, quote, and blank lines are each within 1.2
+times pulldown-cmark's instructions in the micro documents.
+
+### M26: An optional SIMD crate
+
+- A separate, optional crate classifies line ends, inline triggers,
+  and escapable bytes 16 or 32 bytes at a time (SSE2, AVX2, NEON),
+  behind a feature, as the Fixed Choices require for `unsafe`: a
+  decision record, Miri in CI, and a fuzz target that compares it with
+  the safe scalar code, which stays the default and the wasm path.
+
+**Done when:** the feature's throughput gain is recorded on READMEs
+and prose, and the battery can list it as its own row.
+
+### M27: One write per inline node
+
+- Inline nodes go into the arena as they are scanned, linked through a
+  temporary list, and a finished leaf writes only its child ranges;
+  plain text joins as it is scanned (decision 0078). The copy from the
+  inline pool goes away.
+
+**Done when:** the copy is gone, the arena's dead slots are bounded,
+and spans, change tracking, and incremental copies are unchanged.
+
+### M28: Branch-light scanning and escaping
+
+- Exact per-word masks with a trailing-zero count instead of a
+  byte-at-a-time finish, in every scan; table-driven entity and
+  escape decoding; escaping that skips runs the inline scan already
+  cleared.
+
+**Done when:** simulated mispredictions on the 256 KiB document are
+within 1.3 times pulldown-cmark's.
+
+### M29: A fused HTML path, only if needed
+
+Built only if zMark still trails the throughput leader after M28
+(Mahler, 2026-12-17). When a caller asks for HTML in one call and no
+loaded extension runs a whole-tree pass or claims inline kinds in a
+render hook, each leaf's inline content renders straight from the scan
+without entering the arena; every other call keeps the tree. It amends
+the architecture's "renderers walk the tree" and decision 0074's one
+code path, needs a byte-for-byte differential against the tree path
+(on the harness and as a fuzz target), and is expected to need a wasm
+budget amendment.
