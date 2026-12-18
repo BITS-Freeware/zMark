@@ -221,6 +221,8 @@ pub struct ZMarkChangeList {
 #[cfg(feature = "c-abi")]
 pub struct OptionsHandle {
     options: Options,
+    /// The one-call HTML path's working storage (decision 0084).
+    session: safe::SessionSlot,
 }
 
 /// A parsed document, owning the source it was parsed from.
@@ -288,6 +290,7 @@ pub extern "C" fn zmark_version_minor() -> u32 {
 pub extern "C" fn zmark_options_create() -> *mut OptionsHandle {
     Box::into_raw(Box::new(OptionsHandle {
         options: Options::new(),
+        session: safe::SessionSlot::default(),
     }))
 }
 
@@ -301,6 +304,7 @@ pub extern "C" fn zmark_options_create() -> *mut OptionsHandle {
 pub extern "C" fn zmark_options_create_safe() -> *mut OptionsHandle {
     Box::into_raw(Box::new(OptionsHandle {
         options: Options::safe(),
+        session: safe::SessionSlot::default(),
     }))
 }
 
@@ -645,6 +649,7 @@ pub unsafe extern "C" fn zmark_options_enable_package(
     // The registration runs on a copy so a failure changes nothing.
     let mut safe_options = safe::Options {
         inner: options.options.clone(),
+        session: safe::SessionSlot::default(),
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         safe_options
@@ -1183,6 +1188,13 @@ pub unsafe extern "C" fn zmark_document_free(document: *mut DocumentHandle) {
 /// this function. Semantics match `zmark_parse` followed by
 /// `zmark_document_html`.
 ///
+/// Sources up to 64 KiB convert in working storage the options handle
+/// keeps between calls, so a stream of short documents allocates little
+/// after the first. The handle holds the storage the largest of them
+/// needed until `zmark_options_free`. Calls on one handle from several
+/// threads at once stay safe: a call that finds the storage in use
+/// converts without it.
+///
 /// # Safety
 /// `data` must be readable for `len` bytes for the duration of the
 /// call, or null when `len` is zero; `out` must be writable; `err` must
@@ -1205,29 +1217,21 @@ pub unsafe extern "C" fn zmark_render_html(
         set_error(err, err_cap, "output pointer is null");
         return Status::ZMARK_ERR_NULL;
     }
-    let options_ref: &Options = if options.is_null() {
-        &PLAIN
+    let (options_ref, session): (&Options, Option<&safe::SessionSlot>) = if options.is_null() {
+        (&PLAIN, None)
     } else {
         // SAFETY: non-null, from zmark_options_create, still live.
-        unsafe { &(*options).options }
+        let handle = unsafe { &*options };
+        (&handle.options, Some(&handle.session))
     };
-    // The one-shot path parses and renders an owned document, so the
-    // borrow of `source` never leaves this call.
-    let document = match safe::OwnedDocument::parse_inner(source, options_ref) {
-        Ok(document) => document,
+    match safe::html_once(source, options_ref, session) {
+        Ok(html) => write_string(html, out, err, err_cap),
         Err(error) => {
             set_error(err, err_cap, &parse_error_message(&error));
-            return match error {
+            match error {
                 safe::ParseError::Panic(_) => Status::ZMARK_ERR_PANIC,
                 safe::ParseError::TooLarge(_) => Status::ZMARK_ERR_TOO_LARGE,
-            };
-        }
-    };
-    match document.render_html() {
-        Ok(html) => write_string(html, out, err, err_cap),
-        Err(panic) => {
-            set_error(err, err_cap, &panic.message);
-            Status::ZMARK_ERR_PANIC
+            }
         }
     }
 }
@@ -1743,6 +1747,87 @@ pub mod safe {
     #[derive(Debug, Clone, Default)]
     pub struct Options {
         pub(crate) inner: CoreOptions,
+        /// The one-call HTML path's working storage (decision 0084).
+        pub(crate) session: SessionSlot,
+    }
+
+    /// The largest source the one-call HTML path converts in its
+    /// options' session. Past it the work outweighs the allocations a
+    /// session saves, and a session that kept a large document's
+    /// storage would hold it for as long as the options live.
+    pub(crate) const SESSION_LIMIT: usize = 64 * 1024;
+
+    /// Working storage for the one-call HTML path, kept with a set of
+    /// options so that a stream of short documents reuses it (decision
+    /// 0084). A clone starts with none of its own.
+    #[derive(Default)]
+    pub struct SessionSlot(Mutex<zmark_core::Session>);
+
+    impl Clone for SessionSlot {
+        fn clone(&self) -> Self {
+            Self::default()
+        }
+    }
+
+    impl SessionSlot {
+        /// Whether a panic left the session's lock poisoned.
+        #[cfg(test)]
+        pub(crate) fn is_poisoned(&self) -> bool {
+            self.0.is_poisoned()
+        }
+    }
+
+    impl std::fmt::Debug for SessionSlot {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("SessionSlot")
+        }
+    }
+
+    /// Parses and renders `source` to HTML in one call: in `slot`'s
+    /// session when there is one, the source is at most
+    /// [`SESSION_LIMIT`] bytes, and no other thread is using it;
+    /// one-off otherwise. The output is the same either way.
+    ///
+    /// # Errors
+    /// [`ParseError::TooLarge`] when the source is over the options'
+    /// input limit, [`ParseError::Panic`] when the engine panicked.
+    pub(crate) fn html_once(
+        source: &str,
+        options: &CoreOptions,
+        slot: Option<&SessionSlot>,
+    ) -> Result<String, ParseError> {
+        check_input(source, options).map_err(ParseError::TooLarge)?;
+        let session = slot
+            .filter(|_| source.len() <= SESSION_LIMIT)
+            .and_then(|slot| match slot.0.try_lock() {
+                Ok(session) => Some(session),
+                // A panic mid-call left the session behind; it holds
+                // only emptied storage, but start it over all the same.
+                Err(std::sync::TryLockError::Poisoned(poisoned)) => {
+                    let mut session = poisoned.into_inner();
+                    *session = zmark_core::Session::new();
+                    slot.0.clear_poison();
+                    Some(session)
+                }
+                Err(std::sync::TryLockError::WouldBlock) => None,
+            });
+        let rendered = catch_unwind(AssertUnwindSafe(|| match session {
+            Some(mut session) => {
+                let document = session.parse(source, options);
+                let html = session.render_html(&document, options).to_owned();
+                session.recycle(document);
+                html
+            }
+            None => basic_html::render_with(&parse_with(source, options), options),
+        }));
+        // The call returns no problems, so errors the hooks latched go
+        // with it, as they went with the document that held them.
+        discard_extension_errors(options);
+        rendered.map_err(|panic| {
+            ParseError::Panic(PanicReport {
+                message: panic_message(&panic),
+            })
+        })
     }
 
     impl Options {
@@ -1751,6 +1836,7 @@ pub mod safe {
         pub fn new() -> Self {
             Self {
                 inner: CoreOptions::new(),
+                session: SessionSlot::default(),
             }
         }
 
@@ -1933,6 +2019,7 @@ pub mod safe {
         pub fn safe() -> Self {
             Self {
                 inner: CoreOptions::safe(),
+                session: SessionSlot::default(),
             }
         }
 
@@ -2426,16 +2513,21 @@ pub mod safe {
     /// intermediate tree never leaves this function. `options` of
     /// `None` parses plain `CommonMark`.
     ///
+    /// Sources up to 64 KiB convert in working storage the options keep
+    /// between calls, so a stream of short documents allocates little
+    /// after the first (decision 0084). The options hold the storage
+    /// the largest of them needed until they are dropped; a clone
+    /// starts with none.
+    ///
     /// # Errors
     /// [`ParseError::TooLarge`] when the source is over the options'
     /// input limit, [`ParseError::Panic`] when the engine panicked —
     /// always a bug.
     pub fn render_html(source: &str, options: Option<&Options>) -> Result<String, ParseError> {
-        let document = match options {
-            Some(options) => OwnedDocument::parse_inner(source, &options.inner)?,
-            None => OwnedDocument::parse_inner(source, &super::PLAIN)?,
-        };
-        Ok(document.render_html()?)
+        match options {
+            Some(options) => html_once(source, &options.inner, Some(&options.session)),
+            None => html_once(source, &super::PLAIN, None),
+        }
     }
 
     /// Parses and renders in one call, in `format`; `pretty` as in
@@ -2523,6 +2615,27 @@ mod panic_recovery {
         assert!(OwnedDocument::parse_inner("boom\n", &options).is_err());
         let document = OwnedDocument::parse_inner("one\n", &options).unwrap();
         assert_eq!(messages(&document), ["extension 'faulty': run 2"]);
+    }
+
+    #[test]
+    fn a_panicked_one_call_render_leaves_its_session_usable() {
+        let options = options();
+        let slot = safe::SessionSlot::default();
+        assert!(safe::html_once("one *a*\n", &options, Some(&slot)).is_ok());
+        assert!(matches!(
+            safe::html_once("boom\n", &options, Some(&slot)),
+            Err(safe::ParseError::Panic(_))
+        ));
+        assert_eq!(
+            safe::html_once("two *b*\n", &options, Some(&slot)).unwrap(),
+            "<p>two <em>b</em></p>\n"
+        );
+        // The second call started the session over and cleared its
+        // poison, so the session is in use again, not bypassed.
+        assert!(!slot.is_poisoned());
+        // And the panicked run's error was not left latched.
+        let document = OwnedDocument::parse_inner("three\n", &options).unwrap();
+        assert_eq!(messages(&document), ["extension 'faulty': run 4"]);
     }
 
     #[test]
