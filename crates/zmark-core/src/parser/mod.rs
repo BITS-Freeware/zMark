@@ -1247,7 +1247,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.thematic_dead.set((0, 0));
         self.blank_repeat = false;
 
-        if self.fenced_code_line(&mut cursor, line_offset, line_stop, next_line_start) {
+        if self.fenced_code_line(&mut cursor, line_offset, line_stop, next_line_start)
+            || self.blank_top_line(&cursor)
+        {
             return;
         }
 
@@ -1318,6 +1320,30 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if !self.definition_tails.is_empty() {
             self.track_definitions(target, blank);
         }
+    }
+
+    /// Takes a blank line the short way when the document holds no open
+    /// block but a paragraph: the walk would match the document, fail
+    /// the paragraph, which no blank line continues, and close it; then
+    /// nothing opens, no text is added, and the document is the block
+    /// the line lands on. This does the same and returns true. It
+    /// returns false, with nothing done, for any other line or stack.
+    fn blank_top_line(&mut self, cursor: &Cursor<'_>) -> bool {
+        match self.open.as_slice() {
+            [_] => {}
+            [_, frame] if matches!(frame.kind, OpenKind::Paragraph { .. }) => {}
+            _ => return false,
+        }
+        if !cursor.blank_from_here() {
+            return false;
+        }
+        self.close_from(1);
+        let id = self.open[0].id;
+        self.update_last_line_blank(id, Some(0), true);
+        if !self.definition_tails.is_empty() {
+            self.track_definitions(id, true);
+        }
+        true
     }
 
     /// Takes a line inside a fenced code block that sits in the document
