@@ -197,6 +197,11 @@ pub struct Arena<'a> {
     changed: Option<Tracked<'a>>,
     /// How many nodes [`release_subtrees`](Self::release_subtrees) emptied.
     released: usize,
+    /// How many writes have touched the nodes: every call that notes a
+    /// change for [`track_changes`](Self::track_changes), tracked or
+    /// not, and every release and compaction. The same count before
+    /// and after an extension's pass means the pass changed nothing.
+    writes: u64,
 }
 
 /// An emptied arena's vectors, which a [`Session`](crate::Session)
@@ -224,6 +229,7 @@ impl<'a> Arena<'a> {
             ext_owner: Vec::new(),
             changed: None,
             released: 0,
+            writes: 0,
         }
     }
 
@@ -239,6 +245,7 @@ impl<'a> Arena<'a> {
             ext_owner: storage.ext_owner,
             changed: None,
             released: 0,
+            writes: 0,
         }
     }
 
@@ -300,6 +307,7 @@ impl<'a> Arena<'a> {
     /// tracked: the first time, keeps what the node holds now.
     #[inline]
     fn changed(&mut self, id: NodeId) {
+        self.writes = self.writes.wrapping_add(1);
         if self.changed.is_some() {
             self.note_change(id);
         }
@@ -611,6 +619,7 @@ impl<'a> Arena<'a> {
             // A record of the old nodes says nothing about the new.
             changed: None,
             released: self.released,
+            writes: self.writes,
         }
     }
 
@@ -622,6 +631,7 @@ impl<'a> Arena<'a> {
     /// replaces this way, and [`compact`](Self::compact) reclaims the
     /// ids once they add up (decision 0068).
     pub fn release_subtrees(&mut self, roots: &[NodeId]) {
+        self.writes = self.writes.wrapping_add(1);
         let mut stack: Vec<NodeId> = roots.to_vec();
         while let Some(id) = stack.pop() {
             stack.extend_from_slice(self.children(id));
@@ -635,6 +645,12 @@ impl<'a> Arena<'a> {
             }
             self.released += 1;
         }
+    }
+
+    /// How many writes have touched the nodes so far: two equal counts
+    /// mean nothing changed between the two reads.
+    pub(crate) fn writes(&self) -> u64 {
+        self.writes
     }
 
     /// How many nodes [`release_subtrees`](Self::release_subtrees) has
@@ -688,6 +704,7 @@ impl<'a> Arena<'a> {
                 );
             }
         }
+        new.writes = old.writes.wrapping_add(1);
         *self = new;
         new_root
     }

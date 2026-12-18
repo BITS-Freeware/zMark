@@ -98,13 +98,27 @@ text.
 
 The hooks that describe an extension rather than act on a document
 (`kinds`, `inline_triggers`, `inline_trigger_follow`,
-`inline_skip_bytes`, `block_start_bytes`, `stream_kinds`,
+`inline_skip_bytes`, `block_start_bytes`, `text_marks`, `stream_kinds`,
 `render_kinds`, `filters_html`, and `option_decls`) are read the first
 time a set of `Options` parses or renders, and kept with those options
 (decision 0084). Later parses and renders with the same options, or a
 clone of them, do not ask again; registering an extension or setting
 an option value reads them afresh. An extension whose declarations
 change must be registered on new options.
+
+## Passes that look for a byte
+
+A `post_process` pass that only acts on text holding certain bytes,
+as the email autolinks need an `@`, declares them in `text_marks`.
+The inline parser then lists the leaf blocks whose text holds one,
+and the pass reads the list from `TreeCtx::marked_leaves`: when it is
+`Some`, no text node outside those blocks holds a declared byte, so
+the pass visits them alone. It is `None`, and the pass walks the tree
+from `root`, when the parse cannot vouch for the list: a declared byte
+is a core special character, a trigger byte, or not ASCII; a block
+hook put a text node with one outside every leaf block; an earlier
+extension's pass wrote to the tree; or a driver built the context
+with `TreeCtx::new` (decision 0085).
 
 ## Text nodes
 

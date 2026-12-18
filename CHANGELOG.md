@@ -10,6 +10,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Extension::text_marks` and `TreeCtx::marked_leaves` (decision
+  0085): an extension declares the bytes its post-process pass looks
+  for in text, the inline parser lists the leaf blocks whose text
+  holds one, and the pass visits those alone when the parse can vouch
+  for the list. Autolink declares `@`, so the email pass no longer
+  walks the whole tree: GFM takes 5% fewer instructions on a 256 KiB
+  document.
 - Extension brackets (decision 0082): an inline trigger opens a
   bracket with `InlineTriggerCtx::open_bracket(take, kind, attrs)`,
   and the content up to its matching `]`, across line breaks, becomes

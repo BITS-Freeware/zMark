@@ -252,6 +252,11 @@ struct Parser<'defs, 'a, 'ext> {
     literal_failed: Vec<(u32, usize)>,
     /// Whether code spans follow cmark 0.31.2's backtick memo.
     reference_memo: bool,
+    /// Whether a text node of the block may hold one of the dispatch's
+    /// mark bytes (see `Extension::text_marks`): set wherever text
+    /// comes from bytes the text runs did not read past, or from a
+    /// decoded or substituted string.
+    marked: bool,
 }
 
 /// Runs of a literal span's trigger byte longer than this never open,
@@ -373,13 +378,14 @@ fn find_stop(bytes: &[u8], from: usize, stops: &[bool; 256]) -> usize {
 /// byte in it can start an inline construct or call an extension, and
 /// something is left after the trailing whitespace goes), the length
 /// of that run. Such a text is its own and only inline node, so the
-/// caller keeps the text node it has and skips the inline parse.
-pub(crate) fn plain_run(text: &str, dispatch: &Dispatch) -> Option<usize> {
+/// caller keeps the text node it has and skips the inline parse. A
+/// mark byte in the run sets `marked`.
+pub(crate) fn plain_run(text: &str, dispatch: &Dispatch, marked: &mut bool) -> Option<usize> {
     let len = rtrimmed_len(text);
     if len == 0 {
         return None;
     }
-    (dispatch.next_stop(&text.as_bytes()[..len], 0) == len).then_some(len)
+    (dispatch.next_stop(&text.as_bytes()[..len], 0, marked) == len).then_some(len)
 }
 
 // The parse-scoped arguments are all needed and read in one place;
@@ -398,7 +404,7 @@ pub(crate) fn parse_inlines_into<'a>(
     dispatch: &Dispatch,
     span_map: crate::parser::SpanMap<'_>,
     spare: Option<crate::arena::NodeId>,
-) {
+) -> bool {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
     let mut parser = Parser {
@@ -439,6 +445,7 @@ pub(crate) fn parse_inlines_into<'a>(
         line_breaks: std::cell::OnceCell::new(),
         literal_failed: Vec::new(),
         reference_memo: session.reference_memo,
+        marked: false,
     };
     session.memo_gen = parser.memo_gen;
     parser.run();
@@ -477,6 +484,11 @@ pub(crate) fn parse_inlines_into<'a>(
     session.reference_budget = parser.reference_budget;
     session.reference_capped |= parser.reference_capped;
     session.label_scratch = parser.label_scratch;
+    #[cfg(debug_assertions)]
+    if dispatch.marking && !parser.marked {
+        dispatch.assert_unmarked(arena, parent);
+    }
+    parser.marked
 }
 
 /// The dispatch tables of a parse with no extensions: the core's
@@ -488,6 +500,8 @@ pub(crate) const PLAIN_DISPATCH: Dispatch = Dispatch {
     stops: SPECIAL_CHARS,
     guarded: [false; 256],
     walk_through: CONTINUATION_BYTES,
+    marks: [false; 256],
+    marking: false,
 };
 
 /// What the registered extensions add to the inline scan, the same for
@@ -515,6 +529,14 @@ pub(crate) struct Dispatch {
     /// and the extensions' skip bytes (see
     /// `Extension::inline_skip_bytes`).
     walk_through: [bool; 256],
+    /// The extensions' mark bytes (see `Extension::text_marks`), which
+    /// are guarded stops no trigger fires at: a text run reads past
+    /// them, noting that it did. All false unless `marking`.
+    pub(crate) marks: [bool; 256],
+    /// Whether the parse notes the leaf blocks whose text holds a mark
+    /// byte: some extension declared marks, and every one is a byte the
+    /// inline parser can note (decision 0085).
+    pub(crate) marking: bool,
 }
 
 impl Dispatch {
@@ -550,12 +572,36 @@ impl Dispatch {
                 walk_through[usize::from(byte)] = true;
             }
         }
+        // A mark is noted where a text run reads past it, so it must be
+        // a byte that only a text run reads: not a special character,
+        // which its own handler reads, nor a trigger, whose hook does.
+        let mut marks = [false; 256];
+        let mut noted = true;
+        for ext in extensions.unwrap_or_default() {
+            for &byte in ext.text_marks() {
+                noted &= byte.is_ascii() && !stops[usize::from(byte)];
+                marks[usize::from(byte)] = true;
+            }
+        }
+        let marking = noted && marks.contains(&true);
+        if marking {
+            for (byte, &mark) in marks.iter().enumerate() {
+                if mark {
+                    stops[byte] = true;
+                    guarded[byte] = true;
+                }
+            }
+        } else {
+            marks = [false; 256];
+        }
         Dispatch {
             triggers,
             follows,
             stops,
             guarded,
             walk_through,
+            marks,
+            marking,
         }
     }
 
@@ -570,26 +616,77 @@ impl Dispatch {
     /// The position of the first byte at or after `from` that ends a
     /// text run: a stop byte, read past where it is guarded and none of
     /// its triggers' follow bytes come next. `bytes.len()` when the
-    /// text runs to the end.
+    /// text runs to the end. A mark byte read past sets `marked`.
     #[inline(always)]
-    fn next_stop(&self, bytes: &[u8], from: usize) -> usize {
+    fn next_stop(&self, bytes: &[u8], from: usize, marked: &mut bool) -> usize {
         let mut at = find_stop(bytes, from, &self.stops);
-        while at < bytes.len() && self.guarded[usize::from(bytes[at])] && !self.fires_at(bytes, at)
-        {
+        while at < bytes.len() && self.guarded[usize::from(bytes[at])] {
+            match self.guarded_stop(bytes, at) {
+                GuardedStop::Stops => break,
+                GuardedStop::Text => {}
+                GuardedStop::Mark => *marked = true,
+            }
             at = find_stop(bytes, at + 1, &self.stops);
         }
         at
     }
 
-    /// Whether any trigger on the guarded byte at `at` may fire there.
+    /// What the guarded byte at `at` is to a text run: a mark, a byte
+    /// none of whose triggers may fire there, or a trigger that may.
     #[inline(never)]
-    fn fires_at(&self, bytes: &[u8], at: usize) -> bool {
+    fn guarded_stop(&self, bytes: &[u8], at: usize) -> GuardedStop {
         let byte = bytes[at];
-        self.triggers
+        if self.marks[usize::from(byte)] {
+            GuardedStop::Mark
+        } else if self
+            .triggers
             .iter()
             .enumerate()
             .any(|(slot, &(trigger, _))| trigger == byte && self.follows_at(slot, bytes, at))
+        {
+            GuardedStop::Stops
+        } else {
+            GuardedStop::Text
+        }
     }
+
+    /// Whether `text` holds a mark byte.
+    pub(crate) fn holds_mark(&self, text: &[u8]) -> bool {
+        self.marking && text.iter().any(|&byte| self.marks[usize::from(byte)])
+    }
+
+    /// Checks that no text node under `leaf`, which the inline parser
+    /// did not mark, holds a mark byte: the promise
+    /// `TreeCtx::marked_leaves` makes, checked wherever debug
+    /// assertions are on, as in every test run.
+    #[cfg(debug_assertions)]
+    pub(crate) fn assert_unmarked(
+        &self,
+        arena: &crate::arena::Arena<'_>,
+        leaf: crate::arena::NodeId,
+    ) {
+        let mut stack = vec![leaf];
+        while let Some(id) = stack.pop() {
+            if let crate::node::Node::Text(text) = arena.kind(id) {
+                assert!(
+                    !self.holds_mark(text.as_bytes()),
+                    "a leaf block the inline parser did not mark holds the text {text:?}"
+                );
+            }
+            stack.extend_from_slice(arena.children(id));
+        }
+    }
+}
+
+/// What a guarded stop byte is to the text run that reaches it.
+enum GuardedStop {
+    /// A trigger that may fire here: the run ends.
+    Stops,
+    /// A trigger byte that cannot fire here: the run reads on.
+    Text,
+    /// A mark byte, which no trigger is on: the run reads on, and the
+    /// block is marked.
+    Mark,
 }
 
 /// One step of the span-widening walk.
@@ -1197,6 +1294,10 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let Some((node, position)) = self.inner.pending.take() else {
             panic!("push_quote without a pending scan_one");
         };
+        let dispatch = self.inner.parser.dispatch;
+        self.inner.parser.marked |= [open, close, unmatched]
+            .iter()
+            .any(|text| dispatch.holds_mark(text.as_bytes()));
         self.inner.parser.pool[node as usize].kind = Kind::Text(Cow::Borrowed(unmatched));
         if run.can_open || run.can_close {
             self.inner.parser.delims.push(DelimCell {
@@ -1224,6 +1325,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let start = self.inner.parser.pos;
         let end = self.inner.parser.char_end(start.saturating_add(take));
         self.inner.parser.pos = end;
+        self.inner.parser.marked |= self.inner.parser.dispatch.holds_mark(text.as_bytes());
         self.inner
             .parser
             .push_spanned(Kind::Text(Cow::Owned(text)), start, end);
@@ -1729,8 +1831,24 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// asked. The byte is literal text when none took it.
     fn handle_text_or_trigger(&mut self) {
         let byte = self.bytes[self.pos];
+        // Most text starts with a byte that is neither a trigger nor a
+        // mark, the only stops that reach here.
+        if self.dispatch.stops[usize::from(byte)] && self.trigger_or_mark(byte) {
+            return;
+        }
+        self.handle_text();
+    }
+
+    /// Whether a hook on the trigger `byte` at the cursor took it. A
+    /// mark is never a trigger: the text run starts at it, and the
+    /// block is marked, since the run reads on from the byte after its
+    /// first.
+    fn trigger_or_mark(&mut self, byte: u8) -> bool {
         let before = self.pos;
         let dispatch = self.dispatch;
+        if dispatch.marks[usize::from(byte)] {
+            self.marked = true;
+        }
         for slot in 0..dispatch.triggers.len() {
             let (trigger, index) = dispatch.triggers[slot];
             // A trigger whose follow bytes are not here has nothing to
@@ -1748,10 +1866,15 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             };
             extensions[index].inline_trigger(&mut ctx);
             if self.pos != before {
-                return;
+                // What the hook consumed may be text now, in its own
+                // node or a link's.
+                if self.pos > before && dispatch.holds_mark(&self.bytes[before..self.pos]) {
+                    self.marked = true;
+                }
+                return true;
             }
         }
-        self.handle_text();
+        false
     }
 
     /// The kind of a link cell with these fields, which go to `links`.
@@ -1911,10 +2034,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         }
     }
 
-    /// Scans plain text up to the next special character.
+    /// Scans plain text up to the next special character. The run
+    /// reads on from the byte after its first, which the caller looked
+    /// at: a mark there is noted already.
     fn handle_text(&mut self) {
         let start = self.pos;
-        let end = self.dispatch.next_stop(self.bytes, start + 1);
+        let end = self
+            .dispatch
+            .next_stop(self.bytes, start + 1, &mut self.marked);
         let mut text = &self.input[start..end];
         // A text run ending at a newline loses its trailing whitespace,
         // as the reference's newline handling does; the spec's whitespace
@@ -1976,6 +2103,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         match self.bytes.get(self.pos).copied() {
             Some(next) if is_ascii_punct_byte(next) => {
                 self.pos += 1;
+                self.marked |= self.dispatch.marks[usize::from(next)];
                 // The escaped character sits in a wrapper of its own,
                 // matching the reference's node for an escape: hooks
                 // reading the sibling chain see the wrapper, not text.
@@ -2144,6 +2272,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         match entities::scan_entity(&self.input[self.pos..]) {
             Some((text, len)) => {
                 self.pos += len;
+                self.marked |= self.dispatch.holds_mark(text.as_bytes());
                 self.push_spanned(Kind::Text(text), amp, self.pos);
             }
             None => {
@@ -3160,6 +3289,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// The node's range is `[lt, end)`; the child covers the angle
     /// brackets' contents.
     fn append_autolink(&mut self, url: Cow<'a, str>, text: Cow<'a, str>, lt: usize, end: usize) {
+        self.marked |= self.dispatch.holds_mark(text.as_bytes());
         let kind = self.link_kind(crate::node::LinkData {
             url,
             title: None,

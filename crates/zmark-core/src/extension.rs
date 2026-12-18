@@ -648,6 +648,7 @@ pub fn slot(key: &str) -> Option<String> {
 /// [`inline_trigger_follow`](Self::inline_trigger_follow),
 /// [`inline_skip_bytes`](Self::inline_skip_bytes),
 /// [`block_start_bytes`](Self::block_start_bytes),
+/// [`text_marks`](Self::text_marks),
 /// [`stream_kinds`](Self::stream_kinds),
 /// [`render_kinds`](Self::render_kinds),
 /// [`filters_html`](Self::filters_html) and
@@ -862,6 +863,23 @@ pub trait Extension: Send + Sync {
     /// work.
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
         let _ = ctx;
+    }
+
+    /// The bytes whose text this extension's
+    /// [`post_process`](Extension::post_process) pass looks for, such
+    /// as the `@` of an email address: a pass that finds nothing to do
+    /// in text without one of them can visit only the leaf blocks
+    /// [`TreeCtx::marked_leaves`] lists rather than the whole tree.
+    /// The inline parser notes these blocks as it reads them, at no
+    /// cost to a block without the bytes.
+    ///
+    /// Only ASCII bytes other than the core's inline special characters
+    /// (`\`, `` ` ``, `&`, `<`, `*`, `_`, `[`, `!`, `]`, line breaks)
+    /// and any extension's [`inline_triggers`](Extension::inline_triggers)
+    /// can be noted; declaring another byte, by any extension, leaves
+    /// [`TreeCtx::marked_leaves`] `None`. Default none (decision 0085).
+    fn text_marks(&self) -> &[u8] {
+        &[]
     }
 
     /// Brings this extension's pass up to date over an incremental
@@ -1138,6 +1156,9 @@ pub struct TreeCtx<'ctx, 'doc, 'opts, 'problems> {
     /// The parse's problems; a hook that finds a broken reference or
     /// similar records it here with its source span.
     pub problems: &'problems mut Vec<crate::problems::Problem>,
+    /// The leaf blocks whose text holds a byte some extension declared
+    /// in [`Extension::text_marks`], when the parse can vouch for them.
+    pub(crate) marked: Option<&'ctx [crate::arena::NodeId]>,
 }
 
 /// The context of [`Extension::post_process_window`]: an incremental
@@ -1181,7 +1202,29 @@ impl<'ctx, 'doc, 'opts, 'problems> TreeCtx<'ctx, 'doc, 'opts, 'problems> {
             source,
             options,
             problems,
+            marked: None,
         }
+    }
+
+    /// The leaf blocks (paragraphs, headings, and extension nodes of
+    /// an inline text kind) whose text holds one of the bytes the
+    /// extensions declared in [`Extension::text_marks`], in document
+    /// order. When this is `Some`, no text node outside these blocks
+    /// holds such a byte, so a pass that looks only for text with one
+    /// of them can visit these blocks alone and find everything a walk
+    /// of the whole tree finds. A block may be listed although its
+    /// text nodes hold none: a trigger hook consumed the byte into a
+    /// node of its own, say.
+    ///
+    /// `None` when the parse cannot vouch for the list, and a pass
+    /// walks the tree under [`root`](Self::root) instead: the context
+    /// came from [`TreeCtx::new`], a declared byte is one the inline
+    /// parser cannot note, a hook made a text node with one outside
+    /// the leaf blocks, or an earlier extension's pass changed the
+    /// tree (decision 0085).
+    #[must_use]
+    pub fn marked_leaves(&self) -> Option<&'ctx [crate::arena::NodeId]> {
+        self.marked
     }
 }
 
