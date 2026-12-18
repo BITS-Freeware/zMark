@@ -405,7 +405,14 @@ pub(crate) fn parse_inlines_into<'a>(
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        pool: crate::session::reuse(std::mem::take(&mut session.pool)),
+        pool: {
+            let mut pool = crate::session::reuse(std::mem::take(&mut session.pool));
+            // About one cell for every eight bytes of text, so a block's
+            // cells fit in one allocation rather than a chain of
+            // doublings.
+            pool.reserve(text.len() / 8 + 8);
+            pool
+        },
         links: crate::session::reuse(std::mem::take(&mut session.links)),
         nested: false,
         head: None,
@@ -599,6 +606,10 @@ fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
     // Dead cells' ranges are stale; only alive subtrees matter, and the
     // attach walk below visits exactly those.
     stack.clear();
+    // Each cell is entered and left at most once, and the stack holds
+    // at most the enters of one path's siblings and the exits above
+    // them: never more than two entries a cell.
+    stack.reserve(2 * pool.len());
     for (id, cell) in pool.iter().enumerate() {
         if cell.alive && cell.parent.is_none() {
             stack.push(Visit::Enter(id as u32));

@@ -2069,6 +2069,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         });
     }
 
+    /// Gives a closing code block its data, in the box the block
+    /// opened with rather than a new one.
+    fn set_code_block(&mut self, id: NodeId, data: CodeBlockData<'a>) {
+        match self.arena.kind_mut(id) {
+            Node::CodeBlock(existing) => **existing = data,
+            other => *other = Node::CodeBlock(Box::new(data)),
+        }
+    }
+
     /// Opens an indented code block under the deepest container.
     /// `at_indent` is the source offset of the block's own four-space
     /// indent, where the block's span starts.
@@ -2841,12 +2850,22 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let index = id.index();
         match self.last_line_blank.get_mut(index) {
             Some(flag) => *flag = blank,
-            None if blank => {
-                self.last_line_blank.resize(index + 1, false);
-                self.last_line_blank[index] = true;
-            }
+            None if blank => self.grow_last_line_blank(index),
             None => {}
         }
+    }
+
+    /// Sets the flag of node `index` past the end of the flags. They
+    /// grow to room for a flag every eight bytes of source, more nodes
+    /// than most documents make, so they seldom grow twice.
+    #[cold]
+    #[inline(never)]
+    fn grow_last_line_blank(&mut self, index: usize) {
+        let room = (index + 1).max(self.src.len() / 8 + 16);
+        self.last_line_blank
+            .reserve(room - self.last_line_blank.len());
+        self.last_line_blank.resize(index + 1, false);
+        self.last_line_blank[index] = true;
     }
 
     /// Records whether a node's last processed line was blank, clearing the
@@ -3016,14 +3035,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         owned.truncate(cut);
                         owned.push('\n');
                     }
-                    self.arena.set_kind(
+                    self.set_code_block(
                         frame.id,
-                        Node::CodeBlock(Box::new(CodeBlockData {
+                        CodeBlockData {
                             fenced: false,
                             fence_char: 0,
                             info: None,
                             literal: text,
-                        })),
+                        },
                     );
                 }
             }
@@ -3044,14 +3063,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 });
                 let len = text.len();
                 gathered::drop_front(&mut text, (end + 1).min(len));
-                self.arena.set_kind(
+                self.set_code_block(
                     frame.id,
-                    Node::CodeBlock(Box::new(CodeBlockData {
+                    CodeBlockData {
                         fenced: true,
                         fence_char,
                         info,
                         literal: text,
-                    })),
+                    },
                 );
             }
             OpenKind::HtmlBlock { kind, literal } => {
