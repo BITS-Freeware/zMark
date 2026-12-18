@@ -500,6 +500,7 @@ pub(crate) const PLAIN_DISPATCH: Dispatch = Dispatch {
     stops: SPECIAL_CHARS,
     guarded: [false; 256],
     walk_through: CONTINUATION_BYTES,
+    next_byte: [0; 256],
     marks: [false; 256],
     marking: false,
 };
@@ -529,6 +530,11 @@ pub(crate) struct Dispatch {
     /// and the extensions' skip bytes (see
     /// `Extension::inline_skip_bytes`).
     walk_through: [bool; 256],
+    /// For a guarded byte, the byte that must come right after it for
+    /// any of its triggers to fire, when all of their follow bytes
+    /// begin with the same one (the second `w` of `www.`); zero when
+    /// they do not, and for a mark.
+    next_byte: [u8; 256],
     /// The extensions' mark bytes (see `Extension::text_marks`), which
     /// are guarded stops no trigger fires at: a text run reads past
     /// them, noting that it did. All false unless `marking`.
@@ -583,6 +589,23 @@ impl Dispatch {
                 marks[usize::from(byte)] = true;
             }
         }
+        // A guarded byte's triggers all declared follow bytes; where they
+        // agree on the first, a text run rules them out by that byte.
+        let mut next_byte = [0u8; 256];
+        for (byte, &guard) in guarded.iter().enumerate() {
+            if !guard {
+                continue;
+            }
+            let mut firsts = triggers
+                .iter()
+                .zip(&follows)
+                .filter(|((trigger, _), _)| usize::from(*trigger) == byte)
+                .map(|(_, follow)| follow.first().copied().unwrap_or(0));
+            let first = firsts.next().unwrap_or(0);
+            if firsts.all(|other| other == first) {
+                next_byte[byte] = first;
+            }
+        }
         let marking = noted && marks.contains(&true);
         if marking {
             for (byte, &mark) in marks.iter().enumerate() {
@@ -600,6 +623,7 @@ impl Dispatch {
             stops,
             guarded,
             walk_through,
+            next_byte,
             marks,
             marking,
         }
@@ -610,7 +634,9 @@ impl Dispatch {
     #[inline]
     fn follows_at(&self, slot: usize, bytes: &[u8], at: usize) -> bool {
         let follow = &self.follows[slot];
-        follow.is_empty() || bytes[at + 1..].starts_with(follow)
+        let rest = &bytes[at + 1..];
+        // A few bytes, compared in place rather than through a call.
+        follow.len() <= rest.len() && follow.iter().zip(rest).all(|(want, have)| want == have)
     }
 
     /// The position of the first byte at or after `from` that ends a
@@ -621,10 +647,14 @@ impl Dispatch {
     fn next_stop(&self, bytes: &[u8], from: usize, marked: &mut bool) -> usize {
         let mut at = find_stop(bytes, from, &self.stops);
         while at < bytes.len() && self.guarded[usize::from(bytes[at])] {
-            match self.guarded_stop(bytes, at) {
-                GuardedStop::Stops => break,
-                GuardedStop::Text => {}
-                GuardedStop::Mark => *marked = true,
+            // Most guarded bytes are ruled out by the byte after them.
+            let next = self.next_byte[usize::from(bytes[at])];
+            if next == 0 || bytes.get(at + 1) == Some(&next) {
+                match self.guarded_stop(bytes, at) {
+                    GuardedStop::Stops => break,
+                    GuardedStop::Text => {}
+                    GuardedStop::Mark => *marked = true,
+                }
             }
             at = find_stop(bytes, at + 1, &self.stops);
         }
