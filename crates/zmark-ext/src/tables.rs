@@ -191,8 +191,7 @@ impl Extension for Tables {
         if state.padded > padding_limit(state.bytes) {
             return ContinueOutcome::Close;
         }
-        let line = ctx.line();
-        match scan_row(line) {
+        match scan_row(&line_text(ctx.line())) {
             Some((cells, _)) => {
                 if let Some(state) = ctx.state::<TableState>() {
                     state.scanned = Some((key.0, key.1, cells));
@@ -321,7 +320,8 @@ impl Tables {
         if !scan_delimiter_row(line) {
             return;
         }
-        let Some((delim_cells, _)) = scan_row(line) else {
+        let delimiter_row = line_text(line);
+        let Some((delim_cells, _)) = scan_row(&delimiter_row) else {
             return;
         };
         let Some(text) = ctx.paragraph_text() else {
@@ -331,7 +331,7 @@ impl Tables {
         // The header row is the paragraph's last row-shaped line;
         // scanning the whole accumulated text rewinds to it and
         // reports where it begins.
-        let Some((header_cells, pre_len)) = scan_row(text.as_bytes()) else {
+        let Some((header_cells, pre_len)) = scan_row(&text) else {
             ctx.visit_paragraph();
             return;
         };
@@ -341,7 +341,7 @@ impl Tables {
         }
         let aligns: Vec<Option<Align>> = delim_cells
             .iter()
-            .map(|cell| Align::from_cell(&cell.text))
+            .map(|cell| Align::from_cell(&cell.text(&delimiter_row).0))
             .collect();
         // The header's spans come from the paragraph's line anchors,
         // which the conversion below consumes.
@@ -362,7 +362,7 @@ impl Tables {
         let header_offsets: Vec<Vec<usize>> = header_cells
             .iter()
             .map(|cell| {
-                cell.offsets()
+                cell.offsets(&text)
                     .into_iter()
                     .filter_map(|at| ctx.paragraph_span(at, at + 1).map(|span| span.start))
                     .collect()
@@ -408,7 +408,8 @@ impl Tables {
                 span,
             );
             arena.push_child(row, cell_id);
-            let text_id = arena.alloc(Node::Text(Cow::Owned(cell.text.clone())), span);
+            let content = cell.text(&text).0.into_owned();
+            let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
             arena.push_child(cell_id, text_id);
             cell_ids.push(cell_id);
         }
@@ -417,7 +418,7 @@ impl Tables {
         {
             // Every byte maps while the paragraph is open; a partial map
             // would misplace the rest, so it falls back to the linear one.
-            if offsets.len() == cell.text.len() {
+            if offsets.len() == cell.text(&text).0.len() {
                 ctx.set_text_offsets(cell_id, offsets);
             }
         }
@@ -437,7 +438,9 @@ impl Tables {
             .and_then(|state| state.scanned.take())
             .filter(|&(at, len, _)| (at, len) == key)
             .map(|(_, _, cells)| cells);
-        let Some(cells) = scanned.or_else(|| scan_row(ctx.line()).map(|(cells, _)| cells)) else {
+        let Some(cells) =
+            scanned.or_else(|| scan_row(&line_text(ctx.line())).map(|(cells, _)| cells))
+        else {
             return;
         };
         let Some(state) = ctx.state::<TableState>() else {
@@ -447,15 +450,31 @@ impl Tables {
         let columns = aligns.len();
         state.padded += columns.saturating_sub(cells.len());
         state.bytes += line_len + 1;
+        // The row's text: the source line itself where the parser read
+        // it as it stands, so cell texts borrow from the document;
+        // otherwise a copy.
+        let source_line = ctx.source_line();
+        let copied;
+        let row_text: &str = match source_line {
+            Some(line) => line,
+            None => {
+                copied = line_text(ctx.line()).into_owned();
+                &copied
+            }
+        };
         // Positions in the line map to the source through the parser's
-        // map: a NUL in the line was replaced with three bytes.
-        let source = ctx.line_source_offsets();
-        let row_span = Span::new(source[0], source[source.len() - 1]);
+        // map where it replaced a NUL with the three bytes of U+FFFD; a
+        // line without that character is the source as it stands, and
+        // its positions map by adding the line's offset.
+        let start = ctx.line_offset();
+        let source = holds_replacement(ctx.line()).then(|| ctx.line_source_offsets());
+        let map = |at: usize| source.as_ref().map_or(start + at, |source| source[at]);
+        let row_span = Span::new(map(0), map(line_len));
         // Offsets rise by at most one per byte and stay put across a
         // replaced NUL, so a line as long as its span is the source as
         // it stands: a cell without escapes then maps linearly from its
         // span's start and needs no offsets of its own.
-        let verbatim = row_span.len() == source.len() - 1;
+        let verbatim = row_span.len() == line_len;
         let arena = ctx.arena();
         let row = arena.alloc(
             Node::Extension(Box::new(ExtNode {
@@ -470,13 +489,13 @@ impl Tables {
         // moving as the cells' lists open after it.
         arena.reserve_children(row, columns);
         // Extra cells are dropped, missing cells padded empty.
-        let mut cell_offsets = Vec::with_capacity(columns);
+        let mut cell_offsets = Vec::new();
         let mut cells = cells.into_iter();
         for index in 0..columns {
             // A padded cell sits, empty, at the row's end.
             let cell = cells.next();
             let span = match &cell {
-                Some(cell) => Span::new(source[cell.start], source[cell.end]),
+                Some(cell) => Span::new(map(cell.start), map(cell.end)),
                 None => Span::empty(row_span.end),
             };
             let mut attrs = Vec::new();
@@ -494,19 +513,25 @@ impl Tables {
                 span,
             );
             arena.push_child(row, cell_id);
-            let (content, offsets) = match cell {
-                Some(cell) if verbatim && cell.offsets.is_none() => (cell.text, None),
-                Some(cell) => {
-                    let offsets = cell.offsets();
-                    (cell.text, Some(offsets))
-                }
-                None => (String::new(), None),
+            let (content, offsets): (Cow<'_, str>, _) = match cell {
+                Some(cell) => match (cell.text(row_text), source_line) {
+                    // A source slice as it stands maps by its start.
+                    ((Cow::Borrowed(_), None), Some(source)) => {
+                        (Cow::Borrowed(&source[cell.start..cell.end]), None)
+                    }
+                    ((text, None), None) if verbatim => (Cow::Owned(text.into_owned()), None),
+                    ((text, escapes), _) => {
+                        let offsets = escapes.unwrap_or_else(|| (cell.start..cell.end).collect());
+                        (Cow::Owned(text.into_owned()), Some(offsets))
+                    }
+                },
+                None => (Cow::Borrowed(""), None),
             };
-            let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
+            let text_id = arena.alloc(Node::Text(content), span);
             arena.push_child(cell_id, text_id);
             if let Some(mut offsets) = offsets {
                 for at in &mut offsets {
-                    *at = source[*at];
+                    *at = map(*at);
                 }
                 cell_offsets.push((cell_id, offsets));
             }
@@ -536,40 +561,61 @@ fn is_trim_space(byte: u8) -> bool {
     byte == b' ' || byte == b'\t'
 }
 
-/// Builds a cell's text from its raw bytes less the `lead` and `trail`
-/// spaces and tabs around it, with `\|` unescaped to `|`. Returns
-/// the text and, when an escape was unescaped, for each of its bytes
-/// the byte's index in `raw` plus `base`; without one, the text is the
-/// trimmed bytes as they stand and the offsets run on from its start.
-/// Trimming first gives the same text as unescaping first: the
-/// trimmed spaces and tabs are never half of an escape.
-fn cell_text(raw: &[u8], base: usize, lead: usize, trail: usize) -> (String, Option<Vec<usize>>) {
-    let start = lead;
-    let end = (raw.len() - trail).max(start);
-    let trimmed = &raw[start..end];
-    if !trimmed.windows(2).any(|pair| pair == b"\\|") {
-        return (utf8(trimmed.to_vec()), None);
-    }
-    let mut bytes = Vec::with_capacity(trimmed.len());
-    let mut offsets = Vec::with_capacity(trimmed.len());
-    let mut index = 0;
-    while index < trimmed.len() {
-        if trimmed[index] == b'\\' && trimmed.get(index + 1) == Some(&b'|') {
-            index += 1;
-        }
-        bytes.push(trimmed[index]);
-        offsets.push(base + start + index);
-        index += 1;
-    }
-    (utf8(bytes), Some(offsets))
-}
 
-/// A cell's bytes as text. The row is a slice of a `str` cut at ASCII
-/// bytes, so they are UTF-8; a lossy conversion only guards the
-/// impossible case.
+/// A cell's bytes as text. They are a slice of a `str` cut at ASCII
+/// bytes, less the backslashes of escapes, so they are UTF-8; a lossy
+/// conversion only guards the impossible case.
 fn utf8(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes)
         .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
+/// The parser's line as text, checked once for the whole row. The
+/// parser's lines are UTF-8, so the copy a lossy conversion would make
+/// only guards the impossible case.
+fn line_text(line: &[u8]) -> Cow<'_, str> {
+    match std::str::from_utf8(line) {
+        Ok(text) => Cow::Borrowed(text),
+        Err(_) => String::from_utf8_lossy(line),
+    }
+}
+
+/// Whether `line` holds U+FFFD, the character the parser writes for
+/// each NUL byte of the source. Its first byte is rare, and a search
+/// for one byte is fast.
+fn holds_replacement(line: &[u8]) -> bool {
+    line.contains(&0xEF) && line.windows(3).any(|bytes| bytes == "\u{FFFD}".as_bytes())
+}
+
+/// The bytes a cell's scan stops at: a pipe, a backslash, which may
+/// escape one, and the line ends.
+const CELL_STOPS: [bool; 256] = {
+    let mut table = [false; 256];
+    table[b'|' as usize] = true;
+    table[b'\\' as usize] = true;
+    table[b'\n' as usize] = true;
+    table[b'\r' as usize] = true;
+    table
+};
+
+/// The position of the first byte at or after `from` that
+/// [`CELL_STOPS`] marks, or the input's end. Eight bytes are looked up
+/// together, without a branch between them, while none stops.
+fn next_cell_stop(input: &[u8], from: usize) -> usize {
+    let mut at = from;
+    while let Some(chunk) = input.get(at..at + 8) {
+        if chunk
+            .iter()
+            .fold(false, |hit, &byte| hit | CELL_STOPS[usize::from(byte)])
+        {
+            break;
+        }
+        at += 8;
+    }
+    while at < input.len() && !CELL_STOPS[usize::from(input[at])] {
+        at += 1;
+    }
+    at
 }
 
 /// The delimiter row's shape: an optional leading pipe, one or more
@@ -635,20 +681,24 @@ fn scan_cell_end(input: &[u8], offset: usize) -> usize {
 
 /// A run of cell characters: everything but pipes and line ends, with
 /// backslash escapes as single units. The reference's
-/// `scan_table_cell`.
-fn scan_cell(input: &[u8], offset: usize) -> usize {
+/// `scan_table_cell`. Returns the run's length and whether it holds
+/// an escaped pipe.
+fn scan_cell(input: &[u8], offset: usize) -> (usize, bool) {
     let mut end = offset;
-    while let Some(&byte) = input.get(end) {
-        if byte == b'|' || byte == b'\n' || byte == b'\r' {
+    let mut escaped = false;
+    loop {
+        end = next_cell_stop(input, end);
+        if input.get(end) != Some(&b'\\') {
             break;
         }
-        if byte == b'\\' && matches!(input.get(end + 1), Some(b'|')) {
+        if input.get(end + 1) == Some(&b'|') {
+            escaped = true;
             end += 2;
         } else {
             end += 1;
         }
     }
-    end - offset
+    (end - offset, escaped)
 }
 
 /// A line end: the reference's `scan_table_row_end`, whose match
@@ -662,26 +712,49 @@ fn scan_row_end(input: &[u8], offset: usize) -> usize {
     usize::from(input.get(offset) == Some(&b'\n'))
 }
 
-/// One scanned cell: its text, trimmed and with `\|` unescaped, and
-/// the trimmed content's byte range in the scanned input.
+/// One scanned cell: the trimmed content's byte range in the scanned
+/// row, and whether it holds an escaped pipe.
 #[derive(Debug)]
 struct Cell {
-    text: String,
-    /// The input index of each byte of `text`, when an unescaped pipe
-    /// broke the run; `None` when the text is the input from `start`
-    /// to `end` as it stands.
-    offsets: Option<Vec<usize>>,
     start: usize,
     end: usize,
+    escaped: bool,
 }
 
 impl Cell {
-    /// The input index of each byte of the cell's text.
-    fn offsets(&self) -> Vec<usize> {
-        match &self.offsets {
-            Some(offsets) => offsets.clone(),
-            None => (self.start..self.end).collect(),
+    /// The cell's text in `row`, the text it was scanned from: the
+    /// trimmed content with `\|` unescaped to `|`. With an escape, also
+    /// each text byte's index in `row`; without one, the text is the
+    /// row from `start` to `end` as it stands. Trimming first gives the
+    /// same text as unescaping first: the trimmed spaces and tabs are
+    /// never half of an escape.
+    fn text<'r>(&self, row: &'r str) -> (Cow<'r, str>, Option<Vec<usize>>) {
+        // The cuts are at spaces, tabs, pipes and line ends: character
+        // boundaries all.
+        let raw = &row[self.start..self.end];
+        if !self.escaped {
+            return (Cow::Borrowed(raw), None);
         }
+        let raw = raw.as_bytes();
+        let mut bytes = Vec::with_capacity(raw.len());
+        let mut offsets = Vec::with_capacity(raw.len());
+        let mut index = 0;
+        while index < raw.len() {
+            if raw[index] == b'\\' && raw.get(index + 1) == Some(&b'|') {
+                index += 1;
+            }
+            bytes.push(raw[index]);
+            offsets.push(self.start + index);
+            index += 1;
+        }
+        (Cow::Owned(utf8(bytes)), Some(offsets))
+    }
+
+    /// The row index of each byte of the cell's text in `row`.
+    fn offsets(&self, row: &str) -> Vec<usize> {
+        self.text(row)
+            .1
+            .unwrap_or_else(|| (self.start..self.end).collect())
     }
 }
 
@@ -692,14 +765,15 @@ impl Cell {
 /// paragraph; the scan then restarts after it, so the returned cells
 /// are the input's last row-shaped line and the offset just before it.
 /// Returns the cells, trimmed, and that offset.
-fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
+fn scan_row(text: &str) -> Option<(Vec<Cell>, usize)> {
+    let input = text.as_bytes();
     let len = input.len();
     let mut offset = scan_cell_end(input, 0);
     let mut cells: Vec<Cell> = Vec::new();
     let mut paragraph_offset = 0;
     let mut expect_more = true;
     while offset < len && expect_more {
-        let cell_matched = scan_cell(input, offset);
+        let (cell_matched, escaped) = scan_cell(input, offset);
         let pipe_matched = scan_cell_end(input, offset + cell_matched);
         if cell_matched > 0 || pipe_matched > 0 {
             // Either cell content or an empty cell with its pipe.
@@ -710,12 +784,10 @@ fn scan_row(input: &[u8]) -> Option<(Vec<Cell>, usize)> {
                 .rev()
                 .take_while(|&&byte| is_trim_space(byte))
                 .count();
-            let (text, offsets) = cell_text(raw, offset, lead, trail);
             cells.push(Cell {
-                text,
-                offsets,
                 start: offset + lead,
                 end: offset + cell_matched - trail,
+                escaped,
             });
         }
         offset += cell_matched + pipe_matched;
@@ -759,4 +831,126 @@ fn is_head_row(node: &StreamNode<'_>, row: zmark_core::arena::NodeId) -> bool {
 /// A cell's tag: `th` in the header row, `td` in the body.
 fn cell_tag(node: &ExtNode) -> &'static str {
     if is_head(node) { "th" } else { "td" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_trim_space, scan_cell_end, scan_row, scan_row_end};
+
+    /// One cell as the plain scanner reports it: text, offsets, start
+    /// and end.
+    type PlainCell = (String, Option<Vec<usize>>, usize, usize);
+
+    /// The row scanner written a byte at a time, as the reference's
+    /// `row_from_string` reads: the oracle for the scanner that looks
+    /// eight bytes at a time and reads each cell once.
+    fn plain_scan_row(input: &[u8]) -> Option<(Vec<PlainCell>, usize)> {
+        fn scan_cell(input: &[u8], offset: usize) -> usize {
+            let mut end = offset;
+            while let Some(&byte) = input.get(end) {
+                if byte == b'|' || byte == b'\n' || byte == b'\r' {
+                    break;
+                }
+                if byte == b'\\' && matches!(input.get(end + 1), Some(b'|')) {
+                    end += 2;
+                } else {
+                    end += 1;
+                }
+            }
+            end - offset
+        }
+        let len = input.len();
+        let mut offset = scan_cell_end(input, 0);
+        let mut cells = Vec::new();
+        let mut paragraph_offset = 0;
+        let mut expect_more = true;
+        while offset < len && expect_more {
+            let cell_matched = scan_cell(input, offset);
+            let pipe_matched = scan_cell_end(input, offset + cell_matched);
+            if cell_matched > 0 || pipe_matched > 0 {
+                let raw = &input[offset..offset + cell_matched];
+                let lead = raw.iter().take_while(|&&byte| is_trim_space(byte)).count();
+                let trail = raw[lead..]
+                    .iter()
+                    .rev()
+                    .take_while(|&&byte| is_trim_space(byte))
+                    .count();
+                let trimmed = &raw[lead..(raw.len() - trail).max(lead)];
+                let (text, offsets) = if trimmed.windows(2).any(|pair| pair == b"\\|") {
+                    let mut bytes = Vec::new();
+                    let mut offsets = Vec::new();
+                    let mut index = 0;
+                    while index < trimmed.len() {
+                        if trimmed[index] == b'\\' && trimmed.get(index + 1) == Some(&b'|') {
+                            index += 1;
+                        }
+                        bytes.push(trimmed[index]);
+                        offsets.push(offset + lead + index);
+                        index += 1;
+                    }
+                    (bytes, Some(offsets))
+                } else {
+                    (trimmed.to_vec(), None)
+                };
+                let text = String::from_utf8(text).expect("cut at ASCII bytes");
+                cells.push((
+                    text,
+                    offsets,
+                    offset + lead,
+                    offset + cell_matched - trail,
+                ));
+            }
+            offset += cell_matched + pipe_matched;
+            if pipe_matched > 0 {
+                expect_more = true;
+            } else {
+                let row_end = scan_row_end(input, offset);
+                offset += row_end;
+                if row_end > 0 && offset != len {
+                    paragraph_offset = offset;
+                    cells.clear();
+                    offset += scan_cell_end(input, offset);
+                } else {
+                    expect_more = false;
+                }
+            }
+        }
+        if offset != len || cells.is_empty() {
+            return None;
+        }
+        Some((cells, paragraph_offset))
+    }
+
+    #[test]
+    fn the_row_scanner_reads_every_short_row_as_the_plain_one_does() {
+        // Every string of up to six pieces over the bytes that matter
+        // to a row, and a piece long enough to cross the eight-byte
+        // stride.
+        let pieces: [&str; 8] = ["|", "\\", " ", "a", "\n", "\t", "é", "bcdefghij"];
+        let mut rows = vec![String::new()];
+        let mut checked = 0usize;
+        for _ in 0..6 {
+            let mut longer = Vec::with_capacity(rows.len() * pieces.len());
+            for row in &rows {
+                for piece in pieces {
+                    let row = format!("{row}{piece}");
+                    let fast = scan_row(&row).map(|(cells, at)| {
+                        let cells: Vec<PlainCell> = cells
+                            .into_iter()
+                            .map(|cell| {
+                                let (text, offsets) = cell.text(&row);
+                                (text.into_owned(), offsets, cell.start, cell.end)
+                            })
+                            .collect();
+                        (cells, at)
+                    });
+                    assert_eq!(fast, plain_scan_row(row.as_bytes()), "{row:?}");
+                    checked += 1;
+                    longer.push(row);
+                }
+            }
+            rows = longer;
+        }
+        assert!(checked > 290_000, "{checked}");
+    }
 }

@@ -1435,6 +1435,16 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
         self.inner.paragraph_text()
     }
 
+    /// [`line`](Self::line) as a slice of the source, borrowed for as
+    /// long as the document, so a hook can build text nodes that
+    /// borrow their text rather than copy it. `None` on a line where
+    /// the parser replaced a NUL byte with U+FFFD, which is not the
+    /// source as it stands.
+    #[must_use]
+    pub fn source_line(&self) -> Option<&'a str> {
+        self.inner.source_line()
+    }
+
     /// The source byte offset of [`line`](Self::line)'s first byte, so
     /// a hook that builds nodes out of the line can give them real
     /// spans. A position further into the line maps to the source

@@ -17,6 +17,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   for the list. Autolink declares `@`, so the email pass no longer
   walks the whole tree: GFM takes 5% fewer instructions on a 256 KiB
   document.
+- `BlockStartCtx::source_line`: a block start hook's line as a slice of
+  the source, borrowed for the document's life, so the nodes a hook
+  builds can borrow their text. Table cells do.
 - Extension brackets (decision 0082): an inline trigger opens a
   bracket with `InlineTriggerCtx::open_bracket(take, kind, attrs)`,
   and the content up to its matching `]`, across line breaks, becomes

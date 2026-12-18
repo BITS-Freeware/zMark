@@ -752,6 +752,18 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         }
     }
 
+    /// The line content as a slice of the source, when the parser read
+    /// it from the source as it stands.
+    pub(crate) fn source_line(&self) -> Option<&'a str> {
+        if !self.parser.line_is_src {
+            return None;
+        }
+        let start = self.line_start_offset();
+        let line = self.parser.src.get(start..start + self.line.len())?;
+        debug_assert_eq!(line.as_bytes(), self.line, "the line is the source's");
+        Some(line)
+    }
+
     /// The source offset of the line content's first byte.
     pub(crate) fn line_start_offset(&self) -> usize {
         let prefix = self.cursor.line().len() - self.line.len();
