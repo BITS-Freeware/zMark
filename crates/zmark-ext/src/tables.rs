@@ -140,6 +140,12 @@ impl Extension for Tables {
         Some(b"|:-\x0b\x0c")
     }
 
+    fn inline_from_scan(&self) -> bool {
+        // No inline hooks and no pass; the render hooks read rows,
+        // cells and their attributes, never what a cell holds.
+        true
+    }
+
     fn name(&self) -> &str {
         "tables"
     }

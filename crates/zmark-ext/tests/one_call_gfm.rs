@@ -1,0 +1,351 @@
+//! The one-call HTML path with extensions (decision 0089): when every
+//! registered extension allows it, `Session::to_html` and `to_html`
+//! render each leaf block's inline content straight from the scan,
+//! except the leaves an extension needs in the tree. The HTML must be
+//! byte for byte what parsing and then rendering the tree gives, on
+//! every input, and through one session reused across documents.
+
+use proptest::prelude::*;
+use proptest::test_runner::RngSeed;
+use std::sync::Arc;
+use zmark_core::Session;
+use zmark_core::basic_html::render_with;
+use zmark_core::extension::{
+    AttrValue, CoreNode, Extension, InlineTriggerCtx, KindDecl, Name, Options, OverrideChildren,
+    RawHtml, StreamNode,
+};
+use zmark_core::parser::parse_with;
+
+const CORE_SPEC: &str = include_str!("../../../spec/spec.txt");
+
+const GFM_SPECS: [&str; 5] = [
+    include_str!("../spec/strikethrough.md"),
+    include_str!("../spec/tables.md"),
+    include_str!("../spec/autolink.md"),
+    include_str!("../spec/tasklist.md"),
+    include_str!("../spec/tagfilter.md"),
+];
+
+fn gfm() -> Options {
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("gfm").expect("a built-in name") {
+        options.extension(extension);
+    }
+    options
+}
+
+fn spec_inputs() -> Vec<String> {
+    std::iter::once(CORE_SPEC)
+        .chain(GFM_SPECS)
+        .flat_map(|spec| zmark_spec_harness::parse(spec).expect("the spec parses"))
+        .map(|example| example.markdown)
+        .collect()
+}
+
+/// The tree path's HTML for `src` under `options`.
+fn tree_html(src: &str, options: &Options) -> String {
+    render_with(&parse_with(src, options), options)
+}
+
+/// Asserts the one-call path gives the tree path's HTML for each input,
+/// in order and then in reverse through the same session, so state one
+/// document leaves behind cannot change the next one's output, and
+/// once through the one-off call.
+fn assert_same(inputs: &[String], options: &Options) {
+    let expected: Vec<String> = inputs.iter().map(|src| tree_html(src, options)).collect();
+    let mut session = Session::new();
+    let forwards: Vec<usize> = (0..inputs.len()).collect();
+    for index in forwards.iter().chain(forwards.iter().rev()) {
+        let html = session
+            .to_html(&inputs[*index], options)
+            .expect("no input limit set");
+        assert_eq!(html, expected[*index], "input {:?}", inputs[*index]);
+    }
+    for (src, expected) in inputs.iter().zip(&expected) {
+        let html = zmark_core::to_html(src, options).expect("no input limit set");
+        assert_eq!(&html, expected, "input {src:?}");
+    }
+}
+
+fn strings(inputs: &[&str]) -> Vec<String> {
+    inputs.iter().map(|src| (*src).to_owned()).collect()
+}
+
+#[test]
+fn every_spec_example_matches_with_gfm_under_every_raw_html_policy() {
+    let inputs = spec_inputs();
+    assert!(inputs.len() > 700, "only {} examples", inputs.len());
+    for policy in [RawHtml::Allow, RawHtml::Escape, RawHtml::Omit] {
+        let mut options = gfm();
+        options.raw_html(policy);
+        assert_same(&inputs, &options);
+    }
+}
+
+#[test]
+fn leaves_with_marks_and_triggers_match_beside_scanned_leaves() {
+    // Leaves with an `@` (the email pass) or a `~` (strikethrough's
+    // nodes) parse into the tree; their neighbors, in the same list,
+    // quote, and table, render from the scan.
+    let inputs = strings(&[
+        "plain *text*\n\nmail alice@example.com now\n\nmore **text**\n",
+        "- one\n- two ~~gone~~\n- three [link](/u)\n- alice@example.com\n",
+        "> quoted\n> ~one~ tilde\n\n> www.example.com and https://example.com/a\n",
+        "# Head alice@example.com\n\n## Head ~~x~~\n\n### Head *plain*\n",
+        "| a | b |\n| - | - |\n| ~~x~~ | y |\n| alice@example.com | [z](/z) |\n| `c` | *d* |\n",
+        "| a |\n| --- |\n| |\n| www.example.com |\n",
+        "- [ ] task *one*\n- [x] task ~two~\n- [ ] task alice@example.com\n",
+        "<title>x</title> in a scanned leaf, <b>kept</b>\n\n<xmp> ~in~ a tree leaf\n",
+        "text with a lone tilde ~ and a lone at @ sign\n",
+        "visit www.commonmark.org/help, or http://x.example/(a) now.\n",
+        "![alt *em* ~~st~~](/i.png) and ![plain alt](/j.png)\n",
+        "[ref] and [ref][] and alice@example.com\n\n[ref]: /url \"title\"\n",
+        "line one\nline two~~x~~\\\nline three  \nline four\n",
+        "Setext *heading*\n===\n\nSetext ~heading~\n---\n",
+        "    code ~ @\n\n```\nfence ~ @\n```\n\n<div>\nhtml ~ @\n</div>\n",
+    ]);
+    assert_same(&inputs, &gfm());
+    let mut safe = gfm();
+    safe.raw_html(RawHtml::Escape);
+    assert_same(&inputs, &safe);
+}
+
+#[test]
+fn a_reference_budget_spent_out_of_order_gives_the_parse_html() {
+    // Each reference spends the definition's 40,000-byte destination
+    // from a 100,000-byte budget, so only two of the three expand. A
+    // parse expands the first two; the third paragraph's `@` parses it
+    // into the tree before the other two render, so the one-call path
+    // must notice the budget ran out and take the tree instead.
+    let destination = "d".repeat(40_000);
+    let src = format!("[r]\n\n[r]\n\n[r] alice@example.com\n\n[r]: /{destination}\n");
+    let options = gfm();
+    let expected = tree_html(&src, &options);
+    assert_eq!(
+        expected.matches("<a href=\"/d").count(),
+        2,
+        "the budget caps one"
+    );
+    assert_eq!(
+        Session::new()
+            .to_html(&src, &options)
+            .expect("no limit set"),
+        expected
+    );
+    assert_eq!(
+        zmark_core::to_html(&src, &options).expect("no limit set"),
+        expected
+    );
+}
+
+/// A tag extension: `#word` becomes a node of its own kind, streamed
+/// as a span, which the one-call path cannot write from the scan.
+struct Tags {
+    scan: bool,
+}
+
+impl Extension for Tags {
+    fn name(&self) -> &str {
+        "tags"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "tag".to_owned(),
+            container: false,
+            inline_text: false,
+            attrs: vec!["name".to_owned()],
+        }]
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        b"#"
+    }
+
+    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
+        let rest = ctx.rest_of_line();
+        let len = rest[1..]
+            .iter()
+            .take_while(|byte| byte.is_ascii_alphanumeric())
+            .count();
+        if len > 0 {
+            let name = String::from_utf8_lossy(&rest[1..=len]).into_owned();
+            ctx.emit_node(
+                len + 1,
+                "tag",
+                vec![(Name::from("name"), AttrValue::Str(name))],
+            );
+        }
+    }
+
+    fn stream_kinds(&self) -> Vec<String> {
+        vec!["tag".to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        if let Some((_, AttrValue::Str(name))) = node.node().attrs.first() {
+            out.push_str("<span class=\"tag\">");
+            out.push_str(name);
+        }
+    }
+
+    fn render_close(&self, _node: StreamNode<'_>, out: &mut String) {
+        out.push_str("</span>");
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        self.scan
+    }
+}
+
+/// Renders every link through `render_kind`, which reads the link's
+/// node: the one-call path must leave every leaf in the tree.
+struct LinkHook;
+
+impl Extension for LinkHook {
+    fn name(&self) -> &str {
+        "link-hook"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["link".to_owned()]
+    }
+
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        out.push_str("<a class=\"hooked\" href=\"");
+        if let Some((_, AttrValue::Str(url))) = node.attrs.iter().find(|(name, _)| name == "url") {
+            out.push_str(url);
+        }
+        out.push_str("\">");
+        while children.render_next(out) {}
+        out.push_str("</a>");
+        true
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn extensions_decide_which_leaves_take_the_tree() {
+    let inputs = strings(&[
+        "a #tag here\n\nplain *text* [link](/u)\n\n- item #two\n- item three\n",
+        "# Heading #tag\n\n| a | b |\n| - | - |\n| #x | y |\n",
+        "no tags at all, a [link](/v) and www.example.com\n",
+    ]);
+    for scan in [true, false] {
+        let mut options = gfm();
+        options.extension(Arc::new(Tags { scan }));
+        assert_same(&inputs, &options);
+    }
+    let mut options = gfm();
+    options.extension(Arc::new(LinkHook));
+    assert_same(&inputs, &options);
+    assert!(
+        Session::new()
+            .to_html(&inputs[2], &options)
+            .expect("no limit set")
+            .contains("class=\"hooked\"")
+    );
+}
+
+#[test]
+fn a_session_moves_between_option_sets() {
+    // The leaves one document left for the scan must not carry over to
+    // the next, whatever options it parses with.
+    let inputs = strings(&[
+        "one *two*\n\nthree ~~four~~\n\n| a |\n| - |\n| b |\n",
+        "- alice@example.com\n- plain\n\n# heading\n",
+        "plain paragraph\n\nanother one with www.example.com\n",
+    ]);
+    let mut all = Options::new();
+    for extension in zmark_ext::by_name("all").expect("a built-in name") {
+        all.extension(extension);
+    }
+    let option_sets = [gfm(), Options::new(), all, gfm()];
+    let mut session = Session::new();
+    for round in 0..2 {
+        for options in &option_sets {
+            for src in &inputs {
+                let html = session.to_html(src, options).expect("no limit set");
+                assert_eq!(html, tree_html(src, options), "round {round} input {src:?}");
+            }
+        }
+    }
+}
+
+/// Markdown built from the pieces the GFM extensions and the core read
+/// specially, so leaves that take the tree and leaves that render from
+/// the scan meet in every arrangement.
+fn gfm_markdownish() -> impl Strategy<Value = String> {
+    let pieces = prop_oneof![
+        Just("*"),
+        Just("_"),
+        Just("**"),
+        Just("`"),
+        Just("~"),
+        Just("~~"),
+        Just("["),
+        Just("]"),
+        Just("!["),
+        Just("]("),
+        Just(")"),
+        Just("/u"),
+        Just("<b>"),
+        Just("<title>"),
+        Just("<!--"),
+        Just("-->"),
+        Just("&amp;"),
+        Just("\\"),
+        Just("@"),
+        Just("alice@example.com"),
+        Just("www.example.com"),
+        Just("https://example.com/a"),
+        Just(":"),
+        Just("w"),
+        Just("|"),
+        Just(" | "),
+        Just("| - | - |\n"),
+        Just("| a | b |\n"),
+        Just("- [ ] "),
+        Just("- [x] "),
+        Just("\n"),
+        Just("  \n"),
+        Just("\n\n"),
+        Just("# "),
+        Just("> "),
+        Just("- "),
+        Just("1. "),
+        Just("    "),
+        Just("```\n"),
+        Just("[a]: /def\n"),
+        Just("[a]"),
+        Just("a"),
+        Just("b c"),
+        Just("\u{e9}"),
+        Just("---\n"),
+    ];
+    proptest::collection::vec(pieces, 0..64).prop_map(|pieces| pieces.concat())
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 512,
+        rng_seed: RngSeed::Fixed(2026_1220),
+        ..ProptestConfig::default()
+    })]
+
+    #[test]
+    fn one_call_gfm_html_matches_parse_and_render(src in gfm_markdownish()) {
+        let options = gfm();
+        let mut session = Session::new();
+        let html = session.to_html(&src, &options).expect("no limit set");
+        prop_assert_eq!(html, tree_html(&src, &options));
+    }
+}

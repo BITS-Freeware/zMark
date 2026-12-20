@@ -38,6 +38,13 @@ impl Extension for Strikethrough {
         Some(&[])
     }
 
+    fn inline_from_scan(&self) -> bool {
+        // The trigger pushes a delimiter run and keeps nothing; the
+        // render hooks read only the node's kind. Leaves with a `~`
+        // parse into the tree, where the node is made.
+        true
+    }
+
     fn name(&self) -> &str {
         "strikethrough"
     }

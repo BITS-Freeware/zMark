@@ -93,6 +93,34 @@ pub(crate) fn find_any<const N: usize>(bytes: &[u8], from: usize, set: [u8; N]) 
     })
 }
 
+/// Whether `bytes` holds any byte of `set`: a word search for a set of
+/// up to three bytes, a byte loop for a larger one. `skipped` is a byte
+/// the set leaves out. The searches are their own, so the searches for
+/// fixed sets keep their constant folding.
+pub(crate) fn holds_any(bytes: &[u8], set: &[u8], skipped: u8) -> bool {
+    let found = match *set {
+        [] => return false,
+        [a] => search_words(bytes, 0, skipped, |word| lanes_equal(word, a)),
+        [a, b] => search_words(bytes, 0, skipped, |word| {
+            lanes_equal(word, a) | lanes_equal(word, b)
+        }),
+        [a, b, c] => search_words(bytes, 0, skipped, |word| {
+            lanes_equal(word, a) | lanes_equal(word, b) | lanes_equal(word, c)
+        }),
+        _ => return bytes.iter().any(|byte| set.contains(byte)),
+    };
+    found < bytes.len()
+}
+
+/// The highest byte `set` leaves out, for [`holds_any`]; zero when it
+/// leaves out none.
+pub(crate) fn skipped_by(set: &[u8]) -> u8 {
+    (0..=u8::MAX)
+        .rev()
+        .find(|byte| !set.contains(byte))
+        .unwrap_or_default()
+}
+
 /// The position of the first byte at or after `from` that a bare link
 /// destination must look at: a backslash, a parenthesis, or a space or
 /// control byte (below `!`), or `bytes.len()` when none is. The control
@@ -161,7 +189,7 @@ fn find_html_special_in_words(bytes: &[u8], from: usize) -> usize {
 mod tests {
     use super::{
         find_any, find_destination_stop, find_html_special, find_html_special_in_words,
-        find_line_end, find_line_end_in_words,
+        find_line_end, find_line_end_in_words, holds_any, skipped_by,
     };
 
     /// The plain byte-at-a-time answer.
@@ -202,6 +230,30 @@ mod tests {
                                     "{bytes:?} from {from}"
                                 );
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn holds_any_finds_each_byte_of_sets_of_every_size() {
+        // Every set size the word search and the byte loop take, each
+        // searched byte alone in every lane of buffers around the word
+        // size, among fillers next to the searched bytes.
+        let sets: [&[u8]; 6] = [b"", b"@", b"@~", b"@~]", b"@~]$", b"\xff\x00"];
+        for set in sets {
+            for len in 0..20 {
+                for fill in [b'a', b'?', b'A', b'}', b'\x7f', 0x80, 0xfe] {
+                    let mut bytes = vec![fill; len];
+                    let skipped = skipped_by(set);
+                    assert_eq!(holds_any(&bytes, set, skipped), naive(&bytes, 0, set) < len);
+                    for lane in 0..len {
+                        for &byte in set {
+                            bytes[lane] = byte;
+                            assert!(holds_any(&bytes, set, skipped), "{set:?} {bytes:?}");
+                            bytes[lane] = fill;
                         }
                     }
                 }

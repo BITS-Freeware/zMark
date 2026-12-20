@@ -108,20 +108,26 @@ impl Session {
 
     /// Converts Markdown to HTML in one call: checks `src` against the
     /// options' input limit, parses, renders, and recycles the document.
-    /// The HTML stays valid until the session's next render.
+    /// The HTML stays valid until the session's next render. It is the
+    /// HTML [`parse`](Self::parse) and [`render_html`](Self::render_html)
+    /// give; where nothing needs a leaf block's inline nodes, they are
+    /// never made, and the leaf's inline content renders straight from
+    /// the scan (decisions 0088 and 0089).
     ///
     /// # Errors
     /// [`InputTooLarge`] when the source is longer than the limit; nothing
     /// is parsed then.
     pub fn to_html(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
-        if options.is_empty() {
-            // With no extensions nothing reads the tree's inline nodes,
-            // so each leaf's inline content renders straight from the
-            // scan (decision 0088).
+        if options.prepared().scan.is_some() {
+            // Where nothing reads a leaf's inline nodes, its inline
+            // content renders straight from the scan (decision 0088);
+            // with extensions, the leaves they need in the tree parse
+            // into it first (decision 0089).
             crate::parser::check_input(src, options)?;
             let document = crate::parser::parse_blocks_reusing(src, options, &mut self.parse);
             self.out.clear();
-            let (inline, join) = self.parse.inline_parts();
+            let some_in_tree = !options.is_empty();
+            let (inline, join, deferred) = self.parse.inline_parts();
             crate::basic_html::render_fused(
                 &document,
                 options,
@@ -129,9 +135,17 @@ impl Session {
                 &mut self.out,
                 inline,
                 join,
+                some_in_tree.then_some(deferred),
             );
+            // The tree's leaves took from the reference budget before
+            // the leaves before them did. Unless one went without, every
+            // reference took the same in either order, and the HTML is
+            // a parse's; otherwise the document goes through the tree.
+            let capped = some_in_tree && inline.reference_expansion().is_none();
             self.recycle(document);
-            return Ok(&self.out);
+            if !capped {
+                return Ok(&self.out);
+            }
         }
         let document = self.try_parse(src, options)?;
         self.out.clear();
@@ -144,9 +158,11 @@ impl Session {
 /// Converts Markdown to HTML in one call, as a fresh session's
 /// [`to_html`](Session::to_html) does, and returns the HTML: the same
 /// HTML [`parse_with`](crate::parser::parse_with) and
-/// [`render_with`](crate::basic_html::render_with) give. With no
-/// extensions registered, each leaf block's inline content renders
-/// straight from the scan without becoming tree nodes (decision 0088).
+/// [`render_with`](crate::basic_html::render_with) give. Where no
+/// registered extension needs a leaf block's inline nodes (see
+/// [`Extension::inline_from_scan`](crate::extension::Extension::inline_from_scan)),
+/// the leaf's inline content renders straight from the scan without
+/// becoming tree nodes (decisions 0088 and 0089).
 /// To convert many documents, keep a [`Session`] instead.
 ///
 /// ```

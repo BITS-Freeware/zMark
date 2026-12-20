@@ -46,6 +46,11 @@ pub(crate) struct Prepared {
     /// receives, or `None` for one that declares no options and gets
     /// `begin_parse`.
     pub(crate) option_values: Vec<Option<Vec<(String, OptionValue)>>>,
+    /// The bytes whose presence in a leaf block's text sends the leaf
+    /// through the tree when one-call HTML renders the other leaves
+    /// straight from the inline scan, or `None` when the extensions
+    /// rule that path out (see `Extension::inline_from_scan`).
+    pub(crate) scan: Option<TreeBytes>,
 }
 
 /// The declarations of no extensions, which options without any use
@@ -60,6 +65,7 @@ pub(crate) static PLAIN: Prepared = Prepared {
     core_hooks: [None; KIND_NAMES.len()],
     filters: Vec::new(),
     option_values: Vec::new(),
+    scan: Some(TreeBytes::NONE),
 };
 
 impl Prepared {
@@ -93,6 +99,7 @@ impl Prepared {
         let kind_hooks = listed_kinds(extensions, |extension| extension.render_kinds());
         let kinds = kind_entries(&inline_kinds, &stream_kinds, &kind_hooks);
         let core_hooks = KIND_NAMES.map(|name| place(&kind_hooks, name));
+        let scan = scan_bytes(extensions, &core_hooks);
         Prepared {
             start_bytes,
             dispatch: crate::inline::Dispatch::new(Some(extensions)),
@@ -110,12 +117,23 @@ impl Prepared {
                 .iter()
                 .map(|extension| options.resolved_values(extension.as_ref()))
                 .collect(),
+            scan,
         }
     }
 
     /// Whether nodes of this extension kind hold inline text.
     pub(crate) fn is_inline_kind(&self, kind: &str) -> bool {
         self.inline_kinds.iter().any(|listed| listed == kind)
+    }
+
+    /// Whether a leaf of this extension kind may render from the inline
+    /// scan: the kind streams and no extension renders it through
+    /// `render_kind`, so its children render one after another, as a
+    /// paragraph's do.
+    pub(crate) fn scans_kind(&self, kind: &str) -> bool {
+        self.kinds.iter().any(|(listed, entry)| {
+            listed == kind && entry.inline && entry.stream.is_some() && entry.hooks.is_none()
+        })
     }
 }
 
@@ -136,6 +154,108 @@ fn place(list: &[(String, Vec<usize>)], kind: &str) -> Option<u32> {
     // A list holds fewer kinds than a u32 counts: each came from a
     // declaration call.
     u32::try_from(at).ok()
+}
+
+/// The core kinds whose rendering reads a leaf block's inline nodes:
+/// the leaves themselves and every inline kind.
+const LEAF_READERS: [&str; 10] = [
+    "heading",
+    "paragraph",
+    "text",
+    "code_span",
+    "inline_html",
+    "soft_break",
+    "hard_break",
+    "emphasis",
+    "strong",
+    "link",
+];
+
+/// What one-call HTML needs to render leaf blocks from the inline scan
+/// with these extensions (see [`Prepared::scan`]): every extension
+/// allows it, none renders a leaf or inline core kind, and a leaf whose
+/// text holds a text mark or a trigger byte of an extension that makes
+/// nodes of its own goes through the tree (decision 0089).
+fn scan_bytes(
+    extensions: &[Arc<dyn Extension>],
+    core_hooks: &[Option<u32>; KIND_NAMES.len()],
+) -> Option<TreeBytes> {
+    if !extensions
+        .iter()
+        .all(|extension| extension.inline_from_scan())
+    {
+        return None;
+    }
+    let reads_leaves = KIND_NAMES
+        .iter()
+        .zip(core_hooks)
+        .any(|(name, hook)| hook.is_some() && LEAF_READERS.contains(name));
+    if reads_leaves {
+        return None;
+    }
+    let mut bytes: Vec<u8> = Vec::new();
+    for extension in extensions {
+        let makes_nodes = !extension.kinds().is_empty();
+        let triggers = if makes_nodes {
+            extension.inline_triggers()
+        } else {
+            &[]
+        };
+        for &byte in extension.text_marks().iter().chain(triggers) {
+            if !bytes.contains(&byte) {
+                bytes.push(byte);
+            }
+        }
+    }
+    Some(TreeBytes::new(bytes))
+}
+
+/// The bytes whose presence in a leaf block's text sends the leaf
+/// through the tree on the one-call path (see [`Prepared::scan`]).
+#[derive(Debug)]
+pub(crate) struct TreeBytes {
+    bytes: Vec<u8>,
+    /// A byte not in `bytes`, which pads the word search.
+    skipped: u8,
+    /// `bytes` with the tables a vector search reads.
+    #[cfg(feature = "simd")]
+    set: zmark_simd::ByteSet,
+}
+
+impl TreeBytes {
+    /// No bytes: every leaf renders from the scan.
+    const NONE: TreeBytes = TreeBytes {
+        bytes: Vec::new(),
+        skipped: 0,
+        #[cfg(feature = "simd")]
+        set: zmark_simd::ByteSet::new(&[false; 256]),
+    };
+
+    fn new(bytes: Vec<u8>) -> Self {
+        #[cfg(feature = "simd")]
+        let set = {
+            let mut table = [false; 256];
+            for &byte in &bytes {
+                table[usize::from(byte)] = true;
+            }
+            zmark_simd::ByteSet::new(&table)
+        };
+        TreeBytes {
+            skipped: crate::scan::skipped_by(&bytes),
+            bytes,
+            #[cfg(feature = "simd")]
+            set,
+        }
+    }
+
+    /// Whether `text` holds one of the bytes.
+    pub(crate) fn held_in(&self, text: &[u8]) -> bool {
+        #[cfg(feature = "simd")]
+        if zmark_simd::VECTORS && text.len() >= 16 {
+            return !self.bytes.is_empty() && self.set.find(text, 0) < text.len();
+        }
+        crate::scan::holds_any(text, &self.bytes, self.skipped)
+    }
 }
 
 /// Gathers every kind the three lists name, each once, in first-named
