@@ -442,32 +442,35 @@ pub(crate) fn parse_inlines_into<'a>(
     marked
 }
 
-/// One step of a leaf block's inline content as the one-call HTML path
-/// renders it straight from the scan, in document order (decision
-/// 0088). An image's description comes as alt text between its open
-/// and close: its text, inline HTML and code as plain text, each break
-/// as a space, and the content of every container in it.
-pub(crate) enum Event<'x> {
-    Text(&'x str),
-    /// A code span's raw content; the renderer normalizes it.
-    Code(&'x str),
-    Html(&'x str),
-    SoftBreak,
-    HardBreak,
-    EmphOpen,
-    EmphClose,
-    StrongOpen,
-    StrongClose,
-    LinkOpen(&'x crate::node::LinkData<'x>),
-    LinkClose,
-    ImageOpen(&'x crate::node::LinkData<'x>),
-    /// Text of an image's description, to escape into its alt text.
-    AltText(&'x str),
+/// What the one-call HTML path writes a leaf block's inline content
+/// into, construct by construct in document order (decision 0088). An
+/// image's description comes between [`image_open`](Self::image_open)
+/// and [`image_close`](Self::image_close) as alt text: its text and
+/// inline HTML through [`text`](Self::text), its code spans through
+/// [`alt_code`](Self::alt_code), each break as
+/// [`alt_space`](Self::alt_space), and the content of every container
+/// in it.
+pub(crate) trait InlineSink {
+    /// Literal text.
+    fn text(&mut self, text: &str);
+    /// A code span's raw content; the sink normalizes it.
+    fn code(&mut self, text: &str);
+    /// Raw inline HTML.
+    fn html(&mut self, raw: &str);
+    fn soft_break(&mut self);
+    fn hard_break(&mut self);
+    fn emph_open(&mut self);
+    fn emph_close(&mut self);
+    fn strong_open(&mut self);
+    fn strong_close(&mut self);
+    fn link_open(&mut self, link: &crate::node::LinkData<'_>);
+    fn link_close(&mut self);
+    fn image_open(&mut self, link: &crate::node::LinkData<'_>);
     /// A code span's raw content in an image's description.
-    AltCode(&'x str),
+    fn alt_code(&mut self, text: &str);
     /// A break in an image's description.
-    AltSpace,
-    ImageClose(&'x crate::node::LinkData<'x>),
+    fn alt_space(&mut self);
+    fn image_close(&mut self, link: &crate::node::LinkData<'_>);
 }
 
 /// One step the pool walk has put off: where a container's list goes on
@@ -480,17 +483,17 @@ pub(crate) enum Walk {
     ImageClose(u32),
 }
 
-/// Parses one leaf block's inline content with no extensions and hands
-/// `emit` each step of it, without building tree nodes: the one-call
-/// HTML path (decision 0088). The steps are those the attached tree
-/// gives the renderer, in the same order; text the tree would join into
-/// one node comes in its pieces, which escape to the same HTML.
+/// Parses one leaf block's inline content with no extensions and writes
+/// it into `sink`, without building tree nodes: the one-call HTML path
+/// (decision 0088). The sink gets what the attached tree gives the
+/// renderer, in the same order; text the tree would join into one node
+/// comes in its pieces, which escape to the same HTML.
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
     text: &str,
     link_defs: &HashMap<String, LinkDef<'_>>,
     dispatch: &Dispatch,
-    mut emit: impl FnMut(Event<'_>),
+    sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
     let mut parser = Parser::begin(
@@ -507,22 +510,22 @@ pub(crate) fn render_inlines(
         &parser.links,
         parser.head,
         &mut session.walk,
-        &mut emit,
+        sink,
     );
     parser.give_back(session);
 }
 
-/// Hands `emit` the steps of the alive cells from `head` on, as
-/// [`render_inlines`] describes them. The walk keeps its own stack, so
-/// a 10,000-deep emphasis tree cannot overflow the call stack. Dead
-/// cells are skipped with their content, and an escaped character's
-/// wrapper gives its content in its place, as the attach walk does.
+/// Writes the alive cells from `head` on into `sink`, as
+/// [`render_inlines`] describes. The walk keeps its own stack, so a
+/// 10,000-deep emphasis tree cannot overflow the call stack. Dead cells
+/// are skipped with their content, and an escaped character's wrapper
+/// gives its content in its place, as the attach walk does.
 fn walk_pool(
     pool: &[Cell<'_>],
     links: &[crate::node::LinkData<'_>],
     head: Option<u32>,
     stack: &mut Vec<Walk>,
-    emit: &mut impl FnMut(Event<'_>),
+    sink: &mut impl InlineSink,
 ) {
     stack.clear();
     // How many images the walk is inside: their content is alt text.
@@ -533,12 +536,12 @@ fn walk_pool(
             match stack.pop() {
                 None => return,
                 Some(Walk::Resume(at)) => next = at,
-                Some(Walk::EmphClose) => emit(Event::EmphClose),
-                Some(Walk::StrongClose) => emit(Event::StrongClose),
-                Some(Walk::LinkClose) => emit(Event::LinkClose),
+                Some(Walk::EmphClose) => sink.emph_close(),
+                Some(Walk::StrongClose) => sink.strong_close(),
+                Some(Walk::LinkClose) => sink.link_close(),
                 Some(Walk::ImageClose(index)) => {
                     images -= 1;
-                    emit(Event::ImageClose(&links[index as usize]));
+                    sink.image_close(&links[index as usize]);
                 }
             }
             continue;
@@ -548,64 +551,59 @@ fn walk_pool(
         if !cell.alive {
             continue;
         }
-        let alt = images > 0;
         let close = match &cell.kind {
             Kind::Text(text) => {
-                emit(if alt {
-                    Event::AltText(text)
-                } else {
-                    Event::Text(text)
-                });
+                sink.text(text);
+                continue;
+            }
+            Kind::Code(text) if images > 0 => {
+                sink.alt_code(text);
                 continue;
             }
             Kind::Code(text) => {
-                emit(if alt {
-                    Event::AltCode(text)
-                } else {
-                    Event::Code(text)
-                });
+                sink.code(text);
+                continue;
+            }
+            Kind::Html(text) if images > 0 => {
+                sink.text(text);
                 continue;
             }
             Kind::Html(text) => {
-                emit(if alt {
-                    Event::AltText(text)
-                } else {
-                    Event::Html(text)
-                });
+                sink.html(text);
                 continue;
             }
-            Kind::SoftBreak | Kind::HardBreak if alt => {
-                emit(Event::AltSpace);
+            Kind::SoftBreak | Kind::HardBreak if images > 0 => {
+                sink.alt_space();
                 continue;
             }
             Kind::SoftBreak => {
-                emit(Event::SoftBreak);
+                sink.soft_break();
                 continue;
             }
             Kind::HardBreak => {
-                emit(Event::HardBreak);
+                sink.hard_break();
                 continue;
             }
             // In alt text a container gives only its content; so does
             // an escaped character's wrapper anywhere.
-            _ if alt => None,
+            _ if images > 0 => None,
             Kind::Escaped => None,
             Kind::Emph => {
-                emit(Event::EmphOpen);
+                sink.emph_open();
                 Some(Walk::EmphClose)
             }
             Kind::Strong => {
-                emit(Event::StrongOpen);
+                sink.strong_open();
                 Some(Walk::StrongClose)
             }
             Kind::Link(index) => {
                 let link = &links[*index as usize];
                 if link.image {
                     images += 1;
-                    emit(Event::ImageOpen(link));
+                    sink.image_open(link);
                     Some(Walk::ImageClose(*index))
                 } else {
-                    emit(Event::LinkOpen(link));
+                    sink.link_open(link);
                     Some(Walk::LinkClose)
                 }
             }

@@ -1341,35 +1341,10 @@ impl<'a> Renderer<'a> {
                 text,
                 fused.link_defs,
                 fused.dispatch,
-                |event| self.inline_event(event),
+                self,
             ),
         }
         self.fused = Some(fused);
-    }
-
-    /// Writes one step of a leaf's inline content on the one-call HTML
-    /// path, as the steps for the node it stands for write it.
-    fn inline_event(&mut self, event: crate::inline::Event<'_>) {
-        use crate::inline::Event;
-        match event {
-            Event::Text(text) | Event::AltText(text) => escape_html_into(&mut self.out, text),
-            Event::Code(text) => self.code_span(text),
-            Event::Html(raw) => self.push_filtered(raw),
-            Event::SoftBreak => self.out.push('\n'),
-            Event::HardBreak => self.out.push_str("<br />\n"),
-            Event::EmphOpen => self.out.push_str("<em>"),
-            Event::EmphClose => self.out.push_str("</em>"),
-            Event::StrongOpen => self.out.push_str("<strong>"),
-            Event::StrongClose => self.out.push_str("</strong>"),
-            Event::LinkOpen(data) => self.link_open(data),
-            Event::LinkClose => self.out.push_str("</a>"),
-            Event::ImageOpen(data) => self.image_open(data),
-            Event::AltCode(text) => {
-                escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
-            }
-            Event::AltSpace => self.out.push(' '),
-            Event::ImageClose(data) => self.image_close(data),
-        }
     }
 
     /// Writes a link's opening tag.
@@ -1548,6 +1523,70 @@ impl<'a> Renderer<'a> {
                 _ => stack.extend(arena.children(node).iter().rev().copied()),
             }
         }
+    }
+}
+
+/// The one-call HTML path writes each construct as the steps for the
+/// node it stands for write it (decision 0088).
+impl crate::inline::InlineSink for Renderer<'_> {
+    fn text(&mut self, text: &str) {
+        escape_html_into(&mut self.out, text);
+    }
+
+    fn code(&mut self, text: &str) {
+        self.code_span(text);
+    }
+
+    fn html(&mut self, raw: &str) {
+        self.push_filtered(raw);
+    }
+
+    fn soft_break(&mut self) {
+        self.out.push('\n');
+    }
+
+    fn hard_break(&mut self) {
+        self.out.push_str("<br />\n");
+    }
+
+    fn emph_open(&mut self) {
+        self.out.push_str("<em>");
+    }
+
+    fn emph_close(&mut self) {
+        self.out.push_str("</em>");
+    }
+
+    fn strong_open(&mut self) {
+        self.out.push_str("<strong>");
+    }
+
+    fn strong_close(&mut self) {
+        self.out.push_str("</strong>");
+    }
+
+    fn link_open(&mut self, link: &crate::node::LinkData<'_>) {
+        Renderer::link_open(self, link);
+    }
+
+    fn link_close(&mut self) {
+        self.out.push_str("</a>");
+    }
+
+    fn image_open(&mut self, link: &crate::node::LinkData<'_>) {
+        Renderer::image_open(self, link);
+    }
+
+    fn alt_code(&mut self, text: &str) {
+        escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+    }
+
+    fn alt_space(&mut self) {
+        self.out.push(' ');
+    }
+
+    fn image_close(&mut self, link: &crate::node::LinkData<'_>) {
+        Renderer::image_close(self, link);
     }
 }
 
