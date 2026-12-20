@@ -93,6 +93,29 @@ pub(crate) fn find_any<const N: usize>(bytes: &[u8], from: usize, set: [u8; N]) 
     })
 }
 
+/// The position of the first byte at or after `from` that a bare link
+/// destination must look at: a backslash, a parenthesis, or a space or
+/// control byte (below `!`), or `bytes.len()` when none is. The control
+/// bytes that are not whitespace are ordinary to a destination, and the
+/// caller passes them.
+#[inline]
+pub(crate) fn find_destination_stop(bytes: &[u8], from: usize) -> usize {
+    search_words(bytes, from, 0xFF, |word| {
+        lanes_equal(word, b'\\')
+            | lanes_equal(word, b'(')
+            | lanes_equal(word, b')')
+            | lanes_below(word, b'!')
+    })
+}
+
+/// The high bit of each lane of `word` below `limit`, which is at most
+/// 128; exact in its lowest set bit, like [`lanes_equal`]. A lane that
+/// is 0xFF is never marked and lends no borrow to the lane above it.
+#[inline]
+fn lanes_below(word: u64, limit: u8) -> u64 {
+    word.wrapping_sub(LO * u64::from(limit)) & !word & HI
+}
+
 /// The position of the first line ending or NUL at or after `from`:
 /// the first `\n`, `\r` or zero byte, or `bytes.len()` when none is.
 #[inline]
