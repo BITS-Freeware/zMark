@@ -160,8 +160,8 @@ fn find_html_special_in_words(bytes: &[u8], from: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        find_any, find_html_special, find_html_special_in_words, find_line_end,
-        find_line_end_in_words,
+        find_any, find_destination_stop, find_html_special, find_html_special_in_words,
+        find_line_end, find_line_end_in_words,
     };
 
     /// The plain byte-at-a-time answer.
@@ -244,6 +244,33 @@ mod tests {
                     for search in [find_html_special, find_html_special_in_words] {
                         assert_eq!(search(&bytes, 0), expected, "{byte} in {fill} at {lane}");
                         assert_eq!(search(&bytes, lane + 1), 17);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_destination_stops_at_its_bytes_and_no_other() {
+        // Every byte value in every lane, alone among fillers on both
+        // sides of the limit and of the three bytes: a backslash, a
+        // parenthesis, or a byte below `!` stops a bare destination.
+        let stops = |byte: u8| matches!(byte, b'\\' | b'(' | b')') || byte < b'!';
+        for byte in 0..=255u8 {
+            for fill in [b'a', b'!', b'"', b'[', b']', b'\'', b'*', 0x7f, 0x80, 0xff] {
+                for len in [1, 7, 8, 9, 17] {
+                    for lane in 0..len {
+                        let mut bytes = vec![fill; len];
+                        bytes[lane] = byte;
+                        let expected = if stops(byte) { lane } else { len };
+                        for from in 0..=lane {
+                            assert_eq!(
+                                find_destination_stop(&bytes, from),
+                                expected,
+                                "{byte} in {fill} at {lane} of {len} from {from}"
+                            );
+                        }
+                        assert_eq!(find_destination_stop(&bytes, lane + 1), len);
                     }
                 }
             }
