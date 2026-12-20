@@ -25,6 +25,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Pathological inputs | Linear time on hostile input; limits behave as documented | `crates/zmark-core/tests/pathological.rs` | every CI run |
 | Differential tests | Same output as the reference C implementation on generated input, except documented differences, and the `omit` policy the same as its safe mode | `crates/zmark-core/tests/differential.rs`, `crates/zmark-incremental/tests/differential.rs` | every CI run |
 | Fuzzing | No crash, hang or limit breach on mutated input | `fuzz/` (`cargo-fuzz`) | a few minutes per target in CI; an hour per target locally per milestone |
+| Vector searches | `zmark-simd` gives the byte-at-a-time answer on every placement of up to two hits around the vector width, and Miri finds no undefined behavior in it on x86-64 (SSE2, SSSE3) or AArch64 (NEON) | `crates/zmark-simd/tests/agree.rs`, the Miri jobs, the `simd_scan` fuzz target | every CI run |
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does, as HTML, the JSON tree, mdast and CommonMark; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
 | Binding parity | Every C ABI entry point has a counterpart in every binding, or a stated reason it needs none, and `docs/bindings.md` is the table generated from the check | `tools/parity.py` | every CI run |
 | C ABI | The generated header matches the Rust ABI, and a C program linking the shared library gets the same contract (nulls, UTF-8, ownership, byte-exact HTML) as `tests/ffi.rs` | `crates/zmark-ffi/c-tests/` | every CI run |
@@ -70,6 +71,7 @@ cargo fuzz run exports                 -- -max_total_time=3600  # JSON tree and 
 cargo fuzz run safe_preset             -- -max_total_time=3600  # no raw tag or dangerous URL survives
 cargo fuzz run load_package            -- -max_total_time=3600  # packages loaded from memory
 cargo fuzz run host_boundary           -- -max_total_time=3600  # a C host answering every hook
+cargo fuzz run simd_scan               -- -max_total_time=3600  # vector searches vs a byte at a time
 cargo fuzz cmin to_html                                         # minimize the corpus
 ```
 
