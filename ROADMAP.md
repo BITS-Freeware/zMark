@@ -763,6 +763,13 @@ and prose, and the battery can list it as its own row.
 **Done when:** the copy is gone, the arena's dead slots are bounded,
 and spans, change tracking, and incremental copies are unchanged.
 
+Built after M29 as one walk from the pool to the tree (decision 0090).
+M29 renders one-call HTML from the pool, so the pool stays and the
+copy is what changed: each leaf's cells are copied in one walk, each
+child list goes into the arena at once, and container spans widen as
+their lists end. The tree path takes about 5% fewer instructions, and
+trees, spans, change tracking and incremental copies are unchanged.
+
 ### M28: Branch-light scanning and escaping
 
 - Exact per-word masks with a trailing-zero count instead of a
