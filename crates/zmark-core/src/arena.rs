@@ -432,47 +432,6 @@ impl<'a> Arena<'a> {
         self.set_parent(child, parent);
     }
 
-    /// Gives `parent`, which has no children, room for exactly `count`
-    /// and counts them as its children at once; the caller fills each
-    /// place with [`put_child`](Self::put_child) before anything reads
-    /// the list. Returns the first place. A pass that knows how many
-    /// children a node gets (the inline phase does, for every node)
-    /// leaves no spare room behind this way.
-    pub(crate) fn open_children(&mut self, parent: NodeId, count: usize) -> usize {
-        debug_assert_eq!(self.slots[parent.index()].kids.len(), 0);
-        if count == 0 {
-            return 0;
-        }
-        self.changed(parent);
-        let range = self.slots[parent.index()].kids;
-        let (start, cap) = if count <= range.cap() {
-            (range.start(), range.cap())
-        } else {
-            let start = self.kids.len();
-            self.kids.resize(start + count, NodeId::VACANT);
-            (start, count)
-        };
-        self.slots[parent.index()].kids = Kids::new(start, count, cap);
-        start
-    }
-
-    /// Takes the last `unfilled` places off `parent`'s child list, which
-    /// [`open_children`](Self::open_children) opened with more than its
-    /// caller came to fill. The room stays the list's own.
-    pub(crate) fn close_children(&mut self, parent: NodeId, unfilled: usize) {
-        let kids = &mut self.slots[parent.index()].kids;
-        debug_assert!(unfilled <= kids.len());
-        kids.len -= unfilled as u32;
-    }
-
-    /// Fills the place `at` of `parent`'s child list, one of those
-    /// [`open_children`](Self::open_children) gave it, with `child`.
-    pub(crate) fn put_child(&mut self, parent: NodeId, at: usize, child: NodeId) {
-        debug_assert!(self.slots[parent.index()].kids.range().contains(&at));
-        self.kids[at] = child;
-        self.set_parent(child, parent);
-    }
-
     /// Makes the node `id` over as a node of `kind` at `span`, keeping
     /// its place under its parent. The inline phase turns a leaf block's
     /// text node into the first inline node of that text this way, so
@@ -480,6 +439,64 @@ impl<'a> Arena<'a> {
     pub(crate) fn remake(&mut self, id: NodeId, kind: Node<'a>, span: Span) {
         self.changed(id);
         self.nodes[id.index()] = kind;
+        self.slots[id.index()].span = Offsets::pack(span);
+    }
+
+    /// Allocates a node with no children whose parent will be `parent`:
+    /// a pass that builds a subtree in one go records each node's
+    /// parent as it makes the node, and then gives each parent its
+    /// whole child list with [`fill_children`](Self::fill_children).
+    #[inline]
+    pub(crate) fn alloc_under(&mut self, kind: Node<'a>, span: Span, parent: NodeId) -> NodeId {
+        let id = NodeId::at(self.nodes.len());
+        self.nodes.push(kind);
+        self.slots.push(Slot {
+            span: Offsets::pack(span),
+            kids: Kids::default(),
+            parent: Some(parent),
+        });
+        id
+    }
+
+    /// [`remake`](Self::remake) for a node that will be a child of
+    /// `parent`, as [`alloc_under`](Self::alloc_under) makes one.
+    pub(crate) fn remake_under(&mut self, id: NodeId, kind: Node<'a>, span: Span, parent: NodeId) {
+        self.remake(id, kind, span);
+        self.set_parent(id, parent);
+    }
+
+    /// Gives `parent`, which has no children, `children` as its child
+    /// list, in exactly their room when its own is too small. Each child
+    /// already records `parent` as its parent, as
+    /// [`alloc_under`](Self::alloc_under) and
+    /// [`remake_under`](Self::remake_under) leave it.
+    pub(crate) fn fill_children(&mut self, parent: NodeId, children: &[NodeId]) {
+        debug_assert_eq!(self.slots[parent.index()].kids.len(), 0);
+        debug_assert!(
+            children
+                .iter()
+                .all(|&child| self.slots[child.index()].parent == Some(parent))
+        );
+        if children.is_empty() {
+            return;
+        }
+        self.changed(parent);
+        let range = self.slots[parent.index()].kids;
+        let (start, cap) = if children.len() <= range.cap() {
+            let start = range.start();
+            self.kids[start..start + children.len()].copy_from_slice(children);
+            (start, range.cap())
+        } else {
+            let start = self.kids.len();
+            self.kids.extend_from_slice(children);
+            (start, children.len())
+        };
+        self.slots[parent.index()].kids = Kids::new(start, children.len(), cap);
+    }
+
+    /// Sets the span of node `id`, which the pass running now made, so
+    /// no record of changes holds it.
+    pub(crate) fn set_new_span(&mut self, id: NodeId, span: Span) {
         self.slots[id.index()].span = Offsets::pack(span);
     }
 
@@ -964,34 +981,46 @@ mod tests {
     }
 
     #[test]
-    fn an_opened_child_list_holds_the_children_put_in_it() {
+    fn a_filled_child_list_holds_the_children_made_under_it() {
         let mut arena = Arena::new();
         let parent = arena.alloc(Node::Paragraph, Span::new(0, 9));
-        let at = arena.open_children(parent, 3);
-        let kids: Vec<_> = ["a", "b", "c"].map(|c| text(&mut arena, c)).to_vec();
-        for (place, &kid) in kids.iter().enumerate() {
-            arena.put_child(parent, at + place, kid);
-        }
+        let kids: Vec<_> = ["a", "b", "c"]
+            .map(|c| arena.alloc_under(Node::Text(Cow::Borrowed(c)), Span::new(0, 1), parent))
+            .to_vec();
+        arena.fill_children(parent, &kids);
         assert_eq!(arena.children(parent), kids.as_slice());
         assert!(kids.iter().all(|&kid| arena.parent(kid) == Some(parent)));
         assert_eq!(arena.last_child(parent), Some(kids[2]));
+        // Nothing is filled from an empty list.
+        let empty = arena.alloc(Node::Emphasis, Span::new(0, 2));
+        arena.fill_children(empty, &[]);
+        assert!(arena.children(empty).is_empty());
     }
 
     #[test]
-    fn closing_gives_back_the_places_left_unfilled() {
+    fn a_filled_list_takes_its_old_room_when_the_children_fit() {
         let mut arena = Arena::new();
         let parent = arena.alloc(Node::Paragraph, Span::new(0, 9));
-        let at = arena.open_children(parent, 4);
-        let first = text(&mut arena, "a");
-        let second = text(&mut arena, "b");
-        arena.put_child(parent, at, first);
-        arena.put_child(parent, at + 1, second);
-        arena.close_children(parent, 2);
-        assert_eq!(arena.children(parent), [first, second]);
-        // The room stays the list's own: the next child lands in it.
-        let third = text(&mut arena, "c");
-        arena.push_child(parent, third);
-        assert_eq!(arena.children(parent), [first, second, third]);
+        let only = text(&mut arena, "a");
+        arena.push_only_child(parent, only);
+        arena.clear_children(parent);
+        let places = arena.kids.len();
+        let first = arena.alloc_under(Node::Emphasis, Span::new(0, 3), parent);
+        arena.fill_children(parent, &[first]);
+        assert_eq!(arena.children(parent), [first]);
+        assert_eq!(arena.kids.len(), places, "one child fits the old place");
+        // Children that do not fit take exactly their own room, and a
+        // later child still finds a place.
+        arena.clear_children(parent);
+        let kids: Vec<_> = ["b", "c", "d"]
+            .map(|c| arena.alloc_under(Node::Text(Cow::Borrowed(c)), Span::new(0, 1), parent))
+            .to_vec();
+        arena.fill_children(parent, &kids);
+        assert_eq!(arena.children(parent), kids.as_slice());
+        assert_eq!(arena.kids.len(), places + 3);
+        let more = text(&mut arena, "e");
+        arena.push_child(parent, more);
+        assert_eq!(arena.children(parent)[3], more);
     }
 
     #[test]
@@ -1018,10 +1047,10 @@ mod tests {
         assert_eq!(arena.children(parent), [child]);
         assert!(matches!(arena.kind(child), Node::Emphasis));
         assert_eq!(arena.span(child), Span::new(2, 5));
-        // Its own child list opens as any node's does.
-        let at = arena.open_children(child, 1);
-        let inner = text(&mut arena, "b");
-        arena.put_child(child, at, inner);
+        // Its own child list fills as any node's does.
+        let inner = arena.alloc_under(Node::Text(Cow::Borrowed("b")), Span::new(3, 4), child);
+        arena.fill_children(child, &[inner]);
         assert_eq!(arena.children(child), [inner]);
+        assert_eq!(arena.parent(inner), Some(child));
     }
 }

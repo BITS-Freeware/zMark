@@ -296,10 +296,11 @@ pub(crate) struct InlineSession {
     memo_gen: u64,
     /// Scratch buffer reused for normalized link-label lookups.
     label_scratch: String,
-    /// The span-widening walk's stack, reused across leaf blocks.
-    visits: Vec<Visit>,
-    /// The attach walk's stack, reused likewise.
+    /// The attach walk's stack, reused across leaf blocks.
     attach: Vec<AttachFrame>,
+    /// The attach walk's nodes made for lists not yet ended, reused
+    /// likewise.
+    made: Vec<crate::arena::NodeId>,
     /// The one-call HTML path's walk stack, reused likewise.
     walk: Vec<Walk>,
     /// The links' fields, kept out of their cells; empty between leaf
@@ -417,12 +418,6 @@ pub(crate) fn parse_inlines_into<'a>(
     let mut parser = Parser::begin(session, text, link_defs, extensions, dispatch, block_span);
     parser.run();
     problems.append(&mut parser.problems);
-    // A container's span must enclose its children even when delimiter
-    // runs interleave across nested matches, so widen each container's
-    // range over its subtree before the ranges are mapped to the source.
-    if parser.nested {
-        widen_container_spans(&mut parser.pool, &mut session.visits);
-    }
     // Move the surviving cells straight into the arena: no intermediate
     // node tree, no second copy of the text. Cells' byte ranges map back
     // to source offsets through the text's span map.
@@ -430,6 +425,7 @@ pub(crate) fn parse_inlines_into<'a>(
         &mut parser.pool,
         &mut parser.links,
         parser.head,
+        parser.nested,
         text,
         source,
         arena,
@@ -437,6 +433,7 @@ pub(crate) fn parse_inlines_into<'a>(
         spare,
         span_map,
         &mut session.attach,
+        &mut session.made,
     );
     let marked = parser.marked;
     parser.give_back(session);
@@ -878,88 +875,50 @@ enum GuardedStop {
     Mark,
 }
 
-/// One step of the span-widening walk.
-pub(crate) enum Visit {
-    Enter(u32),
-    Exit(u32),
+/// One list the attach walk is part way through: the tree node its
+/// cells go under, the next cell of the list, and where the nodes made
+/// for the list begin on the walk's stack of made nodes.
+pub(crate) struct AttachFrame {
+    parent: crate::arena::NodeId,
+    next: Option<u32>,
+    base: usize,
+    /// The container cell whose children the list holds; `None` for
+    /// the leaf block's own list.
+    cell: Option<u32>,
+    /// The byte range the list's cells cover together, as far as the
+    /// walk has come: `lo` past `hi` while it covers nothing. Kept only
+    /// while the leaf holds containers (see [`AttachFrame::cover`]).
+    lo: u32,
+    hi: u32,
 }
 
-/// Widens every alive container cell's byte range to cover its whole
-/// subtree, bottom-up. Nested emphasis matches can share a delimiter run,
-/// so a child's matched range may reach past its parent's own closer;
-/// the union keeps every container's span enclosing its content.
-fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
-    // Dead cells' ranges are stale; only alive subtrees matter, and the
-    // attach walk below visits exactly those.
-    stack.clear();
-    // Each cell is entered and left at most once, and the stack holds
-    // at most the enters of one path's siblings and the exits above
-    // them: never more than two entries a cell.
-    stack.reserve(2 * pool.len());
-    for (id, cell) in pool.iter().enumerate() {
-        if cell.alive && cell.parent.is_none() {
-            stack.push(Visit::Enter(id as u32));
+impl AttachFrame {
+    fn new(
+        parent: crate::arena::NodeId,
+        next: Option<u32>,
+        base: usize,
+        cell: Option<u32>,
+    ) -> Self {
+        AttachFrame {
+            parent,
+            next,
+            base,
+            cell,
+            lo: u32::MAX,
+            hi: 0,
         }
     }
-    while let Some(step) = stack.pop() {
-        match step {
-            Visit::Enter(id) => {
-                stack.push(Visit::Exit(id));
-                let mut child = pool[id as usize].first_child;
-                while let Some(current) = child {
-                    if pool[current as usize].alive {
-                        stack.push(Visit::Enter(current));
-                    }
-                    child = pool[current as usize].next;
-                }
-            }
-            Visit::Exit(id) => {
-                let mut start = pool[id as usize].start;
-                let mut end = pool[id as usize].end;
-                let mut child = pool[id as usize].first_child;
-                while let Some(current) = child {
-                    if pool[current as usize].alive {
-                        let (cs, ce) = (pool[current as usize].start, pool[current as usize].end);
-                        // A (0, 0) range means "never recorded", not "the
-                        // source's first byte"; leave it out.
-                        if !(cs == 0 && ce == 0) {
-                            if cs < start {
-                                start = cs;
-                            }
-                            if ce > end {
-                                end = ce;
-                            }
-                        }
-                    }
-                    child = pool[current as usize].next;
-                }
-                let cell = &mut pool[id as usize];
-                cell.start = start;
-                cell.end = end;
-            }
-        }
-    }
-}
 
-/// How many tree nodes the sibling list starting at `first` gives its
-/// parent at most: its alive cells, with an escaped character's wrapper
-/// counted as the children that take its place. Cells of plain text
-/// that join into one node make it fewer, which the attach walk finds
-/// as it goes and gives back.
-fn count_nodes(pool: &[Cell<'_>], first: Option<u32>) -> usize {
-    let mut count = 0usize;
-    let mut id = first;
-    while let Some(current) = id {
-        let cell = &pool[current as usize];
-        if cell.alive {
-            count += match cell.kind {
-                Kind::Escaped => count_nodes_flat(pool, cell.first_child),
-                _ => 1,
-            };
+    /// Takes the range `[start, end)` of one of the list's cells into
+    /// the range the list covers. A `(0, 0)` range means "never
+    /// recorded", not "the text's first byte", and is left out.
+    #[inline]
+    fn cover(&mut self, start: u32, end: u32) {
+        if start != 0 || end != 0 {
+            self.lo = self.lo.min(start);
+            self.hi = self.hi.max(end);
         }
-        id = cell.next;
     }
-    count
 }
 
 /// Whether `cell` goes on the stretch of plain text `before` is part
@@ -994,40 +953,24 @@ fn is_plain(cell: &Cell<'_>, input: &str) -> bool {
         })
 }
 
-/// The alive cells of the sibling list starting at `first`.
-fn count_nodes_flat(pool: &[Cell<'_>], first: Option<u32>) -> usize {
-    let mut count = 0usize;
-    let mut id = first;
-    while let Some(current) = id {
-        let cell = &pool[current as usize];
-        count += usize::from(cell.alive);
-        id = cell.next;
-    }
-    count
-}
-
-/// One list the attach walk is part way through: the tree node its
-/// cells go under, the next cell of the list, and the next free place
-/// in that node's child list.
-pub(crate) struct AttachFrame {
-    parent: crate::arena::NodeId,
-    next: Option<u32>,
-    at: usize,
-    /// One past the last place the node's child list was opened with.
-    end: usize,
-}
-
 /// Moves the surviving pool cells into the arena as children of `parent`,
-/// in document order. The walk is iterative, with its own stack, so a
-/// 10,000-deep emphasis tree cannot overflow the call stack. Consumed
-/// cells become empty text cells; the pool is cleared right after, so
-/// the placeholder is never observed.
+/// in document order, in one walk. The walk is iterative, with its own
+/// stack, so a 10,000-deep emphasis tree cannot overflow the call
+/// stack. Consumed cells become soft breaks; the pool is cleared
+/// right after, so the placeholder is never observed.
 ///
-/// Every node's children are counted first, so each child list takes
-/// exactly its length in the arena, and nodes are made parent first,
-/// left to right, so their ids run in document order. `spare`, the
-/// leaf's emptied text node, becomes the first node made instead of
-/// staying behind dead.
+/// Nodes are made parent first, left to right, so their ids run in
+/// document order, and each records its parent as it is made. The ids
+/// of a list's nodes wait on `made` until the list ends, and then go
+/// into the arena as their parent's child list at once, in exactly its
+/// length (decision 0090). `spare`, the leaf's emptied text node,
+/// becomes the first node made instead of staying behind dead.
+///
+/// When the leaf holds containers (`nested`), each container's span
+/// widens to cover its whole subtree as its list ends: nested emphasis
+/// matches can share a delimiter run, so a child's matched range may
+/// reach past its parent's own closer, and the union keeps every
+/// container's span enclosing its content.
 ///
 /// Text and inline HTML that read exactly as the source bytes their span
 /// covers borrow those bytes instead of keeping their own copy, so a
@@ -1038,6 +981,7 @@ fn attach_pool<'a, 'i>(
     pool: &mut [Cell<'i>],
     links: &mut [crate::node::LinkData<'_>],
     head: Option<u32>,
+    nested: bool,
     input: &'i str,
     source: &'a str,
     arena: &mut crate::arena::Arena<'a>,
@@ -1045,19 +989,11 @@ fn attach_pool<'a, 'i>(
     mut spare: Option<crate::arena::NodeId>,
     span_map: crate::parser::SpanMap<'_>,
     stack: &mut Vec<AttachFrame>,
+    made: &mut Vec<crate::arena::NodeId>,
 ) {
     stack.clear();
-    let roots = count_nodes(pool, head);
-    if roots == 0 {
-        return;
-    }
-    let at = arena.open_children(parent, roots);
-    stack.push(AttachFrame {
-        parent,
-        next: head,
-        at,
-        end: at + roots,
-    });
+    made.clear();
+    stack.push(AttachFrame::new(parent, head, 0, None));
     // An escaped character's wrapper dissolves: the cells under it
     // take its place among its siblings, so nothing past the inline
     // phase ever sees the wrapper. While `under_escape` is set, the
@@ -1070,12 +1006,21 @@ fn attach_pool<'a, 'i>(
                 frame.next = resume;
                 continue;
             }
-            // Cells that joined into one node left places unfilled at
-            // the list's end.
-            if frame.at < frame.end {
-                arena.close_children(frame.parent, frame.end - frame.at);
-            }
+            let (list, base, cell, lo, hi) =
+                (frame.parent, frame.base, frame.cell, frame.lo, frame.hi);
             stack.pop();
+            arena.fill_children(list, &made[base..]);
+            made.truncate(base);
+            if let (Some(cell), true) = (cell, nested) {
+                let own = &pool[cell as usize];
+                let (start, end) = (own.start.min(lo), own.end.max(hi));
+                if (start, end) != (own.start, own.end) {
+                    arena.set_new_span(list, span_map.map_span(start as usize, end as usize));
+                }
+                if let Some(up) = stack.last_mut() {
+                    up.cover(start, end);
+                }
+            }
             continue;
         };
         let cell = &pool[cell_id as usize];
@@ -1106,43 +1051,115 @@ fn attach_pool<'a, 'i>(
                 frame.next = ahead;
             }
         }
-        let cell = &mut pool[cell_id as usize];
-        let kind = if joined {
-            Kind::Text(Cow::Borrowed(&input[start..end]))
-        } else {
-            std::mem::replace(&mut cell.kind, Kind::Text(Cow::Borrowed("")))
-        };
         let first_child = cell.first_child;
-        if matches!(kind, Kind::Escaped) && under_escape.is_none() {
+        if matches!(cell.kind, Kind::Escaped) && under_escape.is_none() {
+            if nested {
+                // The wrapper's range, widened over its children's,
+                // counts toward its list's as the wrapper would.
+                let (mut lo, mut hi) = (cell.start, cell.end);
+                let mut child = first_child;
+                while let Some(current) = child {
+                    let kid = &pool[current as usize];
+                    if kid.alive && (kid.start != 0 || kid.end != 0) {
+                        lo = lo.min(kid.start);
+                        hi = hi.max(kid.end);
+                    }
+                    child = kid.next;
+                }
+                frame.cover(lo, hi);
+            }
             under_escape = Some(frame.next);
             frame.next = first_child;
             continue;
         }
+        let kind = if joined {
+            Kind::Text(Cow::Borrowed(&input[start..end]))
+        } else {
+            // A break holds nothing, so leaving one behind is the
+            // least write.
+            std::mem::replace(&mut pool[cell_id as usize].kind, Kind::SoftBreak)
+        };
+        let list = frame.parent;
         let span = span_map.map_span(start, end);
         let node = node_from_kind(kind, links, span, source, input, &span_map);
         let id = match spare.take() {
             Some(id) => {
-                arena.remake(id, node, span);
+                arena.remake_under(id, node, span, list);
                 id
             }
-            None => arena.alloc(node, span),
+            None => arena.alloc_under(node, span, list),
         };
-        arena.put_child(frame.parent, frame.at, id);
-        frame.at += 1;
-        // A wrapper's children hold no cells of their own.
+        made.push(id);
+        // A wrapper's children hold no cells of their own, and its
+        // range already covers theirs.
         if under_escape.is_some() {
             continue;
         }
-        let children = count_nodes(pool, first_child);
-        if children > 0 {
-            let at = arena.open_children(id, children);
-            stack.push(AttachFrame {
-                parent: id,
-                next: first_child,
-                at,
-                end: at + children,
-            });
+        match first_child {
+            Some(_) => stack.push(AttachFrame::new(id, first_child, made.len(), Some(cell_id))),
+            None if nested => frame.cover(start as u32, end as u32),
+            None => {}
         }
+    }
+}
+
+/// `text`, a string of a node that covers `span` of `source`, with the
+/// lifetime of `source`: borrowed when it is a slice of `source`
+/// already or equals the bytes `span` covers, copied otherwise. Most
+/// strings are slices of the leaf's text, which is itself a slice of
+/// the source: where they point says so, without a look at their
+/// bytes.
+#[inline(always)]
+fn whole<'a>(text: Cow<'_, str>, source: &'a str, span: crate::span::Span) -> Cow<'a, str> {
+    if let Cow::Borrowed(text) = text {
+        if let Some(bytes) = within(text, source) {
+            return Cow::Borrowed(bytes);
+        }
+    }
+    settled(text, source, span)
+}
+
+/// [`whole`] for a string that is not a slice of the source, out of
+/// line so the common case stays small where it is inlined.
+#[inline(never)]
+fn settled<'a>(text: Cow<'_, str>, source: &'a str, span: crate::span::Span) -> Cow<'a, str> {
+    match source.get(span.start..span.end) {
+        Some(bytes) if bytes == text => Cow::Borrowed(bytes),
+        _ => Cow::Owned(text.into_owned()),
+    }
+}
+
+/// A link's field with the lifetime of `source`. The field is a slice
+/// of the source when the leaf's text is, and otherwise most often a
+/// slice of the leaf's own copy of its lines: where it sits in that
+/// copy says where to look for it in the source, so finding it is one
+/// comparison and never a search. A field an extension made is looked
+/// for only as the whole of the link's `span`.
+fn found<'a>(
+    text: Cow<'_, str>,
+    source: &'a str,
+    input: &str,
+    span: crate::span::Span,
+    span_map: &crate::parser::SpanMap<'_>,
+) -> Cow<'a, str> {
+    if text.is_empty() {
+        return Cow::Borrowed("");
+    }
+    if let Some(bytes) = within(&text, source) {
+        return Cow::Borrowed(bytes);
+    }
+    let placed = match within(&text, input) {
+        Some(slice) => {
+            let at = slice.as_ptr() as usize - input.as_ptr() as usize;
+            let from = span_map.map_byte(at);
+            from.checked_add(text.len())
+                .and_then(|to| source.get(from..to))
+        }
+        None => source.get(span.start..span.end),
+    };
+    match placed {
+        Some(bytes) if bytes == text => Cow::Borrowed(bytes),
+        _ => Cow::Owned(text.into_owned()),
     }
 }
 
@@ -1154,6 +1171,7 @@ fn attach_pool<'a, 'i>(
 /// backtick runs; a link's fields when they came from a definition
 /// that borrows the source, or read as the source's bytes where the
 /// leaf's text places them, or as the whole of the link's span.
+#[inline]
 fn node_from_kind<'a>(
     kind: Kind<'_>,
     links: &mut [crate::node::LinkData<'_>],
@@ -1162,48 +1180,8 @@ fn node_from_kind<'a>(
     input: &str,
     span_map: &crate::parser::SpanMap<'_>,
 ) -> Node<'a> {
-    // Most strings are slices of the leaf's text, which is itself a
-    // slice of the source: where they point says so, without a look at
-    // their bytes.
-    let whole = |text: Cow<'_, str>| -> Cow<'a, str> {
-        if let Cow::Borrowed(text) = text {
-            if let Some(bytes) = within(text, source) {
-                return Cow::Borrowed(bytes);
-            }
-        }
-        match source.get(span.start..span.end) {
-            Some(bytes) if bytes == text => Cow::Borrowed(bytes),
-            _ => Cow::Owned(text.into_owned()),
-        }
-    };
-    // A link's field is a slice of the source when the leaf's text is,
-    // and otherwise most often a slice of the leaf's own copy of its
-    // lines: where it sits in that copy says where to look for it in
-    // the source, so finding it is one comparison and never a search.
-    // A field an extension made is looked for only as the whole span.
-    let found = |text: Cow<'_, str>| -> Cow<'a, str> {
-        if text.is_empty() {
-            return Cow::Borrowed("");
-        }
-        if let Some(bytes) = within(&text, source) {
-            return Cow::Borrowed(bytes);
-        }
-        let placed = match within(&text, input) {
-            Some(slice) => {
-                let at = slice.as_ptr() as usize - input.as_ptr() as usize;
-                let from = span_map.map_byte(at);
-                from.checked_add(text.len())
-                    .and_then(|to| source.get(from..to))
-            }
-            None => source.get(span.start..span.end),
-        };
-        match placed {
-            Some(bytes) if bytes == text => Cow::Borrowed(bytes),
-            _ => Cow::Owned(text.into_owned()),
-        }
-    };
     match kind {
-        Kind::Text(text) => Node::Text(whole(text)),
+        Kind::Text(text) => Node::Text(whole(text, source, span)),
         Kind::Code(text) => {
             if let Cow::Borrowed(text) = text {
                 if let Some(bytes) = within(text, source) {
@@ -1222,7 +1200,7 @@ fn node_from_kind<'a>(
                 None => Cow::Owned(text.into_owned()),
             })
         }
-        Kind::Html(text) => Node::InlineHtml(whole(text)),
+        Kind::Html(text) => Node::InlineHtml(whole(text, source, span)),
         Kind::SoftBreak => Node::SoftBreak,
         Kind::HardBreak => Node::HardBreak,
         Kind::Emph => Node::Emphasis,
@@ -1241,6 +1219,7 @@ fn node_from_kind<'a>(
                     reference: None,
                 },
             );
+            let found = |text| found(text, source, input, span, span_map);
             Node::Link(Box::new(crate::node::LinkData {
                 url: found(link.url),
                 title: link.title.map(found),
