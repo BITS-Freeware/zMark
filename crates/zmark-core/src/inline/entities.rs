@@ -119,9 +119,10 @@ fn entry(packed: &'static str, ends: &[u16], index: usize) -> &'static str {
 /// Decodes every entity in `text`, leaving unparseable `&` characters
 /// alone; text without an `&` comes back borrowed.
 pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
-    let Some(first) = text.find('&') else {
+    let first = crate::scan::find_any(text.as_bytes(), 0, *b"&");
+    if first == text.len() {
         return Cow::Borrowed(text);
-    };
+    }
     let mut out = String::with_capacity(text.len());
     out.push_str(&text[..first]);
     let mut rest = &text[first..];
@@ -137,7 +138,7 @@ pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
                 rest = &rest[1..];
             }
         }
-        let run = rest.find('&').unwrap_or(rest.len());
+        let run = crate::scan::find_any(rest.as_bytes(), 0, *b"&");
         out.push_str(&rest[..run]);
         rest = &rest[run..];
     }
