@@ -215,6 +215,13 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Inline cells own nothing (decision 0091): a cell's text is a slice
+  of the leaf's text or a range of one string the parser keeps for
+  decoded and replaced text, and an extension's node waits beside the
+  pool, so the pool empties without a look at each cell. Output is
+  unchanged. One-call HTML from a session takes 3.8% fewer
+  instructions and 5% fewer mispredicted branches on English prose,
+  and 3.1% fewer instructions on a 256 KiB README document.
 - Parsing copies each leaf block's inline nodes from the inline scan
   into the tree in one walk (decision 0090): no list is counted first,
   each child list goes into the arena at once, and container spans
