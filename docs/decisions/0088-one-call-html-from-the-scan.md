@@ -32,7 +32,8 @@ pulldown-cmark converted 275 on the same machine.
   as always but leaves each leaf's text in place of its inline nodes.
   The renderer, on reaching a paragraph or heading, parses that text
   into the cell pool with the document's definitions and walks the
-  surviving cells into the output: text, code spans, raw HTML, breaks,
+  surviving cells into the output through a trait it implements, one
+  method per construct: text, code spans, raw HTML, breaks,
   emphasis, links and images, an image's description as alt text, and
   an escaped character's wrapper as its content, the way the attach
   walk dissolves it. A leaf that is one plain run is escaped as it is,
@@ -72,26 +73,35 @@ pulldown-cmark converted 275 on the same machine.
 
 - Instructions per conversion, CommonMark, on the battery's harness:
   the 256 KiB document 13.89M through `parse_with` and `render_with`,
-  11.11M through `zmark_core::to_html` (20% fewer), and 11.36M through
-  a session with the copy out the harness makes (pulldown-cmark 11.57M);
-  mispredicted branches 139.4K, 126.4K and 125.4K (pulldown-cmark
-  96.7K). A 98-byte comment 18.1K one-off and 14.1K through `to_html`,
-  10.3K through a session (pulldown-cmark 10.3K). On the 120 timed
-  READMEs, as three interleaved rounds on one machine, a session
-  converts 271 MiB/s where the tree path converts 224 and the session
-  converted 222 before; pulldown-cmark converts 270, and 308 with its
-  `simd` feature.
-- On the micro documents, against pulldown-cmark's instructions:
-  paragraphs 1.30 to 1.08 times, links 1.53 to 0.99, character
-  references 1.90 to 0.94, headings 1.01 to 0.95, blank lines 1.11 to
-  1.00; list items 2.17 to 1.65 and block quotes 1.79 to 1.39, whose
-  remaining cost is the block phase.
+  10.95M through `zmark_core::to_html` (21% fewer), and 11.19M through
+  a session with the copy out the harness makes (pulldown-cmark
+  11.57M); with the `simd` feature, 10.13M through a session
+  (pulldown-cmark with its own, 10.33M). Mispredicted branches 139.4K,
+  119.5K and 118.4K (pulldown-cmark 96.7K, so 1.22 times). A 98-byte
+  comment 18.1K one-off and 13.8K through `to_html`; 10.0K through a
+  session, from 13.8K (pulldown-cmark 10.3K). On the 120 timed
+  READMEs, medians of three interleaved rounds on one machine whose
+  timings vary by about a tenth: 268 MiB/s through `to_html` where
+  the tree path converts 218, and 278 through a session where it
+  converted 222; pulldown-cmark 278. With the `simd` features, a
+  session 286 and pulldown-cmark 304.
+- On the micro documents, a session against pulldown-cmark's
+  instructions, with the tree path's ratio before: paragraphs 1.30 to
+  1.06, links 1.53 to 0.96, character references 1.90 to 0.90,
+  headings 1.01 to 0.95, blank lines 1.11 to 1.00, list items 2.17 to
+  1.63 and block quotes 1.79 to 1.38, whose remaining cost is the
+  block phase.
+- The walk writes into the renderer through a trait, one method per
+  construct, called from its one match on the cell's kind; an event
+  value the renderer matched again cost a second, often mispredicted,
+  dispatch on every construct (7K of the 256 KiB document's
+  mispredictions).
 - GFM keeps the tree path: its email autolinks are a whole-tree pass
   and strikethrough renders an extension's inline kind. Taking GFM
   onto this path needs the email pass folded into the scan and
   extension inline nodes rendered from the pool, a later decision.
-- The WebAssembly modules grow by 1.4 KiB gzipped (full, 432,507
-  bytes) and 0.8 KiB (HTML, 193,791), inside their budgets.
+- The WebAssembly modules grow by 1.2 KiB gzipped (full, 432,377
+  bytes) and 0.5 KiB (HTML, 193,513), inside their budgets.
 - The inline phase's setup and the return of its buffers are one
   function each, shared by both paths, so a field added to the inline
   parser cannot be set up for one path and missed by the other.

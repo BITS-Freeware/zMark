@@ -14,11 +14,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   0088). With no extension registered, it and `Session::to_html`
   render each leaf block's inline content straight from the inline
   scan instead of building tree nodes and walking them, with the same
-  HTML byte for byte: a 256 KiB README document converts with 20%
-  fewer instructions, a short comment through a session with 26%
-  fewer, and the 120 READMEs of the battery about 22% faster. The C,
-  Python, Swift and JavaScript one-call HTML functions take the same
-  path.
+  HTML byte for byte: a 256 KiB README document converts with 21%
+  fewer instructions, a short comment through a session with 28%
+  fewer, and the battery's 120 READMEs about a quarter faster, level
+  with pulldown-cmark. The C, Python, Swift and JavaScript one-call
+  HTML functions take the same path.
 - `zmark-core`'s `simd` feature and the `zmark-simd` crate (decision
   0087): on x86-64 and AArch64, the next line ending, the next stop
   byte of inline text and the next byte HTML must escape are found
