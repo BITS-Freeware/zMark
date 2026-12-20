@@ -21,10 +21,10 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Extension specs | Each extension's own examples, plus examples showing plain Markdown is unchanged | `crates/zmark-ext/spec/*.md`, run by `crates/zmark-ext/tests/spec.rs` | every CI run |
 | GFM spec | GFM extensions conform to the GFM spec's examples | `crates/zmark-ext/spec/` (the five GFM extension files include the GFM spec's examples) | every CI run |
 | Unit tests | Each scanner, rule and edge case on its own | next to the code | every CI run |
-| Property tests | No panic on any input; well-formed HTML; deterministic output; valid spans; one-call HTML equal to the tree path's on generated Markdown | `crates/zmark-core/tests/properties.rs`, `crates/zmark-incremental/tests/properties.rs` (`proptest`) | every CI run, more cases locally |
+| Property tests | No panic on any input; well-formed HTML; deterministic output; valid spans; one-call HTML equal to the tree path's on generated Markdown, with and without GFM | `crates/zmark-core/tests/properties.rs`, `crates/zmark-ext/tests/one_call_gfm.rs`, `crates/zmark-incremental/tests/properties.rs` (`proptest`) | every CI run, more cases locally |
 | Pathological inputs | Linear time on hostile input; limits behave as documented | `crates/zmark-core/tests/pathological.rs` | every CI run |
 | Differential tests | Same output as the reference C implementation on generated input, except documented differences, and the `omit` policy the same as its safe mode | `crates/zmark-core/tests/differential.rs`, `crates/zmark-incremental/tests/differential.rs` | every CI run |
-| One-call HTML | The one-call path (decision 0088) gives the tree path's HTML byte for byte: every spec example under each raw HTML policy, every inline construct and leaf shape, deep nesting and the limits, through one reused session; on generated Markdown; and in the `to_html` fuzz target | `crates/zmark-core/tests/one_call_html.rs`, `crates/zmark-core/tests/properties.rs`, `fuzz/fuzz_targets/to_html.rs` | every CI run |
+| One-call HTML | The one-call path (decisions 0088 and 0089) gives the tree path's HTML byte for byte: every spec example under each raw HTML policy, every inline construct and leaf shape, deep nesting and the limits, through one reused session; with GFM, leaves that take the tree beside leaves that render from the scan, a reference budget spent out of order, and extensions that keep leaves in the tree; on generated Markdown; and in the `to_html` fuzz target, with and without GFM | `crates/zmark-core/tests/one_call_html.rs`, `crates/zmark-ext/tests/one_call_gfm.rs`, `crates/zmark-core/tests/properties.rs`, `fuzz/fuzz_targets/to_html.rs` | every CI run |
 | Fuzzing | No crash, hang or limit breach on mutated input | `fuzz/` (`cargo-fuzz`) | a few minutes per target in CI; an hour per target locally per milestone |
 | Vector searches | `zmark-simd` gives the byte-at-a-time answer on every placement of up to two hits around the vector width, and Miri finds no undefined behavior in it on x86-64 (SSE2, SSSE3) or AArch64 (NEON) | `crates/zmark-simd/tests/agree.rs`, the Miri jobs, the `simd_scan` fuzz target | every CI run |
 | Cross-binding | JavaScript, Swift and Python render every case byte for byte as the core does, as HTML, the JSON tree, mdast and CommonMark; Swift drives the same C ABI the C contract test pins | `tools/cross_binding.py`, `tests/bindings/cases.jsonl` | every CI run |
@@ -61,7 +61,7 @@ from inside `fuzz/`:
 
 ```sh
 cd fuzz
-cargo fuzz run to_html                 -- -max_total_time=3600  # the full pipeline, and the one-call path against it
+cargo fuzz run to_html                 -- -max_total_time=3600  # the full pipeline, and the one-call path against it, with and without GFM
 cargo fuzz run parse_document          -- -max_total_time=3600  # parser only
 cargo fuzz run parse_with_extension    -- -max_total_time=3600  # every built-in registered
 cargo fuzz run parse_manifest          -- -max_total_time=3600  # extension manifest parser

@@ -13,7 +13,7 @@ assert_eq!(html, "<p>Hello, <em>world</em>!</p>\n");
 
 `Options::new()` gives plain CommonMark with raw HTML allowed, as the specification requires. Use `Options::safe()`, or sanitize the output, when the Markdown comes from someone you do not trust.
 
-When you want only the HTML, `zmark_core::to_html` converts in one call. With no extensions registered it renders inline content straight from the parse without building those tree nodes, which takes about a fifth less work for the same HTML.
+When you want only the HTML, `zmark_core::to_html` converts in one call. Where no registered extension needs them (with none, or with GFM's) it renders inline content straight from the parse without building those tree nodes, which takes about a fifth less work for the same HTML.
 
 ```rust
 use zmark_core::extension::Options;

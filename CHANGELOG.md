@@ -10,6 +10,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Extension::inline_from_scan` (decision 0089): an extension declares
+  that it needs no leaf block's inline nodes beyond the leaves its text
+  marks and node-making trigger bytes point to. With such extensions,
+  one-call HTML renders every other leaf straight from the inline scan
+  as it does with none; the GFM extensions declare it, so GFM converts
+  with 12% fewer instructions on a 256 KiB document and the battery's
+  120 READMEs about a fifth faster through a session, with the same
+  HTML byte for byte.
 - `zmark_core::to_html`, Markdown to HTML in one call (decision
   0088). With no extension registered, it and `Session::to_html`
   render each leaf block's inline content straight from the inline

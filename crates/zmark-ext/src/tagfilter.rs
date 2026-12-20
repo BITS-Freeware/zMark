@@ -55,6 +55,12 @@ impl Extension for Tagfilter {
         Some(&[])
     }
 
+    fn inline_from_scan(&self) -> bool {
+        // The filter reads raw HTML as it renders, from the scan as
+        // from the tree.
+        true
+    }
+
     fn name(&self) -> &str {
         "tagfilter"
     }

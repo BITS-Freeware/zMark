@@ -488,15 +488,18 @@ pub(crate) enum Walk {
     ImageClose(u32),
 }
 
-/// Parses one leaf block's inline content with no extensions and writes
-/// it into `sink`, without building tree nodes: the one-call HTML path
-/// (decision 0088). The sink gets what the attached tree gives the
-/// renderer, in the same order; text the tree would join into one node
-/// comes in its pieces, which escape to the same HTML.
+/// Parses one leaf block's inline content and writes it into `sink`,
+/// without building tree nodes: the one-call HTML path (decision 0088).
+/// The sink gets what the attached tree gives the renderer, in the same
+/// order; text the tree would join into one node comes in its pieces,
+/// which escape to the same HTML. The extensions' hooks run as in a
+/// parse; a leaf they could make nodes of their own in never comes here
+/// (decision 0089).
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
     text: &str,
     link_defs: &HashMap<String, LinkDef<'_>>,
+    extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
     dispatch: &Dispatch,
     sink: &mut impl InlineSink,
 ) {
@@ -505,7 +508,7 @@ pub(crate) fn render_inlines(
         session,
         text,
         link_defs,
-        None,
+        extensions,
         dispatch,
         crate::span::Span::default(),
     );
@@ -612,10 +615,10 @@ fn walk_pool(
                     Some(Walk::LinkClose)
                 }
             }
-            // The scan makes extension nodes only for extensions,
-            // which this path never has.
+            // An extension that makes nodes of its own sends every leaf
+            // holding one of its trigger bytes through the tree.
             Kind::Ext(_) => {
-                debug_assert!(false, "an extension node on the plain path");
+                debug_assert!(false, "an extension node in a scanned leaf");
                 None
             }
         };

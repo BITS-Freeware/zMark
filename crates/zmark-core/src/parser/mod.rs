@@ -244,17 +244,21 @@ pub(crate) fn parse_reusing<'a>(
     parse_reusing_as(src, options, scratch, false)
 }
 
-/// Parses the block structure of `src` with no extensions, leaving each
-/// leaf block's text in place of its inline nodes for the one-call HTML
-/// path, which parses the inline content as it renders each leaf
-/// (decision 0088). The document goes only to that renderer, and back
-/// to the session.
+/// Parses the block structure of `src`, leaving each leaf block's text
+/// in place of its inline nodes for the one-call HTML path, which parses
+/// the inline content as it renders each leaf (decision 0088). With
+/// extensions, the leaves they need in the tree parse here, and the
+/// scratch notes the others (decision 0089). The document goes only to
+/// that renderer, and back to the session.
 pub(crate) fn parse_blocks_reusing<'a>(
     src: &'a str,
     options: &crate::extension::Options,
     scratch: &mut Scratch,
 ) -> Document<'a> {
-    debug_assert!(options.is_empty(), "the one-call path takes no extensions");
+    debug_assert!(
+        options.prepared().scan.is_some(),
+        "the extensions allow the one-call path"
+    );
     parse_reusing_as(src, options, scratch, true)
 }
 
@@ -558,13 +562,19 @@ pub(crate) struct Scratch {
     /// declared marks the inline parser notes, and no hook put a text
     /// node with one outside the leaf blocks.
     marks_vouched: bool,
+    /// The leaf blocks the last one-call parse with extensions left for
+    /// the renderer to scan, one bit per node id (decision 0089).
+    deferred: Vec<u64>,
 }
 
 impl Scratch {
-    /// The inline parser's buffers and the join buffer, for the one-call
-    /// HTML path to parse each leaf's inline content as it renders it.
-    pub(crate) fn inline_parts(&mut self) -> (&mut crate::inline::InlineSession, &mut String) {
-        (&mut self.inline, &mut self.join)
+    /// The inline parser's buffers, the join buffer, and the leaves left
+    /// to scan, for the one-call HTML path to parse each leaf's inline
+    /// content as it renders it.
+    pub(crate) fn inline_parts(
+        &mut self,
+    ) -> (&mut crate::inline::InlineSession, &mut String, &[u64]) {
+        (&mut self.inline, &mut self.join, &self.deferred)
     }
 
     /// The last parse's marked leaf blocks, when it vouches for them
@@ -1076,6 +1086,32 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     }
 }
 
+/// Whether the one-call renderer may scan a leaf block's inline content
+/// rather than the parse making it tree nodes (decision 0089): nothing
+/// claimed the leaf, its kind renders its children one after another,
+/// and its text holds none of `tree_bytes`.
+fn scans_leaf(
+    arena: &crate::arena::Arena<'_>,
+    prepared: &crate::prepared::Prepared,
+    id: NodeId,
+    tree_bytes: &crate::prepared::TreeBytes,
+) -> bool {
+    let kind_scans = match arena.kind(id) {
+        Node::Paragraph | Node::Heading(_) => true,
+        Node::Extension(ext) => prepared.scans_kind(&ext.kind),
+        _ => false,
+    };
+    kind_scans
+        && arena.extension_of(id).is_none()
+        && arena
+            .children(id)
+            .iter()
+            .all(|&child| match arena.kind(child) {
+                Node::Text(text) => !tree_bytes.held_in(text.as_bytes()),
+                _ => false,
+            })
+}
+
 impl<'a, 'ext> Parser<'a, 'ext> {
     fn new(src: &'a str, scratch: &mut Scratch) -> Self {
         let mut arena = Arena::from_storage(std::mem::take(&mut scratch.arena));
@@ -1246,13 +1282,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.close_last(None);
         }
         let root = self.open[0].id;
-        if self.defer_inlines {
-            // The leaves' inline content parses as it renders, with the
-            // budget and memo rule a parse here would have set.
-            scratch.inline.begin_parse(self.src.len());
-            scratch.inline.reference_memo = self.reference_code_span_memo;
-        } else {
-            self.parse_all_inlines(root, scratch);
+        let prepared = self.prepared;
+        match (self.defer_inlines, self.extensions, &prepared.scan) {
+            (true, None, _) => {
+                // The leaves' inline content parses as it renders, with
+                // the budget and memo rule a parse here would have set.
+                scratch.inline.begin_parse(self.src.len());
+                scratch.inline.reference_memo = self.reference_code_span_memo;
+            }
+            (true, Some(_), Some(tree_bytes)) => {
+                // The leaves that need the tree parse here; the others
+                // parse as they render, against what is left of the
+                // budget (decision 0089).
+                self.parse_all_inlines(root, scratch, Some(tree_bytes));
+            }
+            _ => self.parse_all_inlines(root, scratch, None),
         }
         // The working vectors go back to the scratch storage, emptied,
         // for the next parse; the tree's own storage leaves with the
@@ -2421,7 +2465,16 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// definition in the document is visible to every leaf block's inline
     /// content, as in the reference parser. The walk is iterative so
     /// arbitrarily deep nesting cannot overflow the call stack.
-    fn parse_all_inlines(&mut self, root: NodeId, scratch: &mut Scratch) {
+    ///
+    /// With `scan`, the bytes that send a leaf through the tree, a leaf
+    /// the one-call renderer can scan is left as it is and noted in the
+    /// scratch's deferred leaves instead (decision 0089).
+    fn parse_all_inlines(
+        &mut self,
+        root: NodeId,
+        scratch: &mut Scratch,
+        scan: Option<&crate::prepared::TreeBytes>,
+    ) {
         let session = &mut scratch.inline;
         // The extensions' dispatch tables belong to this parse's options.
         session.begin_parse(self.src.len());
@@ -2435,6 +2488,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let marked = &mut scratch.marked;
         marked.clear();
         let mut vouched = dispatch.marking;
+        let deferred = &mut scratch.deferred;
+        deferred.clear();
         // Leaves are visited in document order (children pushed in
         // reverse), so the problems they record come out in document
         // order too.
@@ -2452,6 +2507,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 _ => false,
             };
+            if is_leaf && scan.is_some_and(|bytes| scans_leaf(&self.arena, prepared, id, bytes)) {
+                let (word, bit) = (id.index() / 64, id.index() % 64);
+                if deferred.len() <= word {
+                    deferred.resize(word + 1, 0);
+                }
+                deferred[word] |= 1 << bit;
+                continue;
+            }
             if is_leaf {
                 // A leaf's one text part is the inline text as it is,
                 // borrowed from the source or owned; several parts join

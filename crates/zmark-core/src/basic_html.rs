@@ -64,6 +64,10 @@ pub(crate) fn render_reusing(
 /// leaf's inline content parses as the leaf renders, straight into the
 /// output, with `inline` and `join` the parse's own buffers (decision
 /// 0088).
+///
+/// `deferred` holds the leaves left to scan, one bit per node id, when
+/// extensions had the parse put the others in the tree; `None` scans
+/// every leaf (decision 0089).
 pub(crate) fn render_fused(
     document: &crate::parser::Document<'_>,
     options: &crate::extension::Options,
@@ -71,12 +75,15 @@ pub(crate) fn render_fused(
     out: &mut String,
     inline: &mut crate::inline::InlineSession,
     join: &mut String,
+    deferred: Option<&[u64]>,
 ) {
     let fused = Fused {
         session: inline,
         join,
         link_defs: &document.link_defs,
+        extensions: (!options.is_empty()).then(|| options.extensions()),
         dispatch: &options.prepared().dispatch,
+        deferred,
     };
     render_into(document, options, scratch, out, Some(fused));
 }
@@ -87,7 +94,19 @@ pub(crate) struct Fused<'a> {
     session: &'a mut crate::inline::InlineSession,
     join: &'a mut String,
     link_defs: &'a std::collections::HashMap<String, crate::node::LinkDef<'a>>,
+    extensions: Option<&'a [std::sync::Arc<dyn crate::extension::Extension>]>,
     dispatch: &'a crate::inline::Dispatch,
+    deferred: Option<&'a [u64]>,
+}
+
+impl Fused<'_> {
+    /// Whether the leaf `id` is left for the renderer to scan.
+    fn scans(&self, id: NodeId) -> bool {
+        self.deferred.is_none_or(|bits| {
+            bits.get(id.index() / 64)
+                .is_some_and(|word| word & (1 << (id.index() % 64)) != 0)
+        })
+    }
 }
 
 fn render_into<'a>(
@@ -248,6 +267,10 @@ enum Step {
     /// Ends the innermost capture: its buffer joins the captured
     /// children and the set-aside output is restored.
     EndCapture,
+    /// Renders a streamed extension leaf's inline content straight from
+    /// the inline scan, as if it began the output, as its children's
+    /// steps would (decision 0089).
+    ScanLeaf(NodeId),
     /// Renders one child of a streamed extension node straight into
     /// the output, as inline content or as a block, as if it began the
     /// output (see [`Renderer::fresh`]). The last field is the child's
@@ -503,6 +526,11 @@ impl<'a> Renderer<'a> {
         let inline = entry.inline;
         if let Some(entry) = entry.stream {
             stack.push(Step::StreamClose(id, entry, wrapper));
+            if inline && self.fused.as_ref().is_some_and(|fused| fused.scans(id)) {
+                stack.push(Step::ScanLeaf(id));
+                self.stream_hooks(id, entry, true);
+                return;
+            }
             for (index, child) in self.arena.children(id).iter().enumerate().rev() {
                 // Positions fit: a node id, and so a child count, is 32 bits.
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
@@ -921,6 +949,10 @@ impl<'a> Renderer<'a> {
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
             Step::Stream(child, inline, index) => self.stream_child(child, inline, index, stack),
+            Step::ScanLeaf(id) => {
+                self.fresh = Some((self.out.len(), self.depth()));
+                self.leaf_inlines(id, stack);
+            }
             Step::StreamClose(id, entry, wrapper) => self.stream_close(id, entry, wrapper),
             Step::FinishExtension(finish) => self.finish_extension(&finish),
             Step::InlineKind(id) => {
@@ -1310,7 +1342,7 @@ impl<'a> Renderer<'a> {
     /// Renders a leaf block's inline content: its inline nodes, or on
     /// the one-call HTML path its text, parsed as it renders.
     fn leaf_inlines(&mut self, id: NodeId, stack: &mut Vec<Step>) {
-        let Some(fused) = self.fused.take() else {
+        let Some(fused) = self.fused.take_if(|fused| fused.scans(id)) else {
             self.inline(id, 0, stack);
             return;
         };
@@ -1340,6 +1372,7 @@ impl<'a> Renderer<'a> {
                 fused.session,
                 text,
                 fused.link_defs,
+                fused.extensions,
                 fused.dispatch,
                 self,
             ),

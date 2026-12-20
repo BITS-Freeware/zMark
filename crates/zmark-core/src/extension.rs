@@ -882,6 +882,32 @@ pub trait Extension: Send + Sync {
         &[]
     }
 
+    /// Whether one-call HTML ([`Session::to_html`](crate::Session::to_html)
+    /// and [`to_html`](crate::to_html)) may render a leaf block's inline
+    /// content straight from the inline scan, without making it tree
+    /// nodes, while this extension is registered (decision 0089).
+    /// Answer true only when all of these hold:
+    ///
+    /// - [`inline_trigger`](Extension::inline_trigger) acts on the leaf
+    ///   it is called for alone and keeps no state that another hook
+    ///   reads, so it may run while the leaf renders;
+    /// - [`inline_bracket`](Extension::inline_bracket) claims nothing;
+    /// - [`post_process`](Extension::post_process) reads and changes
+    ///   only leaf blocks whose text holds one of its
+    ///   [`text_marks`](Extension::text_marks), with what they hold;
+    /// - no render hook reads the nodes under a leaf block.
+    ///
+    /// A leaf still parses into the tree when its text holds a text
+    /// mark, or a trigger byte of an extension that declares
+    /// [`kinds`](Extension::kinds), or when an extension claimed it;
+    /// every leaf does when any registered extension answers false or
+    /// renders a paragraph, a heading or an inline kind through
+    /// [`render_kind`](Extension::render_kind). The HTML is the same
+    /// either way. Default false.
+    fn inline_from_scan(&self) -> bool {
+        false
+    }
+
     /// Brings this extension's pass up to date over an incremental
     /// update's reparsed window alone, where it can. Only a
     /// [`WholeTreePass`](Incremental::WholeTreePass) or

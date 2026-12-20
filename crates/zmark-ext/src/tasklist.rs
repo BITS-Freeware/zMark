@@ -59,6 +59,12 @@ impl Extension for Tasklist {
         Some(b"[-+*0123456789")
     }
 
+    fn inline_from_scan(&self) -> bool {
+        // No inline hooks and no pass; the item's render override
+        // pulls the item's children through the renderer.
+        true
+    }
+
     fn name(&self) -> &str {
         "tasklist"
     }

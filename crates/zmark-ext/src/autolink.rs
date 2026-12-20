@@ -757,6 +757,13 @@ impl Extension for Autolink {
         Some(&[])
     }
 
+    fn inline_from_scan(&self) -> bool {
+        // The triggers act on the text they are given and keep
+        // nothing; the pass reads only the leaves whose text holds the
+        // `@` it marks, which parse into the tree.
+        true
+    }
+
     fn name(&self) -> &str {
         NAME
     }

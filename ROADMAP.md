@@ -24,7 +24,7 @@ The design below is the starting point. Improve it where the work shows a better
 - **Parsing follows the spec's own two phases.** Phase 1 builds the block structure line by line; phase 2 parses inline content in each leaf block, using the delimiter-stack algorithm from the spec's appendix for emphasis and links.
 - **The document is an arena tree.** Nodes live in one `Vec` and refer to each other by index, so there is no reference counting and no per-node allocation. Every node records its source span as byte offsets into the input, so tools can map output back to the source.
 - **Text is borrowed.** Node text refers to slices of the input wherever possible (`Cow<'a, str>` only where the spec requires changes, such as entity and backslash handling).
-- **Renderers walk the tree.** M2 ships the HTML renderer that matches the spec byte for byte. One exception, since decision 0088: one-call HTML with no extension registered renders each leaf block's inline content straight from the inline scan, held byte for byte to the tree path. Later renderers: CommonMark (normalized Markdown out, so `format` is possible), a stable JSON form of the tree with a published schema, and an export to the widely used `mdast` tree format (unist), so existing JavaScript tree tooling can consume the engine's output during a migration.
+- **Renderers walk the tree.** M2 ships the HTML renderer that matches the spec byte for byte. One exception, since decision 0088: one-call HTML renders each leaf block's inline content straight from the inline scan, held byte for byte to the tree path, with no extension registered or, since decision 0089, with extensions that declare they need no leaf's inline nodes (GFM's do), for every leaf they do not need in the tree. Later renderers: CommonMark (normalized Markdown out, so `format` is possible), a stable JSON form of the tree with a published schema, and an export to the widely used `mdast` tree format (unist), so existing JavaScript tree tooling can consume the engine's output during a migration.
 - **Hooks for hosts.** Renderers accept per-node overrides from the caller (for example, rewrite a link, add a class, or render a node kind differently), so an application can customize output without forking the renderer.
 - **Limits are part of the API.** Options include maximum nesting depth, maximum input size and maximum extension fuel, all with safe defaults. Hitting a limit gives a defined, documented result, never a panic.
 - **Extensions hook into both phases** (block starts, block continuation, inline triggers, post-processing passes, and rendering of new node kinds). Built-in extensions use the same hooks as loaded ones.
@@ -786,6 +786,7 @@ code path, needs a byte-for-byte differential against the tree path
 budget amendment.
 
 Built after M28 (decision 0088) for one-call HTML with no extension
-registered, within the wasm budget. GFM keeps the tree path until its
-email autolinks move into the scan and extension inline nodes render
-from the pool.
+registered, within the wasm budget. GFM followed (decision 0089):
+extensions declare that they need no leaf's inline nodes, and only the
+leaves holding an email's `@` or a strikethrough `~` still build their
+trees.
