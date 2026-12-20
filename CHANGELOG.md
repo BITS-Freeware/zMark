@@ -198,6 +198,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Branch-light scanning: every word search ends where its mask says,
+  reading the last word of a text where the text ends instead of
+  finishing a byte at a time; the tag filter, the character reference
+  decoder, a code span's closing backticks and a bare link destination
+  search a word at a time; and a named character reference is looked
+  up among the names that share its first byte. Output is unchanged.
+  The 256 KiB document takes 2.3% fewer instructions and 17% fewer
+  mispredicted branches in CommonMark (15% with GFM), and text full
+  of character references 12% fewer instructions.
 - Block-phase short paths: a line inside a fenced code block that sits
   in the document itself, and a blank line when nothing but a
   paragraph is open, skip the container walk; a gathered text's copy

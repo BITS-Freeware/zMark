@@ -398,11 +398,11 @@ impl<'a> Renderer<'a> {
         let bytes = literal.as_bytes();
         let mut start = 0;
         while start < bytes.len() {
-            let Some(at) = literal[start..].find('<') else {
+            let at = crate::scan::find_any(bytes, start, *b"<");
+            if at == bytes.len() {
                 self.out.push_str(&literal[start..]);
                 break;
-            };
-            let at = start + at;
+            }
             self.out.push_str(&literal[start..at]);
             let allowed = self
                 .filters

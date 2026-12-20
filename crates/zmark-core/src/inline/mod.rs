@@ -2274,9 +2274,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// every run it passes in the memo table, exactly as the reference
     /// scanner does — including on the way to a successful match.
     fn scan_to_closing_backticks(&mut self, length: usize) -> Option<usize> {
-        let mut pos = self.pos;
+        let mut pos = crate::scan::find_any(self.bytes, self.pos, *b"`");
         while pos < self.bytes.len() {
-            if self.bytes[pos] == b'`' {
+            {
                 let run_start = pos;
                 while self.bytes.get(pos) == Some(&b'`') {
                     pos += 1;
@@ -2308,9 +2308,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     self.pos = pos;
                     return Some(pos);
                 }
-            } else {
-                pos += 1;
             }
+            pos = crate::scan::find_any(self.bytes, pos, *b"`");
         }
         None
     }
@@ -3547,7 +3546,12 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
         // A bare destination: balanced parentheses, no unescaped spaces,
         // backslash escapes.
         let mut nb_parens = 0usize;
-        while i < len {
+        loop {
+            // Ordinary bytes go by a word at a time.
+            i = crate::scan::find_destination_stop(bytes, i);
+            if i >= len {
+                break;
+            }
             if bytes[i] == b'\\' && i + 1 < len && is_ascii_punct_byte(bytes[i + 1]) {
                 i += 2;
             } else if bytes[i] == b'(' {
@@ -4174,3 +4178,50 @@ const SPECIAL_CHARS: [bool; 256] = {
     table[b'`' as usize] = true;
     table
 };
+
+#[cfg(test)]
+mod find_stop_tests {
+    use super::{SPECIAL_CHARS, find_stop};
+
+    /// Every placement of up to two stops in texts around the word
+    /// size, from every start, against a byte-at-a-time search.
+    #[test]
+    fn agrees_with_a_byte_at_a_time_search() {
+        let mut edges = [false; 256];
+        edges[0] = true;
+        edges[0xFF] = true;
+        edges[usize::from(b'*')] = true;
+        for stops in [SPECIAL_CHARS, edges] {
+            let first = (0..=255u8).find(|&byte| stops[usize::from(byte)]).unwrap();
+            let last = (0..=255u8)
+                .rev()
+                .find(|&byte| stops[usize::from(byte)])
+                .unwrap();
+            for fill in [b'a', 0x01, 0xFE, b' '] {
+                for len in 0..20 {
+                    for one in 0..=len {
+                        for two in one..=len {
+                            let mut bytes = vec![fill; len];
+                            if one < len {
+                                bytes[one] = first;
+                            }
+                            if two < len {
+                                bytes[two] = last;
+                            }
+                            for from in 0..=len {
+                                let naive = (from..len)
+                                    .find(|&at| stops[usize::from(bytes[at])])
+                                    .unwrap_or(len);
+                                assert_eq!(
+                                    find_stop(&bytes, from, &stops),
+                                    naive,
+                                    "{bytes:?} from {from}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

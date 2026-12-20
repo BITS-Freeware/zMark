@@ -17,49 +17,100 @@ const LO: u64 = 0x0101_0101_0101_0101;
 /// The high bit of every byte lane.
 const HI: u64 = 0x8080_8080_8080_8080;
 
-/// Nonzero when some byte of `word` is `byte`. Exact as a yes or no:
-/// the subtraction's borrow can mark a wrong lane only above a lane
-/// that really matched.
+/// The high bit of each lane of `word` that is `byte`. The lowest set
+/// bit is exact; the subtraction's borrow can also mark a lane above a
+/// lane that really matched, never one below, so the first match is
+/// always found where the mask says.
 #[inline]
 fn lanes_equal(word: u64, byte: u8) -> u64 {
     let x = word ^ (LO * u64::from(byte));
     x.wrapping_sub(LO) & !x & HI
 }
 
-/// The position of the first byte at or after `from` that is one of
-/// `set`, or `bytes.len()` when none is.
+/// The index of the lane holding the lowest high bit of `mask`.
 #[inline]
-pub(crate) fn find_any<const N: usize>(bytes: &[u8], from: usize, set: [u8; N]) -> usize {
-    let mut at = from;
-    loop {
-        // Whole words without a match go by eight bytes at a time.
-        while let Some(chunk) = bytes.get(at..at + 8) {
-            let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
-            if set
-                .iter()
-                .fold(0, |hits, &byte| hits | lanes_equal(word, byte))
-                != 0
-            {
-                break;
-            }
-            at += 8;
-        }
-        // The word holding a match, or the tail, a byte at a time.
-        let stop = (at + 8).min(bytes.len());
-        while at < stop {
-            if set.contains(&bytes[at]) {
-                return at;
-            }
-            at += 1;
-        }
-        if at >= bytes.len() {
-            return bytes.len();
-        }
-    }
+fn first_lane(mask: u64) -> usize {
+    (mask.trailing_zeros() / 8) as usize
 }
 
-/// Nonzero when some byte of `word` is below `limit`, which is at
-/// most 128. Exact as a yes or no, like [`lanes_equal`].
+/// Searches `bytes` from `from` a word at a time. `hits` gives the
+/// high bit of each lane of a word that holds a byte searched for,
+/// exact in its lowest set bit (see [`lanes_equal`]), and never marks
+/// a lane that is `skipped` unless a lane below it holds a match. Every
+/// word ends the search where its mask says, with no byte-at-a-time
+/// finish: the last word of a slice is read where the slice ends, with
+/// the lanes already searched read as `skipped`, and a slice shorter
+/// than a word is read padded with it.
+#[inline(always)]
+fn search_words(bytes: &[u8], from: usize, skipped: u8, hits: impl Fn(u64) -> u64) -> usize {
+    let len = bytes.len();
+    let word_at =
+        |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().expect("eight bytes"));
+    if len < 8 {
+        let Some(rest) = bytes.get(from..) else {
+            return len;
+        };
+        let mut padded = [skipped; 8];
+        padded[..rest.len()].copy_from_slice(rest);
+        let found = hits(u64::from_le_bytes(padded));
+        return if found == 0 {
+            len
+        } else {
+            from + first_lane(found)
+        };
+    }
+    let mut at = from;
+    while at <= len - 8 {
+        let found = hits(word_at(at));
+        if found != 0 {
+            return at + first_lane(found);
+        }
+        at += 8;
+    }
+    if at < len {
+        let base = len - 8;
+        let searched = u64::MAX >> (64 - 8 * (at - base));
+        let found = hits((word_at(base) & !searched) | ((LO * u64::from(skipped)) & searched));
+        if found != 0 {
+            return base + first_lane(found);
+        }
+    }
+    len
+}
+
+/// The position of the first byte at or after `from` that is one of
+/// `set`, or `bytes.len()` when none is. `set` leaves out some byte;
+/// the highest one it leaves out pads the words read past the search.
+#[inline]
+pub(crate) fn find_any<const N: usize>(bytes: &[u8], from: usize, set: [u8; N]) -> usize {
+    let skipped = (0..=u8::MAX)
+        .rev()
+        .find(|byte| !set.contains(byte))
+        .expect("a set that leaves out some byte");
+    search_words(bytes, from, skipped, |word| {
+        set.iter()
+            .fold(0, |hits, &byte| hits | lanes_equal(word, byte))
+    })
+}
+
+/// The position of the first byte at or after `from` that a bare link
+/// destination must look at: a backslash, a parenthesis, or a space or
+/// control byte (below `!`), or `bytes.len()` when none is. The control
+/// bytes that are not whitespace are ordinary to a destination, and the
+/// caller passes them.
+#[inline]
+pub(crate) fn find_destination_stop(bytes: &[u8], from: usize) -> usize {
+    search_words(bytes, from, 0xFF, |word| {
+        lanes_equal(word, b'\\')
+            | lanes_equal(word, b'(')
+            | lanes_equal(word, b')')
+            | lanes_below(word, b'!')
+    })
+}
+
+/// The high bit of each lane of `word` below `limit`, which is at most
+/// 128; exact in its lowest set bit, like [`lanes_equal`]. A lane that
+/// is 0xFF is never marked and lends no borrow to the lane above it.
 #[inline]
 fn lanes_below(word: u64, limit: u8) -> u64 {
     word.wrapping_sub(LO * u64::from(limit)) & !word & HI
@@ -67,10 +118,6 @@ fn lanes_below(word: u64, limit: u8) -> u64 {
 
 /// The position of the first line ending or NUL at or after `from`:
 /// the first `\n`, `\r` or zero byte, or `bytes.len()` when none is.
-///
-/// All three sit below every byte of ordinary text, so one test a word
-/// (is any lane below `0x0E`?) passes the runs that hold none; a tab or
-/// another control byte only sends its word to the byte loop.
 #[inline]
 pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
     #[cfg(feature = "simd")]
@@ -83,26 +130,7 @@ pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
 /// [`find_line_end`] eight bytes at a time.
 #[inline]
 fn find_line_end_in_words(bytes: &[u8], from: usize) -> usize {
-    let mut at = from;
-    loop {
-        while let Some(chunk) = bytes.get(at..at + 8) {
-            let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
-            if lanes_below(word, 0x0E) != 0 {
-                break;
-            }
-            at += 8;
-        }
-        let stop = (at + 8).min(bytes.len());
-        while at < stop {
-            if matches!(bytes[at], b'\n' | b'\r' | 0) {
-                return at;
-            }
-            at += 1;
-        }
-        if at >= bytes.len() {
-            return bytes.len();
-        }
-    }
+    find_any(bytes, from, [b'\n', b'\r', 0])
 }
 
 /// The position of the first byte at or after `from` that HTML text
@@ -123,35 +151,17 @@ pub(crate) fn find_html_special(bytes: &[u8], from: usize) -> usize {
 /// [`find_html_special`] eight bytes at a time.
 #[inline]
 fn find_html_special_in_words(bytes: &[u8], from: usize) -> usize {
-    let mut at = from;
-    loop {
-        while let Some(chunk) = bytes.get(at..at + 8) {
-            let word = u64::from_le_bytes(chunk.try_into().expect("eight bytes"));
-            let quote_or_amp = lanes_equal(word & (LO * 0xFB), b'"');
-            let angle = lanes_equal(word & (LO * 0xFD), b'<');
-            if quote_or_amp | angle != 0 {
-                break;
-            }
-            at += 8;
-        }
-        let stop = (at + 8).min(bytes.len());
-        while at < stop {
-            if matches!(bytes[at], b'&' | b'<' | b'>' | b'"') {
-                return at;
-            }
-            at += 1;
-        }
-        if at >= bytes.len() {
-            return bytes.len();
-        }
-    }
+    // 0xFF masks to 0xFB and 0xFD, neither a byte the tests look for.
+    search_words(bytes, from, 0xFF, |word| {
+        lanes_equal(word & (LO * 0xFB), b'"') | lanes_equal(word & (LO * 0xFD), b'<')
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        find_any, find_html_special, find_html_special_in_words, find_line_end,
-        find_line_end_in_words,
+        find_any, find_destination_stop, find_html_special, find_html_special_in_words,
+        find_line_end, find_line_end_in_words,
     };
 
     /// The plain byte-at-a-time answer.
@@ -234,6 +244,33 @@ mod tests {
                     for search in [find_html_special, find_html_special_in_words] {
                         assert_eq!(search(&bytes, 0), expected, "{byte} in {fill} at {lane}");
                         assert_eq!(search(&bytes, lane + 1), 17);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_destination_stops_at_its_bytes_and_no_other() {
+        // Every byte value in every lane, alone among fillers on both
+        // sides of the limit and of the three bytes: a backslash, a
+        // parenthesis, or a byte below `!` stops a bare destination.
+        let stops = |byte: u8| matches!(byte, b'\\' | b'(' | b')') || byte < b'!';
+        for byte in 0..=255u8 {
+            for fill in [b'a', b'!', b'"', b'[', b']', b'\'', b'*', 0x7f, 0x80, 0xff] {
+                for len in [1, 7, 8, 9, 17] {
+                    for lane in 0..len {
+                        let mut bytes = vec![fill; len];
+                        bytes[lane] = byte;
+                        let expected = if stops(byte) { lane } else { len };
+                        for from in 0..=lane {
+                            assert_eq!(
+                                find_destination_stop(&bytes, from),
+                                expected,
+                                "{byte} in {fill} at {lane} of {len} from {from}"
+                            );
+                        }
+                        assert_eq!(find_destination_stop(&bytes, lane + 1), len);
                     }
                 }
             }
