@@ -180,6 +180,18 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- The bindings' one-call HTML conversion (`renderHtmlWith`,
+  `render_html`, `zmark_render_html`) parses and renders sources up to
+  64 KiB in working storage the options keep between calls, and no
+  longer copies the source (decision 0085). A short comment with the
+  GFM extensions takes half the instructions it did.
+- Extension declarations are read once per set of options (decision
+  0084): the hooks that declare rather than act (`kinds`,
+  `inline_triggers`, `block_start_bytes`, `stream_kinds`,
+  `render_kinds`, `filters_html`, `option_decls` and the like) are
+  read on the first parse or render and kept until an extension is
+  registered or an option value is set. A short document with the GFM
+  extensions takes a third fewer instructions.
 - Math content is TeX source (decision 0082): `$…$` and `$$…$$` are
   found as code spans are, never parsed as Markdown, and the node is
   childless with the source in a `value` attribute. Breaking, before
@@ -517,6 +529,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   longer write an output quadratic in the input (16 MiB of HTML from
   a small document, under `Options::safe()` too): reference expansion
   is bounded by the document's size (decision 0080).
+- The extension sandbox requires wasmtime 51.0.2, which fixes
+  RUSTSEC-2026-0691, RUSTSEC-2026-0692 and RUSTSEC-2026-0693 against
+  51.0.1 (reported by cargo-deny on 2026-12-18): a guest could abort
+  the host through a nested entry on an async fiber, corrupt host
+  memory through Winch's table operations, or panic the host through
+  a garbage collection on another thread. zMark's sandbox builds
+  wasmtime without async support and compiles with Cranelift, not
+  Winch.
 - The extension sandbox requires wasmtime 51.0.1, which fixes the
   advisories against 51.0.0 that cargo-deny reported on 2026-12-05
   (RUSTSEC-2026-0633 onward), among them guest-triggered host panics,

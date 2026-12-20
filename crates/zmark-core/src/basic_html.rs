@@ -61,28 +61,18 @@ pub(crate) fn render_reusing(
     // sizing the output once up front saves the copies of growing it.
     let source_len = document.arena.span(document.root).len();
     out.reserve(source_len + source_len / 4 + 64);
+    let prepared = options.prepared();
     let mut renderer = Renderer {
         arena: &document.arena,
         source: document.source,
         extensions: options.extensions(),
-        filters: options
-            .extensions()
-            .iter()
-            .filter(|extension| extension.filters_html())
-            .cloned()
-            .collect(),
+        filters: &prepared.filters,
         highlighter: options.code_highlighter().cloned(),
         highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
-        kind_hooks: kind_hooks(options.extensions()),
-        inline_text_kinds: options
-            .extensions()
-            .iter()
-            .flat_map(|extension| extension.kinds())
-            .filter(|decl| decl.inline_text)
-            .map(|decl| decl.kind)
-            .collect(),
-        stream_kinds: listed_kinds(options.extensions(), |extension| extension.stream_kinds()),
+        kind_hooks: &prepared.kind_hooks,
+        inline_text_kinds: &prepared.inline_kinds,
+        stream_kinds: &prepared.stream_kinds,
         fresh: None,
         stream_at: None,
         prerendered: std::collections::HashMap::new(),
@@ -262,7 +252,7 @@ pub(crate) struct Renderer<'a> {
     pub(crate) extensions: &'a [std::sync::Arc<dyn crate::extension::Extension>],
     /// The registered extensions that filter raw HTML output; empty
     /// when none do, which keeps raw literals on their verbatim path.
-    pub(crate) filters: Vec<std::sync::Arc<dyn crate::extension::Extension>>,
+    pub(crate) filters: &'a [std::sync::Arc<dyn crate::extension::Extension>],
     /// The fenced-code highlighter, `None` by default: every fenced
     /// block then renders as plain escaped code.
     pub(crate) highlighter: Option<std::sync::Arc<dyn crate::extension::CodeHighlighter>>,
@@ -275,14 +265,14 @@ pub(crate) struct Renderer<'a> {
     /// the indices of the listing extensions in registration order;
     /// empty when none list any, which keeps every node on its
     /// ordinary path.
-    pub(crate) kind_hooks: Vec<(String, Vec<usize>)>,
+    pub(crate) kind_hooks: &'a [(String, Vec<usize>)],
     /// The extension kinds declared as inline text, read once per
     /// render: an extension builds its declarations on every call.
-    pub(crate) inline_text_kinds: Vec<String>,
+    pub(crate) inline_text_kinds: &'a [String],
     /// The extension kinds that render as a stream, each with the
     /// indices of the listing extensions in registration order; read
     /// once per render (decision 0076).
-    pub(crate) stream_kinds: Vec<(String, Vec<usize>)>,
+    pub(crate) stream_kinds: &'a [(String, Vec<usize>)],
     /// Where a streamed node's child began: the output's length and
     /// the depth of set-aside outputs then. A conditional newline that
     /// meets the output at exactly this place writes nothing, as it
@@ -335,48 +325,12 @@ pub(crate) enum ChildMode {
     Block,
 }
 
-/// Collects the kinds the registered extensions render through
-/// `render_kind`, in first-listed order, each with its listing
-/// extensions in registration order.
-fn kind_hooks(
-    extensions: &[std::sync::Arc<dyn crate::extension::Extension>],
-) -> Vec<(String, Vec<usize>)> {
-    listed_kinds(extensions, |extension| extension.render_kinds())
-}
-
-/// Collects the kinds the registered extensions list through `list`,
-/// in first-listed order, each with its listing extensions in
-/// registration order. `"document"` is never rendered as a node and is
-/// left out.
-fn listed_kinds(
-    extensions: &[std::sync::Arc<dyn crate::extension::Extension>],
-    list: impl Fn(&dyn crate::extension::Extension) -> Vec<String>,
-) -> Vec<(String, Vec<usize>)> {
-    let mut hooks: Vec<(String, Vec<usize>)> = Vec::new();
-    for (index, extension) in extensions.iter().enumerate() {
-        for kind in list(extension.as_ref()) {
-            if kind == "document" {
-                continue;
-            }
-            match hooks.iter_mut().find(|(listed, _)| *listed == kind) {
-                Some((_, indices)) => {
-                    if !indices.contains(&index) {
-                        indices.push(index);
-                    }
-                }
-                None => hooks.push((kind, vec![index])),
-            }
-        }
-    }
-    hooks
-}
-
 /// What [`RawHtml::Omit`](crate::extension::RawHtml::Omit) writes in
 /// place of each piece of raw HTML: the reference implementation's
 /// safe-mode marker, byte for byte.
 pub const RAW_HTML_OMITTED: &str = "<!-- raw HTML omitted -->";
 
-impl Renderer<'_> {
+impl<'a> Renderer<'a> {
     /// Emits a raw HTML literal under the raw HTML policy: escaped
     /// under `Escape`, replaced by [`RAW_HTML_OMITTED`] under `Omit`,
     /// and under `Allow` run each `<` past the filtering extensions
@@ -594,8 +548,8 @@ impl Renderer<'_> {
     /// `render_kind`, or `None` when none list it — always `None` when
     /// no extension lists any kind. Raw HTML kinds reach the hooks only
     /// under the `allow` policy.
-    fn kind_hooks_for(&self, id: NodeId) -> Option<Vec<usize>> {
-        self.kind_hook_entry(id).map(|indices| indices.to_vec())
+    fn kind_hooks_for(&self, id: NodeId) -> Option<&'a [usize]> {
+        self.kind_hook_entry(id)
     }
 
     /// Whether any extension renders the node's kind through
@@ -605,7 +559,7 @@ impl Renderer<'_> {
     }
 
     /// The listing extensions of the node's kind, if any list it.
-    fn kind_hook_entry(&self, id: NodeId) -> Option<&[usize]> {
+    fn kind_hook_entry(&self, id: NodeId) -> Option<&'a [usize]> {
         if self.kind_hooks.is_empty() {
             return None;
         }
@@ -619,7 +573,8 @@ impl Renderer<'_> {
             Node::Extension(ext) => ext.kind.as_str(),
             core => core.kind_name(),
         };
-        self.kind_hooks
+        let kind_hooks: &'a [(String, Vec<usize>)] = self.kind_hooks;
+        kind_hooks
             .iter()
             .find(|(listed, _)| listed == kind)
             .map(|(_, indices)| indices.as_slice())
@@ -804,7 +759,7 @@ impl Renderer<'_> {
             ChildMode::Inline => {
                 let hooks = self.kind_hooks_for(id).unwrap_or_default();
                 let mut out = String::new();
-                if self.offer_kind(id, &hooks, false, &mut out) {
+                if self.offer_kind(id, hooks, false, &mut out) {
                     self.out.push_str(&out);
                 } else {
                     self.inline_child_plain(id, stack);
@@ -827,7 +782,7 @@ impl Renderer<'_> {
             self.cr();
         }
         let mut out = std::mem::take(&mut self.out);
-        let rendered = self.offer_kind(id, &hooks, tight, &mut out);
+        let rendered = self.offer_kind(id, hooks, tight, &mut out);
         self.out = out;
         if !rendered {
             self.out.truncate(before);

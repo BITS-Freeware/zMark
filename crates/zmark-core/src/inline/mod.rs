@@ -293,9 +293,6 @@ pub(crate) struct InlineSession {
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
     links: Vec<crate::node::LinkData<'static>>,
-    /// The extensions' dispatch tables, built on the first leaf block
-    /// of a parse that has extensions.
-    dispatch: Option<Dispatch>,
     /// How many bytes of link destinations and titles the parse's
     /// reference links may still take from their definitions (see
     /// [`REFERENCE_EXPANSION_FLOOR`]).
@@ -318,12 +315,9 @@ pub(crate) const REFERENCE_EXPANSION_FLOOR: usize = 100_000;
 
 impl InlineSession {
     /// Readies the session for the inline phase of a parse of
-    /// `source_len` bytes: forgets the dispatch tables, which belong to
-    /// one parse's options (the next leaf block builds them again), and
-    /// sets the budget its reference links share. The buffers keep
-    /// their capacity.
+    /// `source_len` bytes: sets the budget its reference links share.
+    /// The buffers keep their capacity.
     pub(crate) fn begin_parse(&mut self, source_len: usize) {
-        self.dispatch = None;
         self.reference_limit = source_len.max(REFERENCE_EXPANSION_FLOOR);
         self.reference_budget = self.reference_limit;
         self.reference_capped = false;
@@ -380,21 +374,11 @@ fn find_stop(bytes: &[u8], from: usize, stops: &[bool; 256]) -> usize {
 /// something is left after the trailing whitespace goes), the length
 /// of that run. Such a text is its own and only inline node, so the
 /// caller keeps the text node it has and skips the inline parse.
-pub(crate) fn plain_run(
-    session: &mut InlineSession,
-    text: &str,
-    extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
-) -> Option<usize> {
+pub(crate) fn plain_run(text: &str, dispatch: &Dispatch) -> Option<usize> {
     let len = rtrimmed_len(text);
     if len == 0 {
         return None;
     }
-    let dispatch = match extensions {
-        None => &PLAIN_DISPATCH,
-        Some(_) => &*session
-            .dispatch
-            .get_or_insert_with(|| Dispatch::new(extensions)),
-    };
     (dispatch.next_stop(&text.as_bytes()[..len], 0) == len).then_some(len)
 }
 
@@ -411,22 +395,24 @@ pub(crate) fn parse_inlines_into<'a>(
     block_span: crate::span::Span,
     problems: &mut Vec<crate::problems::Problem>,
     extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
+    dispatch: &Dispatch,
     span_map: crate::parser::SpanMap<'_>,
     spare: Option<crate::arena::NodeId>,
 ) {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
-    let dispatch = match extensions {
-        None => &PLAIN_DISPATCH,
-        Some(_) => &*session
-            .dispatch
-            .get_or_insert_with(|| Dispatch::new(extensions)),
-    };
     let mut parser = Parser {
         input: text,
         bytes: text.as_bytes(),
         pos: 0,
-        pool: crate::session::reuse(std::mem::take(&mut session.pool)),
+        pool: {
+            let mut pool = crate::session::reuse(std::mem::take(&mut session.pool));
+            // About one cell for every eight bytes of text, so a block's
+            // cells fit in one allocation rather than a chain of
+            // doublings.
+            pool.reserve(text.len() / 8 + 8);
+            pool
+        },
         links: crate::session::reuse(std::mem::take(&mut session.links)),
         nested: false,
         head: None,
@@ -496,7 +482,7 @@ pub(crate) fn parse_inlines_into<'a>(
 /// The dispatch tables of a parse with no extensions: the core's
 /// special characters and the UTF-8 continuation bytes, fixed at
 /// compile time.
-static PLAIN_DISPATCH: Dispatch = Dispatch {
+pub(crate) const PLAIN_DISPATCH: Dispatch = Dispatch {
     triggers: Vec::new(),
     follows: Vec::new(),
     stops: SPECIAL_CHARS,
@@ -532,7 +518,9 @@ pub(crate) struct Dispatch {
 }
 
 impl Dispatch {
-    fn new(extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>) -> Self {
+    pub(crate) fn new(
+        extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
+    ) -> Self {
         let mut triggers = Vec::new();
         let mut follows: Vec<Box<[u8]>> = Vec::new();
         let mut stops = SPECIAL_CHARS;
@@ -618,6 +606,10 @@ fn widen_container_spans(pool: &mut [Cell<'_>], stack: &mut Vec<Visit>) {
     // Dead cells' ranges are stale; only alive subtrees matter, and the
     // attach walk below visits exactly those.
     stack.clear();
+    // Each cell is entered and left at most once, and the stack holds
+    // at most the enters of one path's siblings and the exits above
+    // them: never more than two entries a cell.
+    stack.reserve(2 * pool.len());
     for (id, cell) in pool.iter().enumerate() {
         if cell.alive && cell.parent.is_none() {
             stack.push(Visit::Enter(id as u32));

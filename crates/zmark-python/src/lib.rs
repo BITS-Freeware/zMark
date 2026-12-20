@@ -1312,7 +1312,8 @@ impl HostExtension {
 
 /// Parses and renders in one call, as plain CommonMark. The
 /// convenient path for callers who only want HTML; the `options` form
-/// of the same call enables built-ins.
+/// of the same call enables built-ins. With options, sources up to
+/// 64 KiB convert in working storage the options keep between calls.
 #[pyfunction]
 #[pyo3(signature = (source, options=None))]
 fn render_html(source: &str, options: Option<&Options>) -> PyResult<String> {
