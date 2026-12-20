@@ -10,6 +10,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `zmark-core`'s `simd` feature and the `zmark-simd` crate (decision
+  0087): on x86-64 and AArch64, the next line ending, the next stop
+  byte of inline text and the next byte HTML must escape are found
+  sixteen bytes at a time with vector instructions (SSE2, SSSE3 where
+  the processor has it, and NEON). The output is the same; a 256 KiB
+  README document parses and renders with 8% fewer instructions. Off
+  by default: the vector code needs `unsafe`, which lives in
+  `zmark-simd` alone, checked by Miri and a fuzz target.
 - `Extension::text_marks` and `TreeCtx::marked_leaves` (decision
   0086): an extension declares the bytes its post-process pass looks
   for in text, the inline parser lists the leaf blocks whose text

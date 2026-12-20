@@ -37,13 +37,19 @@ what the host must still do.
 ## What the engine guarantees
 
 - **Memory safety.** The workspace compiles with `unsafe_code = "forbid"`
-  — with one carve-out: the C ABI crate `zmark-ffi` (decision 0028),
-  where `unsafe` is confined to the `extern "C"` boundaries. Every one
+  — with two carve-outs. The C ABI crate `zmark-ffi` (decision 0028)
+  confines `unsafe` to the `extern "C"` boundaries. Every one
   of those entry points validates its raw arguments before use (null
   pointers → `ZMARK_ERR_NULL`, lengths checked, UTF-8 validated) and
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
-  pointer dereference can cross the ABI. No other crate in the tree
-  contains `unsafe`.
+  pointer dereference can cross the ABI. The optional crate
+  `zmark-simd` (decision 0087), which the core uses only with its
+  `simd` feature, confines `unsafe` to vector loads and instructions
+  inside a safe search interface: every load reads sixteen bytes
+  that lie inside the slice searched, each block states why it is
+  sound, Miri runs its tests on every pull request, and a fuzz target
+  compares it with a byte-at-a-time search. No other crate in the
+  tree contains `unsafe`.
 - **Bounded work.** The parser, the renderer (including the hooks
   that render any node kind, which get their children rendered
   first), every built-in extension, incremental updates, the exporters

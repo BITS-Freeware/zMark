@@ -1,0 +1,15 @@
+[package]
+name = "zmark-simd"
+description = "Optional vector scans for zMark: line ends, HTML escapes, and inline stop bytes, 16 bytes at a time"
+readme = "README.md"
+keywords = ["markdown", "simd", "commonmark"]
+categories = ["parser-implementations", "text-processing"]
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "deny"

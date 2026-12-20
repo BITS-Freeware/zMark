@@ -3525,6 +3525,7 @@ version = "0.3.0-beta.1"
 dependencies = [
  "criterion",
  "proptest",
+ "zmark-simd",
  "zmark-spec-harness",
 ]
 
@@ -3613,6 +3614,10 @@ dependencies = [
  "pyo3",
  "zmark-ffi",
 ]
+
+[[package]]
+name = "zmark-simd"
+version = "0.3.0-beta.1"
 
 [[package]]
 name = "zmark-spec-harness"

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/zmark-core",
+    "crates/zmark-simd",
     "crates/zmark-html",
     "crates/zmark-ext",
     "crates/zmark-ext-loader",
@@ -40,6 +41,7 @@ zmark-ext = { path = "crates/zmark-ext", version = "=0.3.0-beta.1" }
 zmark-ext-loader = { path = "crates/zmark-ext-loader", version = "=0.3.0-beta.1" }
 zmark-highlight = { path = "crates/zmark-highlight", version = "=0.3.0-beta.1" }
 zmark-incremental = { path = "crates/zmark-incremental", version = "=0.3.0-beta.1" }
+zmark-simd = { path = "crates/zmark-simd", version = "=0.3.0-beta.1" }
 # The exporters' `serde` features are on by default for anyone who
 # depends on them directly; inside the workspace only what needs them
 # turns them on, so the bindings (the wasm module above all) build

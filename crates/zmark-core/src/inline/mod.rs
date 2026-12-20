@@ -498,6 +498,8 @@ pub(crate) const PLAIN_DISPATCH: Dispatch = Dispatch {
     triggers: Vec::new(),
     follows: Vec::new(),
     stops: SPECIAL_CHARS,
+    #[cfg(feature = "simd")]
+    stop_set: zmark_simd::ByteSet::new(&SPECIAL_CHARS),
     guarded: [false; 256],
     walk_through: CONTINUATION_BYTES,
     next_byte: [0; 256],
@@ -521,6 +523,9 @@ pub(crate) struct Dispatch {
     /// The bytes a text run stops at: the core's special characters
     /// and every trigger byte, so the triggers' hooks can fire.
     stops: [bool; 256],
+    /// `stops` with the tables a vector search reads (decision 0087).
+    #[cfg(feature = "simd")]
+    stop_set: zmark_simd::ByteSet,
     /// The stop bytes that stop a text run only where one of their
     /// triggers' follow bytes come next: a trigger byte that is not one
     /// of the core's special characters and whose every hook declared
@@ -620,6 +625,8 @@ impl Dispatch {
         Dispatch {
             triggers,
             follows,
+            #[cfg(feature = "simd")]
+            stop_set: zmark_simd::ByteSet::new(&stops),
             stops,
             guarded,
             walk_through,
@@ -645,7 +652,7 @@ impl Dispatch {
     /// text runs to the end. A mark byte read past sets `marked`.
     #[inline(always)]
     fn next_stop(&self, bytes: &[u8], from: usize, marked: &mut bool) -> usize {
-        let mut at = find_stop(bytes, from, &self.stops);
+        let mut at = self.find_stop(bytes, from);
         while at < bytes.len() && self.guarded[usize::from(bytes[at])] {
             // Most guarded bytes are ruled out by the byte after them.
             let next = self.next_byte[usize::from(bytes[at])];
@@ -656,9 +663,22 @@ impl Dispatch {
                     GuardedStop::Mark => *marked = true,
                 }
             }
-            at = find_stop(bytes, at + 1, &self.stops);
+            at = self.find_stop(bytes, at + 1);
         }
         at
+    }
+
+    /// The position of the first stop byte at or after `from`, or
+    /// `bytes.len()` when none is. With the `simd` feature, a text of
+    /// sixteen bytes or more is searched sixteen bytes at a time
+    /// (decision 0087).
+    #[inline(always)]
+    fn find_stop(&self, bytes: &[u8], from: usize) -> usize {
+        #[cfg(feature = "simd")]
+        if zmark_simd::VECTORS && bytes.len() >= 16 {
+            return self.stop_set.find(bytes, from);
+        }
+        find_stop(bytes, from, &self.stops)
     }
 
     /// What the guarded byte at `at` is to a text run: a mark, a byte

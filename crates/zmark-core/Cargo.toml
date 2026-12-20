@@ -13,6 +13,16 @@ rust-version.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Searches text sixteen bytes at a time on x86-64 and AArch64 through
+# zmark-simd, the one crate whose vector code needs `unsafe`. Off by
+# default: the safe search stays the default and the WebAssembly path
+# (decision 0087).
+simd = ["dep:zmark-simd"]
+
+[dependencies]
+zmark-simd = { workspace = true, optional = true }
+
 [dev-dependencies]
 zmark-spec-harness = { path = "../zmark-spec-harness" }
 proptest = "1"
