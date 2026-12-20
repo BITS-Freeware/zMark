@@ -1811,23 +1811,22 @@ pub mod safe {
                 }
                 Err(std::sync::TryLockError::WouldBlock) => None,
             });
+        // With no extensions the conversion renders straight from the
+        // inline scan (decision 0088); the source fits the limit, so
+        // neither call refuses it.
         let rendered = catch_unwind(AssertUnwindSafe(|| match session {
-            Some(mut session) => {
-                let document = session.parse(source, options);
-                let html = session.render_html(&document, options).to_owned();
-                session.recycle(document);
-                html
-            }
-            None => basic_html::render_with(&parse_with(source, options), options),
+            Some(mut session) => session.to_html(source, options).map(str::to_owned),
+            None => zmark_core::to_html(source, options),
         }));
         // The call returns no problems, so errors the hooks latched go
         // with it, as they went with the document that held them.
         discard_extension_errors(options);
-        rendered.map_err(|panic| {
-            ParseError::Panic(PanicReport {
+        match rendered {
+            Ok(html) => html.map_err(ParseError::TooLarge),
+            Err(panic) => Err(ParseError::Panic(PanicReport {
                 message: panic_message(&panic),
-            })
-        })
+            })),
+        }
     }
 
     impl Options {

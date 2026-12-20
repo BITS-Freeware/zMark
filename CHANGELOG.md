@@ -10,6 +10,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `zmark_core::to_html`, Markdown to HTML in one call (decision
+  0088). With no extension registered, it and `Session::to_html`
+  render each leaf block's inline content straight from the inline
+  scan instead of building tree nodes and walking them, with the same
+  HTML byte for byte: a 256 KiB README document converts with 21%
+  fewer instructions, a short comment through a session with 28%
+  fewer, and the battery's 120 READMEs about a quarter faster, level
+  with pulldown-cmark. The C, Python, Swift and JavaScript one-call
+  HTML functions take the same path.
 - `zmark-core`'s `simd` feature and the `zmark-simd` crate (decision
   0087): on x86-64 and AArch64, the next line ending, the next stop
   byte of inline text and the next byte HTML must escape are found
@@ -443,6 +452,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- After a session had parsed about 16.7 million leaf blocks, a code
+  span that followed an unclosed backtick run in the same block stayed
+  literal text: the backtick memo's entries keep the low 24 bits of a
+  generation that counts every block the session parses, and past them
+  no entry matched. Entries now compare those bits, and the memo
+  empties each time they wrap.
 - A trigger byte whose hook declined was invisible to the emphasis
   flanking rules, so with a host extension on `^`, `_a ^_ b` stayed
   literal text. `Extension::inline_skip_bytes` now defaults to none;
