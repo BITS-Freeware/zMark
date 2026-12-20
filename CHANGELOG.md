@@ -452,6 +452,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- After a session had parsed about 16.7 million leaf blocks, a code
+  span that followed an unclosed backtick run in the same block stayed
+  literal text: the backtick memo's entries keep the low 24 bits of a
+  generation that counts every block the session parses, and past them
+  no entry matched. Entries now compare those bits, and the memo
+  empties each time they wrap.
 - A trigger byte whose hook declined was invisible to the emphasis
   flanking rules, so with a host extension on `^`, `_a ^_ b` stayed
   literal text. `Extension::inline_skip_bytes` now defaults to none;

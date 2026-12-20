@@ -271,6 +271,11 @@ const MAXBACKTICKS: usize = 1000;
 /// bits above them hold the recording call's generation.
 const MEMO_POS_MASK: u64 = (1 << 40) - 1;
 
+/// The generation bits a memo entry has room for: the generation
+/// counts every leaf block a session parses, so an entry keeps the
+/// count's low bits, and the memo empties each time they wrap to zero.
+const MEMO_GEN_MASK: u64 = (1 << 24) - 1;
+
 /// Parses one block's inline content.
 ///
 /// Trailing whitespace comes off the subject first, as the reference
@@ -1976,7 +1981,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             skip_pi: false,
             extensions,
             dispatch,
-            backticks_memo: std::mem::take(&mut session.backticks_memo),
+            backticks_memo: {
+                // An entry keeps the generation's low bits only; when
+                // they wrap, the entries of the generation they wrap
+                // back to would read as this one's, so the memo starts
+                // empty, as a fresh one reads.
+                let mut memo = std::mem::take(&mut session.backticks_memo);
+                if session.memo_gen.wrapping_add(1) & MEMO_GEN_MASK == 0 {
+                    memo.clear();
+                }
+                memo
+            },
             memo_gen: session.memo_gen.wrapping_add(1),
             scanned_for_backticks: false,
             link_defs,
@@ -2429,7 +2444,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // zero — the fresh-table state — without re-zeroing the buffer.
         let optimistic_fail = if self.scanned_for_backticks && numticks <= MAXBACKTICKS {
             let entry = self.backticks_memo.get(numticks).copied().unwrap_or(0);
-            let last_seen = if entry >> 40 == self.memo_gen {
+            let last_seen = if entry >> 40 == self.memo_gen & MEMO_GEN_MASK {
                 (entry & MEMO_POS_MASK) as usize
             } else {
                 0
@@ -2499,13 +2514,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     // parser does too, though the specification and
                     // commonmark.js do not.
                     let slot = &mut self.backticks_memo[numticks];
-                    let current = if *slot >> 40 == self.memo_gen {
+                    let current = if *slot >> 40 == self.memo_gen & MEMO_GEN_MASK {
                         (*slot & MEMO_POS_MASK) as usize
                     } else {
                         0
                     };
                     if self.reference_memo || run_start >= current {
-                        *slot = (self.memo_gen << 40) | (run_start as u64 & MEMO_POS_MASK);
+                        *slot = ((self.memo_gen & MEMO_GEN_MASK) << 40)
+                            | (run_start as u64 & MEMO_POS_MASK);
                     }
                 }
                 if numticks == length {
@@ -4425,6 +4441,46 @@ mod find_stop_tests {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod memo_generation_tests {
+    use super::{InlineSession, Kind, PLAIN_DISPATCH, Parser};
+    use std::collections::HashMap;
+
+    /// A session keeps one backtick memo for every leaf block it parses,
+    /// told apart by a generation counter. A long-lived session passes
+    /// any count of leaves, so a code span must still close after the
+    /// counter outgrows the bits a memo entry keeps for it, and after
+    /// those bits wrap around.
+    #[test]
+    fn code_spans_close_whatever_the_session_has_parsed_before() {
+        let defs = HashMap::new();
+        let dispatch = PLAIN_DISPATCH;
+        let mut session = InlineSession::default();
+        for start in [0, (1 << 24) - 3, (1 << 32) - 3, u64::MAX - 3] {
+            session.memo_gen = start;
+            for _ in 0..6 {
+                // The unclosed run scans to the end and fills the memo;
+                // the single backticks after it must still pair.
+                let mut parser = Parser::begin(
+                    &mut session,
+                    "``` x `y`",
+                    &defs,
+                    None,
+                    &dispatch,
+                    crate::span::Span::default(),
+                );
+                parser.run();
+                let code = parser
+                    .pool
+                    .iter()
+                    .any(|cell| matches!(&cell.kind, Kind::Code(text) if text == "y"));
+                parser.give_back(&mut session);
+                assert!(code, "no code span after generation {}", session.memo_gen);
             }
         }
     }
