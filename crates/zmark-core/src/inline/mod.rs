@@ -4467,3 +4467,116 @@ mod memo_generation_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod attach_tests {
+    use super::{Cell, Kind, attach_pool};
+    use crate::arena::Arena;
+    use crate::node::Node;
+    use crate::parser::SpanMap;
+    use crate::span::Span;
+    use std::borrow::Cow;
+
+    /// A cell over `start..end` of the inline text, linked by hand.
+    fn cell(kind: Kind<'_>, start: u32, end: u32) -> Cell<'_> {
+        Cell {
+            alive: true,
+            kind,
+            prev: None,
+            next: None,
+            first_child: None,
+            last_child: None,
+            parent: None,
+            start,
+            end,
+        }
+    }
+
+    /// Attaches `pool`, whose list starts at cell 0, under a paragraph
+    /// of `input` and returns the arena and the paragraph.
+    fn attach<'a>(pool: &mut [Cell<'a>], input: &'a str) -> (Arena<'a>, crate::arena::NodeId) {
+        let mut arena = Arena::new();
+        let paragraph = arena.alloc(Node::Paragraph, Span::new(0, input.len()));
+        attach_pool(
+            pool,
+            &mut [],
+            Some(0),
+            true,
+            input,
+            input,
+            &mut arena,
+            paragraph,
+            None,
+            SpanMap::Linear(0),
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        (arena, paragraph)
+    }
+
+    #[test]
+    fn a_container_span_widens_over_a_child_past_its_own_range() {
+        // A container whose own range ends before its child's: the walk
+        // widens it as its list ends, and the widening reaches the
+        // container's own parent too.
+        let input = "*a*bc";
+        let mut pool = vec![
+            cell(Kind::Strong, 0, 2),
+            cell(Kind::Emph, 0, 3),
+            cell(Kind::Text(Cow::Borrowed("abc")), 1, 5),
+        ];
+        pool[0].first_child = Some(1);
+        pool[0].last_child = Some(1);
+        pool[1].parent = Some(0);
+        pool[1].first_child = Some(2);
+        pool[1].last_child = Some(2);
+        pool[2].parent = Some(1);
+        let (arena, paragraph) = attach(&mut pool, input);
+        let [strong] = arena.children(paragraph) else {
+            panic!("one node under the paragraph");
+        };
+        let [emph] = arena.children(*strong) else {
+            panic!("one node under the strong emphasis");
+        };
+        assert_eq!(arena.span(*emph), Span::new(0, 5));
+        assert_eq!(arena.span(*strong), Span::new(0, 5));
+        assert_eq!(arena.parent(*emph), Some(*strong));
+    }
+
+    #[test]
+    fn an_escape_dissolves_into_its_list_and_widens_it() {
+        // An escaped character's wrapper leaves its character among
+        // its siblings, and its range, backslash included, counts
+        // toward the container's.
+        let input = "\\*b*";
+        let mut pool = vec![
+            cell(Kind::Emph, 2, 4),
+            cell(Kind::Escaped, 0, 2),
+            cell(Kind::Text(Cow::Borrowed("*")), 1, 2),
+            cell(Kind::Text(Cow::Borrowed("b")), 2, 3),
+        ];
+        pool[0].first_child = Some(1);
+        pool[0].last_child = Some(3);
+        pool[1].parent = Some(0);
+        pool[1].next = Some(3);
+        pool[1].first_child = Some(2);
+        pool[1].last_child = Some(2);
+        pool[2].parent = Some(1);
+        pool[3].parent = Some(0);
+        pool[3].prev = Some(1);
+        let (arena, paragraph) = attach(&mut pool, input);
+        let [emph] = arena.children(paragraph) else {
+            panic!("one node under the paragraph");
+        };
+        assert_eq!(arena.span(*emph), Span::new(0, 4));
+        let kids = arena.children(*emph);
+        assert_eq!(
+            kids.len(),
+            2,
+            "the wrapper's character and the text after it"
+        );
+        assert!(matches!(arena.kind(kids[0]), Node::Text(text) if text == "*"));
+        assert!(matches!(arena.kind(kids[1]), Node::Text(text) if text == "b"));
+        assert!(kids.iter().all(|&kid| arena.parent(kid) == Some(*emph)));
+    }
+}
