@@ -241,6 +241,29 @@ pub(crate) fn parse_reusing<'a>(
     options: &crate::extension::Options,
     scratch: &mut Scratch,
 ) -> Document<'a> {
+    parse_reusing_as(src, options, scratch, false)
+}
+
+/// Parses the block structure of `src` with no extensions, leaving each
+/// leaf block's text in place of its inline nodes for the one-call HTML
+/// path, which parses the inline content as it renders each leaf
+/// (decision 0088). The document goes only to that renderer, and back
+/// to the session.
+pub(crate) fn parse_blocks_reusing<'a>(
+    src: &'a str,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+) -> Document<'a> {
+    debug_assert!(options.is_empty(), "the one-call path takes no extensions");
+    parse_reusing_as(src, options, scratch, true)
+}
+
+fn parse_reusing_as<'a>(
+    src: &'a str,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+    defer_inlines: bool,
+) -> Document<'a> {
     assert!(
         src.len() <= MAX_INPUT_BYTES,
         "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
@@ -253,6 +276,7 @@ pub(crate) fn parse_reusing<'a>(
     let mut parser = Parser::new(src, scratch).extensions(options);
     parser.max_nesting = options.nesting_limit();
     parser.reference_code_span_memo = options.uses_reference_code_span_memo();
+    parser.defer_inlines = defer_inlines;
     let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
     if !options.is_empty() {
         // The marked leaves hold until a pass changes the tree.
@@ -537,6 +561,12 @@ pub(crate) struct Scratch {
 }
 
 impl Scratch {
+    /// The inline parser's buffers and the join buffer, for the one-call
+    /// HTML path to parse each leaf's inline content as it renders it.
+    pub(crate) fn inline_parts(&mut self) -> (&mut crate::inline::InlineSession, &mut String) {
+        (&mut self.inline, &mut self.join)
+    }
+
     /// The last parse's marked leaf blocks, when it vouches for them
     /// (see [`TreeCtx::marked_leaves`](crate::extension::TreeCtx::marked_leaves)).
     fn marked_leaves(&self) -> Option<&[NodeId]> {
@@ -604,6 +634,10 @@ struct Parser<'a, 'ext> {
     /// See `Options::reference_code_span_memo`; the differential tests'
     /// switch, off otherwise.
     pub(crate) reference_code_span_memo: bool,
+    /// Whether the leaf blocks keep their text for the one-call HTML
+    /// path to parse as it renders them (decision 0088), rather than
+    /// getting their inline nodes here.
+    defer_inlines: bool,
     /// Paragraphs that declined an extension block start; the hook is
     /// not called with them again.
     visited_paragraphs: Vec<NodeId>,
@@ -1078,6 +1112,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             max_nesting: None,
             thematic_dead: std::cell::Cell::new((0, 0)),
             reference_code_span_memo: false,
+            defer_inlines: false,
             extension_frames: std::mem::take(&mut scratch.extension_frames),
             blank_repeat: false,
             visited_paragraphs: std::mem::take(&mut scratch.visited_paragraphs),
@@ -1211,7 +1246,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.close_last(None);
         }
         let root = self.open[0].id;
-        self.parse_all_inlines(root, scratch);
+        if self.defer_inlines {
+            // The leaves' inline content parses as it renders, with the
+            // budget and memo rule a parse here would have set.
+            scratch.inline.begin_parse(self.src.len());
+            scratch.inline.reference_memo = self.reference_code_span_memo;
+        } else {
+            self.parse_all_inlines(root, scratch);
+        }
         // The working vectors go back to the scratch storage, emptied,
         // for the next parse; the tree's own storage leaves with the
         // document.

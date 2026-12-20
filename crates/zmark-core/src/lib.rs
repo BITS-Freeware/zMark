@@ -34,7 +34,7 @@ pub mod unicode {
 pub use inline::{code_span_value, normalize_code};
 
 pub use parser::{Document, parse_document};
-pub use session::Session;
+pub use session::{Session, to_html};
 
 /// The version of this crate, from its manifest.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

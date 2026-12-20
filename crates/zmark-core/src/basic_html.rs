@@ -55,6 +55,48 @@ pub(crate) fn render_reusing(
     scratch: &mut Scratch,
     out: &mut String,
 ) {
+    render_into(document, options, scratch, out, None);
+}
+
+/// Renders a document whose leaf blocks kept their text
+/// ([`parse_blocks_reusing`](crate::parser::parse_blocks_reusing)) like
+/// [`render_reusing`] renders the document a full parse makes: each
+/// leaf's inline content parses as the leaf renders, straight into the
+/// output, with `inline` and `join` the parse's own buffers (decision
+/// 0088).
+pub(crate) fn render_fused(
+    document: &crate::parser::Document<'_>,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+    out: &mut String,
+    inline: &mut crate::inline::InlineSession,
+    join: &mut String,
+) {
+    let fused = Fused {
+        session: inline,
+        join,
+        link_defs: &document.link_defs,
+        dispatch: &options.prepared().dispatch,
+    };
+    render_into(document, options, scratch, out, Some(fused));
+}
+
+/// What the one-call HTML path parses each leaf's inline content with
+/// (see [`render_fused`]).
+pub(crate) struct Fused<'a> {
+    session: &'a mut crate::inline::InlineSession,
+    join: &'a mut String,
+    link_defs: &'a std::collections::HashMap<String, crate::node::LinkDef<'a>>,
+    dispatch: &'a crate::inline::Dispatch,
+}
+
+fn render_into<'a>(
+    document: &'a crate::parser::Document<'_>,
+    options: &'a crate::extension::Options,
+    scratch: &mut Scratch,
+    out: &mut String,
+    fused: Option<Fused<'a>>,
+) {
     debug_assert!(out.is_empty(), "the renderer writes into an empty buffer");
     // HTML runs about as long as its source, a little longer with tags
     // around short blocks (READMEs need 1.16 times their source);
@@ -83,6 +125,7 @@ pub(crate) fn render_reusing(
         out: std::mem::take(out),
         saved: Vec::new(),
         captured: Vec::new(),
+        fused,
     };
     for extension in options.extensions() {
         extension.begin_render();
@@ -313,6 +356,10 @@ pub(crate) struct Renderer<'a> {
     /// Children's HTML captured for extension nodes whose finish step
     /// has not run yet, in document order, innermost node's last.
     pub(crate) captured: Vec<String>,
+    /// On the one-call HTML path, what each leaf's inline content
+    /// parses with as the leaf renders (decision 0088); `None` when
+    /// the document holds its inline nodes.
+    pub(crate) fused: Option<Fused<'a>>,
 }
 
 /// The extension kinds a render found last, each by the address and
@@ -853,17 +900,9 @@ impl<'a> Renderer<'a> {
             }
             Step::Image(id) => {
                 if let Node::Link(data) = self.arena.kind(id) {
-                    self.out.push_str("<img src=\"");
-                    if !data.url.is_empty() && !is_dangerous_url(&data.url) {
-                        escape_href_into(&mut self.out, &data.url);
-                    }
-                    self.out.push_str("\" alt=\"");
+                    self.image_open(data);
                     self.push_alt_text(id);
-                    if let Some(title) = &data.title {
-                        self.out.push_str("\" title=\"");
-                        escape_html_into(&mut self.out, title);
-                    }
-                    self.out.push_str("\" />");
+                    self.image_close(data);
                 }
             }
             Step::Block(id, tight) => {
@@ -1051,7 +1090,7 @@ impl<'a> Renderer<'a> {
                         None => Step::Text(format!("</h{level_char}>\n")),
                     },
                 );
-                self.inline(id, 0, stack);
+                self.leaf_inlines(id, stack);
             }
             Node::ThematicBreak => {
                 self.cr();
@@ -1063,7 +1102,7 @@ impl<'a> Renderer<'a> {
                     self.out.push_str("<p>");
                     stack.push(Step::Static("</p>\n"));
                 }
-                self.inline(id, 0, stack);
+                self.leaf_inlines(id, stack);
             }
             Node::Extension(_) => {
                 // The hook emits its own line breaks; a table's rows
@@ -1248,6 +1287,89 @@ impl<'a> Renderer<'a> {
             let _ = write!(self.out, " start=\"{}\"", data.start);
         }
         self.out.push_str(">\n");
+    }
+
+    /// Writes an image's tag up to its alt text.
+    fn image_open(&mut self, data: &crate::node::LinkData<'_>) {
+        self.out.push_str("<img src=\"");
+        if !data.url.is_empty() && !is_dangerous_url(&data.url) {
+            escape_href_into(&mut self.out, &data.url);
+        }
+        self.out.push_str("\" alt=\"");
+    }
+
+    /// Writes the rest of an image's tag after its alt text.
+    fn image_close(&mut self, data: &crate::node::LinkData<'_>) {
+        if let Some(title) = &data.title {
+            self.out.push_str("\" title=\"");
+            escape_html_into(&mut self.out, title);
+        }
+        self.out.push_str("\" />");
+    }
+
+    /// Renders a leaf block's inline content: its inline nodes, or on
+    /// the one-call HTML path its text, parsed as it renders.
+    fn leaf_inlines(&mut self, id: NodeId, stack: &mut Vec<Step>) {
+        let Some(fused) = self.fused.take() else {
+            self.inline(id, 0, stack);
+            return;
+        };
+        let arena = self.arena;
+        // A leaf's one text part is its inline text; several join, as
+        // the parse joins them.
+        let kids = arena.children(id);
+        let text: &str = match kids {
+            [only] => match arena.kind(*only) {
+                Node::Text(text) => text,
+                _ => "",
+            },
+            _ => {
+                fused.join.clear();
+                for child in kids {
+                    if let Node::Text(part) = arena.kind(*child) {
+                        fused.join.push_str(part);
+                    }
+                }
+                fused.join
+            }
+        };
+        let mut marked = false;
+        match crate::inline::plain_run(text, fused.dispatch, &mut marked) {
+            Some(len) => escape_html_into(&mut self.out, &text[..len]),
+            None => crate::inline::render_inlines(
+                fused.session,
+                text,
+                fused.link_defs,
+                fused.dispatch,
+                |event| self.inline_event(event),
+            ),
+        }
+        self.fused = Some(fused);
+    }
+
+    /// Writes one step of a leaf's inline content on the one-call HTML
+    /// path, as the steps for the node it stands for write it.
+    fn inline_event(&mut self, event: crate::inline::Event<'_>) {
+        use crate::inline::Event;
+        match event {
+            Event::Text(text) | Event::AltText(text) => escape_html_into(&mut self.out, text),
+            Event::Code(text) => self.code_span(text),
+            Event::Html(raw) => self.push_filtered(raw),
+            Event::SoftBreak => self.out.push('\n'),
+            Event::HardBreak => self.out.push_str("<br />\n"),
+            Event::EmphOpen => self.out.push_str("<em>"),
+            Event::EmphClose => self.out.push_str("</em>"),
+            Event::StrongOpen => self.out.push_str("<strong>"),
+            Event::StrongClose => self.out.push_str("</strong>"),
+            Event::LinkOpen(data) => self.link_open(data),
+            Event::LinkClose => self.out.push_str("</a>"),
+            Event::ImageOpen(data) => self.image_open(data),
+            Event::AltCode(text) => {
+                escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+            }
+            Event::AltSpace => self.out.push(' '),
+            Event::ImageClose(data) => self.image_close(data),
+        }
     }
 
     /// Writes a link's opening tag.

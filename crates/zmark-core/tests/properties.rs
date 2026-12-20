@@ -1,6 +1,7 @@
 //! Property tests: no input panics the parser, rendering is
-//! deterministic, the emitted Markdown tags balance, and every block
-//! span lies inside the input.
+//! deterministic, the emitted Markdown tags balance, every block span
+//! lies inside the input, and the one-call HTML path gives the tree
+//! path's HTML.
 
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -19,6 +20,58 @@ use zmark_core::parser::{Document, parse_document};
 /// corpus) carry the real coverage; the seed only stabilizes the
 /// property safety-net. See docs/decisions/0041.
 const PROPTEST_SEED: u64 = 2026_1121;
+
+/// Text made mostly of the bytes Markdown's inline and block syntax
+/// turns on, so generated documents hold emphasis, links, images, code,
+/// raw HTML, escapes, references and breaks far more often than
+/// arbitrary strings do.
+fn markdownish() -> impl Strategy<Value = String> {
+    let pieces = prop_oneof![
+        Just("*"),
+        Just("_"),
+        Just("**"),
+        Just("`"),
+        Just("``"),
+        Just("["),
+        Just("]"),
+        Just("!["),
+        Just("]("),
+        Just(")"),
+        Just("/u"),
+        Just(" \"t\""),
+        Just("<"),
+        Just(">"),
+        Just("<b>"),
+        Just("</b>"),
+        Just("<!--"),
+        Just("-->"),
+        Just("<https://example.com>"),
+        Just("&amp;"),
+        Just("&#35;"),
+        Just("\\"),
+        Just("\\*"),
+        Just("\n"),
+        Just("  \n"),
+        Just("\n\n"),
+        Just("# "),
+        Just("> "),
+        Just("- "),
+        Just("1. "),
+        Just("    "),
+        Just("\t"),
+        Just("```\n"),
+        Just("[a]: /def\n"),
+        Just("[a]"),
+        Just("a"),
+        Just("b c"),
+        Just("\u{e9}"),
+        Just("\u{0}"),
+        Just("\r\n"),
+        Just("===\n"),
+        Just("---\n"),
+    ];
+    proptest::collection::vec(pieces, 0..64).prop_map(|pieces| pieces.concat())
+}
 
 /// Renders and returns the output, panicking on none.
 fn parse_and_render(src: &str) -> String {
@@ -49,6 +102,16 @@ proptest! {
     #[test]
     fn no_input_panics(src in any::<String>()) {
         let _ = parse_and_render(&src);
+    }
+
+    #[test]
+    fn one_call_html_matches_parse_and_render(src in markdownish()) {
+        // Decision 0088: with no extensions, a session's one-call HTML
+        // renders inline content straight from the scan.
+        let options = zmark_core::extension::Options::new();
+        let mut session = zmark_core::Session::new();
+        let html = session.to_html(&src, &options).expect("no limit set");
+        prop_assert_eq!(html, parse_and_render(&src));
     }
 
     #[test]

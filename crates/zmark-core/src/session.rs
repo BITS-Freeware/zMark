@@ -114,12 +114,55 @@ impl Session {
     /// [`InputTooLarge`] when the source is longer than the limit; nothing
     /// is parsed then.
     pub fn to_html(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
+        if options.is_empty() {
+            // With no extensions nothing reads the tree's inline nodes,
+            // so each leaf's inline content renders straight from the
+            // scan (decision 0088).
+            crate::parser::check_input(src, options)?;
+            let document = crate::parser::parse_blocks_reusing(src, options, &mut self.parse);
+            self.out.clear();
+            let (inline, join) = self.parse.inline_parts();
+            crate::basic_html::render_fused(
+                &document,
+                options,
+                &mut self.render,
+                &mut self.out,
+                inline,
+                join,
+            );
+            self.recycle(document);
+            return Ok(&self.out);
+        }
         let document = self.try_parse(src, options)?;
         self.out.clear();
         crate::basic_html::render_reusing(&document, options, &mut self.render, &mut self.out);
         self.recycle(document);
         Ok(&self.out)
     }
+}
+
+/// Converts Markdown to HTML in one call, as a fresh session's
+/// [`to_html`](Session::to_html) does, and returns the HTML: the same
+/// HTML [`parse_with`](crate::parser::parse_with) and
+/// [`render_with`](crate::basic_html::render_with) give. With no
+/// extensions registered, each leaf block's inline content renders
+/// straight from the scan without becoming tree nodes (decision 0088).
+/// To convert many documents, keep a [`Session`] instead.
+///
+/// ```
+/// use zmark_core::extension::Options;
+///
+/// let html = zmark_core::to_html("Hello, *world*!", &Options::new()).expect("short input");
+/// assert_eq!(html, "<p>Hello, <em>world</em>!</p>\n");
+/// ```
+///
+/// # Errors
+/// [`InputTooLarge`] when the source is longer than the options' input
+/// limit; nothing is parsed then.
+pub fn to_html(src: &str, options: &Options) -> Result<String, InputTooLarge> {
+    let mut session = Session::new();
+    session.to_html(src, options)?;
+    Ok(session.out)
 }
 
 /// Moves an emptied vector's storage to a vector of another element

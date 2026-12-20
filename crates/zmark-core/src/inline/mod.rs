@@ -295,6 +295,8 @@ pub(crate) struct InlineSession {
     visits: Vec<Visit>,
     /// The attach walk's stack, reused likewise.
     attach: Vec<AttachFrame>,
+    /// The one-call HTML path's walk stack, reused likewise.
+    walk: Vec<Walk>,
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
     links: Vec<crate::node::LinkData<'static>>,
@@ -407,47 +409,7 @@ pub(crate) fn parse_inlines_into<'a>(
 ) -> bool {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
-    let mut parser = Parser {
-        input: text,
-        bytes: text.as_bytes(),
-        pos: 0,
-        pool: {
-            let mut pool = crate::session::reuse(std::mem::take(&mut session.pool));
-            // About one cell for every eight bytes of text, so a block's
-            // cells fit in one allocation rather than a chain of
-            // doublings.
-            pool.reserve(text.len() / 8 + 8);
-            pool
-        },
-        links: crate::session::reuse(std::mem::take(&mut session.links)),
-        nested: false,
-        head: None,
-        tail: None,
-        delims: std::mem::take(&mut session.delims),
-        brackets: std::mem::take(&mut session.brackets),
-        no_link_openers: true,
-        skip_comment: false,
-        skip_cdata: false,
-        skip_declaration: false,
-        skip_pi: false,
-        extensions,
-        dispatch,
-        backticks_memo: std::mem::take(&mut session.backticks_memo),
-        memo_gen: session.memo_gen.wrapping_add(1),
-        scanned_for_backticks: false,
-        link_defs,
-        reference_budget: session.reference_budget,
-        reference_capped: false,
-        label_scratch: std::mem::take(&mut session.label_scratch),
-        block_span,
-        problems: Vec::new(),
-        rescue_position: None,
-        line_breaks: std::cell::OnceCell::new(),
-        literal_failed: Vec::new(),
-        reference_memo: session.reference_memo,
-        marked: false,
-    };
-    session.memo_gen = parser.memo_gen;
+    let mut parser = Parser::begin(session, text, link_defs, extensions, dispatch, block_span);
     parser.run();
     problems.append(&mut parser.problems);
     // A container's span must enclose its children even when delimiter
@@ -471,24 +433,195 @@ pub(crate) fn parse_inlines_into<'a>(
         span_map,
         &mut session.attach,
     );
-    // Give the grown buffers back to the session so the next leaf block
-    // reuses their capacity instead of allocating from scratch.
-    session.pool = crate::session::reuse(parser.pool);
-    session.links = crate::session::reuse(parser.links);
-    parser.delims.cells.clear();
-    parser.delims.last = None;
-    session.delims = parser.delims;
-    parser.brackets.clear();
-    session.brackets = parser.brackets;
-    session.backticks_memo = parser.backticks_memo;
-    session.reference_budget = parser.reference_budget;
-    session.reference_capped |= parser.reference_capped;
-    session.label_scratch = parser.label_scratch;
+    let marked = parser.marked;
+    parser.give_back(session);
     #[cfg(debug_assertions)]
-    if dispatch.marking && !parser.marked {
+    if dispatch.marking && !marked {
         dispatch.assert_unmarked(arena, parent);
     }
-    parser.marked
+    marked
+}
+
+/// One step of a leaf block's inline content as the one-call HTML path
+/// renders it straight from the scan, in document order (decision
+/// 0088). An image's description comes as alt text between its open
+/// and close: its text, inline HTML and code as plain text, each break
+/// as a space, and the content of every container in it.
+pub(crate) enum Event<'x> {
+    Text(&'x str),
+    /// A code span's raw content; the renderer normalizes it.
+    Code(&'x str),
+    Html(&'x str),
+    SoftBreak,
+    HardBreak,
+    EmphOpen,
+    EmphClose,
+    StrongOpen,
+    StrongClose,
+    LinkOpen(&'x crate::node::LinkData<'x>),
+    LinkClose,
+    ImageOpen(&'x crate::node::LinkData<'x>),
+    /// Text of an image's description, to escape into its alt text.
+    AltText(&'x str),
+    /// A code span's raw content in an image's description.
+    AltCode(&'x str),
+    /// A break in an image's description.
+    AltSpace,
+    ImageClose(&'x crate::node::LinkData<'x>),
+}
+
+/// One step the pool walk has put off: where a container's list goes on
+/// once its content is done, and what closes the container.
+pub(crate) enum Walk {
+    Resume(Option<u32>),
+    EmphClose,
+    StrongClose,
+    LinkClose,
+    ImageClose(u32),
+}
+
+/// Parses one leaf block's inline content with no extensions and hands
+/// `emit` each step of it, without building tree nodes: the one-call
+/// HTML path (decision 0088). The steps are those the attached tree
+/// gives the renderer, in the same order; text the tree would join into
+/// one node comes in its pieces, which escape to the same HTML.
+pub(crate) fn render_inlines(
+    session: &mut InlineSession,
+    text: &str,
+    link_defs: &HashMap<String, LinkDef<'_>>,
+    dispatch: &Dispatch,
+    mut emit: impl FnMut(Event<'_>),
+) {
+    let text = &text[..rtrimmed_len(text)];
+    let mut parser = Parser::begin(
+        session,
+        text,
+        link_defs,
+        None,
+        dispatch,
+        crate::span::Span::default(),
+    );
+    parser.run();
+    walk_pool(
+        &parser.pool,
+        &parser.links,
+        parser.head,
+        &mut session.walk,
+        &mut emit,
+    );
+    parser.give_back(session);
+}
+
+/// Hands `emit` the steps of the alive cells from `head` on, as
+/// [`render_inlines`] describes them. The walk keeps its own stack, so
+/// a 10,000-deep emphasis tree cannot overflow the call stack. Dead
+/// cells are skipped with their content, and an escaped character's
+/// wrapper gives its content in its place, as the attach walk does.
+fn walk_pool(
+    pool: &[Cell<'_>],
+    links: &[crate::node::LinkData<'_>],
+    head: Option<u32>,
+    stack: &mut Vec<Walk>,
+    emit: &mut impl FnMut(Event<'_>),
+) {
+    stack.clear();
+    // How many images the walk is inside: their content is alt text.
+    let mut images = 0usize;
+    let mut next = head;
+    loop {
+        let Some(id) = next else {
+            match stack.pop() {
+                None => return,
+                Some(Walk::Resume(at)) => next = at,
+                Some(Walk::EmphClose) => emit(Event::EmphClose),
+                Some(Walk::StrongClose) => emit(Event::StrongClose),
+                Some(Walk::LinkClose) => emit(Event::LinkClose),
+                Some(Walk::ImageClose(index)) => {
+                    images -= 1;
+                    emit(Event::ImageClose(&links[index as usize]));
+                }
+            }
+            continue;
+        };
+        let cell = &pool[id as usize];
+        next = cell.next;
+        if !cell.alive {
+            continue;
+        }
+        let alt = images > 0;
+        let close = match &cell.kind {
+            Kind::Text(text) => {
+                emit(if alt {
+                    Event::AltText(text)
+                } else {
+                    Event::Text(text)
+                });
+                continue;
+            }
+            Kind::Code(text) => {
+                emit(if alt {
+                    Event::AltCode(text)
+                } else {
+                    Event::Code(text)
+                });
+                continue;
+            }
+            Kind::Html(text) => {
+                emit(if alt {
+                    Event::AltText(text)
+                } else {
+                    Event::Html(text)
+                });
+                continue;
+            }
+            Kind::SoftBreak | Kind::HardBreak if alt => {
+                emit(Event::AltSpace);
+                continue;
+            }
+            Kind::SoftBreak => {
+                emit(Event::SoftBreak);
+                continue;
+            }
+            Kind::HardBreak => {
+                emit(Event::HardBreak);
+                continue;
+            }
+            // In alt text a container gives only its content; so does
+            // an escaped character's wrapper anywhere.
+            _ if alt => None,
+            Kind::Escaped => None,
+            Kind::Emph => {
+                emit(Event::EmphOpen);
+                Some(Walk::EmphClose)
+            }
+            Kind::Strong => {
+                emit(Event::StrongOpen);
+                Some(Walk::StrongClose)
+            }
+            Kind::Link(index) => {
+                let link = &links[*index as usize];
+                if link.image {
+                    images += 1;
+                    emit(Event::ImageOpen(link));
+                    Some(Walk::ImageClose(*index))
+                } else {
+                    emit(Event::LinkOpen(link));
+                    Some(Walk::LinkClose)
+                }
+            }
+            // The scan makes extension nodes only for extensions,
+            // which this path never has.
+            Kind::Ext(_) => {
+                debug_assert!(false, "an extension node on the plain path");
+                None
+            }
+        };
+        stack.push(Walk::Resume(next));
+        if let Some(close) = close {
+            stack.push(close);
+        }
+        next = cell.first_child;
+    }
 }
 
 /// The dispatch tables of a parse with no extensions: the core's
@@ -1810,6 +1943,79 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
 }
 
 impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
+    /// A parser for one leaf block's inline text, `text`, working in the
+    /// buffers `session` kept from the leaf blocks before it.
+    fn begin(
+        session: &mut InlineSession,
+        text: &'a str,
+        link_defs: &'defs HashMap<String, LinkDef<'a>>,
+        extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
+        dispatch: &'defs Dispatch,
+        block_span: crate::span::Span,
+    ) -> Self {
+        let parser = Parser {
+            input: text,
+            bytes: text.as_bytes(),
+            pos: 0,
+            pool: {
+                let mut pool = crate::session::reuse(std::mem::take(&mut session.pool));
+                // About one cell for every eight bytes of text, so a
+                // block's cells fit in one allocation rather than a
+                // chain of doublings.
+                pool.reserve(text.len() / 8 + 8);
+                pool
+            },
+            links: crate::session::reuse(std::mem::take(&mut session.links)),
+            nested: false,
+            head: None,
+            tail: None,
+            delims: std::mem::take(&mut session.delims),
+            brackets: std::mem::take(&mut session.brackets),
+            no_link_openers: true,
+            skip_comment: false,
+            skip_cdata: false,
+            skip_declaration: false,
+            skip_pi: false,
+            extensions,
+            dispatch,
+            backticks_memo: std::mem::take(&mut session.backticks_memo),
+            memo_gen: session.memo_gen.wrapping_add(1),
+            scanned_for_backticks: false,
+            link_defs,
+            reference_budget: session.reference_budget,
+            reference_capped: false,
+            label_scratch: std::mem::take(&mut session.label_scratch),
+            block_span,
+            problems: Vec::new(),
+            rescue_position: None,
+            line_breaks: std::cell::OnceCell::new(),
+            literal_failed: Vec::new(),
+            reference_memo: session.reference_memo,
+            marked: false,
+        };
+        session.memo_gen = parser.memo_gen;
+        parser
+    }
+
+    /// Gives the grown buffers back to the session, so the next leaf
+    /// block reuses their capacity instead of allocating from scratch,
+    /// with what is left of the reference budget.
+    fn give_back(self, session: &mut InlineSession) {
+        session.pool = crate::session::reuse(self.pool);
+        session.links = crate::session::reuse(self.links);
+        let mut delims = self.delims;
+        delims.cells.clear();
+        delims.last = None;
+        session.delims = delims;
+        let mut brackets = self.brackets;
+        brackets.clear();
+        session.brackets = brackets;
+        session.backticks_memo = self.backticks_memo;
+        session.reference_budget = self.reference_budget;
+        session.reference_capped |= self.reference_capped;
+        session.label_scratch = self.label_scratch;
+    }
+
     /// `at` kept within the subject and moved forward to the end of
     /// the character it falls inside: where a byte count an extension
     /// gives from the cursor may end.
