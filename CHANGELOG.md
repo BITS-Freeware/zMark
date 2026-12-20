@@ -10,6 +10,16 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Extension::text_marks` and `TreeCtx::marked_leaves` (decision
+  0086): an extension declares the bytes its post-process pass looks
+  for in text, the inline parser lists the leaf blocks whose text
+  holds one, and the pass visits those alone when the parse can vouch
+  for the list. Autolink declares `@`, so the email pass no longer
+  walks the whole tree: GFM takes 5% fewer instructions on a 256 KiB
+  document.
+- `BlockStartCtx::source_line`: a block start hook's line as a slice of
+  the source, borrowed for the document's life, so the nodes a hook
+  builds can borrow their text. Table cells do.
 - Extension brackets (decision 0082): an inline trigger opens a
   bracket with `InlineTriggerCtx::open_bracket(take, kind, attrs)`,
   and the content up to its matching `]`, across line breaks, becomes
@@ -180,6 +190,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- GFM costs less over CommonMark: tables scan each row once and
+  borrow their cells' text from the source, an inline trigger is ruled
+  out by the byte after it when every hook on its byte names the same
+  one, a line that no extension block start can take skips their
+  setup, and the renderer looks up each extension node's kind once.
+  Output is unchanged. With GFM, a 256 KiB document takes 16.0M
+  instructions where it took 18.0M (CommonMark 14.4M), a 3,000-row
+  table 35.6M where it took 45.7M, and a short comment 18.7K where it
+  took 20.5K.
 - The bindings' one-call HTML conversion (`renderHtmlWith`,
   `render_html`, `zmark_render_html`) parses and renders sources up to
   64 KiB in working storage the options keep between calls, and no

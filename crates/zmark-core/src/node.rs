@@ -176,6 +176,29 @@ pub struct SpannedDef<'a> {
     pub titled: bool,
 }
 
+/// Every kind name [`Node::kind_name`] gives, in the order of
+/// [`Node::kind_index`]; extension nodes have the last.
+pub(crate) const KIND_NAMES: [&str; 18] = [
+    "document",
+    "blockquote",
+    "list",
+    "item",
+    "heading",
+    "thematic_break",
+    "paragraph",
+    "code_block",
+    "html_block",
+    "text",
+    "code_span",
+    "inline_html",
+    "soft_break",
+    "hard_break",
+    "emphasis",
+    "strong",
+    "link",
+    "extension",
+];
+
 impl<'a> Node<'a> {
     /// The node's kind name, stable across versions: `document`,
     /// `blockquote`, `list`, `item`, `heading`, `thematic_break`,
@@ -185,25 +208,31 @@ impl<'a> Node<'a> {
     /// name instead, so this is only called on core nodes.
     #[must_use]
     pub fn kind_name(&self) -> &'static str {
+        KIND_NAMES[self.kind_index()]
+    }
+
+    /// The node's place in [`KIND_NAMES`], which tables kept per kind
+    /// are indexed by.
+    pub(crate) fn kind_index(&self) -> usize {
         match self {
-            Node::Document => "document",
-            Node::BlockQuote => "blockquote",
-            Node::List(_) => "list",
-            Node::Item(_) => "item",
-            Node::Heading(_) => "heading",
-            Node::ThematicBreak => "thematic_break",
-            Node::Paragraph => "paragraph",
-            Node::CodeBlock(_) => "code_block",
-            Node::HtmlBlock(_) => "html_block",
-            Node::Text(_) => "text",
-            Node::CodeSpan(_) => "code_span",
-            Node::InlineHtml(_) => "inline_html",
-            Node::SoftBreak => "soft_break",
-            Node::HardBreak => "hard_break",
-            Node::Emphasis => "emphasis",
-            Node::Strong => "strong",
-            Node::Link(_) => "link",
-            Node::Extension(_) => "extension",
+            Node::Document => 0,
+            Node::BlockQuote => 1,
+            Node::List(_) => 2,
+            Node::Item(_) => 3,
+            Node::Heading(_) => 4,
+            Node::ThematicBreak => 5,
+            Node::Paragraph => 6,
+            Node::CodeBlock(_) => 7,
+            Node::HtmlBlock(_) => 8,
+            Node::Text(_) => 9,
+            Node::CodeSpan(_) => 10,
+            Node::InlineHtml(_) => 11,
+            Node::SoftBreak => 12,
+            Node::HardBreak => 13,
+            Node::Emphasis => 14,
+            Node::Strong => 15,
+            Node::Link(_) => 16,
+            Node::Extension(_) => 17,
         }
     }
 }

@@ -9,6 +9,7 @@
 use std::sync::Arc;
 
 use crate::extension::{Extension, OptionValue, Options};
+use crate::node::KIND_NAMES;
 
 /// How many extensions have a bit of their own in the table of block
 /// start bytes; every extension registered past these shares the last
@@ -32,6 +33,13 @@ pub(crate) struct Prepared {
     /// The kinds extensions render through `render_kind`, each with its
     /// listing extensions in registration order.
     pub(crate) kind_hooks: Vec<(String, Vec<usize>)>,
+    /// Every kind named in the three lists above, each once, with what
+    /// the renderer reads about it: a node's kind is found here once
+    /// rather than in each list.
+    pub(crate) kinds: Vec<(String, KindEntry)>,
+    /// For each core kind, by [`Node::kind_index`](crate::node::Node::kind_index),
+    /// its place in `kind_hooks` when an extension renders it.
+    pub(crate) core_hooks: [Option<u32>; KIND_NAMES.len()],
     /// The extensions that filter raw HTML output.
     pub(crate) filters: Vec<Arc<dyn Extension>>,
     /// For each extension, the option values its `begin_parse_with`
@@ -48,6 +56,8 @@ pub(crate) static PLAIN: Prepared = Prepared {
     inline_kinds: Vec::new(),
     stream_kinds: Vec::new(),
     kind_hooks: Vec::new(),
+    kinds: Vec::new(),
+    core_hooks: [None; KIND_NAMES.len()],
     filters: Vec::new(),
     option_values: Vec::new(),
 };
@@ -79,12 +89,18 @@ impl Prepared {
                 }
             }
         }
+        let stream_kinds = listed_kinds(extensions, |extension| extension.stream_kinds());
+        let kind_hooks = listed_kinds(extensions, |extension| extension.render_kinds());
+        let kinds = kind_entries(&inline_kinds, &stream_kinds, &kind_hooks);
+        let core_hooks = KIND_NAMES.map(|name| place(&kind_hooks, name));
         Prepared {
             start_bytes,
             dispatch: crate::inline::Dispatch::new(Some(extensions)),
             inline_kinds,
-            stream_kinds: listed_kinds(extensions, |extension| extension.stream_kinds()),
-            kind_hooks: listed_kinds(extensions, |extension| extension.render_kinds()),
+            stream_kinds,
+            kind_hooks,
+            kinds,
+            core_hooks,
             filters: extensions
                 .iter()
                 .filter(|extension| extension.filters_html())
@@ -101,6 +117,51 @@ impl Prepared {
     pub(crate) fn is_inline_kind(&self, kind: &str) -> bool {
         self.inline_kinds.iter().any(|listed| listed == kind)
     }
+}
+
+/// What the renderer reads about one kind (see [`Prepared::kinds`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct KindEntry {
+    /// Whether the kind's nodes hold inline text.
+    pub(crate) inline: bool,
+    /// The kind's place in [`Prepared::stream_kinds`], if streamed.
+    pub(crate) stream: Option<u32>,
+    /// The kind's place in [`Prepared::kind_hooks`], if listed there.
+    pub(crate) hooks: Option<u32>,
+}
+
+/// Where `kind` sits in a list of kinds, if anywhere.
+fn place(list: &[(String, Vec<usize>)], kind: &str) -> Option<u32> {
+    let at = list.iter().position(|(listed, _)| listed == kind)?;
+    // A list holds fewer kinds than a u32 counts: each came from a
+    // declaration call.
+    u32::try_from(at).ok()
+}
+
+/// Gathers every kind the three lists name, each once, in first-named
+/// order (see [`Prepared::kinds`]).
+fn kind_entries(
+    inline_kinds: &[String],
+    stream_kinds: &[(String, Vec<usize>)],
+    kind_hooks: &[(String, Vec<usize>)],
+) -> Vec<(String, KindEntry)> {
+    let mut kinds: Vec<(String, KindEntry)> = Vec::new();
+    let names = inline_kinds
+        .iter()
+        .chain(stream_kinds.iter().map(|(kind, _)| kind))
+        .chain(kind_hooks.iter().map(|(kind, _)| kind));
+    for name in names {
+        if kinds.iter().any(|(listed, _)| listed == name) {
+            continue;
+        }
+        let entry = KindEntry {
+            inline: inline_kinds.contains(name),
+            stream: place(stream_kinds, name),
+            hooks: place(kind_hooks, name),
+        };
+        kinds.push((name.clone(), entry));
+    }
+    kinds
 }
 
 /// Collects the kinds the registered extensions list through `list`,

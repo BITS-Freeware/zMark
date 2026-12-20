@@ -255,13 +255,18 @@ pub(crate) fn parse_reusing<'a>(
     parser.reference_code_span_memo = options.uses_reference_code_span_memo();
     let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
     if !options.is_empty() {
+        // The marked leaves hold until a pass changes the tree.
+        let marked = scratch.marked_leaves();
+        let writes = arena.writes();
         for ext in options.extensions() {
+            let marked = marked.filter(|_| arena.writes() == writes);
             ext.post_process(&mut crate::extension::TreeCtx {
                 arena: &mut arena,
                 root,
                 source: src,
                 options,
                 problems: &mut problems,
+                marked,
             });
         }
         sort_problems(&mut problems);
@@ -522,9 +527,22 @@ pub(crate) struct Scratch {
     inline: crate::inline::InlineSession,
     join: String,
     leaves: Vec<NodeId>,
+    /// The last parse's leaf blocks whose text holds a mark byte, in
+    /// document order (see `Extension::text_marks`).
+    marked: Vec<NodeId>,
+    /// Whether the last parse vouches for `marked`: its extensions
+    /// declared marks the inline parser notes, and no hook put a text
+    /// node with one outside the leaf blocks.
+    marks_vouched: bool,
 }
 
 impl Scratch {
+    /// The last parse's marked leaf blocks, when it vouches for them
+    /// (see [`TreeCtx::marked_leaves`](crate::extension::TreeCtx::marked_leaves)).
+    fn marked_leaves(&self) -> Option<&[NodeId]> {
+        self.marks_vouched.then_some(self.marked.as_slice())
+    }
+
     /// Keeps a finished document's storage for the next parse.
     pub(crate) fn keep(&mut self, document: Document<'_>) {
         self.arena = document.arena.into_storage();
@@ -732,6 +750,18 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             }
             _ => crate::extension::StartContainer::Container,
         }
+    }
+
+    /// The line content as a slice of the source, when the parser read
+    /// it from the source as it stands.
+    pub(crate) fn source_line(&self) -> Option<&'a str> {
+        if !self.parser.line_is_src {
+            return None;
+        }
+        let start = self.line_start_offset();
+        let line = self.parser.src.get(start..start + self.line.len())?;
+        debug_assert_eq!(line.as_bytes(), self.line, "the line is the source's");
+        Some(line)
     }
 
     /// The source offset of the line content's first byte.
@@ -1786,7 +1816,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // further blocks — `: - item` opens the list inside the
             // definition.
             if self.extensions.is_some() {
-                if let Some(id) = self.extension_starts(cursor, line_offset, line_stop, indent) {
+                if let Some(id) = self.extension_starts(cursor, line_offset, line_stop, indent, pos)
+                {
                     opened = Some(id);
                     maybe_lazy = false;
                     continue;
@@ -1808,29 +1839,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// as a core block start does, and the owner's own continuation is
     /// the fallback, as a paragraph's is (decision 0082). So a footnote
     /// definition under a table row ends the table, as in cmark-gfm.
+    ///
+    /// `pos` is the line's first non-space byte from the cursor, which
+    /// the caller found before a byte that is not a space or tab.
     fn extension_starts(
         &mut self,
         cursor: &mut Cursor<'_>,
         line_offset: usize,
         line_stop: usize,
         indent: usize,
+        pos: usize,
     ) -> Option<NodeId> {
-        // The per-line cap: past it, this line opens no further
-        // extension blocks, so a hook that re-matches text it did not
-        // consume cannot spin the parse.
-        if self.extension_opens >= EXTENSION_OPENS_PER_LINE {
-            return None;
-        }
-        let (pos, _) = cursor.find_nonspace();
-        if pos >= cursor.line().len() {
-            return None;
-        }
-        let line_blank = cursor.blank_from_here();
         let line = &cursor.line()[pos..];
-        let extensions = self.extensions.unwrap();
         // The hooks this line's first byte lets through, and the one
         // extension whose own block is innermost, which is asked about
-        // every line.
+        // every line. Most lines are for none of them.
         let asked = self.prepared.start_bytes[usize::from(line[0])];
         let own = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. } => Some(index),
@@ -1839,12 +1862,24 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if asked == 0 && own.is_none() {
             return None;
         }
+        // The per-line cap: past it, this line opens no further
+        // extension blocks, so a hook that re-matches text it did not
+        // consume cannot spin the parse.
+        if self.extension_opens >= EXTENSION_OPENS_PER_LINE {
+            return None;
+        }
         // A paragraph that already declined a hook is not offered to
         // hooks again.
-        let visited = matches!(self.open.last().unwrap().kind, OpenKind::Paragraph { .. })
+        if matches!(self.open.last().unwrap().kind, OpenKind::Paragraph { .. })
             && self
                 .visited_paragraphs
-                .contains(&self.open.last().unwrap().id);
+                .contains(&self.open.last().unwrap().id)
+        {
+            return None;
+        }
+        // The rest of the line holds a byte that is not a space or tab.
+        let line_blank = false;
+        let extensions = self.extensions.unwrap();
         let container_fits = self.may_open_container(self.open.len());
         let leaf_owner = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. }
@@ -1861,9 +1896,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             .chain(leaf_owner);
         for index in order {
             let extension = &extensions[index];
-            if visited {
-                break;
-            }
             if asked & (1u32 << index.min(EXTENSION_START_BITS)) == 0 && own != Some(index) {
                 continue;
             }
@@ -2282,6 +2314,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // One join buffer reused across every leaf block's inline text.
         let text = &mut scratch.join;
         let prepared = self.prepared;
+        let dispatch = &prepared.dispatch;
+        // The leaves whose text holds a mark byte, noted as the inline
+        // parser reads them (decision 0086).
+        let marked = &mut scratch.marked;
+        marked.clear();
+        let mut vouched = dispatch.marking;
         // Leaves are visited in document order (children pushed in
         // reverse), so the problems they record come out in document
         // order too.
@@ -2292,6 +2330,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             let is_leaf = match self.arena.kind(id) {
                 Node::Paragraph | Node::Heading(_) => true,
                 Node::Extension(ext) => prepared.is_inline_kind(&ext.kind),
+                // A hook's text outside every leaf is in no leaf's list.
+                Node::Text(text) => {
+                    vouched &= !dispatch.holds_mark(text.as_bytes());
+                    false
+                }
                 _ => false,
             };
             if is_leaf {
@@ -2331,11 +2374,17 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // A text that is one plain run is its own inline node:
                 // the text node stays, less its trailing whitespace.
                 if let Some(only) = lone {
+                    let mut holds_mark = false;
                     let plain = match self.arena.kind(only) {
-                        Node::Text(text) => crate::inline::plain_run(text, &self.prepared.dispatch),
+                        Node::Text(text) => {
+                            crate::inline::plain_run(text, dispatch, &mut holds_mark)
+                        }
                         _ => None,
                     };
                     if let Some(len) = plain {
+                        if holds_mark {
+                            marked.push(id);
+                        }
                         let span = span_map.map_span(0, len);
                         let source = self.src;
                         if let Node::Text(text) = self.arena.kind_mut(only) {
@@ -2367,7 +2416,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 let input: &str = if lone.is_some() { &part } else { text };
                 self.arena.clear_children(id);
-                crate::inline::parse_inlines_into(
+                let holds_mark = crate::inline::parse_inlines_into(
                     session,
                     input,
                     self.src,
@@ -2377,14 +2426,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     block_span,
                     &mut self.problems,
                     self.extensions,
-                    &self.prepared.dispatch,
+                    dispatch,
                     span_map,
                     lone,
                 );
+                if holds_mark {
+                    marked.push(id);
+                }
             } else {
                 stack.extend(self.arena.children(id).iter().rev().copied());
             }
         }
+        scratch.marks_vouched = vouched;
     }
 
     /// Converts the open paragraph into a setext heading of `level`, first

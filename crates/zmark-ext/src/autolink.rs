@@ -763,7 +763,8 @@ impl Extension for Autolink {
 
     fn inline_triggers(&self) -> &[u8] {
         // `w` starts a www domain; `:` starts a scheme URL. Email
-        // addresses need no trigger: the post-process pass finds them.
+        // addresses need no trigger: the post-process pass finds them,
+        // in the blocks whose text holds the `@` it marks.
         b"w:"
     }
 
@@ -798,7 +799,22 @@ impl Extension for Autolink {
         }
     }
 
+    fn text_marks(&self) -> &[u8] {
+        // An email address holds an `@`; text without one has nothing
+        // for the pass.
+        b"@"
+    }
+
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
-        self.scan_tree(ctx, ctx.root);
+        // Every text node with an `@` is in a marked leaf, when the
+        // parse vouches for the list; the walk visits those alone.
+        match ctx.marked_leaves() {
+            Some(leaves) => {
+                for &leaf in leaves {
+                    self.scan_tree(ctx, leaf);
+                }
+            }
+            None => self.scan_tree(ctx, ctx.root),
+        }
     }
 }
