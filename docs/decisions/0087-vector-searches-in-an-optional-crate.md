@@ -77,7 +77,10 @@ decision record, Miri in CI, and its own fuzz target.
   (pulldown-cmark 11.57M). Converting the 120 timed READMEs takes 5.8%
   fewer instructions in CommonMark and 4.8% fewer with GFM, counting
   the harness's own work; the Rust book's chapters 7.8% fewer, and
-  their Chinese translation 8.5% fewer.
+  their Chinese translation 8.5% fewer. In time, on a shared machine
+  whose timings vary by about a tenth, the READMEs convert about 9%
+  faster in CommonMark and 7% faster with GFM, the chapters 10% and
+  the translation 15%.
 - Twelve crates publish. Cargo publishes `zmark-simd` before
   `zmark-core`, and its first version needs a token as every crate's
   first version does (`RELEASING.md`).
