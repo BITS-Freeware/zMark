@@ -215,6 +215,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Parsing copies each leaf block's inline nodes from the inline scan
+  into the tree in one walk (decision 0090): no list is counted first,
+  each child list goes into the arena at once, and container spans
+  widen as their lists end. Trees are unchanged. A 256 KiB document
+  parses and renders with 5.2% fewer instructions in CommonMark and
+  4.1% fewer with GFM.
 - Branch-light scanning: every word search ends where its mask says,
   reading the last word of a text where the text ends instead of
   finishing a byte at a time; the tag filter, the character reference

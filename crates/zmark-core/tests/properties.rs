@@ -1,7 +1,7 @@
 //! Property tests: no input panics the parser, rendering is
 //! deterministic, the emitted Markdown tags balance, every block span
-//! lies inside the input, and the one-call HTML path gives the tree
-//! path's HTML.
+//! lies inside the input, inline trees hold together, and the one-call
+//! HTML path gives the tree path's HTML.
 
 use proptest::prelude::*;
 use proptest::test_runner::RngSeed;
@@ -172,6 +172,41 @@ proptest! {
     fn spans_lie_inside_the_input(src in any::<String>()) {
         let doc = parse_document(&src);
         check_spans(&doc, doc.root, src.len());
+    }
+
+    #[test]
+    fn inline_trees_hold_together(src in markdownish()) {
+        // The inline phase makes each leaf's nodes in one walk
+        // (decision 0090): every node knows its parent, a container's
+        // span covers its content however delimiter runs interleave,
+        // and the nodes under a leaf take ids in document order,
+        // parent first.
+        let doc = parse_document(&src);
+        check_spans(&doc, doc.root, src.len());
+        check_inline_trees(&doc, doc.root);
+    }
+}
+
+/// Every child of `id`'s subtree records its parent, and under each
+/// leaf block the inline nodes' ids rise in document order.
+fn check_inline_trees(doc: &Document<'_>, id: NodeId) {
+    for &child in doc.arena.children(id) {
+        assert_eq!(doc.arena.parent(child), Some(id), "{child:?} under {id:?}");
+    }
+    if matches!(doc.arena.kind(id), Node::Paragraph | Node::Heading(_)) {
+        let mut order = Vec::new();
+        let mut stack: Vec<NodeId> = doc.arena.children(id).iter().rev().copied().collect();
+        while let Some(node) = stack.pop() {
+            order.push(node);
+            stack.extend(doc.arena.children(node).iter().rev().copied());
+        }
+        assert!(
+            order.windows(2).all(|pair| pair[0] < pair[1]),
+            "inline ids out of document order: {order:?}"
+        );
+    }
+    for &child in doc.arena.children(id) {
+        check_inline_trees(doc, child);
     }
 }
 
