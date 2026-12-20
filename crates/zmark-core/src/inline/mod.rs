@@ -16,13 +16,14 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
-use crate::parser::gathered::{drop_front, truncate, within};
+use crate::parser::gathered::within;
 use unicode::{is_ascii_punct_byte, is_punct_or_symbol, is_space};
 
 /// The longest link label the inline phase will scan.
 const MAX_LINK_LABEL_LENGTH: usize = 1000;
 
 /// An inline node in the parser's working pool.
+#[derive(Clone, Copy)]
 struct Cell<'a> {
     alive: bool,
     kind: Kind<'a>,
@@ -44,16 +45,20 @@ struct Cell<'a> {
 
 /// What a [`Cell`] holds.
 ///
-/// Text borrows the block's inline text wherever it is that text's bytes
-/// unchanged, so most cells own nothing; only decoded text (a character
-/// reference, an escape) and an extension's replacement own a copy.
+/// A cell owns nothing (decision 0091): text is a slice of the block's
+/// inline text wherever it is that text's bytes unchanged, or a stretch
+/// of the parser's `owned` string where it is decoded (a character
+/// reference) or replaced (an extension's text); an extension's node
+/// waits in the parser's `exts`. So the pool empties without a look at
+/// its cells, and a cell is copied rather than moved.
+#[derive(Clone, Copy)]
 pub(crate) enum Kind<'a> {
     /// Literal text; emphasis processing shortens these in place.
-    Text(Cow<'a, str>),
+    Text(Txt<'a>),
     /// A code span's raw content; the renderers normalize it.
-    Code(Cow<'a, str>),
+    Code(Txt<'a>),
     /// Raw inline HTML, verbatim.
-    Html(Cow<'a, str>),
+    Html(Txt<'a>),
     /// A line break inside a paragraph.
     SoftBreak,
     /// A hard line break.
@@ -68,14 +73,84 @@ pub(crate) enum Kind<'a> {
     /// as ordinary text, exactly as the reference's own wrapper does.
     Escaped,
     /// An extension's node; children are its content, and the kind
-    /// name selects the extension's renderer. The box is the tree
-    /// node's own, so attaching the cell moves it without a copy.
-    Ext(Box<crate::extension::ExtNode>),
+    /// name selects the extension's renderer. The number is the node's
+    /// place in the parser's `exts`, whose box becomes the tree node's
+    /// own when the cell is attached, without a copy.
+    Ext(u32),
     /// A link or image; children are its content. The number is the
     /// link's place in the parser's `links`, which holds its
     /// destination, title and reference: few cells are links, and
     /// keeping those fields out of line keeps every cell small.
     Link(u32),
+}
+
+/// A text cell's characters: a slice that lives as long as the inline
+/// text (a stretch of that text or a fixed string), or the byte range
+/// of the parser's `owned` string that holds them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Txt<'a> {
+    Slice(&'a str),
+    Owned(u32, u32),
+}
+
+impl<'a> Txt<'a> {
+    /// The characters, reading an owned range from `owned`.
+    #[inline(always)]
+    fn get<'r>(self, owned: &'r str) -> &'r str
+    where
+        'a: 'r,
+    {
+        match self {
+            Txt::Slice(text) => text,
+            Txt::Owned(start, end) => &owned[start as usize..end as usize],
+        }
+    }
+
+    /// The length in bytes.
+    #[inline]
+    fn len(self) -> usize {
+        match self {
+            Txt::Slice(text) => text.len(),
+            Txt::Owned(start, end) => (end - start) as usize,
+        }
+    }
+
+    /// Whether the characters are a slice: no owned range.
+    #[inline]
+    fn slice(self) -> Option<&'a str> {
+        match self {
+            Txt::Slice(text) => Some(text),
+            Txt::Owned(..) => None,
+        }
+    }
+
+    /// The first `len` bytes; `len` is on a character boundary.
+    fn truncated(self, len: usize) -> Self {
+        match self {
+            Txt::Slice(text) => Txt::Slice(&text[..len]),
+            Txt::Owned(start, _) => Txt::Owned(start, start + len as u32),
+        }
+    }
+
+    /// All but the first `len` bytes; `len` is on a character boundary.
+    fn without_front(self, len: usize) -> Self {
+        match self {
+            Txt::Slice(text) => Txt::Slice(&text[len..]),
+            Txt::Owned(start, end) => Txt::Owned(start + len as u32, end),
+        }
+    }
+}
+
+// The pool empties without a walk over its cells only while a cell
+// owns nothing (decision 0091).
+const _: () = assert!(!std::mem::needs_drop::<Cell<'static>>());
+
+/// Appends `text` to `owned` and returns its range there.
+fn keep_owned(owned: &mut String, text: &str) -> Txt<'static> {
+    let start = owned.len();
+    owned.push_str(text);
+    let range = |at: usize| u32::try_from(at).expect("inline text is at most 4 GiB");
+    Txt::Owned(range(start), range(owned.len()))
 }
 
 /// One emphasis delimiter run.
@@ -183,6 +258,12 @@ struct Parser<'defs, 'a, 'ext> {
     /// The fields of the pool's link cells, by the number each cell
     /// holds.
     links: Vec<crate::node::LinkData<'a>>,
+    /// The text of the pool's owned text cells, each a range of it (see
+    /// [`Txt::Owned`]).
+    owned: String,
+    /// The nodes of the pool's extension cells, by the number each cell
+    /// holds; a node leaves when its cell is attached.
+    exts: Vec<Option<Box<crate::extension::ExtNode>>>,
     /// Whether any cell was made outside the output list: a container
     /// or a child of one. Until then the pool is one flat list, and
     /// no container's range needs widening over its children.
@@ -306,6 +387,10 @@ pub(crate) struct InlineSession {
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
     links: Vec<crate::node::LinkData<'static>>,
+    /// The owned text and extension nodes of the pool's cells, empty
+    /// between leaf blocks likewise.
+    owned: String,
+    exts: Vec<Option<Box<crate::extension::ExtNode>>>,
     /// How many bytes of link destinations and titles the parse's
     /// reference links may still take from their definitions (see
     /// [`REFERENCE_EXPANSION_FLOOR`]).
@@ -422,8 +507,10 @@ pub(crate) fn parse_inlines_into<'a>(
     // node tree, no second copy of the text. Cells' byte ranges map back
     // to source offsets through the text's span map.
     attach_pool(
-        &mut parser.pool,
+        &parser.pool,
         &mut parser.links,
+        &parser.owned,
+        &mut parser.exts,
         parser.head,
         parser.nested,
         text,
@@ -513,6 +600,7 @@ pub(crate) fn render_inlines(
     walk_pool(
         &parser.pool,
         &parser.links,
+        &parser.owned,
         parser.head,
         &mut session.walk,
         sink,
@@ -528,6 +616,7 @@ pub(crate) fn render_inlines(
 fn walk_pool(
     pool: &[Cell<'_>],
     links: &[crate::node::LinkData<'_>],
+    owned: &str,
     head: Option<u32>,
     stack: &mut Vec<Walk>,
     sink: &mut impl InlineSink,
@@ -556,25 +645,25 @@ fn walk_pool(
         if !cell.alive {
             continue;
         }
-        let close = match &cell.kind {
+        let close = match cell.kind {
             Kind::Text(text) => {
-                sink.text(text);
+                sink.text(text.get(owned));
                 continue;
             }
             Kind::Code(text) if images > 0 => {
-                sink.alt_code(text);
+                sink.alt_code(text.get(owned));
                 continue;
             }
             Kind::Code(text) => {
-                sink.code(text);
+                sink.code(text.get(owned));
                 continue;
             }
             Kind::Html(text) if images > 0 => {
-                sink.text(text);
+                sink.text(text.get(owned));
                 continue;
             }
             Kind::Html(text) => {
-                sink.html(text);
+                sink.html(text.get(owned));
                 continue;
             }
             Kind::SoftBreak | Kind::HardBreak if images > 0 => {
@@ -602,11 +691,11 @@ fn walk_pool(
                 Some(Walk::StrongClose)
             }
             Kind::Link(index) => {
-                let link = &links[*index as usize];
+                let link = &links[index as usize];
                 if link.image {
                     images += 1;
                     sink.image_open(link);
-                    Some(Walk::ImageClose(*index))
+                    Some(Walk::ImageClose(index))
                 } else {
                     sink.link_open(link);
                     Some(Walk::LinkClose)
@@ -926,12 +1015,12 @@ impl AttachFrame {
 /// two then make one text node. What costs least and fails most often
 /// is asked first.
 #[inline]
-fn joins(before: &Cell<'_>, cell: &Cell<'_>, input: &str) -> bool {
+fn joins(before: &Cell<'_>, cell: &Cell<'_>, input: &str, owned: &str) -> bool {
     matches!(cell.kind, Kind::Text(_))
         && matches!(before.kind, Kind::Text(_))
         && before.end == cell.start
-        && is_plain(before, input)
-        && is_plain(cell, input)
+        && is_plain(before, input, owned)
+        && is_plain(cell, input, owned)
 }
 
 /// Whether a cell is plain text: a text cell that reads exactly as the
@@ -941,14 +1030,15 @@ fn joins(before: &Cell<'_>, cell: &Cell<'_>, input: &str) -> bool {
 /// the inline text, which where they point says without a look at
 /// their bytes; the others are the one-byte marks the scan leaves as
 /// text.
-fn is_plain(cell: &Cell<'_>, input: &str) -> bool {
-    let Kind::Text(text) = &cell.kind else {
+fn is_plain(cell: &Cell<'_>, input: &str, owned: &str) -> bool {
+    let Kind::Text(text) = cell.kind else {
         return false;
     };
     let (start, end) = (cell.start as usize, cell.end as usize);
     start < end
         && text.len() == end - start
         && input.as_bytes().get(start..end).is_some_and(|bytes| {
+            let text = text.get(owned);
             std::ptr::eq(bytes.as_ptr(), text.as_ptr()) || bytes == text.as_bytes()
         })
 }
@@ -978,8 +1068,10 @@ fn is_plain(cell: &Cell<'_>, input: &str) -> bool {
 /// (decision 0068).
 #[allow(clippy::too_many_arguments)]
 fn attach_pool<'a, 'i>(
-    pool: &mut [Cell<'i>],
+    pool: &[Cell<'i>],
     links: &mut [crate::node::LinkData<'_>],
+    owned: &str,
+    exts: &mut [Option<Box<crate::extension::ExtNode>>],
     head: Option<u32>,
     nested: bool,
     input: &'i str,
@@ -1040,7 +1132,7 @@ fn attach_pool<'a, 'i>(
             while let Some(next_id) = ahead {
                 let next = &pool[next_id as usize];
                 if next.alive {
-                    if !joins(last, next, input) {
+                    if !joins(last, next, input, owned) {
                         break;
                     }
                     end = next.end as usize;
@@ -1073,15 +1165,13 @@ fn attach_pool<'a, 'i>(
             continue;
         }
         let kind = if joined {
-            Kind::Text(Cow::Borrowed(&input[start..end]))
+            Kind::Text(Txt::Slice(&input[start..end]))
         } else {
-            // A break holds nothing, so leaving one behind is the
-            // least write.
-            std::mem::replace(&mut pool[cell_id as usize].kind, Kind::SoftBreak)
+            cell.kind
         };
         let list = frame.parent;
         let span = span_map.map_span(start, end);
-        let node = node_from_kind(kind, links, span, source, input, &span_map);
+        let node = node_from_kind(kind, links, owned, exts, span, source, input, &span_map);
         let id = match spare.take() {
             Some(id) => {
                 arena.remake_under(id, node, span, list);
@@ -1110,11 +1200,9 @@ fn attach_pool<'a, 'i>(
 /// the source: where they point says so, without a look at their
 /// bytes.
 #[inline(always)]
-fn whole<'a>(text: Cow<'_, str>, source: &'a str, span: crate::span::Span) -> Cow<'a, str> {
-    if let Cow::Borrowed(text) = text {
-        if let Some(bytes) = within(text, source) {
-            return Cow::Borrowed(bytes);
-        }
+fn whole<'a>(text: &str, source: &'a str, span: crate::span::Span) -> Cow<'a, str> {
+    if let Some(bytes) = within(text, source) {
+        return Cow::Borrowed(bytes);
     }
     settled(text, source, span)
 }
@@ -1122,10 +1210,10 @@ fn whole<'a>(text: Cow<'_, str>, source: &'a str, span: crate::span::Span) -> Co
 /// [`whole`] for a string that is not a slice of the source, out of
 /// line so the common case stays small where it is inlined.
 #[inline(never)]
-fn settled<'a>(text: Cow<'_, str>, source: &'a str, span: crate::span::Span) -> Cow<'a, str> {
+fn settled<'a>(text: &str, source: &'a str, span: crate::span::Span) -> Cow<'a, str> {
     match source.get(span.start..span.end) {
         Some(bytes) if bytes == text => Cow::Borrowed(bytes),
-        _ => Cow::Owned(text.into_owned()),
+        _ => Cow::Owned(text.to_owned()),
     }
 }
 
@@ -1172,22 +1260,26 @@ fn found<'a>(
 /// that borrows the source, or read as the source's bytes where the
 /// leaf's text places them, or as the whole of the link's span.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn node_from_kind<'a>(
     kind: Kind<'_>,
     links: &mut [crate::node::LinkData<'_>],
+    owned: &str,
+    exts: &mut [Option<Box<crate::extension::ExtNode>>],
     span: crate::span::Span,
     source: &'a str,
     input: &str,
     span_map: &crate::parser::SpanMap<'_>,
 ) -> Node<'a> {
     match kind {
-        Kind::Text(text) => Node::Text(whole(text, source, span)),
+        Kind::Text(text) => Node::Text(whole(text.get(owned), source, span)),
         Kind::Code(text) => {
-            if let Cow::Borrowed(text) = text {
+            if let Some(text) = text.slice() {
                 if let Some(bytes) = within(text, source) {
                     return Node::CodeSpan(Cow::Borrowed(bytes));
                 }
             }
+            let text = text.get(owned);
             let centered = source.get(span.start..span.end).and_then(|bytes| {
                 let pad = bytes.len().checked_sub(text.len())?;
                 (pad % 2 == 0)
@@ -1197,10 +1289,10 @@ fn node_from_kind<'a>(
             });
             Node::CodeSpan(match centered {
                 Some(bytes) => Cow::Borrowed(bytes),
-                None => Cow::Owned(text.into_owned()),
+                None => Cow::Owned(text.to_owned()),
             })
         }
-        Kind::Html(text) => Node::InlineHtml(whole(text, source, span)),
+        Kind::Html(text) => Node::InlineHtml(whole(text.get(owned), source, span)),
         Kind::SoftBreak => Node::SoftBreak,
         Kind::HardBreak => Node::HardBreak,
         Kind::Emph => Node::Emphasis,
@@ -1208,7 +1300,11 @@ fn node_from_kind<'a>(
         // Dissolved in `attach_pool` before this match; a stray one
         // would be a wrapper the walk skipped.
         Kind::Escaped => unreachable!("escaped wrapper survived to the arena"),
-        Kind::Ext(node) => Node::Extension(node),
+        Kind::Ext(index) => Node::Extension(
+            exts[index as usize]
+                .take()
+                .expect("an extension cell attaches once"),
+        ),
         Kind::Link(index) => {
             let link = std::mem::replace(
                 &mut links[index as usize],
@@ -1230,23 +1326,6 @@ fn node_from_kind<'a>(
                 }),
             }))
         }
-    }
-}
-
-/// Splits `text` at `cut`: both halves borrow what a borrowed text
-/// borrowed.
-fn split_text<'a>(text: &Cow<'a, str>, cut: usize) -> (Cow<'a, str>, Cow<'a, str>, usize) {
-    match text {
-        Cow::Borrowed(slice) => (
-            Cow::Borrowed(&slice[..cut]),
-            Cow::Borrowed(&slice[cut..]),
-            cut,
-        ),
-        Cow::Owned(owned) => (
-            Cow::Owned(owned[..cut].to_owned()),
-            Cow::Owned(owned[cut..].to_owned()),
-            cut,
-        ),
     }
 }
 
@@ -1280,8 +1359,10 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
     /// The group's first content node's text, if any.
     fn first_text(&self) -> Option<&str> {
         let next = self.parser.pool[self.opener_node as usize].next?;
-        match &self.parser.pool[next as usize].kind {
-            crate::inline::Kind::Text(t) | crate::inline::Kind::Html(t) => Some(t),
+        match self.parser.pool[next as usize].kind {
+            crate::inline::Kind::Text(t) | crate::inline::Kind::Html(t) => {
+                Some(t.get(&self.parser.owned))
+            }
             _ => None,
         }
     }
@@ -1296,8 +1377,10 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
         let mut ok = true;
         let mut id = self.parser.pool[self.opener_node as usize].next;
         while let Some(cur) = id {
-            match &self.parser.pool[cur as usize].kind {
-                crate::inline::Kind::Text(t) | crate::inline::Kind::Html(t) => text.push_str(t),
+            match self.parser.pool[cur as usize].kind {
+                crate::inline::Kind::Text(t) | crate::inline::Kind::Html(t) => {
+                    text.push_str(t.get(&self.parser.owned));
+                }
                 _ => {
                     ok = false;
                     break;
@@ -1402,7 +1485,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// decides whether it joins the delimiter stack.
     pub fn scan_run(&mut self) -> crate::extension::Run {
         let (length, can_open, can_close) = self.inner.parser.scan_delims(self.inner.byte);
-        let text = Cow::Borrowed(
+        let text = Txt::Slice(
             &self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos],
         );
         let node = self.inner.parser.push_spanned(
@@ -1426,7 +1509,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     pub fn scan_one(&mut self) -> crate::extension::Run {
         let (can_open, can_close) = self.inner.parser.scan_one_delim();
         let end = self.inner.parser.pos;
-        let text = Cow::Borrowed(&self.inner.parser.input[end - 1..end]);
+        let text = Txt::Slice(&self.inner.parser.input[end - 1..end]);
         let node = self
             .inner
             .parser
@@ -1466,7 +1549,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         self.inner.parser.marked |= [open, close, unmatched]
             .iter()
             .any(|text| dispatch.holds_mark(text.as_bytes()));
-        self.inner.parser.pool[node as usize].kind = Kind::Text(Cow::Borrowed(unmatched));
+        self.inner.parser.pool[node as usize].kind = Kind::Text(Txt::Slice(unmatched));
         if run.can_open || run.can_close {
             self.inner.parser.delims.push(DelimCell {
                 alive: true,
@@ -1494,9 +1577,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let end = self.inner.parser.char_end(start.saturating_add(take));
         self.inner.parser.pos = end;
         self.inner.parser.marked |= self.inner.parser.dispatch.holds_mark(text.as_bytes());
-        self.inner
-            .parser
-            .push_spanned(Kind::Text(Cow::Owned(text)), start, end);
+        let text = keep_owned(&mut self.inner.parser.owned, &text);
+        self.inner.parser.push_spanned(Kind::Text(text), start, end);
     }
 
     /// Consumes the next `take` bytes from the cursor (at least the
@@ -1519,14 +1601,11 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             .parser
             .char_end(start.saturating_add(take.max(1)));
         self.inner.parser.pos = end;
-        self.inner.parser.push_spanned(
-            Kind::Ext(Box::new(crate::extension::ExtNode {
-                kind: kind.into(),
-                attrs,
-            })),
-            start,
-            end,
-        );
+        let ext = self.inner.parser.keep_ext(crate::extension::ExtNode {
+            kind: kind.into(),
+            attrs,
+        });
+        self.inner.parser.push_spanned(Kind::Ext(ext), start, end);
     }
 
     /// Opens a bracket whose content becomes the children of one
@@ -1556,7 +1635,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             return false;
         }
         let node = parser.push_spanned(
-            Kind::Text(Cow::Borrowed(&parser.input[start..end])),
+            Kind::Text(Txt::Slice(&parser.input[start..end])),
             start,
             end,
         );
@@ -1848,26 +1927,25 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
         let mut cursor = self.parser.tail;
         while n > 0 {
             let Some(id) = cursor else { break };
-            let cell = &mut self.parser.pool[id as usize];
-            if !matches!(cell.kind, Kind::Text(_)) {
+            let parser = &mut *self.parser;
+            let cell = &mut parser.pool[id as usize];
+            let Kind::Text(text) = cell.kind else {
                 break;
-            }
-            let Kind::Text(text) = &mut cell.kind else {
-                unreachable!("checked above");
             };
             if text.len() < n {
                 n -= text.len();
                 unwritten += text.len();
-                truncate(text, 0);
+                cell.kind = Kind::Text(text.truncated(0));
                 cell.end = cell.start;
                 cursor = cell.prev;
             } else {
-                let mut keep = text.len() - n;
-                while !text.is_char_boundary(keep) {
+                let chars = text.get(&parser.owned);
+                let mut keep = chars.len() - n;
+                while !chars.is_char_boundary(keep) {
                     keep -= 1;
                 }
-                let gone = text.len() - keep;
-                truncate(text, keep);
+                let gone = chars.len() - keep;
+                cell.kind = Kind::Text(text.truncated(keep));
                 cell.end -= gone as u32;
                 unwritten += gone;
                 n = 0;
@@ -1889,8 +1967,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             rewind += 1;
         }
         let take = self.parser.char_end(self.parser.pos.saturating_add(take)) - self.parser.pos;
-        let text =
-            Cow::Borrowed(&self.parser.input[self.parser.pos - rewind..self.parser.pos + take]);
+        let text = Txt::Slice(&self.parser.input[self.parser.pos - rewind..self.parser.pos + take]);
         let kind = self.parser.link_kind(crate::node::LinkData {
             url,
             title: None,
@@ -1951,6 +2028,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 pool
             },
             links: crate::session::reuse(std::mem::take(&mut session.links)),
+            owned: std::mem::take(&mut session.owned),
+            exts: std::mem::take(&mut session.exts),
             nested: false,
             head: None,
             tail: None,
@@ -1998,6 +2077,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn give_back(self, session: &mut InlineSession) {
         session.pool = crate::session::reuse(self.pool);
         session.links = crate::session::reuse(self.links);
+        let mut owned = self.owned;
+        owned.clear();
+        session.owned = owned;
+        let mut exts = self.exts;
+        exts.clear();
+        session.exts = exts;
         let mut delims = self.delims;
         delims.cells.clear();
         delims.last = None;
@@ -2050,22 +2135,16 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // The image marker stays a text node of its own,
                         // as the reference keeps it: a footnote claim
                         // leaves it behind, a matched link removes it.
-                        let bang = self.push_spanned(
-                            Kind::Text(Cow::Borrowed("!")),
-                            self.pos,
-                            self.pos + 1,
-                        );
+                        let bang =
+                            self.push_spanned(Kind::Text(Txt::Slice("!")), self.pos, self.pos + 1);
                         self.pos += 1;
-                        let id = self.push_spanned(
-                            Kind::Text(Cow::Borrowed("[")),
-                            self.pos,
-                            self.pos + 1,
-                        );
+                        let id =
+                            self.push_spanned(Kind::Text(Txt::Slice("[")), self.pos, self.pos + 1);
                         self.pos += 1;
                         self.push_bracket(true, id, Some(bang));
                     } else {
                         self.pos += 1;
-                        self.push_spanned(Kind::Text(Cow::Borrowed("!")), self.pos - 1, self.pos);
+                        self.push_spanned(Kind::Text(Txt::Slice("!")), self.pos - 1, self.pos);
                     }
                 }
                 b']' => self.handle_close_bracket(),
@@ -2166,6 +2245,22 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         cell.start = start as u32;
         cell.end = end as u32;
         id
+    }
+
+    /// `text` as a cell's text: a borrowed string as it is, an owned
+    /// one copied into `owned` (see [`Txt`]).
+    fn keep(&mut self, text: Cow<'a, str>) -> Txt<'a> {
+        match text {
+            Cow::Borrowed(text) => Txt::Slice(text),
+            Cow::Owned(text) => keep_owned(&mut self.owned, &text),
+        }
+    }
+
+    /// Keeps an extension's node for a cell to name (see [`Kind::Ext`]).
+    fn keep_ext(&mut self, node: crate::extension::ExtNode) -> u32 {
+        let at = self.exts.len() as u32;
+        self.exts.push(Some(Box::new(node)));
+        at
     }
 
     /// Allocates a detached container cell (not in any list yet).
@@ -2308,7 +2403,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         if text_len == 0 {
             return;
         }
-        self.push_spanned(Kind::Text(Cow::Borrowed(text)), start, start + text_len);
+        self.push_spanned(Kind::Text(Txt::Slice(text)), start, start + text_len);
     }
 
     /// Handles a line break inside the block's text.
@@ -2359,9 +2454,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // matching the reference's node for an escape: hooks
                 // reading the sibling chain see the wrapper, not text.
                 let esc = self.alloc(Kind::Escaped);
-                let text = self.alloc(Kind::Text(Cow::Borrowed(
-                    &self.input[self.pos - 1..self.pos],
-                )));
+                let text = self.alloc(Kind::Text(Txt::Slice(&self.input[self.pos - 1..self.pos])));
                 {
                     let cell = &mut self.pool[esc as usize];
                     cell.start = (self.pos - 2) as u32;
@@ -2387,7 +2480,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.push_spanned(Kind::HardBreak, bs as usize, nl_end as usize);
             }
             _ => {
-                self.push_spanned(Kind::Text(Cow::Borrowed("\\")), self.pos - 1, self.pos);
+                self.push_spanned(Kind::Text(Txt::Slice("\\")), self.pos - 1, self.pos);
             }
         }
     }
@@ -2438,7 +2531,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         if numticks > MAXBACKTICKS || optimistic_fail {
             let tstart = self.pos - numticks;
             self.push_spanned(
-                Kind::Text(Cow::Borrowed(&self.input[tstart..self.pos])),
+                Kind::Text(Txt::Slice(&self.input[tstart..self.pos])),
                 tstart,
                 self.pos,
             );
@@ -2452,17 +2545,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // per CommonMark when they emit.
                 let content = &self.input[startpos..closer - numticks];
                 self.pos = closer;
-                self.push_spanned(
-                    Kind::Code(Cow::Borrowed(content)),
-                    startpos - numticks,
-                    closer,
-                );
+                self.push_spanned(Kind::Code(Txt::Slice(content)), startpos - numticks, closer);
             }
             None => {
                 self.scanned_for_backticks = true;
                 self.pos = startpos;
                 self.push_spanned(
-                    Kind::Text(Cow::Borrowed(&self.input[startpos - numticks..startpos])),
+                    Kind::Text(Txt::Slice(&self.input[startpos - numticks..startpos])),
                     startpos - numticks,
                     startpos,
                 );
@@ -2524,10 +2613,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             Some((text, len)) => {
                 self.pos += len;
                 self.marked |= self.dispatch.holds_mark(text.as_bytes());
+                let text = self.keep(text);
                 self.push_spanned(Kind::Text(text), amp, self.pos);
             }
             None => {
-                self.push_spanned(Kind::Text(Cow::Borrowed("&")), amp, self.pos);
+                self.push_spanned(Kind::Text(Txt::Slice("&")), amp, self.pos);
             }
         }
     }
@@ -2535,7 +2625,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans an emphasis delimiter run and records it.
     fn handle_delim(&mut self, ch: u8) {
         let (numdelims, can_open, can_close) = self.scan_delims(ch);
-        let text = Cow::Borrowed(&self.input[self.pos - numdelims..self.pos]);
+        let text = Txt::Slice(&self.input[self.pos - numdelims..self.pos]);
         let id = self.push_spanned(Kind::Text(text), self.pos - numdelims, self.pos);
         if can_open || can_close {
             self.delims.push(DelimCell {
@@ -2671,7 +2761,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Opens a link or image bracket.
     fn handle_open_bracket(&mut self) {
-        let id = self.push_spanned(Kind::Text(Cow::Borrowed("[")), self.pos, self.pos + 1);
+        let id = self.push_spanned(Kind::Text(Txt::Slice("[")), self.pos, self.pos + 1);
         self.pos += 1;
         self.push_bracket(false, id, None);
     }
@@ -2690,10 +2780,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let opener_node = bracket.node;
         let opener_position = bracket.position;
         debug_assert_eq!(opener_index, self.brackets.len());
-        let ext_id = self.alloc(Kind::Ext(Box::new(crate::extension::ExtNode {
-            kind,
-            attrs,
-        })));
+        let ext = self.keep_ext(crate::extension::ExtNode { kind, attrs });
+        let ext_id = self.alloc(Kind::Ext(ext));
         {
             let cell = &mut self.pool[ext_id as usize];
             cell.start = opener_position.saturating_sub(marker) as u32;
@@ -2727,7 +2815,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.pos += 1;
         let initial_pos = self.pos;
         let Some(opener_index) = (self.brackets.len()).checked_sub(1) else {
-            self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
+            self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
             return;
         };
         if self.brackets[opener_index].ext.is_some() {
@@ -2737,7 +2825,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let is_image = self.brackets[opener_index].image;
         if !is_image && self.no_link_openers {
             self.brackets.pop();
-            self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
+            self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
             return;
         }
         let after_link_text_pos = self.pos;
@@ -2916,10 +3004,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 }
                 if let Some((kind, attrs, end)) = claimed {
                     self.pos = initial_pos;
-                    let ext_id = self.alloc(Kind::Ext(Box::new(crate::extension::ExtNode {
-                        kind,
-                        attrs,
-                    })));
+                    let ext = self.keep_ext(crate::extension::ExtNode { kind, attrs });
+                    let ext_id = self.alloc(Kind::Ext(ext));
                     // The node covers the bracket group like a link
                     // does: from the `[` (or `![`) through the bytes
                     // the claim kept. The bracket stack records the
@@ -2976,7 +3062,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                 if literal_first.is_some() {
                                     continue;
                                 }
-                                let text = match &self.pool[cur as usize].kind {
+                                let text = match self.pool[cur as usize].kind {
                                     Kind::Text(t) | Kind::Html(t) => t,
                                     // Unreachable through the world — a
                                     // decision needs `content`, which is
@@ -3010,23 +3096,20 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                 // literal after the node.
                                 let (head, rest, cut) = {
                                     let cell = &self.pool[cur as usize];
-                                    let text = match &cell.kind {
-                                        Kind::Text(t) | Kind::Html(t) => t,
-                                        _ => unreachable!("handled above"),
-                                    };
+                                    let chars = text.get(&self.owned);
                                     let exact = self
                                         .input
                                         .as_bytes()
                                         .get(cell.start as usize..cell.end as usize)
-                                        == Some(text.as_bytes());
+                                        == Some(chars.as_bytes());
                                     let mut cut = if exact { end - consumed } else { 0 };
-                                    if cut > text.len() {
-                                        cut = text.len();
+                                    if cut > chars.len() {
+                                        cut = chars.len();
                                     }
-                                    while cut > 0 && !text.is_char_boundary(cut) {
+                                    while cut > 0 && !chars.is_char_boundary(cut) {
                                         cut -= 1;
                                     }
-                                    split_text(text, cut)
+                                    (text.truncated(cut), text.without_front(cut), cut)
                                 };
                                 self.pool[cur as usize].kind = Kind::Text(head);
                                 let cell_end = self.pool[cur as usize].end;
@@ -3036,7 +3119,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                 }
                                 kept.push(cur);
                                 consumed = end;
-                                if !rest.is_empty() {
+                                if rest.len() > 0 {
                                     let rest_id = self.alloc(Kind::Text(rest));
                                     {
                                         let head_end = self.pool[cur as usize].end;
@@ -3110,7 +3193,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     let retried = self.brackets[opener_index].rescued;
                     self.brackets.pop();
                     self.pos = initial_pos;
-                    self.push_spanned(Kind::Text(Cow::Borrowed("]")), initial_pos - 1, initial_pos);
+                    self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
                     if !retried {
                         // The group matched nothing: no inline link, no
                         // reference definition, no extension claim. The
@@ -3237,11 +3320,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // A closing quote takes its closing text whether or not
                 // it found an opener; a pair also turns the opener's.
                 let closer_node = self.delims.cells[closer_id as usize].node;
-                self.pool[closer_node as usize].kind = Kind::Text(Cow::Borrowed(close));
+                self.pool[closer_node as usize].kind = Kind::Text(Txt::Slice(close));
                 closer = next_of(self, closer_id);
                 if let Some(opener_id) = opener_id {
                     let opener_node = self.delims.cells[opener_id as usize].node;
-                    self.pool[opener_node as usize].kind = Kind::Text(Cow::Borrowed(open));
+                    self.pool[opener_node as usize].kind = Kind::Text(Txt::Slice(open));
                     self.delims.remove(opener_id);
                     self.delims.remove(closer_id);
                 }
@@ -3326,10 +3409,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             }
             // The opener's text node becomes the extension container.
             self.nested = true;
-            self.pool[opener_node as usize].kind = Kind::Ext(Box::new(crate::extension::ExtNode {
+            let ext = self.keep_ext(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
-            }));
+            });
+            self.pool[opener_node as usize].kind = Kind::Ext(ext);
             {
                 let cell = &mut self.pool[opener_node as usize];
                 cell.start = ext_start;
@@ -3408,8 +3492,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             // bytes from the text's head and move the span's start past
             // them.
             let cell = &mut self.pool[closer_node as usize];
-            if let Kind::Text(text) = &mut cell.kind {
-                drop_front(text, use_delims);
+            if let Kind::Text(text) = cell.kind {
+                cell.kind = Kind::Text(text.without_front(use_delims));
             }
             cell.start += use_delims as u32;
         }
@@ -3480,7 +3564,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// A text cell's current length.
     fn text_len(&self, id: u32) -> usize {
-        match &self.pool[id as usize].kind {
+        match self.pool[id as usize].kind {
             Kind::Text(text) => text.len(),
             _ => 0,
         }
@@ -3488,10 +3572,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Shortens a text cell in place, keeping the first `len` bytes.
     fn set_text_len(&mut self, id: u32, len: usize) {
-        if let Kind::Text(text) = &mut self.pool[id as usize].kind {
-            truncate(text, len);
-        }
         let cell = &mut self.pool[id as usize];
+        if let Kind::Text(text) = cell.kind {
+            cell.kind = Kind::Text(text.truncated(len));
+        }
         cell.end = cell.start + len as u32;
     }
 
@@ -3528,11 +3612,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             return;
         }
         if let Some(len) = self.scan_inline_html() {
-            let raw = Cow::Borrowed(&self.input[self.pos - 1..self.pos - 1 + len]);
+            let raw = Txt::Slice(&self.input[self.pos - 1..self.pos - 1 + len]);
             self.pos += len - 1;
             self.push_spanned(Kind::Html(raw), lt, self.pos);
         } else {
-            self.push_spanned(Kind::Text(Cow::Borrowed("<")), lt, self.pos);
+            self.push_spanned(Kind::Text(Txt::Slice("<")), lt, self.pos);
         }
     }
 
@@ -3548,6 +3632,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             reference: None,
         });
         let link = self.alloc(kind);
+        let text = self.keep(text);
         let text_id = self.alloc(Kind::Text(text));
         {
             let lc = &mut self.pool[link as usize];
@@ -4460,7 +4545,7 @@ mod memo_generation_tests {
                 let code = parser
                     .pool
                     .iter()
-                    .any(|cell| matches!(&cell.kind, Kind::Code(text) if text == "y"));
+                    .any(|cell| matches!(cell.kind, Kind::Code(text) if text.get("") == "y"));
                 parser.give_back(&mut session);
                 assert!(code, "no code span after generation {}", session.memo_gen);
             }
@@ -4470,12 +4555,11 @@ mod memo_generation_tests {
 
 #[cfg(test)]
 mod attach_tests {
-    use super::{Cell, Kind, attach_pool};
+    use super::{Cell, Kind, Txt, attach_pool};
     use crate::arena::Arena;
     use crate::node::Node;
     use crate::parser::SpanMap;
     use crate::span::Span;
-    use std::borrow::Cow;
 
     /// A cell over `start..end` of the inline text, linked by hand.
     fn cell(kind: Kind<'_>, start: u32, end: u32) -> Cell<'_> {
@@ -4500,6 +4584,8 @@ mod attach_tests {
         attach_pool(
             pool,
             &mut [],
+            "",
+            &mut [],
             Some(0),
             true,
             input,
@@ -4523,7 +4609,7 @@ mod attach_tests {
         let mut pool = vec![
             cell(Kind::Strong, 0, 2),
             cell(Kind::Emph, 0, 3),
-            cell(Kind::Text(Cow::Borrowed("abc")), 1, 5),
+            cell(Kind::Text(Txt::Slice("abc")), 1, 5),
         ];
         pool[0].first_child = Some(1);
         pool[0].last_child = Some(1);
@@ -4552,8 +4638,8 @@ mod attach_tests {
         let mut pool = vec![
             cell(Kind::Emph, 2, 4),
             cell(Kind::Escaped, 0, 2),
-            cell(Kind::Text(Cow::Borrowed("*")), 1, 2),
-            cell(Kind::Text(Cow::Borrowed("b")), 2, 3),
+            cell(Kind::Text(Txt::Slice("*")), 1, 2),
+            cell(Kind::Text(Txt::Slice("b")), 2, 3),
         ];
         pool[0].first_child = Some(1);
         pool[0].last_child = Some(3);
@@ -4578,5 +4664,37 @@ mod attach_tests {
         assert!(matches!(arena.kind(kids[0]), Node::Text(text) if text == "*"));
         assert!(matches!(arena.kind(kids[1]), Node::Text(text) if text == "b"));
         assert!(kids.iter().all(|&kid| arena.parent(kid) == Some(*emph)));
+    }
+}
+
+#[cfg(test)]
+mod txt_tests {
+    use super::{Txt, keep_owned};
+
+    #[test]
+    fn an_owned_text_is_a_range_that_shortens_and_splits_in_place() {
+        let mut owned = String::from("before");
+        let text = keep_owned(&mut owned, "é and ü");
+        assert!(matches!(text, Txt::Owned(6, 15)));
+        assert_eq!(text.get(&owned), "é and ü");
+        assert_eq!(text.len(), 9);
+        assert_eq!(text.slice(), None);
+        assert_eq!(text.truncated(2).get(&owned), "é");
+        assert_eq!(text.without_front(2).get(&owned), " and ü");
+        assert_eq!(text.without_front(2).truncated(4).get(&owned), " and");
+        // Taking from one end leaves the other where it was.
+        assert!(matches!(text.truncated(0), Txt::Owned(6, 6)));
+        assert!(matches!(text.without_front(9), Txt::Owned(15, 15)));
+    }
+
+    #[test]
+    fn a_slice_stays_a_slice_of_what_it_borrowed() {
+        let input = "a *b* c";
+        let text = Txt::Slice(&input[2..5]);
+        assert_eq!(text.get(""), "*b*");
+        assert_eq!(text.slice(), Some("*b*"));
+        let inner = text.without_front(1).truncated(1);
+        assert_eq!(inner.get(""), "b");
+        assert!(std::ptr::eq(inner.get("").as_ptr(), input[3..].as_ptr()));
     }
 }
