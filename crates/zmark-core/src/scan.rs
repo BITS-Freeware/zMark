@@ -6,6 +6,11 @@
 //! reading eight bytes as one word and testing every lane at once
 //! skips the runs that hold none, which is most of a document. Safe
 //! code only: the words are built with `u64::from_le_bytes`.
+//!
+//! With the `simd` feature, on a target the `zmark-simd` crate has
+//! vector code for, a slice of sixteen bytes or more is searched there
+//! instead, sixteen bytes at a time (decision 0087). Both searches give
+//! the same answer, which the tests below and that crate's check.
 
 /// One in every byte lane.
 const LO: u64 = 0x0101_0101_0101_0101;
@@ -68,6 +73,16 @@ fn lanes_below(word: u64, limit: u8) -> u64 {
 /// another control byte only sends its word to the byte loop.
 #[inline]
 pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
+    #[cfg(feature = "simd")]
+    if zmark_simd::VECTORS && bytes.len() >= 16 {
+        return zmark_simd::find_line_end(bytes, from);
+    }
+    find_line_end_in_words(bytes, from)
+}
+
+/// [`find_line_end`] eight bytes at a time.
+#[inline]
+fn find_line_end_in_words(bytes: &[u8], from: usize) -> usize {
     let mut at = from;
     loop {
         while let Some(chunk) = bytes.get(at..at + 8) {
@@ -98,6 +113,16 @@ pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
 /// tests where four separate bytes would cost four.
 #[inline]
 pub(crate) fn find_html_special(bytes: &[u8], from: usize) -> usize {
+    #[cfg(feature = "simd")]
+    if zmark_simd::VECTORS && bytes.len() >= 16 {
+        return zmark_simd::find_html_special(bytes, from);
+    }
+    find_html_special_in_words(bytes, from)
+}
+
+/// [`find_html_special`] eight bytes at a time.
+#[inline]
+fn find_html_special_in_words(bytes: &[u8], from: usize) -> usize {
     let mut at = from;
     loop {
         while let Some(chunk) = bytes.get(at..at + 8) {
@@ -124,7 +149,10 @@ pub(crate) fn find_html_special(bytes: &[u8], from: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{find_any, find_html_special, find_line_end};
+    use super::{
+        find_any, find_html_special, find_html_special_in_words, find_line_end,
+        find_line_end_in_words,
+    };
 
     /// The plain byte-at-a-time answer.
     fn naive(bytes: &[u8], from: usize, set: &[u8]) -> usize {
@@ -157,11 +185,13 @@ mod tests {
                                 "{bytes:?} from {from}"
                             );
                             assert_eq!(find_any(&bytes, from, *b"\n"), naive(&bytes, from, b"\n"),);
-                            assert_eq!(
-                                find_line_end(&bytes, from),
-                                naive(&bytes, from, &[b'\n', b'\r', 0]),
-                                "{bytes:?} from {from}"
-                            );
+                            for search in [find_line_end, find_line_end_in_words] {
+                                assert_eq!(
+                                    search(&bytes, from),
+                                    naive(&bytes, from, &[b'\n', b'\r', 0]),
+                                    "{bytes:?} from {from}"
+                                );
+                            }
                         }
                     }
                 }
@@ -179,8 +209,10 @@ mod tests {
                 for lane in 0..17 {
                     let mut bytes = vec![fill; 17];
                     bytes[lane] = end;
-                    assert_eq!(find_line_end(&bytes, 0), lane, "{fill} {end} {lane}");
-                    assert_eq!(find_line_end(&bytes, lane + 1), 17);
+                    for search in [find_line_end, find_line_end_in_words] {
+                        assert_eq!(search(&bytes, 0), lane, "{fill} {end} {lane}");
+                        assert_eq!(search(&bytes, lane + 1), 17);
+                    }
                 }
             }
         }
@@ -199,12 +231,10 @@ mod tests {
                     let mut bytes = vec![fill; 17];
                     bytes[lane] = byte;
                     let expected = if special { lane } else { 17 };
-                    assert_eq!(
-                        find_html_special(&bytes, 0),
-                        expected,
-                        "{byte} in {fill} at {lane}"
-                    );
-                    assert_eq!(find_html_special(&bytes, lane + 1), 17);
+                    for search in [find_html_special, find_html_special_in_words] {
+                        assert_eq!(search(&bytes, 0), expected, "{byte} in {fill} at {lane}");
+                        assert_eq!(search(&bytes, lane + 1), 17);
+                    }
                 }
             }
         }

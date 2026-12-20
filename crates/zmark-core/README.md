@@ -28,6 +28,8 @@ for comment in ["*one*", "two"] {
 
 For GitHub Flavored Markdown, footnotes and the other built-in extensions, add [`zmark-ext`](https://crates.io/crates/zmark-ext).
 
+On x86-64 and AArch64, the `simd` feature searches text sixteen bytes at a time with vector instructions, through [`zmark-simd`](https://crates.io/crates/zmark-simd): the output is the same, with about 8% fewer instructions on a large README. It is off by default, because the vector code needs `unsafe`, which this crate forbids.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT) at your option.
