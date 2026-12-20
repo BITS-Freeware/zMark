@@ -1342,6 +1342,7 @@ dependencies = [
  "zmark-incremental",
  "zmark-json",
  "zmark-mdast",
+ "zmark-simd",
  "zmark-writer",
 ]
 
@@ -1398,6 +1399,10 @@ dependencies = [
  "serde",
  "zmark-core",
 ]
+
+[[package]]
+name = "zmark-simd"
+version = "0.3.0-beta.1"
 
 [[package]]
 name = "zmark-writer"

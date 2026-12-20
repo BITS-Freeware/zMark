@@ -16,6 +16,9 @@ path = "../crates/zmark-core"
 [dependencies.zmark-ext]
 path = "../crates/zmark-ext"
 
+[dependencies.zmark-simd]
+path = "../crates/zmark-simd"
+
 [dependencies.zmark-writer]
 path = "../crates/zmark-writer"
 
@@ -122,6 +125,13 @@ bench = false
 [[bin]]
 name = "host_boundary"
 path = "fuzz_targets/host_boundary.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "simd_scan"
+path = "fuzz_targets/simd_scan.rs"
 test = false
 doc = false
 bench = false

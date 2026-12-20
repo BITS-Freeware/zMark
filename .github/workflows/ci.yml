@@ -179,12 +179,46 @@ jobs:
         # rust-toolchain.toml pins `stable`, which overrides `rustup
         # default`. The CLI is excluded because it turns on the
         # wasmtime sandbox, which follows wasmtime's own minimum Rust
-        # version and states it in its own `rust-version`.
+        # version and states it in its own `rust-version`. The core's
+        # `simd` feature is on, so its use of zmark-simd builds too.
         run: |
           msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
           echo "minimum supported Rust version: $msrv"
           rustup toolchain install "$msrv" --profile minimal --no-self-update
-          cargo +"$msrv" build --workspace --exclude zmark-cli
+          cargo +"$msrv" build --workspace --exclude zmark-cli --features zmark-core/simd
+
+  miri:
+    # zmark-simd is the one crate with `unsafe` code that searches text
+    # (decision 0087). Miri runs its tests and reports any undefined
+    # behavior: on x86-64 with SSE2 alone, with SSSE3 (the set search),
+    # and on AArch64 with NEON, which Miri interprets on this runner.
+    # The doctests need the same flags as the tests, or the library
+    # would claim a feature the doctest's machine lacks.
+    name: Miri (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86-64 SSE2
+            target: x86_64-unknown-linux-gnu
+            flags: ""
+          - name: x86-64 SSSE3
+            target: x86_64-unknown-linux-gnu
+            flags: "-C target-feature=+ssse3"
+          - name: AArch64 NEON
+            target: aarch64-unknown-linux-gnu
+            flags: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust nightly with Miri
+        # `+nightly` below is needed: rust-toolchain.toml pins `stable`.
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src --no-self-update
+      - name: Run zmark-simd's tests under Miri
+        env:
+          RUSTFLAGS: ${{ matrix.flags }}
+          RUSTDOCFLAGS: ${{ matrix.flags }}
+        run: cargo +nightly miri test -p zmark-simd --target ${{ matrix.target }}
 
   semver:
     name: Rust API semver
