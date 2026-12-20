@@ -190,6 +190,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Block-phase short paths: a line inside a fenced code block that sits
+  in the document itself, and a blank line when nothing but a
+  paragraph is open, skip the container walk; a gathered text's copy
+  is made with room for the line that ends its stretch; and a text
+  span's two ends map with one line search. Output is unchanged. A
+  4,000-line fenced block takes 12.7% fewer instructions and
+  paragraphs between blank lines 10.5% fewer; the timed READMEs take
+  2.6% fewer.
 - GFM costs less over CommonMark: tables scan each row once and
   borrow their cells' text from the source, an inline trigger is ruled
   out by the byte after it when every hook on its byte names the same

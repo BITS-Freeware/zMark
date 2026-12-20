@@ -1247,6 +1247,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.thematic_dead.set((0, 0));
         self.blank_repeat = false;
 
+        if self.fenced_code_line(&mut cursor, line_offset, line_stop, next_line_start)
+            || self.blank_top_line(&cursor)
+        {
+            return;
+        }
+
         // Phase A: match the open containers. Nothing closes yet.
         match self.walk(&mut cursor, line_stop) {
             WalkResult::FenceClosed => return,
@@ -1314,6 +1320,73 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if !self.definition_tails.is_empty() {
             self.track_definitions(target, blank);
         }
+    }
+
+    /// Takes a blank line the short way when the document holds no open
+    /// block but a paragraph: the walk would match the document, fail
+    /// the paragraph, which no blank line continues, and close it; then
+    /// nothing opens, no text is added, and the document is the block
+    /// the line lands on. This does the same and returns true. It
+    /// returns false, with nothing done, for any other line or stack.
+    fn blank_top_line(&mut self, cursor: &Cursor<'_>) -> bool {
+        match self.open.as_slice() {
+            [_] => {}
+            [_, frame] if matches!(frame.kind, OpenKind::Paragraph { .. }) => {}
+            _ => return false,
+        }
+        if !cursor.blank_from_here() {
+            return false;
+        }
+        self.close_from(1);
+        let id = self.open[0].id;
+        self.update_last_line_blank(id, Some(0), true);
+        if !self.definition_tails.is_empty() {
+            self.track_definitions(id, true);
+        }
+        true
+    }
+
+    /// Takes a line inside a fenced code block that sits in the document
+    /// itself, the short way: the walk would match the document, then
+    /// either close the block at a closing fence or strip the fence's
+    /// indentation, and the line would go to the block whole. This does
+    /// the same and returns true. It returns false, with nothing done,
+    /// when the deepest open block is anything else or sits in a
+    /// container.
+    fn fenced_code_line(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        line_offset: usize,
+        line_stop: usize,
+        next_line_start: usize,
+    ) -> bool {
+        let [_, frame] = self.open.as_slice() else {
+            return false;
+        };
+        let OpenKind::CodeBlock {
+            fenced: true,
+            fence_char,
+            fence_len,
+            fence_offset,
+            ..
+        } = frame.kind
+        else {
+            return false;
+        };
+        let id = frame.id;
+        if leaf::fence_close(cursor, fence_char, fence_len) {
+            self.close_last(Some(line_stop));
+            return true;
+        }
+        cursor.skip_up_to_cols(fence_offset);
+        self.append_code_rest(id, cursor, line_offset, line_stop, next_line_start);
+        // As the general path ends a line: the block received it.
+        let blank = cursor.blank_from_here();
+        self.update_last_line_blank(id, Some(1), blank);
+        if !self.definition_tails.is_empty() {
+            self.track_definitions(id, blank);
+        }
+        true
     }
 
     /// Takes a line of plain paragraph text the short way, when every
