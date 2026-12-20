@@ -4174,3 +4174,50 @@ const SPECIAL_CHARS: [bool; 256] = {
     table[b'`' as usize] = true;
     table
 };
+
+#[cfg(test)]
+mod find_stop_tests {
+    use super::{SPECIAL_CHARS, find_stop};
+
+    /// Every placement of up to two stops in texts around the word
+    /// size, from every start, against a byte-at-a-time search.
+    #[test]
+    fn agrees_with_a_byte_at_a_time_search() {
+        let mut edges = [false; 256];
+        edges[0] = true;
+        edges[0xFF] = true;
+        edges[usize::from(b'*')] = true;
+        for stops in [SPECIAL_CHARS, edges] {
+            let first = (0..=255u8).find(|&byte| stops[usize::from(byte)]).unwrap();
+            let last = (0..=255u8)
+                .rev()
+                .find(|&byte| stops[usize::from(byte)])
+                .unwrap();
+            for fill in [b'a', 0x01, 0xFE, b' '] {
+                for len in 0..20 {
+                    for one in 0..=len {
+                        for two in one..=len {
+                            let mut bytes = vec![fill; len];
+                            if one < len {
+                                bytes[one] = first;
+                            }
+                            if two < len {
+                                bytes[two] = last;
+                            }
+                            for from in 0..=len {
+                                let naive = (from..len)
+                                    .find(|&at| stops[usize::from(bytes[at])])
+                                    .unwrap_or(len);
+                                assert_eq!(
+                                    find_stop(&bytes, from, &stops),
+                                    naive,
+                                    "{bytes:?} from {from}"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
