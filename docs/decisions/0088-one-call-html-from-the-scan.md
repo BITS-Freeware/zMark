@@ -100,6 +100,9 @@ pulldown-cmark converted 275 on the same machine.
   and strikethrough renders an extension's inline kind. Taking GFM
   onto this path needs the email pass folded into the scan and
   extension inline nodes rendered from the pool, a later decision.
+  (Amended by decision 0089: extensions that declare they need no
+  leaf's inline nodes, GFM's among them, take this path for every leaf
+  without an `@` or a `~`.)
 - The WebAssembly modules grow by 1.2 KiB gzipped (full, 432,377
   bytes) and 0.5 KiB (HTML, 193,513), inside their budgets.
 - The inline phase's setup and the return of its buffers are one
