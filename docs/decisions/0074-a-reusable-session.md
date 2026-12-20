@@ -46,6 +46,9 @@ that convert one document after another.
 - One code path: `parse_with` and `render_with` are a session's code run
   with empty storage, which allocates nothing until the parse needs it,
   so a one-off call costs no more than before.
+  Amended by decision 0088: with no extension registered, a session's
+  `to_html` renders inline content straight from the scan, a second
+  path held byte for byte to this one.
 - A session holds capacity, never document state. Link definitions,
   problems, an extension's dispatch tables and its per-parse state start
   fresh for each document. Emptied vectors change their element's

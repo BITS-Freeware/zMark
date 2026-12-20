@@ -13,7 +13,16 @@ assert_eq!(html, "<p>Hello, <em>world</em>!</p>\n");
 
 `Options::new()` gives plain CommonMark with raw HTML allowed, as the specification requires. Use `Options::safe()`, or sanitize the output, when the Markdown comes from someone you do not trust.
 
-To convert many short documents, such as comments or chat messages, keep a `Session`: it reuses its storage from one document to the next, which halves the cost of a one-line message.
+When you want only the HTML, `zmark_core::to_html` converts in one call. With no extensions registered it renders inline content straight from the parse without building those tree nodes, which takes about a fifth less work for the same HTML.
+
+```rust
+use zmark_core::extension::Options;
+
+let html = zmark_core::to_html("Hello, *world*!", &Options::safe()).expect("within the input limit");
+assert_eq!(html, "<p>Hello, <em>world</em>!</p>\n");
+```
+
+To convert many short documents, such as comments or chat messages, keep a `Session`: it reuses its storage from one document to the next, which takes about a quarter off the cost of a one-line message.
 
 ```rust
 use zmark_core::{Session, extension::Options};
