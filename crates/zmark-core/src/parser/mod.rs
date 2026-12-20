@@ -3458,7 +3458,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// item but the last, or any child of an item but the last child of the
     /// last item, ends with a blank line.
     fn finalize_list_tightness(&mut self, list_id: NodeId) {
-        let items = self.arena.children(list_id).to_vec();
+        let items = self.arena.children(list_id);
         let mut tight = true;
         'items: for (index, &item) in items.iter().enumerate() {
             let item_has_next = index + 1 < items.len();
@@ -3470,7 +3470,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 tight = false;
                 break;
             }
-            let subs = self.arena.children(item).to_vec();
+            let subs = self.arena.children(item);
             for (sub_index, &sub) in subs.iter().enumerate() {
                 let sub_has_next = sub_index + 1 < subs.len();
                 if (item_has_next || sub_has_next) && self.ends_with_blank_line(sub) {
