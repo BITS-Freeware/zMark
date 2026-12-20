@@ -89,11 +89,20 @@ fn hex_value(b: u8) -> u32 {
 }
 
 /// Looks up a named entity by its exact name; returns its replacement
-/// text.
+/// text. The five that XML has, which most documents use, are matched
+/// directly; any other is found by a binary search over the entries
+/// whose names begin with its first byte.
 fn lookup(name: &str) -> Option<&'static str> {
-    // A binary search over the entry indices; `entry` reads a name or a
-    // replacement text out of its packed string.
-    let (mut low, mut high) = (0, ENTITY_COUNT);
+    match name {
+        "amp" => return Some("&"),
+        "lt" => return Some("<"),
+        "gt" => return Some(">"),
+        "quot" => return Some("\""),
+        "apos" => return Some("'"),
+        _ => {}
+    }
+    let first = usize::from(*name.as_bytes().first()?);
+    let (mut low, mut high) = (usize::from(FIRST[first]), usize::from(FIRST[first + 1]));
     while low < high {
         let mid = low + (high - low) / 2;
         match entry(ENTITY_NAMES, &ENTITY_NAME_ENDS, mid).cmp(name) {
@@ -106,6 +115,30 @@ fn lookup(name: &str) -> Option<&'static str> {
     }
     None
 }
+
+/// Where the entries whose names begin with each byte start: those
+/// beginning with `b` are `FIRST[b]..FIRST[b + 1]`, since the names
+/// are sorted bytewise. Worked out when compiling.
+static FIRST: [u16; 257] = {
+    let names = ENTITY_NAMES.as_bytes();
+    let mut counts = [0u16; 257];
+    let mut index = 0;
+    while index < ENTITY_COUNT {
+        let start = if index == 0 {
+            0
+        } else {
+            ENTITY_NAME_ENDS[index - 1] as usize
+        };
+        counts[names[start] as usize + 1] += 1;
+        index += 1;
+    }
+    let mut byte = 1;
+    while byte < 257 {
+        counts[byte] += counts[byte - 1];
+        byte += 1;
+    }
+    counts
+};
 
 /// Entry `index` of a packed table: the text between the previous
 /// entry's end and its own.
@@ -143,4 +176,31 @@ pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
         rest = &rest[run..];
     }
     Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        ENTITY_COUNT, ENTITY_NAME_ENDS, ENTITY_NAMES, ENTITY_VALUE_ENDS, ENTITY_VALUES, entry,
+        lookup,
+    };
+
+    #[test]
+    fn every_entity_is_found_with_its_own_text() {
+        for index in 0..ENTITY_COUNT {
+            let name = entry(ENTITY_NAMES, &ENTITY_NAME_ENDS, index);
+            assert_eq!(
+                lookup(name),
+                Some(entry(ENTITY_VALUES, &ENTITY_VALUE_ENDS, index)),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_name_not_in_the_table_is_not_found() {
+        for name in ["", "ampx", "am", "AMp", "lT", "zzzz", "\u{e9}", "0", "~"] {
+            assert_eq!(lookup(name), None, "{name}");
+        }
+    }
 }
