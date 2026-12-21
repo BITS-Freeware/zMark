@@ -797,3 +797,21 @@ registered, within the wasm budget. GFM followed (decision 0089):
 extensions declare that they need no leaf's inline nodes, and only the
 leaves holding an email's `@` or a strikethrough `~` still build their
 trees.
+
+### M30: Inline cells that own nothing
+
+- A cell's text is a slice of the leaf's text or a range of one string
+  kept for decoded and replaced text, and an extension's node waits
+  beside the pool, so no cell has anything to drop and the pool
+  empties without a walk.
+
+**Done when:** dropping cells is gone from the profile of one-call
+HTML and output is unchanged.
+
+Built after M27 (decision 0091). Dropping cells was the largest
+source of mispredicted branches that pulldown-cmark does not have (37K
+of 543K on English prose). One-call HTML from a session takes 3.8%
+fewer instructions and 5% fewer mispredictions on English prose, and
+twenty timed READMEs take fewer instructions than pulldown-cmark. A
+session converts the 120 timed READMEs 9% faster in CommonMark, ahead
+of pulldown-cmark on this machine, and 7% faster with GFM.
