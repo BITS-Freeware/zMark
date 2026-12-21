@@ -675,7 +675,8 @@ features, not completion, and stay out of this roadmap.
 
 ## M23+: Toward the Top of the Charts
 
-The cross-engine battery (the public Markdown-Bench repository) puts
+The cross-engine battery
+([Markdown-Bench](https://github.com/BITS-Freeware/Markdown-Bench)) puts
 zMark at 240 MiB/s on READMEs in CommonMark and 172 with GFM, against
 375 and 364 for pulldown-cmark's SIMD build; a 98-byte comment takes
 1.4 µs against 0.65. The 2026-12-16 audit removed the concentrated
