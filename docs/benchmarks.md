@@ -348,12 +348,16 @@ the same way:
 | decision 0076     |   994,709 | 415,364 |
 | decision 0081     | 1,006,193 | 418,188 |
 | decisions 0077–0080 | 1,015,514 | 421,817 |
-| budget            | 1,048,576 | 442,368 |
+| decision 0091     | 1,045,812 | 434,538 |
+| decision 0092     | 1,049,673 | 436,223 |
+| budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
 | decision 0081     |   418,863 | 181,708 |
 | decisions 0077–0080 |   426,995 | 185,064 |
-| its budget        |   458,752 | 196,608 |
+| decision 0091     |   450,312 | 195,447 |
+| decision 0092     |   454,385 | 197,559 |
+| its budget        |   475,136 | 204,800 |
 
 The rows from "HTML module" on are the page-load module in
 `pkg/html/` (decision 0075): Markdown to HTML with every built-in extension, the options and
@@ -362,7 +366,12 @@ extensions, incremental updates or the other output formats. The
 "no C exports" row is the full module once it stopped exporting the C
 ABI's 27 entry points, which it never called. The engine audit's
 short ways for common lines and nodes (decision 0077) cost 14 KiB raw
-in the full module and 9 KiB in the HTML module.
+in the full module and 9 KiB in the HTML module. The performance
+milestones after it, through the one-call path's cells that own
+nothing (decision 0091), cost 30 KiB raw in the full module and 23 KiB
+in the HTML module, and rendering GFM from the inline scan (decision
+0092) 4 KiB more in each, which took both modules past a budget; both
+budgets were amended then.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

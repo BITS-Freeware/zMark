@@ -466,11 +466,13 @@ HTML for plain and GFM rendering, one problem per author mistake,
 unknown-extension rejection listing the valid names, NUL bytes as
 replacement characters, and empty documents. `scripts/check.sh` also
 enforces the size budget from decision 0029: the full `.wasm` stays
-under 1 MiB raw and 432 KiB (442,368 bytes) gzipped (amended by
-decision 0059 when the manifest parser joined the module, by decision
-0060 when the JSON, mdast and CommonMark exporters did, and in M20 when
-the deep-nesting fixes made them iterative), and the HTML module under
-448 KiB raw and 192 KiB (196,608 bytes) gzipped (decision 0075). It then packs the npm
+under 1,088 KiB (1,114,112 bytes) raw and 432 KiB (442,368 bytes)
+gzipped (amended by decision 0059 when the manifest parser joined the
+module, by decision 0060 when the JSON, mdast and CommonMark exporters
+did, in M20 when the deep-nesting fixes made them iterative, and by
+decision 0092 when GFM rendered from the inline scan), and the HTML
+module under 464 KiB (475,136 bytes) raw and 200 KiB (204,800 bytes)
+gzipped (decision 0075, amended by decision 0092). It then packs the npm
 package from the same glue, installs the tarball into an empty project,
 imports it by name and runs the harness against the installed copy
 (`scripts/pack-npm.sh`, decision 0057). There are no Rust unit tests inside

@@ -163,13 +163,14 @@ done
     exit 1
 }
 # The size budgets, the transfer size a page load pays. The full module
-# stays under decision 0029's 1 MiB raw and 432 KiB gzipped (amended in
-# m7-5 when the host-extension callback surface joined the module, in
+# stays under decision 0029's 1,088 KiB raw and 432 KiB gzipped (amended
+# in m7-5 when the host-extension callback surface joined the module, in
 # 0.3.0 when the editor built-ins did, in M17 when the manifest parser
-# did, in M18 when the JSON, mdast and CommonMark exporters did, and in
-# M20 when the deep-nesting fixes made them iterative; see decisions
-# 0029, 0059 and 0060). The HTML module stays under 448 KiB raw and
-# 192 KiB gzipped (decision 0075).
+# did, in M18 when the JSON, mdast and CommonMark exporters did, in M20
+# when the deep-nesting fixes made them iterative, and in M31 when GFM
+# rendered from the inline scan; see decisions 0029, 0059, 0060 and
+# 0092). The HTML module stays under 464 KiB raw and 200 KiB gzipped
+# (decision 0075, amended in M31).
 check_budget() {
     module=$1
     raw_budget=$2
@@ -185,8 +186,8 @@ check_budget() {
         exit 1
     }
 }
-check_budget "$pkg_tmp/zmark_bg.wasm" 1048576 442368
-check_budget "$pkg_tmp/html/zmark_bg.wasm" 458752 196608
+check_budget "$pkg_tmp/zmark_bg.wasm" 1114112 442368
+check_budget "$pkg_tmp/html/zmark_bg.wasm" 475136 204800
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs html
 node crates/zmark-wasm/node-tests/run.mjs

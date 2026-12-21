@@ -815,3 +815,22 @@ fewer instructions and 5% fewer mispredictions on English prose, and
 twenty timed READMEs take fewer instructions than pulldown-cmark. A
 session converts the 120 timed READMEs 9% faster in CommonMark, ahead
 of pulldown-cmark on this machine, and 7% faster with GFM.
+
+### M31: GFM from the scan
+
+- Strikethrough's nodes stream from the inline scan, and the autolink
+  extension links email addresses in each run of text the scan
+  gathers, so no GFM leaf goes through the tree for a `~` or an `@`.
+
+**Done when:** one-call HTML with GFM takes fewer instructions and
+mispredicts fewer branches on every measured document, and output is
+unchanged.
+
+Built after M30 (decision 0092). One-call HTML with GFM from a session
+takes 4.3% fewer instructions and mispredicts 4.3% fewer branches on
+the 256 KiB document, where GFM now costs 1.18 times CommonMark (from
+1.24), 3.2% fewer instructions on twenty timed READMEs and 3.8% fewer
+on English prose. A session converts the 120 timed READMEs about 3%
+faster with GFM. A search that skipped a `w` or `:` not followed by
+its pair cut mispredictions further but cost more instructions and
+time, and was dropped.

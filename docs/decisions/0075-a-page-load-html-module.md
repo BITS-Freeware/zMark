@@ -78,3 +78,14 @@ the 51 package cases are skipped by name and counted. The browser,
 Deno and WebKit runs stay on the full module, which shares all of the
 HTML module's code. `scripts/pack-npm.sh` imports both entry points
 from the installed tarball and runs each one's contract.
+
+## Amendment (2026-12-21): 464 KiB raw and 200 KiB gzipped
+
+Rendering GFM's strikethrough and email addresses from the inline scan
+(decision 0092) took the HTML module to 454,385 raw / 197,559 gzipped,
+from 450,312 / 195,447 after decision 0091: 951 bytes past the gzip
+budget. The new code is the one-call path's, the module's reason to
+exist, so it cannot move to the full module; two of its functions were
+rewritten smaller first. The budget is amended to 464 KiB raw (475,136
+bytes) and 200 KiB gzipped (204,800 bytes), leaving 20,751 raw and
+7,241 gzipped bytes of headroom.
