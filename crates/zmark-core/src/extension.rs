@@ -262,6 +262,13 @@ pub struct RenderedChild<'a> {
 /// 0076). The arena gives the hooks what they need to place the node:
 /// its parent, its siblings and its children, through
 /// [`Arena::parent`] and [`Arena::children`].
+///
+/// An inline node that one-call HTML renders straight from the inline
+/// scan (see [`Extension::inline_from_scan`]) has no place in a tree:
+/// its [`arena`](Self::arena) holds a stand-in for it alone, with no
+/// parent and no children, so [`index`](Self::index),
+/// [`previous`](Self::previous) and [`last_child`](Self::last_child)
+/// are `None` (decision 0092).
 #[derive(Debug, Clone, Copy)]
 pub struct StreamNode<'a> {
     arena: &'a Arena<'a>,
@@ -329,6 +336,26 @@ impl<'a> StreamNode<'a> {
     #[must_use]
     pub fn last_child(&self) -> Option<NodeId> {
         self.arena.children(self.id).last().copied()
+    }
+}
+
+/// One link [`Extension::text_links`] finds in a run of text: the
+/// bytes of the run it covers, which become the link's text, and where
+/// it points.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextLink {
+    /// The run's bytes the link covers, on character boundaries.
+    pub range: std::ops::Range<usize>,
+    /// The link's destination, as the tree's link node would hold it.
+    pub url: String,
+}
+
+impl TextLink {
+    /// A link over `range` of the run, to `url`.
+    #[must_use]
+    pub fn new(range: std::ops::Range<usize>, url: String) -> Self {
+        TextLink { range, url }
     }
 }
 
@@ -898,14 +925,49 @@ pub trait Extension: Send + Sync {
     /// - no render hook reads the nodes under a leaf block.
     ///
     /// A leaf still parses into the tree when its text holds a text
-    /// mark, or a trigger byte of an extension that declares
-    /// [`kinds`](Extension::kinds), or when an extension claimed it;
-    /// every leaf does when any registered extension answers false or
-    /// renders a paragraph, a heading or an inline kind through
-    /// [`render_kind`](Extension::render_kind). The HTML is the same
-    /// either way. Default false.
+    /// mark of an extension that does not
+    /// [`link_from_scan`](Extension::link_from_scan), or a trigger byte
+    /// of an extension with a [`kind`](Extension::kinds) the scan
+    /// cannot render, or when an extension claimed it; every leaf does
+    /// when any registered extension answers false or renders a
+    /// paragraph, a heading or an inline kind through
+    /// [`render_kind`](Extension::render_kind). The scan renders an
+    /// extension's nodes when every kind the extension declares is
+    /// listed in [`stream_kinds`](Extension::stream_kinds), holds
+    /// inline text or no children, and is rendered by no
+    /// [`render_kind`](Extension::render_kind) hook; their streaming
+    /// hooks then get a node with no place in a tree (see
+    /// [`StreamNode`]), and the extension's
+    /// [`inline_trigger`](Extension::inline_trigger) must make nodes
+    /// of its own kinds only. The HTML is the same either way. Default
+    /// false.
     fn inline_from_scan(&self) -> bool {
         false
+    }
+
+    /// Whether one-call HTML may render a leaf block whose text holds
+    /// one of this extension's [`text_marks`](Extension::text_marks)
+    /// straight from the inline scan, with
+    /// [`text_links`](Extension::text_links) linking its text, rather
+    /// than parse the leaf into the tree for
+    /// [`post_process`](Extension::post_process) (decision 0092).
+    /// Answer true only when [`inline_from_scan`](Extension::inline_from_scan)
+    /// does and all that `post_process` does to a leaf block is what
+    /// `text_links` describes. Default false.
+    fn link_from_scan(&self) -> bool {
+        false
+    }
+
+    /// The links [`post_process`](Extension::post_process) makes in
+    /// `text`, one run of adjacent text nodes outside any link, as the
+    /// pass would make them: each link's bytes of the run and its
+    /// destination, pushed to `links` in order and without overlap.
+    /// One-call HTML calls it for an extension that answers true to
+    /// [`link_from_scan`](Extension::link_from_scan), on the text runs
+    /// of leaf blocks that hold one of its text marks, and renders each
+    /// link as a link node with that text would be. Default none.
+    fn text_links(&self, text: &str, links: &mut Vec<TextLink>) {
+        let _ = (text, links);
     }
 
     /// Brings this extension's pass up to date over an incremental

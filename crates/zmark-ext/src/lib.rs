@@ -39,9 +39,9 @@ impl Extension for Strikethrough {
     }
 
     fn inline_from_scan(&self) -> bool {
-        // The trigger pushes a delimiter run and keeps nothing; the
-        // render hooks read only the node's kind. Leaves with a `~`
-        // parse into the tree, where the node is made.
+        // The trigger pushes a delimiter run of this extension's kind
+        // and keeps nothing; the render hooks read only the node's
+        // kind, so one-call HTML streams the node from the scan.
         true
     }
 

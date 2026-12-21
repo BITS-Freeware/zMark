@@ -145,6 +145,8 @@ fn render_into<'a>(
         saved: Vec::new(),
         captured: Vec::new(),
         fused,
+        linkers: &prepared.linkers,
+        stand_in: None,
     };
     for extension in options.extensions() {
         extension.begin_render();
@@ -383,6 +385,13 @@ pub(crate) struct Renderer<'a> {
     /// parses with as the leaf renders (decision 0088); `None` when
     /// the document holds its inline nodes.
     pub(crate) fused: Option<Fused<'a>>,
+    /// The extensions that link a scanned leaf's text (see
+    /// `Extension::link_from_scan`), in registration order.
+    pub(crate) linkers: &'a [usize],
+    /// The arena and node the streaming hooks of a node rendered from
+    /// the inline scan get for its place, made when the first such node
+    /// renders (decision 0092).
+    pub(crate) stand_in: Option<(Arena<'static>, NodeId)>,
 }
 
 /// The extension kinds a render found last, each by the address and
@@ -1366,7 +1375,9 @@ impl<'a> Renderer<'a> {
             }
         };
         let mut marked = false;
+        let links_text = !self.linkers.is_empty();
         match crate::inline::plain_run(text, fused.dispatch, &mut marked) {
+            Some(len) if marked && links_text => self.linked_text(&text[..len]),
             Some(len) => escape_html_into(&mut self.out, &text[..len]),
             None => crate::inline::render_inlines(
                 fused.session,
@@ -1374,6 +1385,7 @@ impl<'a> Renderer<'a> {
                 fused.link_defs,
                 fused.extensions,
                 fused.dispatch,
+                links_text,
                 self,
             ),
         }
@@ -1620,6 +1632,99 @@ impl crate::inline::InlineSink for Renderer<'_> {
 
     fn image_close(&mut self, link: &crate::node::LinkData<'_>) {
         Renderer::image_close(self, link);
+    }
+
+    fn ext_open(&mut self, node: &crate::extension::ExtNode) {
+        self.scanned_hooks(node, true);
+    }
+
+    fn ext_close(&mut self, node: &crate::extension::ExtNode) {
+        self.scanned_hooks(node, false);
+    }
+
+    fn linked_text(&mut self, text: &str) {
+        Renderer::linked_text(self, text);
+    }
+}
+
+impl Renderer<'_> {
+    /// Runs the streaming hooks of an extension node that one-call HTML
+    /// renders straight from the inline scan, which has no place in the
+    /// tree: the hooks get a stand-in for it (decision 0092). The kind
+    /// is looked up without the kind cache, whose keys are names that
+    /// live as long as the document, which this node's need not.
+    fn scanned_hooks(&mut self, node: &crate::extension::ExtNode, open: bool) {
+        let entry = self
+            .kinds
+            .iter()
+            .find(|(kind, _)| kind.as_str() == &*node.kind)
+            .and_then(|(_, entry)| entry.stream);
+        let Some(entry) = entry else {
+            debug_assert!(
+                false,
+                "a scanned extension node of a kind that does not stream"
+            );
+            return;
+        };
+        let (arena, id) = self.stand_in.get_or_insert_with(|| {
+            let mut arena = Arena::new();
+            let id = arena.alloc(Node::Document, crate::span::Span::default());
+            (arena, id)
+        });
+        let place = crate::extension::StreamNode::new(arena, *id, node, None);
+        for &index in &self.stream_kinds[entry as usize].1 {
+            let extension = &self.extensions[index];
+            if open {
+                extension.render_open(place, &mut self.out);
+            } else {
+                extension.render_close(place, &mut self.out);
+            }
+        }
+    }
+
+    /// Writes a run of a scanned leaf's text with the links the linking
+    /// extensions find in it, as their passes would split the tree's
+    /// text nodes (decision 0092).
+    fn linked_text(&mut self, text: &str) {
+        self.link_stretch(text, 0);
+    }
+
+    /// Writes `text` with the links that the linker at `from` and the
+    /// ones after it find: the linker reads the whole stretch, and each
+    /// stretch it leaves unlinked is a run of its own to the next, as
+    /// the next pass meets the text nodes on either side of a new link.
+    /// A link out of order, empty, overlapping or not on character
+    /// boundaries is left out.
+    fn link_stretch(&mut self, text: &str, from: usize) {
+        let Some(&index) = self.linkers.get(from) else {
+            escape_html_into(&mut self.out, text);
+            return;
+        };
+        let mut found = Vec::new();
+        self.extensions[index].text_links(text, &mut found);
+        let mut at = 0;
+        for link in found {
+            let range = link.range;
+            if range.start < at
+                || range.start >= range.end
+                || !text.is_char_boundary(range.start)
+                || text.get(range.end..).is_none()
+            {
+                continue;
+            }
+            self.link_stretch(&text[at..range.start], from + 1);
+            let data = crate::node::LinkData {
+                url: std::borrow::Cow::Owned(link.url),
+                title: None,
+                image: false,
+                reference: None,
+            };
+            Renderer::link_open(self, &data);
+            escape_html_into(&mut self.out, &text[range.clone()]);
+            self.out.push_str("</a>");
+            at = range.end;
+        }
+        self.link_stretch(&text[at..], from + 1);
     }
 }
 
