@@ -1,7 +1,8 @@
 //! The one-call HTML path with extensions (decision 0089): when every
 //! registered extension allows it, `Session::to_html` and `to_html`
 //! render each leaf block's inline content straight from the scan,
-//! except the leaves an extension needs in the tree. The HTML must be
+//! except the leaves an extension needs in the tree; strikethrough and
+//! email addresses render from the scan too (decision 0092). The HTML must be
 //! byte for byte what parsing and then rendering the tree gives, on
 //! every input, and through one session reused across documents.
 
@@ -12,7 +13,7 @@ use zmark_core::Session;
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::{
     AttrValue, CoreNode, Extension, InlineTriggerCtx, KindDecl, Name, Options, OverrideChildren,
-    RawHtml, StreamNode,
+    RawHtml, StreamNode, TextLink,
 };
 use zmark_core::parser::parse_with;
 
@@ -85,8 +86,8 @@ fn every_spec_example_matches_with_gfm_under_every_raw_html_policy() {
 #[test]
 fn leaves_with_marks_and_triggers_match_beside_scanned_leaves() {
     // Leaves with an `@` (the email pass) or a `~` (strikethrough's
-    // nodes) parse into the tree; their neighbors, in the same list,
-    // quote, and table, render from the scan.
+    // nodes) render from the scan as well as their neighbors, in the
+    // same list, quote, and table, do.
     let inputs = strings(&[
         "plain *text*\n\nmail alice@example.com now\n\nmore **text**\n",
         "- one\n- two ~~gone~~\n- three [link](/u)\n- alice@example.com\n",
@@ -138,8 +139,186 @@ fn a_reference_budget_spent_out_of_order_gives_the_parse_html() {
     );
 }
 
+#[test]
+fn emails_and_strikethrough_from_the_scan_match_the_tree() {
+    // Where an address starts, ends, and stops linking: escapes and
+    // character references join the run as the tree's adjacent text
+    // nodes do; links, images, code, and emphasis end it.
+    let inputs = strings(&[
+        "a\\_b@example.com and a\\.b@example.com\\.\n",
+        "alice&#64;example.com, a&#95;b@example.com, alice@example&#46;com\n",
+        "x@y.d@p.example and x@y.example@z\n",
+        "mailto:alice@example.com xmpp:alice@example.com/home mailto:@example.com\n",
+        "[alice@example.com](/u) and [text alice@example.com more](/v)\n",
+        "![alice@example.com](/i.png) and ![a *b* alice@example.com](/j.png)\n",
+        "~~alice@example.com~~ and ~bob@example.com~ and ~~~c@example.com~~~\n",
+        "*alice*@example.com and alice@*example.com* and **a**b@example.com\n",
+        "alice@example.com. alice@example.com- (alice@example.com) alice@example.c\n",
+        "@example.com, a@b, a@b.c_, a@b.c-, a@-b.com, a.@b.com\n",
+        "<alice@example.com> and <mailto:alice@example.com> and `alice@example.com`\n",
+        "www.example.com/alice@example.com and https://example.com/?to=alice@example.com\n",
+        "one alice@example.com\\\nbob@example.com  \ncarol@example.com\nend\n",
+        "~~a ~~b~~ c~~ and ~a~~b~ and foo~bar~baz and ~~ spaced ~~\n",
+        "# alice@example.com ~~gone~~\n\n| a@example.com | ~~b~~ |\n| - | - |\n| c@example.com | d |\n",
+        "- [ ] alice@example.com ~~done~~\n- [x] ~bob~@example.com\n",
+        "é@example.com and alice@exämple.com and ålice@example.com\n",
+        "alice@example.com <b>x</b> bob@example.com <!-- c@example.com -->\n",
+    ]);
+    assert_same(&inputs, &gfm());
+    let mut escaped = gfm();
+    escaped.raw_html(RawHtml::Escape);
+    assert_same(&inputs, &escaped);
+    // Each address above links once, in the scanned leaf as in the tree.
+    let html = Session::new()
+        .to_html(&inputs[0], &gfm())
+        .expect("no limit set")
+        .to_owned();
+    assert_eq!(
+        html,
+        "<p><a href=\"mailto:a_b@example.com\">a_b@example.com</a> and \
+         <a href=\"mailto:a.b@example.com\">a.b@example.com</a>.</p>\n"
+    );
+}
+
+/// Records where its node is when it streams: on the one-call path an
+/// inline node has no place in a tree (decision 0092).
+struct Placed;
+
+impl Extension for Placed {
+    fn name(&self) -> &str {
+        "placed"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        vec![KindDecl {
+            kind: "placed".to_owned(),
+            container: true,
+            inline_text: true,
+            attrs: Vec::new(),
+        }]
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        b"^"
+    }
+
+    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
+        let run = ctx.scan_run();
+        if run.can_open || run.can_close {
+            ctx.push_delim(&run, Name::from_static("placed"));
+        }
+    }
+
+    fn stream_kinds(&self) -> Vec<String> {
+        vec!["placed".to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        let arena = node.arena();
+        let placed = arena.parent(node.id()).is_some();
+        let alone =
+            node.index().is_none() && node.previous().is_none() && node.last_child().is_none();
+        out.push_str(&format!(
+            "<mark data-placed=\"{placed}\" data-alone=\"{alone}\">"
+        ));
+    }
+
+    fn render_close(&self, _node: StreamNode<'_>, out: &mut String) {
+        out.push_str("</mark>");
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_scanned_node_streams_with_no_place_in_a_tree() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Placed));
+    let src = "a ^b^ c\n";
+    assert_eq!(
+        tree_html(src, &options),
+        "<p>a <mark data-placed=\"true\" data-alone=\"false\">b</mark> c</p>\n"
+    );
+    let expected = "<p>a <mark data-placed=\"false\" data-alone=\"true\">b</mark> c</p>\n";
+    assert_eq!(
+        Session::new().to_html(src, &options).expect("no limit set"),
+        expected
+    );
+    assert_eq!(
+        zmark_core::to_html(src, &options).expect("no limit set"),
+        expected
+    );
+}
+
+/// Links every `%` with a set of links that break the hook's contract,
+/// in which one-call HTML keeps only the well-formed ones.
+struct Careless;
+
+impl Extension for Careless {
+    fn name(&self) -> &str {
+        "careless"
+    }
+
+    fn text_marks(&self) -> &[u8] {
+        b"%"
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        true
+    }
+
+    fn link_from_scan(&self) -> bool {
+        true
+    }
+
+    fn text_links(&self, text: &str, links: &mut Vec<TextLink>) {
+        let Some(at) = text.find('%') else {
+            return;
+        };
+        let end = text.len();
+        for range in [
+            at..at + 1,
+            0..1,
+            at..at,
+            at + 1..end + 5,
+            at + 1..at + 2,
+            at + 1..end,
+        ] {
+            links.push(TextLink::new(range, "/p".to_owned()));
+        }
+    }
+}
+
+#[test]
+fn links_out_of_order_empty_overlapping_or_off_the_text_are_left_out() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Careless));
+    // `é` takes two bytes, so the link that ends after its first lies
+    // between characters; the one after it covers the whole character.
+    for (src, expected) in [
+        (
+            "ab%cd\n",
+            "<p>ab<a href=\"/p\">%</a><a href=\"/p\">c</a>d</p>\n",
+        ),
+        (
+            "ab%é\n",
+            "<p>ab<a href=\"/p\">%</a><a href=\"/p\">é</a></p>\n",
+        ),
+        ("no mark here\n", "<p>no mark here</p>\n"),
+    ] {
+        assert_eq!(
+            Session::new().to_html(src, &options).expect("no limit set"),
+            expected,
+            "input {src:?}"
+        );
+    }
+}
+
 /// A tag extension: `#word` becomes a node of its own kind, streamed
-/// as a span, which the one-call path cannot write from the scan.
+/// as a span, which the one-call path writes from the scan when the
+/// extension allows it (decision 0092).
 struct Tags {
     scan: bool,
 }
@@ -305,6 +484,10 @@ fn gfm_markdownish() -> impl Strategy<Value = String> {
         Just("\\"),
         Just("@"),
         Just("alice@example.com"),
+        Just("&#64;"),
+        Just("mailto:"),
+        Just("b.c"),
+        Just("."),
         Just("www.example.com"),
         Just("https://example.com/a"),
         Just(":"),
