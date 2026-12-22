@@ -19,6 +19,17 @@ they are dominated by process spawn cost and serve only as a floor.
 Results are medians over 100 samples per document; the summary number
 is the geometric mean of the per-document throughputs.
 
+## The Cross-Engine Battery
+
+Several entries below cite the cross-engine battery. It is
+[Markdown-Bench](https://github.com/BITS-Freeware/Markdown-Bench), a
+separate public project that runs zMark and 21 other Markdown engines on
+the same documents at like settings and measures conformance, agreement
+on real documents, throughput, memory, startup, instruction counts, and
+worst-case inputs. zMark's developers wrote it, and it is maintained
+apart from zMark so that every engine is treated alike. Its README says
+how to run it and what its numbers can and cannot show.
+
 ## Results
 
 ### 2026-11-13 — first recorded run (before M4 optimization)
