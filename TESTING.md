@@ -42,7 +42,9 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
 | Round trip | `format` is idempotent and keeps the rendered HTML the same, for the core and with built-in and loaded extensions: every CommonMark and built-in spec example (with its own extension, the GFM set, every built-in and none), the conformance kit's behavior packages, the fuzz seed corpus, and seeded generated documents under seven extension sets | `crates/zmark-writer/tests/` | every CI run |
 | JSON schema | Every JSON tree validates against the published schema | `crates/zmark-json/tests/schema.rs` | every CI run |
-| Extension sandbox | Hostile extensions are stopped by fuel and memory limits | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/src/tests/hostile.rs` | every CI run |
+| Hostile hooks | An extension that answers every hook from random bytes and misuses every context method cannot make the parser or the renderers panic, or a span leave the source; what hooks repeat stays bounded (decision 0094) | `crates/zmark-core/tests/hostile_hooks.rs`, `hook_bounds.rs` | every CI run |
+| Shared options | Documents parsed and rendered with one set of options on several threads, and inside one another's hooks, get the output, problems, and line ids they get alone (decision 0093) | `crates/zmark-core/tests/run_instances.rs`, `crates/zmark-ext/tests/shared_options.rs`, `crates/zmark-ffi/tests/shared_options.rs` | every CI run |
+| Extension sandbox | Hostile extensions are stopped by the fuel and memory limits of a call, of a component, and of a document | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/src/tests/hostile.rs` | every CI run |
 | Benchmarks | Speed against the corpus and other engines | `crates/zmark-bench/benches/` (`criterion`, `iai-callgrind`), corpus and baseline in `bench/` | instruction counts every CI run; wall clock locally |
 | Mutation testing | The tests notice when the code is changed | `cargo-mutants` | before each release, results below |
 | Coverage | Which lines no test reaches | `cargo-llvm-cov` | every CI run, threshold enforced |
@@ -831,7 +833,7 @@ None of them is labeled a zMark bug. The built-in extensions' own choices of ref
 
 ## Results
 
-All eleven targets run for three minutes each in the Fuzz workflow on
+All twelve targets run for three minutes each in the Fuzz workflow on
 every pull request and every push to `main`, from their committed
 seeds. The hour-long runs recorded so far:
 

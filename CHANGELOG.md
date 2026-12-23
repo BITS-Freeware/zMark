@@ -10,6 +10,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Extension::parse_instance`, `Extension::render_instance`, and
+  `CodeHighlighter::instance` (decision 0093): an extension that keeps
+  something from one hook to the next answers with an instance for one
+  parse or one render, so documents handled at the same time, or one
+  inside another's hook, stay apart. The built-in footnotes, component
+  extensions, and host extensions do.
+- `Arena::set_attrs` sets an extension node's attributes in place.
+- A budget for a component extension's calls over one parse or render
+  (decision 0095), beside the limits on each call.
 - `Extension::inline_from_scan` (decision 0089): an extension declares
   that it needs no leaf block's inline nodes beyond the leaves its text
   marks and node-making trigger bytes point to. With such extensions,
@@ -473,6 +482,29 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- **One set of options serves several threads and nested renders.**
+  Footnotes of one document could appear in another when both rendered
+  with one `Options` at the same time, and in a document rendered inside
+  a hook; a component extension's or host extension's state and errors
+  crossed the same way (decision 0093).
+- An extension that misuses the hook contexts can no longer make the
+  parser panic: `unput` stops at a delimiter run or bracket that may
+  still match, `scan_run` after the trigger was consumed gives an empty
+  run, and counts stay on character boundaries (decision 0094).
+- A NUL in a prefix an extension consumed no longer shifts the spans of
+  what follows it on the line.
+- The CommonMark writer keeps the nesting of a list that starts a list
+  item, and round-trips more shapes: an empty item before a list,
+  a lone tag that would start an HTML block, a definition before a
+  paragraph continuation, a heading that needs more than one line, and
+  numbers and dashes that would start a list or a break.
+- `zmark render`, `check`, and `format` refuse packages that declare a
+  conflict with each other or with an enabled built-in, as `ext check`
+  did, and every command refuses two extensions that declare the same
+  node kind.
+- The package loader holds `spec.md` to the format's 4 MiB.
+- A document that is rendered again and again lists a hook that fails
+  each time once in its problems.
 - After a session had parsed about 16.7 million leaf blocks, a code
   span that followed an unclosed backtick run in the same block stayed
   literal text: the backtick memo's entries keep the low 24 bits of a
@@ -605,6 +637,16 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Security
 
+- Inputs that took quadratic time no longer do: many lines in many
+  extension containers, nested brackets under a bracket hook, long lines
+  of a host's or component's trigger bytes, highlight and strikethrough
+  runs side by side, and attribute lists. The CommonMark writer's output
+  for nested containers with lazy lines grows with the source, not with
+  its square (decision 0094).
+- A component extension's memory limit covers all its memories and
+  tables together and what a call returns, and a parse or a render has a
+  budget over all its calls (decision 0095).
+- A package's `[wasm] path` must stay inside the package.
 - One long link reference definition and many short references no
   longer write an output quadratic in the input (16 MiB of HTML from
   a small document, under `Options::safe()` too): reference expansion
