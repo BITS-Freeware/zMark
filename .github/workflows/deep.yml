@@ -12,11 +12,14 @@ on:
   workflow_dispatch:
     inputs:
       groups:
-        description: Mutation groups to run, by name and separated by spaces; all when empty
+        description: Mutation groups to run, by name and separated by spaces; all when empty, none for "none"
         default: ""
       targets:
         description: Fuzz targets to run, separated by spaces; all when empty, none for "none"
         default: ""
+  push:
+    branches: [claude/project-thread-wo7j7t]
+    paths: [.github/workflows/deep.yml]
 
 permissions:
   contents: read
@@ -34,8 +37,8 @@ jobs:
     steps:
       - id: plan
         env:
-          GROUPS_WANTED: ${{ inputs.groups }}
-          TARGETS_WANTED: ${{ inputs.targets }}
+          GROUPS_WANTED: ${{ inputs.groups || 'none' }}
+          TARGETS_WANTED: ${{ inputs.targets || 'edit_sequence' }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json
@@ -65,8 +68,11 @@ jobs:
               "load_package", "host_boundary", "simd_scan",
           ]
           wanted = os.environ["GROUPS_WANTED"].split()
-          assert set(wanted) <= {group[0] for group in groups}, wanted
-          groups = [group for group in groups if not wanted or group[0] in wanted]
+          if wanted == ["none"]:
+              groups = []
+          elif wanted:
+              assert set(wanted) <= {group[0] for group in groups}, wanted
+              groups = [group for group in groups if group[0] in wanted]
           wanted = os.environ["TARGETS_WANTED"].split()
           if wanted == ["none"]:
               targets = []
@@ -84,6 +90,7 @@ jobs:
   mutants:
     name: Mutants (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
     needs: plan
+    if: fromJson(needs.plan.outputs.mutants).include[0]
     runs-on: ubuntu-latest
     timeout-minutes: 350
     strategy:

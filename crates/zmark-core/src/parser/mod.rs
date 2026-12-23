@@ -628,7 +628,7 @@ struct Parser<'a, 'ext> {
     line_is_src: bool,
     /// How far into the current line `source_past_nuls` has walked: a
     /// position in the line and the source bytes it stands for; reset for
-    /// every line.
+    /// every line with a NUL.
     nul_walk: std::cell::Cell<(usize, usize)>,
     /// The maps from text-buffer offsets back to source offsets, for
     /// the inline texts that are not a stretch of the source, filed
@@ -1218,6 +1218,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // source, so the parser must not borrow source bytes for it.
             let replaced;
             let line: &[u8] = if has_nul {
+                self.nul_walk.set((0, 0));
                 let mut out = Vec::with_capacity(line.len() + 16);
                 let mut run_start = 0usize;
                 for (i, &b) in line.iter().enumerate() {
@@ -1242,7 +1243,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         let root = self.open[0].id;
         let prepared = self.prepared;
-        self.nul_walk.set((0, 0));
         match (self.defer_inlines, self.extensions, &prepared.scan) {
             (true, None, _) => {
                 // The leaves' inline content parses as it renders, with

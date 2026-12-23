@@ -54,9 +54,25 @@ fn check(source: &str) {
 
 #[test]
 fn a_nul_has_the_spans_of_the_character_it_stands_for() {
-    const PIECES: [&str; 16] = [
-        "\0", "\0", "a", " ", "\t", "\n", "\n", "> ", "- ", "# ", "*", "`", "[a]", ": ", "(b)",
+    const PIECES: [&str; 18] = [
+        "\0",
+        "\0",
+        "a",
+        " ",
+        "\t",
+        "\n",
+        "\n",
+        "> ",
+        "- ",
+        "# ",
+        "*",
+        "`",
+        "[a]",
+        ": ",
+        "(b)",
         "\n===\n",
+        "\n        ",
+        "\n> > > > ",
     ];
     // xorshift64, seeded so that a failure repeats.
     let mut state = 0x5eed_u64;
@@ -70,5 +86,19 @@ fn a_nul_has_the_spans_of_the_character_it_stands_for() {
         let count = 2 + below(9);
         let source: String = (0..count).map(|_| PIECES[below(PIECES.len())]).collect();
         check(&source);
+    }
+}
+
+/// The place found on one line is not where the next line starts from.
+/// The fuzz target `edit_sequence` found the paragraph's text two bytes
+/// too early after a heading with a NUL.
+#[test]
+fn a_line_with_a_nul_is_measured_from_its_own_start() {
+    for source in [
+        "# a\0\n\nb\n        c\0d\n",
+        "a\0\n\n> > > > b\0\n",
+        "## \0\0\n        \0\n",
+    ] {
+        check(source);
     }
 }
