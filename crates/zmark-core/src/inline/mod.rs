@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
 use crate::parser::gathered::within;
+pub(crate) use entities::unescape;
 use unicode::{is_ascii_punct_byte, is_punct_or_symbol, is_space};
 
 /// The longest link label the inline phase will scan.
@@ -2945,14 +2946,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 };
                 let endall = endtitle + scan_spacechars(self.bytes, endtitle);
                 if self.bytes.get(endall) == Some(&b')') {
-                    let title_raw = if endtitle > starttitle {
-                        Some(&self.input[starttitle..endtitle])
-                    } else {
-                        None
-                    };
                     matched = Some((
-                        clean_url(&self.input[url_start..url_start + url_len]),
-                        title_raw.and_then(clean_title),
+                        // Whitespace at either end stays; only angle
+                        // brackets let a destination have it.
+                        unescape(&self.input[url_start..url_start + url_len]),
+                        (endtitle > starttitle)
+                            .then(|| clean_title(&self.input[starttitle..endtitle])),
                     ));
                     self.pos = endall + 1;
                 }
@@ -3749,12 +3748,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans raw inline HTML starting at the byte after a `<`.
     /// Returns the total length including that `<`.
     fn scan_inline_html(&mut self) -> Option<usize> {
-        let len = self.bytes.len();
         let &c = self.bytes.get(self.pos)?;
         let at = |i: usize| self.bytes.get(i).copied();
-        // A construct of `total` bytes starting at the `<` (index `pos - 1`)
-        // must fit inside the input.
-        let fits = |total: usize| self.pos - 1 + total <= len;
         if c == b'!' {
             if at(self.pos + 1) == Some(b'-') && at(self.pos + 2) == Some(b'-') {
                 // The two minimal comments HTML5 accepts, then full ones.
@@ -3765,51 +3760,38 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     return Some(6);
                 }
                 if !self.skip_comment {
-                    if let Some(body) = scan_html_comment(self.bytes, self.pos + 3) {
-                        let total = body + 7; // `<!--` + body + `-->`
-                        if fits(total) {
-                            return Some(total);
-                        }
+                    if let Some(body) = find_closer(self.bytes, self.pos + 3, b"-->") {
+                        return Some(body + 7); // `<!--` + body + `-->`
                     }
-                    // No closing `-->` anywhere: later `<!--` scans would
-                    // fail again, so remember that.
+                    // No `-->` from here on, so none for a later opener:
+                    // not scanned for again.
                     self.skip_comment = true;
                 }
                 return None;
             }
             if at(self.pos + 1) == Some(b'[') {
-                if !self.skip_cdata {
-                    if let Some(body) = scan_html_cdata(self.bytes, self.pos + 2) {
-                        let total = body + 6; // `<![` + body + `]]>`
-                        if fits(total) {
-                            return Some(total);
-                        }
-                        // The body ran to the end of the text with no
-                        // `]]>`: an opener after this one would run
-                        // there too, so none is scanned again.
-                        self.skip_cdata = true;
+                const PREFIX: &[u8] = b"CDATA[";
+                let body_start = self.pos + 2 + PREFIX.len();
+                if !self.skip_cdata && self.bytes[self.pos + 2..].starts_with(PREFIX) {
+                    if let Some(body) = find_closer(self.bytes, body_start, b"]]>") {
+                        return Some(body + 12); // `<![CDATA[` + body + `]]>`
                     }
+                    self.skip_cdata = true;
                 }
                 return None;
             }
-            if !self.skip_declaration {
-                if let Some(body) = scan_html_declaration(self.bytes, self.pos + 1) {
-                    let total = body + 3; // `<!` + body + `>`
-                    if fits(total) {
-                        return Some(total);
-                    }
-                    self.skip_declaration = true;
+            if !self.skip_declaration && at(self.pos + 1).is_some_and(|b| b.is_ascii_alphabetic()) {
+                if let Some(body) = find_closer(self.bytes, self.pos + 1, b">") {
+                    return Some(body + 3); // `<!` + body + `>`
                 }
+                self.skip_declaration = true;
             }
             return None;
         }
         if c == b'?' {
             if !self.skip_pi {
-                // An empty processing instruction body is allowed.
-                let body = scan_html_pi(self.bytes, self.pos + 1).unwrap_or(0);
-                let total = body + 4; // `<?` + body + `?>`
-                if fits(total) {
-                    return Some(total);
+                if let Some(body) = find_closer(self.bytes, self.pos + 1, b"?>") {
+                    return Some(body + 4); // `<?` + body + `?>`
                 }
                 self.skip_pi = true;
             }
@@ -3895,19 +3877,19 @@ fn scan_spacechars(bytes: &[u8], start: usize) -> usize {
     i - start
 }
 
-/// Scans a link destination. Returns the total bytes consumed (including
-/// pointy brackets when present), the content's start and its length.
-fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
+/// Scans a link destination, of an inline link or of a definition.
+/// Returns the total bytes consumed (including pointy brackets when
+/// present), the content's start and its length. A bare destination may
+/// come back empty, where another part or the end of the link stands in
+/// its place.
+pub(crate) fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
     let len = bytes.len();
     let mut i = start;
     if bytes.get(i) == Some(&b'<') {
         i += 1;
         while i < len {
             match bytes[i] {
-                b'>' => {
-                    i += 1;
-                    break;
-                }
+                b'>' => return Some((i + 1 - start, start + 1, i - start - 1)),
                 // A backslash escapes ASCII punctuation only. Before any
                 // other byte it is a backslash, and the byte is read on
                 // its own: a line ending there ends the scan like any
@@ -3923,10 +3905,7 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
                 _ => i += 1,
             }
         }
-        if i >= len {
-            return None;
-        }
-        Some((i - start, start + 1, i - 2 - start))
+        None
     } else {
         // A bare destination: balanced parentheses, no unescaped spaces,
         // backslash escapes.
@@ -3960,7 +3939,7 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
                 i += 1;
             }
         }
-        if i >= len || nb_parens != 0 {
+        if nb_parens != 0 {
             return None;
         }
         Some((i - start, start, i - start))
@@ -3969,7 +3948,7 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
 
 /// Scans a link title in single quotes, double quotes or parentheses.
 /// Returns the number of bytes consumed, including the quotes.
-fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
     let len = bytes.len();
     let open = *bytes.get(start)?;
     let close = match open {
@@ -3995,7 +3974,7 @@ fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
 
 /// Scans a link label. Returns the raw label text and the number of bytes
 /// consumed, including the brackets. Unescaped brackets are not allowed.
-fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
+pub(crate) fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
     let bytes = input.as_bytes();
     let len = bytes.len();
     if bytes.get(start) != Some(&b'[') {
@@ -4031,136 +4010,20 @@ fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
-/// Decodes every HTML entity in `text` using the full entity table.
-pub(crate) fn unescape_entities(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        rest = &rest[amp + 1..];
-        if let Some((decoded, len)) = entities::scan_entity(rest) {
-            out.push_str(&decoded);
-            rest = &rest[len..];
-        } else {
-            out.push('&');
-        }
-    }
-    out.push_str(rest);
-    out
+/// Cleans a link title as scanned, with its quotes: takes them off, then
+/// resolves escapes and character references.
+pub(crate) fn clean_title(title: &str) -> Cow<'_, str> {
+    unescape(&title[1..title.len() - 1])
 }
 
-/// Resolves a link label's escapes the way the reference reads labels: one
-/// pass where a backslash before ASCII punctuation yields the character
-/// and a character reference decodes, with the backslash winning where
-/// both could apply. `a\&b` is `a&b`, `a&amp;b` is `a&b`, and a backslash
-/// before a non-punctuation character stays literal.
-pub(crate) fn decode_label(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if bytes.get(i + 1).is_some_and(|b| b.is_ascii_punctuation()) => {
-                out.push(bytes[i + 1] as char);
-                i += 2;
-            }
-            b'&' => match entities::scan_entity(&raw[i + 1..]) {
-                Some((decoded, len)) => {
-                    out.push_str(&decoded);
-                    i += 1 + len;
-                }
-                None => {
-                    out.push('&');
-                    i += 1;
-                }
-            },
-            _ => {
-                let ch = raw[i..].chars().next().expect("a byte inside a char");
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-    }
-    out
-}
-
-/// Cleans a link destination: trims whitespace, decodes entities, then
-/// removes backslash escapes.
-pub(crate) fn clean_url(url: &str) -> Cow<'_, str> {
-    // The trim follows the reference's `cmark_isspace`, whose class is
-    // the spec's whitespace definition: vertical tab and form feed are
-    // whitespace and trim away.
-    let trimmed =
-        url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    unescape_all(trimmed)
-}
-
-/// Cleans a link title: removes the surrounding quotes when present, then
-/// decodes entities and removes backslash escapes.
-pub(crate) fn clean_title(title: &str) -> Option<Cow<'_, str>> {
-    let bytes = title.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    let inner = match (bytes.first(), bytes.last()) {
-        (Some(&b'\''), Some(&b'\'')) | (Some(&b'('), Some(&b')')) | (Some(&b'"'), Some(&b'"'))
-            if bytes.len() >= 2 =>
-        {
-            &title[1..title.len() - 1]
-        }
-        _ => title,
-    };
-    Some(unescape_all(inner))
-}
-
-/// Cleans an autolink destination: trims, prepends `mailto:` for email
-/// autolinks, then decodes entities.
+/// Cleans an autolink destination: decodes entities, and prepends
+/// `mailto:` for email autolinks.
 fn clean_autolink(url: &str, is_email: bool) -> Cow<'_, str> {
-    // The trim follows the reference's `cmark_isspace`, whose class is
-    // the spec's whitespace definition: vertical tab and form feed are
-    // whitespace and trim away.
-    let trimmed =
-        url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    let decoded = entities::unescape_html_f(trimmed);
+    let decoded = entities::unescape_html_f(url);
     if is_email {
         Cow::Owned(format!("mailto:{decoded}"))
     } else {
         decoded
-    }
-}
-
-/// Removes backslashes that escape ASCII punctuation, copying the text
-/// between them a run at a time; text without one comes back borrowed.
-fn unescape_backslashes(text: &str) -> Cow<'_, str> {
-    if !text.contains('\\') {
-        return Cow::Borrowed(text);
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut run = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && is_ascii_punct_byte(bytes[i + 1]) {
-            // Both bytes are ASCII, so the run ends on a boundary.
-            out.push_str(&text[run..i]);
-            out.push(char::from(bytes[i + 1]));
-            i += 2;
-            run = i;
-        } else {
-            i += 1;
-        }
-    }
-    out.push_str(&text[run..]);
-    Cow::Owned(out)
-}
-
-/// Decodes entities, then removes backslash escapes; text holding
-/// neither comes back borrowed.
-fn unescape_all(text: &str) -> Cow<'_, str> {
-    let decoded = entities::unescape_html_f(text);
-    match unescape_backslashes(&decoded) {
-        Cow::Borrowed(_) => decoded,
-        Cow::Owned(unescaped) => Cow::Owned(unescaped),
     }
 }
 
@@ -4250,145 +4113,31 @@ fn scan_autolink_email(bytes: &[u8], start: usize) -> Option<usize> {
     Some(i + 1 - start)
 }
 
-/// Scans one domain label of an email autolink.
+/// Scans one domain label of an email autolink: at most 63 letters,
+/// digits and hyphens, with a letter or digit at each end. Returns the
+/// label's end.
 fn scan_email_domain_label(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    if !bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric()) {
-        return None;
+    let label = &bytes[start..];
+    let is_label_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-';
+    let len = label.iter().take_while(|b| is_label_byte(b)).count();
+    // No byte after the run can belong to a domain, so a run that is too
+    // long or has a hyphen at an end is no label, whole or in part.
+    if (1..=63).contains(&len) && label[0] != b'-' && label[len - 1] != b'-' {
+        Some(start + len)
+    } else {
+        None
     }
-    i += 1;
-    let mut run = 0usize;
-    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') && run < 62 {
-        i += 1;
-        run += 1;
-    }
-    if run >= 2 && bytes[i - 1] == b'-' {
-        // The label must end in an alphanumeric, not a hyphen: back up one.
-        i -= 1;
-    }
-    Some(i)
 }
 
-/// Scans an HTML comment body (after `<!--`). Returns the length of the
-/// body, excluding the `<!--` prefix and `-->` suffix.
-fn scan_html_comment(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    while i < len {
-        // Runs of non-dash non-NUL characters, a dash followed by a
-        // non-dash, or two dashes followed by anything but `>`. A NUL
-        // byte is not comment content in the reference scanner.
-        if bytes[i] == 0 {
-            return None;
-        }
-        if bytes[i] != b'-' {
-            while i < len && bytes[i] != b'-' && bytes[i] != 0 {
-                i += 1;
-            }
-        } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            match bytes.get(i + 2) {
-                Some(&b'>') => return Some(i - start),
-                // `--` followed by any other byte (a dash included) is
-                // comment content, as in the reference scanner.
-                Some(&b) if b != 0 => i += 3,
-                _ => return None,
-            }
-        } else if bytes.get(i + 1).is_some_and(|&b| b != b'-' && b != 0) {
-            i += 2;
-        } else {
-            // A dash at end of input.
-            return None;
-        }
-    }
-    None
-}
-
-/// Scans a processing instruction body (after `<?`). Returns the body's
-/// length, excluding the `?>` suffix.
-fn scan_html_pi(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    while i < len {
-        // A NUL byte cannot appear in the instruction body.
-        if bytes[i] == 0 {
-            return None;
-        }
-        if bytes[i] == b'?' {
-            if bytes.get(i + 1) == Some(&b'>') {
-                return Some(i - start);
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    // An unterminated instruction matches only at end of input; the
-    // caller's fit check then rejects it.
-    Some(i - start)
-}
-
-/// Scans an HTML declaration body (after `<!`). Returns the body's length,
-/// excluding the `>` suffix.
-fn scan_html_declaration(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    while i < len && bytes[i].is_ascii_alphabetic() {
-        i += 1;
-    }
-    if i == start {
-        return None;
-    }
-    // The declaration body stops at `>` and cannot contain a NUL byte.
-    while i < len && bytes[i] != b'>' {
-        if bytes[i] == 0 {
-            return None;
-        }
-        i += 1;
-    }
-    Some(i - start)
-}
-
-/// Scans a CDATA body (after `<![`). Returns the length of the body the
-/// reference's scanner takes, `None` when the text does not go on with
-/// `CDATA[`. The body stops at the closing `]]>`, which the scan does
-/// not check for: it stops as well where the text ends first, so the
-/// caller's fit check is what tells a closed section from an unclosed
-/// one, and an unclosed one says that every later opener is unclosed
-/// too.
-fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
-    const PREFIX: &[u8] = b"CDATA[";
-    if bytes.len() < start + PREFIX.len() || &bytes[start..start + PREFIX.len()] != PREFIX {
-        return None;
-    }
-    let mut i = start + PREFIX.len();
-    let len = bytes.len();
-    // Runs of bytes that are no `]`, a `]` before a byte that is no
-    // `]`, and `]]` before a byte that is no `>`. A NUL byte is not
-    // section content in the reference scanner; it ends the body like
-    // the end of the text does, so the body is measured as if the text
-    // ended there.
-    while i < len {
-        if bytes[i] == 0 {
-            return Some(len - start);
-        }
-        if bytes[i] != b']' {
-            while i < len && bytes[i] != b']' && bytes[i] != 0 {
-                i += 1;
-            }
-        } else if bytes.get(i + 1) == Some(&b']') {
-            match bytes.get(i + 2) {
-                Some(&b'>') => return Some(i - start),
-                Some(&b) if b != 0 => i += 3,
-                _ => return Some(len - start),
-            }
-        } else if bytes.get(i + 1).is_some_and(|&b| b != b']' && b != 0) {
-            i += 2;
-        } else {
-            return Some(len - start);
-        }
-    }
-    Some(len - start)
+/// The length of the text from `start` up to the first `closer`, `None`
+/// when there is none. A comment, a processing instruction, a
+/// declaration and a CDATA section each run to the first place their
+/// closer stands, whatever comes before it: `--->` and `]]]>` close
+/// like `-->` and `]]>` (decision 0096).
+fn find_closer(bytes: &[u8], start: usize, closer: &[u8]) -> Option<usize> {
+    bytes[start..]
+        .windows(closer.len())
+        .position(|window| window == closer)
 }
 
 /// Scans an HTML open or close tag, inline or at the start of an HTML

@@ -178,6 +178,47 @@ pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+/// Resolves the backslash escapes and the character references of a
+/// destination, a title, a label or an info string in one pass, as the
+/// specification reads them (decision 0096): an escaped `&` starts no
+/// reference, and a character a reference stands for escapes nothing.
+/// `\&amp;` is `&amp;`, and `&#92;*` is `\*`. Text without either comes
+/// back borrowed.
+pub(crate) fn unescape(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut at = crate::scan::find_any(bytes, 0, *b"&\\");
+    if at == bytes.len() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    // Where the text not yet copied starts.
+    let mut run = 0;
+    while at < bytes.len() {
+        let next = at + 1;
+        if bytes[at] == b'\\' {
+            if bytes.get(next).is_some_and(u8::is_ascii_punctuation) {
+                out.push_str(&text[run..at]);
+                // The escaped character starts the next run, and the
+                // search goes on after it.
+                run = next;
+                at = next + 1;
+            } else {
+                at = next;
+            }
+        } else if let Some((replacement, consumed)) = scan_entity(&text[next..]) {
+            out.push_str(&text[run..at]);
+            out.push_str(&replacement);
+            run = next + consumed;
+            at = run;
+        } else {
+            at = next;
+        }
+        at = crate::scan::find_any(bytes, at, *b"&\\");
+    }
+    out.push_str(&text[run..]);
+    Cow::Owned(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

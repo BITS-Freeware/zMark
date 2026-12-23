@@ -482,6 +482,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- Links, autolinks, raw HTML and definitions follow the specification
+  where they did not (decision 0096). `<a@b->` is no email autolink; a
+  definition's title in parentheses holds no unescaped parenthesis, and
+  its label has the 1,000-byte limit of a reference's label; `--->`,
+  `??>` and `]]]>` close a comment, an instruction and a CDATA section;
+  a destination in angle brackets keeps the spaces at its ends; and in
+  a destination, a title or an info string, `\&amp;` is `&amp;` and
+  `&#92;*` is `\*`. The last three copied cmark 0.31.2.
 - **One set of options serves several threads and nested renders.**
   Footnotes of one document could appear in another when both rendered
   with one `Options` at the same time, and in a document rendered inside

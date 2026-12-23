@@ -137,33 +137,46 @@ fn a_label_of_exactly_1000_bytes_is_a_reference() {
 }
 
 #[test]
-fn an_escaped_label_over_the_cap_falls_back() {
+fn an_escaped_label_over_the_cap_defines_nothing() {
     // kills: crates/zmark-core/src/inline/mod.rs:2409:20: replace += with *= in scan_link_label
     // kills: crates/zmark-core/src/inline/mod.rs:2412:24: replace += with *= in scan_link_label
     // kills: crates/zmark-core/src/inline/mod.rs:2412:24: replace += with -= in scan_link_label
     // Every byte of `\!`×501 (1002 bytes) is counted: the escape arm
     // and the punctuation arm each add one. With either arm's increment
-    // dead the label scans as under the cap, the full form wins, and
-    // the fallback shortcut that matches the definition never happens.
+    // dead the label scans as under the cap, and the text defines it.
     let label = "\\!".repeat(501);
+    let shown = "!".repeat(501);
     let src = format!("[t][{label}]\n\n[{label}]: /u\n");
     assert_eq!(
         html_of(&src),
-        format!("<p>[t]<a href=\"/u\">{}</a></p>\n", "!".repeat(501))
+        format!("<p>[t][{shown}]</p>\n<p>[{shown}]: /u</p>\n")
     );
 }
 
 #[test]
-fn a_plain_label_over_the_cap_falls_back() {
+fn a_plain_label_over_the_cap_defines_nothing() {
     // kills: crates/zmark-core/src/inline/mod.rs:2416:20: replace += with *= in scan_link_label
-    // A label of plain bytes over the cap counts on the default arm.
-    // With that increment dead the scan never grows, the over-cap label
-    // scans as valid, and the full form wins over the fallback.
+    // A label of plain bytes over the cap counts on the default arm. A
+    // definition's label has the reference label's cap: before decision
+    // 0096 it had none, so this text vanished as a definition.
     let label = "x".repeat(1001);
     let src = format!("[t][{label}]\n\n[{label}]: /u\n");
     assert_eq!(
         html_of(&src),
-        format!("<p>[t]<a href=\"/u\">{label}</a></p>\n")
+        format!("<p>[t][{label}]</p>\n<p>[{label}]: /u</p>\n")
+    );
+}
+
+#[test]
+fn a_reference_label_over_the_cap_falls_back_to_a_shortcut() {
+    // The cap counts the label as written, its whitespace included, so
+    // the full form fails; the brackets then match the definition as a
+    // shortcut, whose label has no cap of its own.
+    let padded = format!("{}a", " ".repeat(1000));
+    let src = format!("[t][{padded}]\n\n[a]: /u\n");
+    assert_eq!(
+        html_of(&src),
+        format!("<p>[t]<a href=\"/u\">{padded}</a></p>\n")
     );
 }
 

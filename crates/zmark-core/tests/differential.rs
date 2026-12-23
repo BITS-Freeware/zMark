@@ -2,9 +2,8 @@
 //!
 //! Inputs are generated deterministically from a Markdown vocabulary and
 //! run through both engines; the HTML output must be byte-identical,
-//! except in the three ways `explained` checks: zMark's URL policy, a
-//! definition title that cmark 0.31.2 as released keeps by mistake, and
-//! the leading whitespace of a lazy continuation line, which it keeps. The
+//! except in the ways `explained` checks: zMark's URL policy, and places
+//! where cmark 0.31.2 departs from the specification. The
 //! test skips itself when the `cmark` binary is not on PATH (CI installs
 //! it on Linux and macOS; Windows has no package, so the differential
 //! layer runs only where the reference binary exists).
@@ -256,8 +255,61 @@ fn without_lazy_whitespace(html: &str) -> String {
     out
 }
 
+/// `html` without the escaped whitespace at the ends of each URL.
+fn without_url_edges(html: &str) -> String {
+    const SPACES: [&str; 4] = ["%20", "%09", "%0B", "%0C"];
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = ["href=\"", "src=\""]
+        .iter()
+        .filter_map(|attribute| rest.find(attribute).map(|at| at + attribute.len()))
+        .min()
+    {
+        let (before, value) = rest.split_at(at);
+        out.push_str(before);
+        let end = value.find('"').unwrap_or(value.len());
+        let mut url = &value[..end];
+        while let Some(inner) = SPACES
+            .iter()
+            .find_map(|space| url.strip_prefix(space).or_else(|| url.strip_suffix(space)))
+        {
+            url = inner;
+        }
+        out.push_str(url);
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `input` with the text cmark 0.31.2 misreads written another way that
+/// means the same, or nearly so, to both engines (decision 0096), `None`
+/// when it holds none:
+///
+/// - Dashes before a comment's `-->`, question marks before an
+///   instruction's `?>` and brackets before a CDATA section's `]]>`:
+///   cmark steps past them two or three at a time and misses the closer.
+/// - An escaped `&` that a reference's name follows: cmark decodes the
+///   reference first, and the backslash with it.
+fn respelled(input: &str) -> Option<String> {
+    let mut out = input.to_owned();
+    for (misread, instead) in [
+        ("--->", "-x-->"),
+        ("??>", "?x?>"),
+        ("]]]>", "]x]]>"),
+        ("\\&amp;", "&amp;amp;"),
+    ] {
+        // One pass can leave another: `---->` becomes `--x-->`, but
+        // `----->` and the like overlap.
+        while out.contains(misread) {
+            out = out.replace(misread, instead);
+        }
+    }
+    (out != input).then_some(out)
+}
+
 /// Whether zMark's output for `input` is right where it differs from
-/// the reference's in one of the four known, explained ways:
+/// the reference's in one of the known, explained ways:
 ///
 /// - The source links to a dangerous URL. zMark's renderer writes an
 ///   empty destination (decision 0010) where `cmark --unsafe` writes
@@ -287,7 +339,22 @@ fn without_lazy_whitespace(html: &str) -> String {
 ///   while scanning for that span's closer, so later spans of the same
 ///   length stay literal; the specification and commonmark.js form
 ///   them (decision 0082). See [`code_span_memo`].
+/// - An angle-bracket link destination has whitespace at an end, which
+///   belongs to it by the specification and commonmark.js; cmark trims
+///   it (decision 0096). The two must agree once it is taken out of
+///   both.
+/// - A comment, an instruction or a CDATA section ends in one more of
+///   its closer's characters, or an escaped `&` stands before a
+///   reference's name (decision 0096). The two must agree, or differ in
+///   an explained way, once that text is [`respelled`].
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
+    if let Some(respelled) = respelled(input) {
+        let (ours, theirs) = (ours_html(&respelled), reference_html(&respelled));
+        return ours == theirs || explained(&respelled, &ours, &theirs);
+    }
+    if input.contains('<') && without_url_edges(ours) == without_url_edges(theirs) {
+        return true;
+    }
     if code_span_memo(input, theirs, false) {
         return true;
     }
@@ -397,6 +464,8 @@ fn omit_policy_against_reference_safe_mode() {
     for _case in 0..400 {
         let token_count = 8 + rng.below(40);
         let input = generate(&mut rng, token_count);
+        // The text cmark misreads goes the way `explained` takes it.
+        let input = respelled(&input).unwrap_or(input);
         let theirs = reference_safe_html(&input);
         let ours = zmark_core::basic_html::render_with(
             &zmark_core::parser::parse_with(&input, &options),

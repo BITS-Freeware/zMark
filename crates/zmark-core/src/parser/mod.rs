@@ -3599,13 +3599,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             let source = self.src;
             let def = LinkDef {
                 label: gathered::rebase(Cow::Borrowed(scanned.label), source),
-                destination: gathered::rebase(
-                    crate::inline::clean_url(scanned.destination),
-                    source,
-                ),
+                destination: gathered::rebase(crate::inline::unescape(scanned.destination), source),
                 title: scanned
                     .title
-                    .and_then(crate::inline::clean_title)
+                    .map(crate::inline::clean_title)
                     .map(|title| gathered::rebase(title, source)),
             };
             // The definition's span: the scanned buffer bytes mapped back
@@ -3660,30 +3657,19 @@ fn may_start_link_def(text: &str) -> bool {
     bytes.get(probe) == Some(&b'[')
 }
 
-/// Decodes a fenced code block's info string: HTML entities, then trimming,
-/// then backslash escapes. Empty results become `None`.
+/// Decodes a fenced code block's info string: backslash escapes and
+/// character references, then trimming. Empty results become `None`.
 fn decode_info_string(raw: &str) -> Option<Cow<'_, str>> {
     // The trim follows the reference's `cmark_isspace`, whose class is
     // the spec's whitespace definition: vertical tab and form feed are
-    // whitespace and trim away.
+    // whitespace and trim away. It comes last, as the reference's does,
+    // so whitespace a character reference stands for goes too.
     let is_space = |c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n');
-    // Without a character reference or an escape, decoding changes
-    // nothing and the info string is the trimmed line itself.
-    if !raw.bytes().any(|byte| byte == b'&' || byte == b'\\') {
-        let trimmed = raw.trim_matches(is_space);
-        return (!trimmed.is_empty()).then_some(Cow::Borrowed(trimmed));
-    }
-    let unescaped = crate::inline::unescape_entities(raw);
-    let trimmed = unescaped.trim_matches(is_space);
-    if trimmed.is_empty() {
-        return None;
-    }
-    let final_unescaped = leaf::unescape(trimmed.as_bytes());
-    if final_unescaped.is_empty() {
-        None
-    } else {
-        Some(Cow::Owned(final_unescaped))
-    }
+    let info = match crate::inline::unescape(raw) {
+        Cow::Borrowed(info) => Cow::Borrowed(info.trim_matches(is_space)),
+        Cow::Owned(info) => Cow::Owned(info.trim_matches(is_space).to_owned()),
+    };
+    (!info.is_empty()).then_some(info)
 }
 
 /// Normalizes a link label: Unicode case folding with ASCII whitespace
@@ -3694,12 +3680,13 @@ pub fn normalize_label(label: &str) -> String {
     out
 }
 
-/// Resolves a link label's escapes and character references in one pass,
-/// as the reference reads labels; the rules are the inline phase's label
-/// decoder, applied at definition-insert time.
+/// Resolves a link label's escapes and character references, by the rules
+/// a destination or a title is read by: an escaped `&` starts no
+/// reference, and a backslash before anything but ASCII punctuation is
+/// itself.
 #[must_use]
 pub fn decode_label(label: &str) -> String {
-    crate::inline::decode_label(label)
+    crate::inline::unescape(label).into_owned()
 }
 
 /// Writes the normalized form of `label` into `out`, which is cleared

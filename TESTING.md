@@ -42,6 +42,7 @@ Each suite below says where it lives and how it runs. Paths and commands are the
 | Extension tiers | An extension's `spec.md` passes whichever tier implements it | `conformance/` (`conformance/run.sh`) | every CI run |
 | Round trip | `format` is idempotent and keeps the rendered HTML the same, for the core and with built-in and loaded extensions: every CommonMark and built-in spec example (with its own extension, the GFM set, every built-in and none), the conformance kit's behavior packages, the fuzz seed corpus, and seeded generated documents under seven extension sets | `crates/zmark-writer/tests/` | every CI run |
 | JSON schema | Every JSON tree validates against the published schema | `crates/zmark-json/tests/schema.rs` | every CI run |
+| Inline grammar | Raw HTML, autolinks, inline links, definitions and their labels agree with the specification's grammar, written a second time as patterns, on every short string over a small alphabet (decision 0096) | `crates/zmark-core/tests/inline_grammar.rs` | every CI run |
 | Hostile hooks | An extension that answers every hook from random bytes and misuses every context method cannot make the parser or the renderers panic, or a span leave the source; what hooks repeat stays bounded (decision 0094) | `crates/zmark-core/tests/hostile_hooks.rs`, `hook_bounds.rs` | every CI run |
 | Shared options | Documents parsed and rendered with one set of options on several threads, and inside one another's hooks, get the output, problems, and line ids they get alone (decision 0093) | `crates/zmark-core/tests/run_instances.rs`, `crates/zmark-ext/tests/shared_options.rs`, `crates/zmark-ffi/tests/shared_options.rs` | every CI run |
 | Extension sandbox | Hostile extensions are stopped by the fuel and memory limits of a call, of a component, and of a document | `crates/zmark-ext-loader/tests/sandbox.rs`, `crates/zmark-ext-loader/src/tests/hostile.rs` | every CI run |
@@ -823,11 +824,16 @@ demonstration.
 
 ## Known Differences
 
-Against cmark, the reference implementation for plain CommonMark, every spec example matches byte for byte, and so does every differential case except in three explained ways that `crates/zmark-core/tests/differential.rs` checks case by case: a link to a dangerous URL, which zMark's renderer empties (the safe forms are compared instead); a link reference definition whose title has text after it on its line, whose title is not part of the definition, as the specification, commonmark.js and cmark after 0.31.2 agree, though cmark 0.31.2 as released still resolves links with it; and a lazy continuation line's leading spaces and tabs, which the specification and commonmark.js remove as on any paragraph line and cmark 0.31.2 keeps (decision 0066). Where cmark 0.31.2 departs from the specification's text and commonmark.js does not, zMark follows the specification: the two cases so far are these lazy lines and a whitespace-only line after an empty list item's first line (decision 0066), and each has a regression fixture. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
+Against cmark, the reference implementation for plain CommonMark, every spec example matches byte for byte, and so does every differential case except in the ways that `crates/zmark-core/tests/differential.rs` checks case by case:
+
+- a link to a dangerous URL, which zMark's renderer empties (decision 0010; the safe forms are compared instead);
+- the places where cmark 0.31.2 departs from the specification's text and commonmark.js does not, where zMark follows the specification: a title with text after it on its line, and a line ending after a backslash in an angle-bracket destination (decision 0065); a lazy continuation line's leading whitespace, and a whitespace-only line after an empty list item's first line (decision 0066); code spans after an unmatched backtick run (decision 0082); and the closers of comments, instructions and CDATA sections, whitespace at the ends of an angle-bracket destination, and the order of escapes and character references (decision 0096).
+
+Each has a regression fixture. The differences against the other references are listed case by case, each with a label and a reason, in files the tests read, so an unlisted difference fails the build:
 
 - micromark's HTML: 188 cases in 24 groups, in `crates/zmark-ext/tests/micromark/differences.json` (decision 0052).
 - remark's mdast trees for the GFM, footnote, front matter and math spec files: 49 cases in 16 groups, in `crates/zmark-mdast/tests/differences.json` (decision 0055).
-- cmark-gfm's HTML with the GFM extensions: 187 cases in 14 groups, in `tests/cmark-gfm/differences.json` (decision 0064). cmark-gfm follows CommonMark 0.29, so most are core rule changes since then.
+- cmark-gfm's HTML with the GFM extensions: 220 cases in 21 groups, in `tests/cmark-gfm/differences.json` (decision 0064). cmark-gfm follows CommonMark 0.29, so most are core rule changes since then.
 
 None of them is labeled a zMark bug. The built-in extensions' own choices of reference (cmark-gfm, comrak, GitHub's slugger) are listed in `docs/migration-guide.md`, "Known output differences".
 

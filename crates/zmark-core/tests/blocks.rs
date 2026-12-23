@@ -100,9 +100,12 @@ fn reference_whitespace_and_control_bytes() {
         html("[a](/u\u{b} \"t\")"),
         "<p><a href=\"/u\" title=\"t\">a</a></p>"
     );
-    // A pointy destination may hold them; the ends trim away, the
-    // interior percent-encodes.
-    assert_eq!(html("[a](<\u{b}/u\u{c}>)"), "<p><a href=\"/u\">a</a></p>");
+    // A pointy destination may hold them, at its ends too (decision
+    // 0096); they percent-encode.
+    assert_eq!(
+        html("[a](<\u{b}/u\u{c}>)"),
+        "<p><a href=\"%0B/u%0C\">a</a></p>"
+    );
     assert_eq!(html("[a](<u\u{b}v>)"), "<p><a href=\"u%0Bv\">a</a></p>");
     // A title keeps interior VT and FF.
     assert_eq!(
@@ -238,13 +241,15 @@ fn html_block_trailing_blank_lines_are_kept() {
 #[test]
 fn raw_html_comments_allow_dash_runs() {
     // Comment content may contain dash runs as long as no `-->` appears
-    // early, matching the reference scanner.
+    // early.
     assert_eq!(
         html("x <!-- a ------' b --> y"),
         "<p>x <!-- a ------' b --> y</p>"
     );
-    // A comment ending in `--->` is not a comment.
-    assert_eq!(html("x <!-- a ---> y"), "<p>x &lt;!-- a ---&gt; y</p>");
+    // A comment's last characters may be dashes: it ends at the first
+    // `-->`, where cmark steps past the dashes three at a time and
+    // misses it (decision 0096).
+    assert_eq!(html("x <!-- a ---> y"), "<p>x <!-- a ---> y</p>");
 }
 
 #[test]
