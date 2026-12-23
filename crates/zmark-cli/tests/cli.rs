@@ -270,6 +270,79 @@ fn ext_check_rejects_duplicate_names() {
     );
 }
 
+/// The commands that render or check a document hold the loaded set to
+/// the same rules as `ext check`.
+#[test]
+fn a_set_of_packages_that_conflict_is_refused_by_every_command() {
+    let temp = TempDir::new("conflicting-set");
+    let file = temp.path().join("doc.md");
+    std::fs::write(&file, "a ==mark== b\n").expect("the document is written");
+    let file = file.to_str().unwrap();
+    let examples = spec(&example("a", "<p>a</p>"));
+    let alpha = package(
+        temp.path(),
+        "alpha",
+        &highlight_manifest("alpha", "conflicts = [\"beta\", \"math\"]\n"),
+        &examples,
+    );
+    let beta = package(
+        temp.path(),
+        "beta",
+        &manifest("beta", "other", "%%", "%%", "<b>{children}</b>", ""),
+        &examples,
+    );
+    let gamma = package(
+        temp.path(),
+        "gamma",
+        &manifest("gamma", "hl", "%%", "%%", "<b>{children}</b>", ""),
+        &examples,
+    );
+    let marks = package(
+        temp.path(),
+        "marks",
+        &manifest("marks", "mark", "%%", "%%", "<b>{children}</b>", ""),
+        &examples,
+    );
+    let [alpha, beta, gamma, marks] =
+        [&alpha, &beta, &gamma, &marks].map(|path| path.to_str().unwrap());
+    let same_kind = "extensions 'alpha' and 'gamma' both declare the kind 'hl'";
+    let cases: [(&[&str], &str); 4] = [
+        (
+            &["--ext", beta, "--ext", alpha],
+            "extension 'alpha' conflicts with 'beta'",
+        ),
+        (
+            &["--builtin", "math", "--ext", alpha],
+            "extension 'alpha' conflicts with 'math'",
+        ),
+        (&["--ext", alpha, "--ext", gamma], same_kind),
+        (
+            &["--builtin", "highlight", "--ext", marks],
+            "extensions 'highlight' and 'marks' both declare the kind 'mark'",
+        ),
+    ];
+    for command in ["render", "check", "format"] {
+        for (flags, expected) in &cases {
+            let output = run_cli([command].iter().chain(*flags).chain([&file]));
+            assert_eq!(output.status.code(), Some(2), "{command} {flags:?}");
+            assert!(
+                stderr_of(&output).contains(expected),
+                "{command}: {}",
+                stderr_of(&output)
+            );
+        }
+        let output = run_cli([command, "--ext", beta, "--ext", gamma, file]);
+        assert_ne!(output.status.code(), Some(2), "{}", stderr_of(&output));
+    }
+    let output = run_cli(["ext", "check", gamma, "--ext", alpha]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(
+        stderr_of(&output).contains("extensions 'gamma' and 'alpha' both declare the kind 'hl'"),
+        "{}",
+        stderr_of(&output)
+    );
+}
+
 #[test]
 fn ext_check_reports_a_spec_without_examples() {
     let temp = TempDir::new("empty-spec");
