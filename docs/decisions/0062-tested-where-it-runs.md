@@ -114,6 +114,7 @@ two seconds.
 
 `scripts/ios-simulator.sh` now starts the simulator and, before the tests,
 waits until at most four processes wait for each core, or fifteen minutes.
-CI starts the simulator first thing, so most of that work passes while the
-tools install. The test's limit stays at five minutes: it is there to catch
+check.sh starts the simulator before it builds the XCFramework, so part of
+that work passes during the builds. (Starting it earlier, before the Rust
+tests, starved the tests that compare running times.) The test's limit stays at five minutes: it is there to catch
 a page that never answers.

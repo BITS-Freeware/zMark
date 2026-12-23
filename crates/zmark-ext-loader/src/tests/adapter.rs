@@ -491,20 +491,7 @@ fn a_trigger_far_into_a_long_line_pairs() {
 /// of itself for each, not the whole line (decision 0094).
 #[test]
 fn a_line_of_triggers_takes_linear_time() {
-    let timed = |n: usize| {
-        let source = "a %".repeat(n);
-        (0..3)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                let _ = render_with_fixture(&source, None, None);
-                start.elapsed()
-            })
-            .min()
-            .expect("three runs")
-    };
-    let (small, big) = (timed(3_000), timed(30_000));
-    assert!(
-        big.as_secs_f64() < 25.0 * small.as_secs_f64().max(1e-6),
-        "{small:?} for 3,000 triggers, {big:?} for 30,000"
-    );
+    let work = |source: &str| drop(render_with_fixture(source, None, None));
+    let (small, big) = ("a %".repeat(3_000), "a %".repeat(30_000));
+    zmark_testing::assert_linear("triggers", || work(&small), || work(&big));
 }

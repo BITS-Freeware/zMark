@@ -33,6 +33,7 @@ wasmtime = { version = "51.0.2", optional = true, default-features = false, feat
 ] }
 
 [dev-dependencies]
+zmark-testing = { path = "../zmark-testing" }
 # Hostile components for the sandbox tests, written as text.
 wat = "1.263.0"
 

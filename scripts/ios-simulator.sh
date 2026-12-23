@@ -11,8 +11,8 @@
 # it renders every widget, indexes, and fills its caches, with hundreds of
 # processes waiting for the same few cores. WebKit's helper processes wait
 # among them, so a test that starts then can time out before its page
-# loads. CI boots the simulator first thing, so this work passes while the
-# tools install, and check.sh waits for what is left of it.
+# loads. check.sh boots the simulator before it builds the XCFramework, so
+# some of this work passes meanwhile, and then waits for what is left.
 set -eu
 
 simulator=$(xcrun simctl list devices available --json | "${PYTHON:-python3}" -c '

@@ -3555,6 +3555,7 @@ dependencies = [
  "proptest",
  "zmark-simd",
  "zmark-spec-harness",
+ "zmark-testing",
 ]
 
 [[package]]
@@ -3566,6 +3567,7 @@ dependencies = [
  "serde_json",
  "zmark-core",
  "zmark-spec-harness",
+ "zmark-testing",
 ]
 
 [[package]]
@@ -3576,6 +3578,7 @@ dependencies = [
  "wasmtime",
  "wat",
  "zmark-core",
+ "zmark-testing",
 ]
 
 [[package]]
@@ -3614,6 +3617,7 @@ dependencies = [
  "proptest",
  "zmark-core",
  "zmark-ext",
+ "zmark-testing",
 ]
 
 [[package]]
@@ -3654,6 +3658,10 @@ name = "zmark-spec-harness"
 version = "0.3.0-beta.1"
 
 [[package]]
+name = "zmark-testing"
+version = "0.3.0-beta.1"
+
+[[package]]
 name = "zmark-wasm"
 version = "0.3.0-beta.1"
 dependencies = [
@@ -3670,6 +3678,7 @@ dependencies = [
  "zmark-ext",
  "zmark-ext-loader",
  "zmark-spec-harness",
+ "zmark-testing",
 ]
 
 [[package]]

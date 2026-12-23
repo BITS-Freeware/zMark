@@ -31,6 +31,7 @@ cargo package --workspace --allow-dirty --target-dir "$verify" \
     --exclude zmark-bench \
     --exclude zmark-html \
     --exclude zmark-python \
+    --exclude zmark-testing \
     --exclude zmark-wasm
 mkdir -p target/package
 rm -f target/package/*.crate

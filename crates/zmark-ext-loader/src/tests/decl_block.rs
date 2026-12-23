@@ -667,18 +667,6 @@ fn lists_attach_to_each_span() {
     );
 }
 
-/// The least of five times to parse and render `source`.
-fn timed(source: &str, manifest: &Manifest) -> std::time::Duration {
-    (0..5)
-        .map(|_| {
-            let start = std::time::Instant::now();
-            let _ = html(source, manifest);
-            start.elapsed()
-        })
-        .min()
-        .expect("five runs")
-}
-
 /// Many lists, in one container, on one block or in one paragraph, take
 /// time in proportion to their number: ten times the input takes far less
 /// than the hundred times a pass that searched the siblings for each
@@ -710,13 +698,8 @@ fn many_attribute_lists_scale_linearly() {
         ("a list for each span", |n| "==a=={:.b} ".repeat(n)),
     ];
     for (name, build) in families {
-        let (small, big) = (
-            timed(&build(1_000), &manifest),
-            timed(&build(10_000), &manifest),
-        );
-        assert!(
-            big.as_secs_f64() < 25.0 * small.as_secs_f64().max(1e-6),
-            "{name}: {small:?} for 1,000, {big:?} for 10,000"
-        );
+        let (small, big) = (build(1_000), build(10_000));
+        let work = |source: &str| drop(html(source, &manifest));
+        zmark_testing::assert_linear(name, || work(&small), || work(&big));
     }
 }

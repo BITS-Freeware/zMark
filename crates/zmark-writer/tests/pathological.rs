@@ -120,27 +120,12 @@ fn deep_extension_blocks_are_written_without_overflow() {
     round_trips("footnote definitions", &notes, &all);
 }
 
-fn timed(source: &str, options: &Options) -> Duration {
-    let document = parse_with(source, options);
-    let start = Instant::now();
-    let _ = to_common_mark_with(&document, source, options);
-    start.elapsed()
-}
-
-/// The core's linearity check: the best of five at n and at 10n, with
-/// the same threshold of 25.
+/// Asserts writing scales linearly from `small` to `big`, ten times its
+/// size.
 fn assert_linear(name: &str, small: &str, big: &str, options: &Options) {
-    let mut best_small = Duration::MAX;
-    let mut best_big = Duration::MAX;
-    for _ in 0..5 {
-        best_small = best_small.min(timed(small, options));
-        best_big = best_big.min(timed(big, options));
-    }
-    let ratio = best_big.as_secs_f64() / best_small.as_secs_f64().max(1e-6);
-    assert!(
-        ratio < 25.0,
-        "{name} looks superlinear: {best_small:?} at n vs {best_big:?} at 10n (ratio {ratio:.1})"
-    );
+    let (small_doc, big_doc) = (parse_with(small, options), parse_with(big, options));
+    let write = |document, source| drop(to_common_mark_with(document, source, options));
+    zmark_testing::assert_linear(name, || write(&small_doc, small), || write(&big_doc, big));
 }
 
 const N: usize = 1_000;

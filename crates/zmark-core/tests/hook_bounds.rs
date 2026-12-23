@@ -213,20 +213,7 @@ fn unmarked_containers_nest_up_to_a_limit() {
 fn many_unmarked_containers_scale_linearly() {
     let mut options = Options::new();
     options.extension(Arc::new(Boxes));
-    let timed = |lines: usize| {
-        let source = ":::\n".repeat(lines);
-        (0..5)
-            .map(|_| {
-                let start = std::time::Instant::now();
-                let _ = parse_with(&source, &options);
-                start.elapsed()
-            })
-            .min()
-            .expect("five runs")
-    };
-    let (small, big) = (timed(2_000), timed(20_000));
-    assert!(
-        big.as_secs_f64() < 25.0 * small.as_secs_f64().max(1e-6),
-        "{small:?} for 2,000 lines, {big:?} for 20,000"
-    );
+    let parse = |source: &str| drop(parse_with(source, &options));
+    let (small, big) = (":::\n".repeat(2_000), ":::\n".repeat(20_000));
+    zmark_testing::assert_linear("containers", || parse(&small), || parse(&big));
 }

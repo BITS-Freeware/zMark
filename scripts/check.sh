@@ -78,6 +78,11 @@ Darwin)
         echo 'iOS simulator), not only the Command Line Tools (decision 0062)' >&2
         exit 1
     }
+    # A simulator that starts for the first time keeps every core busy for
+    # about ten minutes, and nothing that must load a page in time can run
+    # beside it. The builds that come first can, so it starts now; no
+    # check that measures time comes between here and the wait below.
+    sh scripts/ios-simulator.sh boot >/dev/null
     # Builds the full XCFramework — macOS, iOS device and both iOS
     # simulator triples — and assembles it. A staticlib never links, so
     # the iOS slices need no Apple SDK.
@@ -88,10 +93,8 @@ Darwin)
     # module Web Worker, and the cross-binding cases against the Swift
     # binding), and the JavaScriptCore WebAssembly probe. First on macOS,
     # then on an iOS simulator: the newest available iPhone.
-    (cd bindings/swift && swift test)
-    # A simulator that has just started for the first time is too busy to
-    # load a page in time; the script waits until it is quiet.
     simulator=$(sh scripts/ios-simulator.sh settle)
+    (cd bindings/swift && swift test)
     (cd bindings/swift && xcodebuild test -scheme ZMark-Package \
         -destination "platform=iOS Simulator,id=$simulator")
     ;;

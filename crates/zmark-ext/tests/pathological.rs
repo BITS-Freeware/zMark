@@ -26,27 +26,11 @@ fn html(src: &str, options: &Options) -> String {
     render_with(&parse_with(src, options), options)
 }
 
-fn timed(src: &str, options: &Options) -> Duration {
-    let start = Instant::now();
-    let _ = html(src, options);
-    start.elapsed()
-}
-
-/// The core's linearity check: the best of five at n and at 10n, with
-/// the same threshold of 25 (linear measures at 3x or below on noisy
-/// shared runners; quadratic stays at 50x and above).
+/// Asserts rendering scales linearly from `small` to `big`, ten times its
+/// size.
 fn assert_linear(name: &str, small: &str, big: &str, options: &Options) {
-    let mut best_small = Duration::MAX;
-    let mut best_big = Duration::MAX;
-    for _ in 0..5 {
-        best_small = best_small.min(timed(small, options));
-        best_big = best_big.min(timed(big, options));
-    }
-    let ratio = best_big.as_secs_f64() / best_small.as_secs_f64().max(1e-6);
-    assert!(
-        ratio < 25.0,
-        "{name} looks superlinear: {best_small:?} at n vs {best_big:?} at 10n (ratio {ratio:.1})"
-    );
+    let work = |source: &str| drop(html(source, options));
+    zmark_testing::assert_linear(name, || work(small), || work(big));
 }
 
 /// One family: its built-in, how to build the input at a size, what to
