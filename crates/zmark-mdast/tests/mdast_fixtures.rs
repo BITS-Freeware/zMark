@@ -182,3 +182,61 @@ fn fixtures_match_the_reference() {
         "differences.json records fixtures that no longer differ: {stale:?}"
     );
 }
+
+/// A node as `tools/gen-mdast-fixtures.mjs` writes it: its type, its
+/// fields in order of name, its source offsets, and its children.
+fn outline(node: &Value) -> String {
+    let members = node.as_object().expect("a node is an object");
+    let mut fields: Vec<(&String, &Value)> = members
+        .iter()
+        .filter(|(key, value)| {
+            !["type", "children", "position"].contains(&key.as_str()) && !value.is_null()
+        })
+        .collect();
+    fields.sort_by_key(|(key, _)| *key);
+    let fields: String = fields
+        .iter()
+        .map(|(key, value)| format!(" {key}={value}"))
+        .collect();
+    let children: Vec<String> = node["children"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(outline)
+        .collect();
+    format!(
+        "{}{fields} {}-{}({})",
+        node["type"].as_str().expect("a node has a type"),
+        node["position"]["start"]["offset"],
+        node["position"]["end"]["offset"],
+        children.join(" ")
+    )
+}
+
+/// Documents strung together from pieces of Markdown have the nodes, at
+/// the places, that the reference gives them.
+#[test]
+fn generated_documents_match_the_reference() {
+    let mut compared = 0;
+    let mut failed = Vec::new();
+    for line in include_str!("generated.jsonl").lines() {
+        let (source, expected): (String, String) =
+            serde_json::from_str(line).expect("a line is a source and its outline");
+        let doc = zmark_core::parser::parse_document(&source);
+        let tree = serde_json::to_value(to_mdast(&source, &doc)).expect("the tree serializes");
+        let actual = outline(&tree);
+        if actual != expected {
+            failed.push(format!(
+                "{source:?}\n  actual   {actual}\n  expected {expected}"
+            ));
+        }
+        compared += 1;
+    }
+    assert_eq!(compared, 1600, "the generated documents are all here");
+    assert!(
+        failed.is_empty(),
+        "{} documents differ:\n{}",
+        failed.len(),
+        failed[..failed.len().min(10)].join("\n")
+    );
+}

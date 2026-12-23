@@ -9,6 +9,9 @@ use zmark_core::extension::Extension;
 
 use crate::error::LoadError;
 
+/// `spec.md` is at most 4 MiB.
+const MAX_SPEC_BYTES: usize = 4 * 1024 * 1024;
+
 /// A loaded extension package: the validated manifest, the compiled
 /// extension object, and the package's location when it came from a
 /// directory.
@@ -106,7 +109,7 @@ fn load_wasm_extension(
 ///
 /// # Errors
 /// A missing or unreadable manifest, a manifest that fails validation,
-/// a missing `spec.md`, or (with the sandbox feature) a missing,
+/// a missing or oversized `spec.md`, or (with the sandbox feature) a missing,
 /// unloadable or failed-check component all return a [`LoadError`]
 /// describing the first problem in validation order.
 pub fn load(dir: &Path) -> Result<Package, LoadError> {
@@ -128,6 +131,8 @@ pub fn load(dir: &Path) -> Result<Package, LoadError> {
             dir.display()
         )));
     }
+    let bytes = std::fs::metadata(&spec).map_or(0, |metadata| metadata.len());
+    check_spec_size(usize::try_from(bytes).unwrap_or(usize::MAX))?;
 
     let extension = build_extension(&manifest, dir)?;
     Ok(Package {
@@ -135,6 +140,16 @@ pub fn load(dir: &Path) -> Result<Package, LoadError> {
         extension,
         root: Some(dir.to_path_buf()),
     })
+}
+
+/// Refuses a `spec.md` past the format's size limit.
+fn check_spec_size(bytes: usize) -> Result<(), LoadError> {
+    if bytes > MAX_SPEC_BYTES {
+        return Err(LoadError::new(format!(
+            "spec.md: {bytes} bytes exceeds the limit of {MAX_SPEC_BYTES} bytes (4 MiB)"
+        )));
+    }
+    Ok(())
 }
 
 /// Loads a package from memory: the text of its `extension.toml` and
@@ -147,11 +162,12 @@ pub fn load(dir: &Path) -> Result<Package, LoadError> {
 /// refused with a message saying how to load them instead.
 ///
 /// # Errors
-/// A manifest that fails validation, an empty `spec.md`, or a manifest
+/// A manifest that fails validation, an empty or oversized `spec.md`, or a manifest
 /// of another tier returns a [`LoadError`] describing the first
 /// problem in validation order.
 pub fn load_from_memory(manifest: &str, spec: &str) -> Result<Package, LoadError> {
     let manifest = crate::manifest::parse(manifest)?;
+    check_spec_size(spec.len())?;
     if spec.trim().is_empty() {
         return Err(LoadError::new(
             "spec.md: empty; every package ships its conformance examples",

@@ -326,3 +326,323 @@ fn a_component_with_imports_fails_to_instantiate() {
     let err = extension.check().unwrap_err();
     assert_eq!(err.hook, "instantiate");
 }
+
+/// A component whose nine hooks are all one function, written as
+/// WebAssembly text: `core` is the body of its core module, and `lift`
+/// the hook's type and how it is lifted. The sandbox checks a hook's
+/// type only when it calls it, so the tests call the one they need.
+fn text_component(core: &str, lift: &str) -> Vec<u8> {
+    text_component_with("", "", core, lift)
+}
+
+/// [`text_component`] with `outside`, definitions beside its core module,
+/// and `named`, the exports that name the types among them.
+fn text_component_with(outside: &str, named: &str, core: &str, lift: &str) -> Vec<u8> {
+    let exports: String = [
+        "init",
+        "block-start-look",
+        "block-start",
+        "block-continue",
+        "block-close",
+        "inline-trigger",
+        "inline-bracket",
+        "post-process",
+        "render",
+    ]
+    .iter()
+    .map(|name| format!("(export \"{name}\" (func $hook))"))
+    .collect();
+    let text = format!(
+        r#"(component
+            {outside}
+            (core module $m
+                (memory (export "mem") 1)
+                (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                    (i32.const 1024))
+                {core})
+            (core instance $i (instantiate $m))
+            (func $hook {lift}
+                (canon lift (core func $i "hook")
+                    (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
+            (instance $hooks {named} {exports})
+            (export "zmark:extension/hooks@1.0.0" (instance $hooks)))"#
+    );
+    wat::parse_str(&text).expect("the test component is valid text")
+}
+
+/// The type of `post-process`: a string to a string.
+const STRING_TO_STRING: &str = r#"(param "text" string) (result string)"#;
+
+/// Calls `post-process` once on a fresh instance of `component` under
+/// `pages` pages and returns the error it must end with.
+fn post_process_error(component: &[u8], pages: u32) -> String {
+    let extension =
+        SandboxExtension::from_bytes(component, None, Some(pages)).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    let err = instance.post_process("x").unwrap_err();
+    assert_eq!(err.hook, "post-process");
+    err.message
+}
+
+#[test]
+fn the_memory_limit_covers_all_of_a_components_memories() {
+    // The hook grows a second and a third memory by six pages each: each
+    // memory stays under the limit of ten, and the three together do not.
+    let component = text_component(
+        r#"(memory $b 0) (memory $c 0)
+        (func (export "hook") (param i32 i32) (result i32)
+            (drop (memory.grow $b (i32.const 6)))
+            (drop (memory.grow $c (i32.const 6)))
+            (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    assert_eq!(
+        post_process_error(&component, 10),
+        "memory limit exceeded: growing a memory by 393216 bytes with 196608 left"
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, None, Some(13)).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    assert_eq!(instance.post_process("x").expect("call"), "");
+}
+
+#[test]
+fn the_memory_limit_covers_a_components_tables() {
+    // A table's entries live in the host's memory: ten million of them
+    // are eighty megabytes, for one instruction.
+    let component = text_component(
+        r#"(table $t 1 funcref)
+        (func (export "hook") (param i32 i32) (result i32)
+            (drop (table.grow $t (ref.null func) (i32.const 10000000)))
+            (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let message = post_process_error(&component, 256);
+    assert!(
+        message.starts_with("memory limit exceeded: growing a table by "),
+        "{message}"
+    );
+}
+
+#[test]
+fn growth_past_a_modules_own_maximum_is_the_modules_to_handle() {
+    // `memory.grow` past the maximum the module declares answers -1, as
+    // WebAssembly defines, and the hook goes on.
+    let component = text_component(
+        r#"(memory $b 0 1)
+        (func (export "hook") (param i32 i32) (result i32)
+            (if (i32.ne (memory.grow $b (i32.const 2)) (i32.const -1))
+                (then unreachable))
+            (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, None, Some(8)).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    assert_eq!(instance.post_process("x").expect("call"), "");
+}
+
+#[test]
+fn a_component_with_many_memories_does_not_start() {
+    let core = "(memory 0)".repeat(20)
+        + r#"(func (export "hook") (param i32 i32) (result i32) (i32.const 0))"#;
+    let component = text_component(&core, STRING_TO_STRING);
+    let extension =
+        SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+    let err = extension.check().unwrap_err();
+    assert_eq!(err.hook, "instantiate");
+}
+
+#[test]
+fn one_call_returns_no_more_than_the_memory_limit() {
+    // Five hundred strings, all the same thirty-two kilobytes of the
+    // component's one page: sixteen megabytes once they are copied out.
+    let component = text_component(
+        r#"(func (export "hook") (param i32 i32) (result i32)
+            (local $at i32)
+            (local.set $at (i32.const 32768))
+            (loop $next
+                (i32.store (local.get $at) (i32.const 0))
+                (i32.store offset=4 (local.get $at) (i32.const 32768))
+                (local.set $at (i32.add (local.get $at) (i32.const 8)))
+                (br_if $next (i32.lt_u (local.get $at) (i32.const 36768))))
+            (i32.store (i32.const 40000) (i32.const 32768))
+            (i32.store (i32.const 40004) (i32.const 500))
+            (i32.const 40000))"#,
+        r#"(param "text" string) (result (list string))"#,
+    );
+    assert_eq!(
+        post_process_error(&component, 16),
+        "memory limit exceeded: the call returned more than the component may hold"
+    );
+}
+
+#[test]
+fn a_documents_calls_share_a_fuel_budget() {
+    // Each call uses about nine tenths of the fuel it may, on one byte
+    // of text. The budget is a hundred calls' fuel, and each call adds a
+    // fiftieth of a call's.
+    let component = text_component(
+        r#"(func (export "hook") (param i32 i32) (result i32)
+            (local $left i32)
+            (local.set $left (i32.const 640000))
+            (loop $next
+                (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+                (br_if $next (local.get $left)))
+            (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let extension = SandboxExtension::from_bytes(&component, Some(5_000_000), None)
+        .expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    let (calls, err) = (0..)
+        .find_map(|calls| instance.post_process("x").err().map(|err| (calls, err)))
+        .expect("the budget ends");
+    assert!((100..200).contains(&calls), "{calls} calls");
+    assert_eq!(err.message, "fuel exhausted for the whole document");
+}
+
+#[test]
+fn a_documents_calls_share_an_output_budget() {
+    // Each call returns most of the component's one page.
+    let component = text_component(
+        r#"(func (export "hook") (param i32 i32) (result i32)
+            (i32.store (i32.const 0) (i32.const 64))
+            (i32.store (i32.const 4) (i32.const 60000))
+            (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, None, Some(1)).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    let (calls, err) = (0..)
+        .find_map(|calls| instance.post_process("x").err().map(|err| (calls, err)))
+        .expect("the budget ends");
+    assert!((16..24).contains(&calls), "{calls} calls");
+    assert_eq!(err.message, "output exhausted for the whole document");
+}
+
+#[test]
+fn the_output_budget_counts_what_a_value_holds() {
+    // One string of most of the component's page, in each kind of value
+    // that can hold it: the words a hook leaves at address zero, and the
+    // type that reads them.
+    let named = r#"(export "holder" (type $holder))"#;
+    let text = [64, 60_000];
+    for (outside, named, words, result) in [
+        ("", "", vec![8, 1, text[0], text[1]], "(list string)"),
+        ("", "", vec![text[0], text[1]], "(tuple string)"),
+        ("", "", vec![1, text[0], text[1]], "(option string)"),
+        ("", "", vec![0, text[0], text[1]], "(result string)"),
+        ("", "", vec![1, text[0], text[1]], "(result (error string))"),
+        (
+            r#"(type $holder (record (field "text" string)))"#,
+            named,
+            vec![text[0], text[1]],
+            "$holder",
+        ),
+        (
+            r#"(type $holder (variant (case "text" string)))"#,
+            named,
+            vec![0, text[0], text[1]],
+            "$holder",
+        ),
+    ] {
+        let stores: String = words
+            .iter()
+            .enumerate()
+            .map(|(at, word)| format!("(i32.store (i32.const {}) (i32.const {word}))", at * 4))
+            .collect();
+        let component = text_component_with(
+            outside,
+            named,
+            &format!(
+                r#"(func (export "hook") (param i32 i32) (result i32) {stores} (i32.const 0))"#
+            ),
+            &format!(r#"(param "text" string) (result {result})"#),
+        );
+        let extension =
+            SandboxExtension::from_bytes(&component, None, Some(1)).expect("the component loads");
+        let mut instance = extension.instantiate().expect("instantiate");
+        // The hook's answer is never the string it should be, but it was
+        // copied out all the same.
+        let calls = (0..100)
+            .find(|_| {
+                let err = instance.post_process("x").expect_err("not a string");
+                err.message == "output exhausted for the whole document"
+            })
+            .expect("the budget ends");
+        assert!((16..24).contains(&calls), "{calls} calls for {result}");
+    }
+}
+
+#[test]
+fn a_component_may_have_several_tables_and_instances() {
+    let component = text_component_with(
+        "(core module $other) (core instance (instantiate $other))",
+        "",
+        r#"(table 1 funcref) (table 1 funcref)
+        (func (export "hook") (param i32 i32) (result i32) (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    assert_eq!(instance.post_process("x").expect("call"), "");
+}
+
+#[test]
+fn a_result_without_the_worlds_payload_is_still_read() {
+    // `init` with an ok payload the world does not have, and with an
+    // error that says nothing.
+    let init = |result: &str, answer: u32| {
+        let component = text_component(
+            &format!(
+                r#"(func (export "hook") (param i32 i32 i32 i32) (result i32)
+                    (i32.const {answer}))"#
+            ),
+            &format!(
+                r#"(param "kinds" (list u32)) (param "options" (list u32)) (result {result})"#
+            ),
+        );
+        let extension =
+            SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+        let mut instance = extension.instantiate().expect("instantiate");
+        instance.init(&[], &[]).map_err(|err| err.message)
+    };
+    assert_eq!(init("(result)", 0), Ok(()));
+    assert_eq!(init("(result)", 1), Err("failed".to_owned()));
+    let err = init("(result string)", 0).expect_err("an ok payload");
+    assert!(err.contains("a result with no ok payload"), "{err}");
+
+    let render = |answer: u32| {
+        let component = text_component(
+            &format!(
+                r#"(func (export "hook") (param i32 i32 i32 i32 i32 i32) (result i32)
+                    (i32.const {answer}))"#
+            ),
+            r#"(param "kind" string) (param "attrs" (list u32)) (param "children" string)
+            (result (result))"#,
+        );
+        let extension =
+            SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+        let mut instance = extension.instantiate().expect("instantiate");
+        instance.render("box", &[], "in").map_err(|err| err.message)
+    };
+    assert_eq!(render(0), Ok(String::new()));
+    assert_eq!(render(1), Err("failed".to_owned()));
+}
+
+#[test]
+fn a_long_document_of_ordinary_calls_never_spends_the_budget() {
+    // Twenty thousand calls under a small limit, whose fuel is far more
+    // than the budget's hundred calls.
+    let extension = load_fixture(MINIMAL, Some(200_000), Some(20));
+    let mut instance = extension.instantiate().expect("instantiate");
+    instance.init(&[note_kind()], &all_options()).expect("init");
+    let line = "a line of ordinary length, as most of a document's are, foo";
+    for _ in 0..20_000 {
+        assert!(!instance.block_start_look(line, false, 0).expect("look"));
+        assert!(instance.post_process(line).expect("call").ends_with("bar"));
+    }
+}

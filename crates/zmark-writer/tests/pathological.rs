@@ -21,6 +21,15 @@ fn options(name: &str) -> Options {
     options
 }
 
+/// The conformance kit's block containers, whose blocks the writer copies.
+fn options_of_containers() -> Options {
+    let manifest = include_str!("../../../conformance/behavior/block-containers/extension.toml");
+    let manifest = zmark_ext_loader::manifest::parse(manifest).expect("the manifest parses");
+    let mut options = Options::new();
+    options.extension(zmark_ext_loader::compile::compile(manifest));
+    options
+}
+
 /// Writes `source` every way the writer can, and checks that each
 /// written text renders the same HTML as the source.
 fn round_trips(name: &str, source: &str, options: &Options) {
@@ -120,27 +129,12 @@ fn deep_extension_blocks_are_written_without_overflow() {
     round_trips("footnote definitions", &notes, &all);
 }
 
-fn timed(source: &str, options: &Options) -> Duration {
-    let document = parse_with(source, options);
-    let start = Instant::now();
-    let _ = to_common_mark_with(&document, source, options);
-    start.elapsed()
-}
-
-/// The core's linearity check: the best of five at n and at 10n, with
-/// the same threshold of 25.
+/// Asserts writing scales linearly from `small` to `big`, ten times its
+/// size.
 fn assert_linear(name: &str, small: &str, big: &str, options: &Options) {
-    let mut best_small = Duration::MAX;
-    let mut best_big = Duration::MAX;
-    for _ in 0..5 {
-        best_small = best_small.min(timed(small, options));
-        best_big = best_big.min(timed(big, options));
-    }
-    let ratio = best_big.as_secs_f64() / best_small.as_secs_f64().max(1e-6);
-    assert!(
-        ratio < 25.0,
-        "{name} looks superlinear: {best_small:?} at n vs {best_big:?} at 10n (ratio {ratio:.1})"
-    );
+    let (small_doc, big_doc) = (parse_with(small, options), parse_with(big, options));
+    let write = |document, source| drop(to_common_mark_with(document, source, options));
+    zmark_testing::assert_linear(name, || write(&small_doc, small), || write(&big_doc, big));
 }
 
 const N: usize = 1_000;
@@ -168,6 +162,185 @@ fn writing_scales_linearly() {
         }),
     ];
     for (name, build) in wide {
+        assert_linear(name, &build(N), &build(10 * N), &all);
+    }
+}
+
+/// Lines the source leaves bare under many containers: as many of the
+/// one as of the other. Written with every container's prefix, each
+/// text would be as long as the product of the two.
+fn bare_lines(n: usize) -> Vec<(&'static str, String)> {
+    let quotes = "> ".repeat(n);
+    let bullets = "- ".repeat(n);
+    let notes: String = (0..n).map(|at| format!("[^{at}]: ")).collect();
+    let definitions: String = (0..n).map(|at| format!("[l{at}]: u\n")).collect();
+    vec![
+        (
+            "lazy lines in quotes",
+            format!("{quotes}{}", "a\n".repeat(n)),
+        ),
+        (
+            "lazy lines in lists",
+            format!("{bullets}{}", "a\n".repeat(n)),
+        ),
+        (
+            "lazy lines in both",
+            format!("{}{}", "- > ".repeat(n / 2), "*a* b\\\n".repeat(n) + "c\n"),
+        ),
+        (
+            "lazy lines of what opens a block elsewhere",
+            format!(
+                "{bullets}{}",
+                "&#50;. a\n12&#41; b\n&#35; c\n&#45;\n<b\nc>\n<b> d\n".repeat(n / 8)
+            ),
+        ),
+        (
+            "lazy lines under a setext underline",
+            format!("{quotes}{}{quotes}===\n", "a  \n".repeat(n)),
+        ),
+        (
+            "blank lines of a code block in lists",
+            format!("{bullets}```\n{}", "\n".repeat(n)),
+        ),
+        (
+            "blank lines of raw HTML in lists",
+            format!("{bullets}<pre>\n{}", "\n".repeat(n)),
+        ),
+        (
+            "blank lines of code in quoted lists",
+            format!("{}```\n{}", "> - ".repeat(n / 2), "> \n".repeat(n)),
+        ),
+        (
+            "definitions in lists",
+            format!("{bullets}{definitions}\n[l1]"),
+        ),
+        (
+            "lazy lines in footnotes",
+            format!("x[^0]\n\n{notes}{}", "a\n".repeat(n)),
+        ),
+        (
+            "lazy lines of a described term",
+            format!("{quotes}{}{quotes}: d\n", "a\n".repeat(n)),
+        ),
+    ]
+}
+
+/// Past an allowance, a line that can stand without its containers'
+/// prefix does: the text stays in proportion to its source and still
+/// reads back the same (decision 0094).
+#[test]
+fn lines_left_bare_do_not_multiply_the_prefixes() {
+    let all = options("all");
+    for (name, source) in bare_lines(4_000) {
+        round_trips(name, &source, &all);
+        let document = parse_with(&source, &all);
+        for written in [
+            to_common_mark(&parse_document(&source)),
+            to_common_mark_unverified(&document, &source, &all),
+            to_common_mark_with(&document, &source, &all),
+        ] {
+            assert!(
+                written.len() < 10 * source.len() + 128 * 1024,
+                "{name}: {} bytes written from {}",
+                written.len(),
+                source.len()
+            );
+        }
+    }
+}
+
+/// The allowance is 64 KiB and eight bytes for each of the source's.
+/// Within it every line has its containers' prefix; past it the lines
+/// that can do without go bare.
+#[test]
+fn lines_go_bare_past_the_allowance_and_not_before() {
+    let quotes = "> ".repeat(100);
+    // The source has 200 + 2n bytes, and the prefixes 200n.
+    let source = |lines: usize| format!("{quotes}{}", "a\n".repeat(lines));
+    let write = |source: &str| to_common_mark(&parse_document(source));
+    assert_eq!(write(&source(350)), format!("{quotes}a\n").repeat(350));
+    let written = write(&source(400));
+    let bare = written.lines().position(|line| line == "a");
+    assert!(bare.is_some_and(|at| (350..400).contains(&at)), "{bare:?}");
+}
+
+/// Past the allowance the first of the definitions before a description
+/// keeps its prefix, which puts it in its containers, and the ones after
+/// it go bare.
+#[test]
+fn definitions_before_a_description_go_bare_after_the_first() {
+    let all = options("all");
+    let quotes = "> ".repeat(100);
+    let source = format!(
+        "{quotes}{}{quotes}***\n{quotes}[a]: /u\n{quotes}[b]: /v\n{quotes}: c\n",
+        "a\n".repeat(400)
+    );
+    round_trips("definitions before a description", &source, &all);
+    let written = to_common_mark_unverified(&parse_with(&source, &all), &source, &all);
+    assert!(written.contains(&format!("\n{quotes}[a]: /u\n[b]: /v\n{quotes}: c\n")));
+}
+
+/// The same for a block copied from the source: past the allowance a line
+/// the source leaves bare is written as it stands there, and the others
+/// keep their containers' prefixes.
+#[test]
+fn copied_lines_go_bare_only_where_the_source_leaves_them_bare() {
+    let options = options_of_containers();
+    let quotes = "> ".repeat(100);
+    // As many bytes and markers, spaced another way.
+    let uneven = format!("{}>>  ", "> ".repeat(98));
+    let copied = |lines: usize| {
+        format!(
+            "{quotes}::: frame\n{quotes}a\n{}{quotes}\n{uneven}b\n{quotes}:::\n",
+            "c\n".repeat(lines)
+        )
+    };
+    let write = |source: &str| {
+        round_trips("copied lines", source, &options);
+        to_common_mark_unverified(&parse_with(source, &options), source, &options)
+    };
+    let short = write(&copied(350));
+    assert_eq!(short.matches(&format!("{quotes}c\n")).count(), 350);
+    let long = write(&copied(500));
+    let bare = long.lines().filter(|&line| line == "c").count();
+    assert!((80..120).contains(&bare), "{bare} bare lines");
+    let blank = quotes.trim_end();
+    assert!(
+        long.contains(&format!("\nc\n{blank}\n{quotes}b\n{quotes}:::\n"))
+            || long.contains(&format!("\nc\n{quotes}\n{quotes}b\n{quotes}:::\n")),
+        "{}",
+        &long[long.len() - 1000..]
+    );
+}
+
+/// And the time stays in proportion too.
+#[test]
+fn lines_left_bare_are_written_in_linear_time() {
+    let all = options("all");
+    for ((name, small), (_, big)) in bare_lines(N).iter().zip(&bare_lines(10 * N)) {
+        assert_linear(name, small, big, &all);
+    }
+}
+
+/// Definitions among the blocks of one item, and definitions under many
+/// items, are each looked at a fixed number of times.
+#[test]
+fn definitions_in_items_scale_linearly() {
+    let all = options("all");
+    let families: [(&str, Build); 2] = [
+        ("definitions between an item's blocks", |n| {
+            let pairs: String = (0..n)
+                .map(|at| format!("\n  [l{at}]: u\n\n  b\n"))
+                .collect();
+            format!("- a\n{pairs}")
+        }),
+        ("definitions under nested items", |n| {
+            let definitions: String = (0..n).map(|at| format!("[l{at}]: u\n")).collect();
+            format!("{}{definitions}", "- ".repeat(n))
+        }),
+    ];
+    for (name, build) in families {
+        round_trips(name, &build(300), &all);
         assert_linear(name, &build(N), &build(10 * N), &all);
     }
 }

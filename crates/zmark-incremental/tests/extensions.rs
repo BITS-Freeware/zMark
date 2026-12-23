@@ -9,7 +9,8 @@
 
 use std::sync::Arc;
 use zmark_core::debug::print as dump_tree;
-use zmark_core::extension::{Extension, Options};
+use zmark_core::extension::{Extension, Incremental, Options, TreeCtx};
+use zmark_core::node::Node;
 use zmark_core::parser::{Document, parse_document, parse_with};
 use zmark_core::span::Span;
 use zmark_incremental::Editor;
@@ -597,4 +598,55 @@ fn a_whole_tree_pass_settles_a_window_that_keeps_its_slugs() {
         &parse_with(&renamed, &options),
         "renamed heading",
     );
+}
+
+/// Starts each paragraph's span one byte late, inside its first line.
+struct LateSpans;
+
+impl Extension for LateSpans {
+    fn name(&self) -> &str {
+        "late_spans"
+    }
+
+    fn incremental(&self) -> Incremental {
+        Incremental::BlockLocalPass
+    }
+
+    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+        let paragraphs: Vec<_> = ctx
+            .arena
+            .iter()
+            .filter(|&id| matches!(ctx.arena.kind(id), Node::Paragraph))
+            .collect();
+        for id in paragraphs {
+            let span = ctx.arena.span(id);
+            let start = (span.start + 1).min(span.end);
+            ctx.arena.set_span(id, Span::new(start, span.end));
+        }
+    }
+}
+
+/// A block's line may hold spaces and tabs before it, and nothing else:
+/// the text in front of a block that starts inside its line belongs to
+/// no block the planner knows.
+#[test]
+fn a_window_starts_at_a_line_with_indentation_alone_before_its_block() {
+    let update = |options: &Options, old: &str, new: &str| {
+        let previous = parse_with(old, options);
+        let (document, changed) = Editor::new(options.clone()).update(&previous, old, new);
+        assert_same(&document, &parse_with(new, options), new);
+        changed
+    };
+    let plain = Options::new();
+    for indent in ["  ", "    ", "\t", " \t"] {
+        let old = format!("one\n\n{indent}two\n\nthree\n");
+        let new = format!("one\n\n{indent}too\n\nthree\n");
+        let changed = update(&plain, &old, &new);
+        assert_eq!(changed.len(), 1);
+        assert!(changed[0].start >= 5, "{indent:?} gave {changed:?}");
+    }
+    let mut late = Options::new();
+    late.extension(Arc::new(LateSpans));
+    let (old, new) = ("one\n\ntwo\n\nthree\n", "one\n\ntwa\n\nthree\n");
+    assert_eq!(update(&late, old, new), [Span::new(0, new.len())]);
 }

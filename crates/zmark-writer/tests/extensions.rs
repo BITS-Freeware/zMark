@@ -169,6 +169,9 @@ fn every_spec_round_trips_with_no_extension() {
 /// every built-in's syntax, so the generated documents put the
 /// extensions next to each other and next to the core constructs.
 const TOKENS: &[&str] = &[
+    "\r",
+    "\r\n",
+    "\u{b}",
     "a",
     "b c",
     " ",
@@ -336,6 +339,13 @@ fn found_cases_round_trip() {
         (&["all"], "~ ]])  $$y$$$$y$$$$y$$| a | b |"),
         // An email address that starts with `_` inside a mark.
         (&["all"], "---=    ==_a@b.co==m=="),
+        // A carriage return ends no line of front matter.
+        (
+            &["front_matter", "tables"],
+            "---\n...=$x$=\r---\n---\n!]---]][[",
+        ),
+        // The definition is outside the paragraph that is copied.
+        (&[], "- a\r\r  [b]: u\r\r\u{b}\r"),
         // A bare link at the edge of emphasis.
         (&["gfm"], "_http://x.y/z_<"),
         // A bare link before a hard break.
@@ -369,7 +379,12 @@ fn fuzz_seeds_round_trip() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
     let mut failures = Vec::new();
     let mut total = 0;
-    for target in ["to_html", "parse_document", "parse_with_extension"] {
+    for target in [
+        "to_html",
+        "parse_document",
+        "parse_with_extension",
+        "round_trip",
+    ] {
         let mut paths: Vec<_> = std::fs::read_dir(root.join(target))
             .expect("the seed directory exists")
             .map(|entry| entry.expect("a seed entry").path())
@@ -405,5 +420,95 @@ fn a_multi_line_definition_label_is_written_on_one_line() {
         let document = parse_with(source, &options);
         let written = to_common_mark_with(&document, source, &options);
         assert!(written.contains("[a b]: /u\n"), "{written}");
+    }
+}
+
+/// A line of the source ends at a carriage return as it does at a line
+/// feed, also where the writer copies lines: what it writes does not
+/// depend on which one the source uses.
+#[test]
+fn the_sources_line_ends_do_not_show_in_what_is_written() {
+    let mut sources: Vec<String> = SPECS
+        .iter()
+        .flat_map(|(_, _, spec)| parse_spec(spec).expect("spec parses"))
+        .map(|example| example.markdown)
+        .collect();
+    // The definition is written once, however often the text is written
+    // back: the paragraph below it, of a vertical tab, is copied.
+    sources.push("- a\n\n  [b]: u\n\n\u{b}\n".to_owned());
+    // A block no rule writes is copied without its quote's marks.
+    sources.push("> $$y$$$$y$$$$y$$\n> b\n".to_owned());
+    let mut rng = Rng(0x0d0a_0d0a_0d0a_0d0a);
+    for _ in 0..3000 {
+        let count = (rng.next() % 16) as usize + 1;
+        sources.push(
+            (0..count)
+                .map(|_| TOKENS[(rng.next() as usize) % TOKENS.len()])
+                .filter(|token| !token.contains('\r'))
+                .collect(),
+        );
+    }
+    let mut failures = Vec::new();
+    for set in [vec![], vec!["gfm"], vec!["all"]] {
+        let options = options(&set);
+        for source in &sources {
+            for write in [to_common_mark_with, to_common_mark_unverified] {
+                let written = |source: &str| write(&parse_with(source, &options), source, &options);
+                let expected = written(source);
+                // Front matter is copied as it is.
+                let text = source.trim_start_matches('\u{feff}');
+                if set == ["all"] && text.starts_with("---\n") {
+                    continue;
+                }
+                for line_end in ["\r", "\r\n"] {
+                    let source = source.replace('\n', line_end);
+                    let written = written(&source);
+                    if written != expected {
+                        failures.push(format!(
+                            "with {set:?}: {source:?}\n  {written:?}\n  {expected:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} differ, first:\n{}",
+        failures.len(),
+        failures[..failures.len().min(12)].join("\n")
+    );
+}
+
+/// One pass, without a look at the output, reads back the same too
+/// wherever the syntax leaves a choice that does.
+#[test]
+fn one_pass_picks_a_form_that_reads_back() {
+    let cases: &[(&str, &str)] = &[
+        // A definition between two descriptions stands apart from the
+        // first one's text.
+        ("T\n: b\n\n[c]: /w\n: d\n", "T\n: b\n\n[c]: /w\n: d\n"),
+        // Raw HTML in a description keeps its indentation, and a term
+        // that starts with a tag has a definition before it.
+        ("T\n: \n   <div>\n", "T\n: \n   <div>\n"),
+        ("[b]: /v\n</pre>\n: c\n", "[b]: /v\n</pre>\n: c\n"),
+        // A box is read behind the first marker of its line only, and
+        // before text only.
+        ("+\n  - [x] a\n", "-\n  - [x] a\n"),
+        ("- [ ] \n  > a\n", "- [ ] \n  > a\n"),
+        ("+ +\n    +\n      - [ ] a\n", "- - +\n      - [ ] a\n"),
+        // A bare address stays bare before whitespace that is kept.
+        ("www.a.b &#32;c\n", "www.a.b  c\n"),
+        ("www.a.b &#32;\n", "[www\\.a.b](http://www.a.b)&#32;&#32;\n"),
+        (
+            "www.a.b &#13;c\n",
+            "[www\\.a.b](http://www.a.b)&#32;&#13;c\n",
+        ),
+    ];
+    let all = options(&["all"]);
+    for (source, expected) in cases {
+        let written = to_common_mark_unverified(&parse_with(source, &all), source, &all);
+        assert_eq!(&written, expected, "written from {source:?}");
+        assert_eq!(round_trip(source, &all, to_common_mark_unverified), None);
     }
 }

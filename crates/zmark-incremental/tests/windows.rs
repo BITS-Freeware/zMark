@@ -3,24 +3,31 @@
 //! suite checks the other half of the crate's promise, that an update
 //! reparses no more than it has to. A guard that falls back to a full
 //! parse, or a window that grows by a block, still produces the right
-//! document, so only the changed-span report shows it.
+//! document. The changed-span report shows where a window starts, and
+//! an extension that counts the times the parser asks it for a block
+//! shows how far it goes.
 //!
 //! The cases are generated deterministically: documents built from
 //! blocks of every kind (with LF and CRLF endings), each edited
-//! once at a random place, under plain CommonMark, GFM and every
+//! once at a random place or left without one block, under plain CommonMark, GFM and every
 //! built-in extension (footnotes' document pass included). Each case's
-//! changed spans are recorded in `tests/windows.golden`, whose first
+//! changed spans and the times the counting extension was asked are
+//! recorded in `tests/windows.golden`, whose first
 //! line is a hash of every case's inputs, so a change to the generator
-//! shows up as such. When the planner changes on purpose, review the
+//! shows up as such. Each option set's cases end with how many nodes
+//! the arenas updated in place hold together, which says when an arena
+//! is compacted. When the planner changes on purpose, review the
 //! differences and rewrite the record with `ZMARK_WINDOWS_BLESS=1`:
 //! a window may narrow, and it must never widen without a reason.
 //! `ZMARK_WINDOWS_SHOW="core 12"` prints that case's sources.
 
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zmark_core::debug::print as dump_tree;
-use zmark_core::extension::Options;
-use zmark_core::parser::parse_with;
+use zmark_core::extension::{BlockStartCtx, Extension, Incremental, Options};
+use zmark_core::parser::{Document, parse_with};
 use zmark_core::span::Span;
 use zmark_incremental::Editor;
 
@@ -134,8 +141,15 @@ fn document(rng: &mut Rng) -> String {
     out
 }
 
-/// One edit at a random place: a deletion, an insertion, or both.
+/// One edit at a random place: a deletion, an insertion, or both. Or
+/// the deletion of what stands between two blank lines, with the
+/// second of them.
 fn edit(rng: &mut Rng, old: &str) -> String {
+    if rng.below(5) == 0 {
+        let mut parts: Vec<&str> = old.split_inclusive("\n\n").collect();
+        parts.remove(rng.below(parts.len()));
+        return parts.concat();
+    }
     let mut at = rng.below(old.len() + 1);
     while !old.is_char_boundary(at) {
         at -= 1;
@@ -188,6 +202,36 @@ fn spans_text(spans: &[Span], new: &str) -> String {
         .join(",")
 }
 
+/// Counts the times the parser asks for a block, and never has one.
+struct Counter(Arc<AtomicUsize>);
+
+impl Extension for Counter {
+    fn name(&self) -> &'static str {
+        "counter"
+    }
+
+    fn incremental(&self) -> Incremental {
+        Incremental::BlockLocal
+    }
+
+    fn try_start(&self, _: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// Asserts that an update's document is the one a full parse gives.
+fn assert_same(actual: &Document<'_>, full: &Document<'_>, case: &dyn Fn() -> String) {
+    assert_eq!(
+        dump_tree(&actual.arena, actual.root),
+        dump_tree(&full.arena, full.root),
+        "{}",
+        case()
+    );
+    assert_eq!(actual.defs, full.defs, "{}", case());
+    assert_eq!(actual.link_defs, full.link_defs, "{}", case());
+    assert_eq!(actual.problems, full.problems, "{}", case());
+}
+
 #[test]
 fn reparse_windows_match_the_record() {
     let mut record = String::new();
@@ -196,7 +240,12 @@ fn reparse_windows_match_the_record() {
     for name in ["core", "gfm", "all"] {
         let options = options(name);
         let editor = Editor::new(options.clone());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let mut counting = options.clone();
+        counting.extension(Arc::new(Counter(Arc::clone(&asked))));
+        let counting_editor = Editor::new(counting.clone());
         let mut rng = Rng(SEED ^ name.len() as u64);
+        let mut nodes = 0;
         for case in 0..CASES {
             let old = document(&mut rng);
             let new = edit(&mut rng, &old);
@@ -205,22 +254,21 @@ fn reparse_windows_match_the_record() {
             let previous = parse_with(&old, &options);
             let (document, spans) = editor.update(&previous, &old, &new);
             let full = parse_with(&new, &options);
-            assert_eq!(
-                dump_tree(&document.arena, document.root),
-                dump_tree(&full.arena, full.root),
-                "{name} case {case}: the update differs from a full parse\n\
-                 old: {old:?}\nnew: {new:?}"
-            );
+            assert_same(&document, &full, &|| {
+                format!("{name} case {case}: the update\nold: {old:?}\nnew: {new:?}")
+            });
             // The in-place update reparses the same window and reports
             // the same spans.
             let (owned, owned_spans) = editor.update_owned(parse_with(&old, &options), &old, &new);
-            assert_eq!(
-                dump_tree(&owned.arena, owned.root),
-                dump_tree(&full.arena, full.root),
-                "{name} case {case}: the in-place update differs from a full parse\n\
-                 old: {old:?}\nnew: {new:?}"
-            );
+            assert_same(&owned, &full, &|| {
+                format!("{name} case {case}: the in-place update\nold: {old:?}\nnew: {new:?}")
+            });
+            nodes += owned.arena.len();
             assert_eq!(owned_spans, spans, "{name} case {case}: in-place spans");
+            let previous = parse_with(&old, &counting);
+            asked.store(0, Ordering::Relaxed);
+            let _ = counting_editor.update(&previous, &old, &new);
+            let asked = asked.load(Ordering::Relaxed);
             let text = spans_text(&spans, &new);
             if text == "whole" {
                 wholes += 1;
@@ -228,10 +276,11 @@ fn reparse_windows_match_the_record() {
             if std::env::var("ZMARK_WINDOWS_SHOW")
                 .is_ok_and(|show| show == format!("{name} {case}"))
             {
-                eprintln!("{name} {case} {text}\nold: {old:?}\nnew: {new:?}");
+                eprintln!("{name} {case} {text} asked {asked}\nold: {old:?}\nnew: {new:?}");
             }
-            writeln!(record, "{name} {case} {text}").expect("writing to a string");
+            writeln!(record, "{name} {case} {text} asked {asked}").expect("writing to a string");
         }
+        writeln!(record, "{name} nodes {nodes}").expect("writing to a string");
     }
     let record = format!("inputs {inputs:016x}\n{record}");
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/windows.golden");
@@ -246,6 +295,7 @@ fn reparse_windows_match_the_record() {
     let expected = std::fs::read_to_string(path)
         .expect("read tests/windows.golden (write it with ZMARK_WINDOWS_BLESS=1)")
         .replace("\r\n", "\n");
+    assert_eq!(record.lines().count(), expected.lines().count());
     let mut expected_lines = expected.lines();
     let mut actual_lines = record.lines();
     assert_eq!(
@@ -288,4 +338,53 @@ fn deleting_the_last_block_reports_an_empty_window() {
         dump_tree(&full.arena, full.root)
     );
     assert_eq!(spans, vec![Span::new(3, 3)]);
+}
+
+/// How many lines an update offers a block start to, checked against a
+/// full parse.
+fn asked(old: &str, new: &str) -> usize {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut options = Options::new();
+    options.extension(Arc::new(Counter(Arc::clone(&asked))));
+    let previous = parse_with(old, &options);
+    asked.store(0, Ordering::Relaxed);
+    let (document, _) = Editor::new(options.clone()).update(&previous, old, new);
+    let asked = asked.load(Ordering::Relaxed);
+    assert_same(&document, &parse_with(new, &options), &|| new.to_owned());
+    asked
+}
+
+/// Deleting whole blocks leaves nothing to reparse: only the next
+/// block's first line is tried, to see that it still starts a block.
+#[test]
+fn deleting_a_block_does_not_reparse_the_blocks_after_it() {
+    let old = "one\n\ntwo\n\nthree\n\nfour\n\nfive\n\nsix\n";
+    let one_gone = "one\n\nthree\n\nfour\n\nfive\n\nsix\n";
+    assert_eq!(asked(old, one_gone), 1);
+    assert_eq!(asked(old, "one\n\nfour\n\nfive\n\nsix\n"), 1);
+}
+
+/// An edit in a document's first block reparses that block and the next
+/// one's first line, as an edit in any other does.
+#[test]
+fn an_edit_in_the_first_block_does_not_reparse_the_blocks_after_it() {
+    for lead in ["", "\n", " \t\r\n\r\n"] {
+        let document = |first: &str| format!("{lead}{first}\n\ntwo\n\nthree\n\nfour\n\nfive\n");
+        assert_eq!(asked(&document("one"), &document("ones")), 2, "{lead:?}");
+    }
+}
+
+/// The first line of the next block, whichever way it ends, is all of it
+/// that is tried, and it is tried whole: `  b` continues a list that the
+/// edit started.
+#[test]
+fn an_edit_tries_one_whole_line_of_the_next_block() {
+    for end in ["\n", "\r", "\r\n"] {
+        let document = |first: &str| format!("a\n\n{first}\n\n2{end}2{end}2{end}\nthree\n");
+        assert_eq!(asked(&document("one"), &document("ones")), 2, "{end:?}");
+        let document = |first: &str| format!("a\n\n{first}\n\n  b{end}  c{end}\nd\n\ne\n");
+        asked(&document("one"), &document("- one"));
+        let document = |first: &str| format!("a\n\n{first}\n\n  b{end}");
+        asked(&document("one"), &document("- one"));
+    }
 }

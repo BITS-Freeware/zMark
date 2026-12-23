@@ -70,3 +70,54 @@ fn unlisted_and_near_miss_names_stay_literal() {
     assert_eq!(text_of("&AElig;"), "\u{c6}");
     assert_eq!(text_of("&zwnj;"), "\u{200c}");
 }
+
+/// A reference has one to seven decimal digits, or one to six
+/// hexadecimal ones, and its semicolon; a number that is no character
+/// is U+FFFD.
+#[test]
+fn numeric_references_have_a_bounded_number_of_digits() {
+    for (source, text) in [
+        ("&#1;", "\u{1}"),
+        ("&#0000065;", "A"),
+        ("&#00000065;", "&#00000065;"),
+        ("&#x000041;", "A"),
+        ("&#X41;", "A"),
+        ("&#x0000041;", "&#x0000041;"),
+        ("&#1114111;", "\u{10ffff}"),
+        ("&#1114112;", "\u{fffd}"),
+        ("&#x10ffff;", "\u{10ffff}"),
+        ("&#x110000;", "\u{fffd}"),
+        ("&#0;", "\u{fffd}"),
+        ("&#x0;", "\u{fffd}"),
+        ("&#xd7ff;", "\u{d7ff}"),
+        ("&#xd800;", "\u{fffd}"),
+        ("&#xDFFF;", "\u{fffd}"),
+        ("&#xe000;", "\u{e000}"),
+        // Digits as far as the text goes, without a semicolon.
+        ("&#65", "&#65"),
+        ("&#x41", "&#x41"),
+        ("&#x", "&#x"),
+        ("&#", "&#"),
+        ("&#;", "&#;"),
+        ("&#x;", "&#x;"),
+        ("&#99999999999999999999;", "&#99999999999999999999;"),
+    ] {
+        assert_eq!(text_of(source), text, "{source}");
+    }
+}
+
+/// An autolink's address and its text both read character references,
+/// each of them, with the text between and after them kept.
+#[test]
+fn an_autolink_reads_its_references() {
+    let html =
+        |source: &str| zmark_core::basic_html::render(&zmark_core::parser::parse_document(source));
+    assert_eq!(
+        html("<https://example.com/?a&amp;b&copy;c&d>"),
+        "<p><a href=\"https://example.com/?a&amp;b%C2%A9c&amp;d\">https://example.com/?a&amp;b\u{a9}c&amp;d</a></p>\n"
+    );
+    assert_eq!(
+        html("<a&b@example.com>"),
+        "<p><a href=\"mailto:a&amp;b@example.com\">a&amp;b@example.com</a></p>\n"
+    );
+}

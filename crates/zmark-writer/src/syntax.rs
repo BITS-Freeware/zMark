@@ -121,26 +121,6 @@ impl Syntax {
             .map(|(_, _, builtin)| *builtin)
     }
 
-    /// Whether a node of `kind` belongs to an extension the writer has a
-    /// rule for, including kinds a built-in rule writes as part of a
-    /// larger construct (table rows and cells, description items).
-    pub(crate) fn known_kind(&self, kind: &str) -> bool {
-        match self.kinds.get(kind) {
-            Some(owner) => matches!(
-                owner.as_str(),
-                "front_matter"
-                    | "tables"
-                    | "strikethrough"
-                    | "footnotes"
-                    | "description_lists"
-                    | "math"
-                    | "highlight"
-                    | "wiki_links"
-            ),
-            None => false,
-        }
-    }
-
     /// The characters text must escape for the registered built-ins.
     pub(crate) fn escapes(&self) -> Escapes {
         Escapes {
@@ -190,13 +170,13 @@ pub(crate) struct Escapes {
 }
 
 /// The extension spans open around a position, counted by delimiter
-/// character: `~` strikethrough, `=` highlight, `$` math. A count, not
-/// a list, so text deep inside nested spans copies it in constant time.
+/// character: `~` strikethrough, `=` highlight. Math holds no other
+/// inline content. A count, not a list, so text deep inside nested
+/// spans copies it in constant time.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Enclosing {
     tilde: u32,
     equals: u32,
-    dollar: u32,
 }
 
 impl Enclosing {
@@ -204,7 +184,6 @@ impl Enclosing {
         match c {
             '~' => Some(&mut self.tilde),
             '=' => Some(&mut self.equals),
-            '$' => Some(&mut self.dollar),
             _ => None,
         }
     }
@@ -228,7 +207,6 @@ impl Enclosing {
         match c {
             '~' => self.tilde > 0,
             '=' => self.equals > 0,
-            '$' => self.dollar > 0,
             _ => false,
         }
     }

@@ -679,6 +679,22 @@ fn wasm_section_and_limits() {
     let wasm = m.wasm.expect("a wasm section");
     assert_eq!((wasm.fuel, wasm.memory_pages), (Some(15), Some(5)));
     assert_rejected(&(header() + "[wasm]\npath = \"\"\n\n"), "non-empty");
+    // The component is a file of the package, wherever that is loaded.
+    let m = ok_of(&(header() + "[wasm]\npath = \"build/c..v2.wasm\"\n\n"));
+    assert_eq!(m.wasm.expect("a wasm section").path, "build/c..v2.wasm");
+    for outside in [
+        "../c.wasm",
+        "a/../../c.wasm",
+        "..",
+        "/c.wasm",
+        "C:c.wasm",
+        "a\\c.wasm",
+    ] {
+        assert_rejected(
+            &(header() + &format!("[wasm]\npath = '{outside}'\n\n")),
+            "wasm.path: must stay inside the package",
+        );
+    }
     assert_rejected(&(header() + "[wasm]\nfuel = 5\n\n"), "wasm.path: missing");
     assert_rejected(
         &(header() + "[wasm]\npath = \"c.wasm\"\nfuel = 0\n\n"),
@@ -696,6 +712,28 @@ fn wasm_section_and_limits() {
         &(header() + "[wasm]\npath = \"c.wasm\"\nmemory_pages = 5000000000\n\n"),
         "wasm.memory_pages",
     );
+    // The most pages a manifest may ask for, and one more.
+    let pages =
+        |count: u64| header() + &format!("[wasm]\npath = \"c.wasm\"\nmemory_pages = {count}\n\n");
+    let m = ok_of(&pages(4_294_967_295));
+    assert_eq!(m.wasm.expect("a wasm section").memory_pages, Some(u32::MAX));
+    assert_rejected(&pages(4_294_967_296), "must be at most 4294967295 pages");
+}
+
+#[test]
+fn wasm_incremental_classes() {
+    use zmark_core::extension::Incremental;
+    let class =
+        |name: &str| header() + &format!("[wasm]\npath = \"c.wasm\"\nincremental = \"{name}\"\n\n");
+    for (name, expected) in [
+        ("full_parse", Incremental::FullParse),
+        ("block_local", Incremental::BlockLocal),
+        ("block_local_pass", Incremental::BlockLocalPass),
+    ] {
+        let m = ok_of(&class(name));
+        assert_eq!(m.wasm.expect("a wasm section").incremental, expected);
+    }
+    assert_rejected(&class("whole_tree"), "`whole_tree` is not a class");
 }
 
 #[test]
@@ -718,6 +756,26 @@ fn wasm_inline_triggers() {
         &(header() + "[wasm]\npath = \"c.wasm\"\ninline_triggers = [\"%\", \"%\"]\n\n"),
         "wasm.inline_triggers",
     );
+    // Thirty-two of them is the most.
+    let many = |count: u8| {
+        let list: Vec<String> = (b'0'..=b'9')
+            .chain(b'a'..=b'z')
+            .take(usize::from(count))
+            .map(|byte| format!("\"{}\"", byte as char))
+            .collect();
+        let list = list.join(", ");
+        header() + &format!("[wasm]\npath = \"c.wasm\"\ninline_triggers = [{list}]\n\n")
+    };
+    for count in [31, 32] {
+        let m = ok_of(&many(count));
+        assert_eq!(
+            m.wasm.expect("wasm").inline_triggers.len(),
+            usize::from(count)
+        );
+    }
+    for count in [33, 34] {
+        assert_rejected(&many(count), "at most 32 trigger bytes");
+    }
 }
 
 #[test]
@@ -759,6 +817,16 @@ fn rejects_span_delimiters_out_of_range() {
         parse(&(header() + &kind_decl("k") + &inline_span("k", &"=".repeat(16), "==", MARK)))
             .is_ok()
     );
+    assert!(
+        parse(&(header() + &kind_decl("k") + &inline_span("k", "==", &"=".repeat(16), MARK)))
+            .is_ok()
+    );
+    for length in [17, 18] {
+        assert_rejected(
+            &(header() + &kind_decl("k") + &inline_span("k", "==", &"=".repeat(length), MARK)),
+            "inline_span[0].close: must be 1-16 bytes",
+        );
+    }
 }
 
 /// The open's first byte is the span's inline trigger, so it must be
@@ -792,6 +860,17 @@ fn rejects_unknown_template_substitutions() {
         + &kind_decl_extra("k", "attrs = [\"color\"]")
         + &inline_span("k", "==", "==", "<m class=\"{color}\">{children}</m>");
     assert!(parse(&src).is_ok());
+    // Each substitution is checked, also right after another.
+    for html in [
+        "{children}{bogus}",
+        "{children}}{bogus}",
+        "{children}{{children}",
+    ] {
+        assert_rejected(
+            &(header() + &kind_decl("k") + &inline_span("k", "==", "==", html)),
+            "unknown substitution",
+        );
+    }
     // An empty substitution is unknown, and an unterminated brace is
     // literal text.
     assert_rejected(
@@ -959,6 +1038,8 @@ fn replace_rules() {
 #[test]
 fn replace_and_entry_limits() {
     assert_rejected(&(header() + &replaces(513)), "exceeds the limit of 512");
+    // The limit on replacements is its own, checked first.
+    assert_rejected(&(header() + &replaces(512)), "exceeds the limit of 256");
     assert_rejected(&(header() + &replaces(300)), "exceeds the limit of 256");
     assert!(parse(&(header() + &replaces(256))).is_ok());
 }
@@ -1018,6 +1099,13 @@ fn wiki_link_rules() {
         &entry("[[", "", MARK),
         "wiki_link[0].suffix: must be 1-16 bytes",
     );
+    for length in [17, 18] {
+        assert_rejected(
+            &entry("[[", &"]".repeat(length), MARK),
+            "wiki_link[0].suffix: must be 1-16 bytes",
+        );
+    }
+    ok_of(&entry(&"[".repeat(16), &"]".repeat(16), MARK));
     assert_rejected(&entry("[[", "]]", "<a>{bogus}</a>"), "unknown substitution");
     let m = ok_of(&entry("[[", "]]", "<a href=\"{target}\">{children}</a>"));
     match &m.behavior[0] {
@@ -1035,6 +1123,13 @@ fn html_filter_rules() {
         &(header() + "[[html_filter]]\ndeny = [\"3bad\", \"ok-tag\", \"-x\"]\n\n"),
         "deny[0]",
     );
+    let deny = |tag: &str| header() + &format!("[[html_filter]]\ndeny = [\"{tag}\"]\n\n");
+    for tag in ["a", "H1", "my-tag"] {
+        assert!(parse(&deny(tag)).is_ok(), "{tag}");
+    }
+    for tag in ["", "1a", "-a", "a_b", "a b", "\u{e9}"] {
+        assert_rejected(&deny(tag), "deny[0]");
+    }
     assert_rejected(&(header() + "[[html_filter]]\n\n"), "deny: missing");
     let tags: Vec<String> = (0..65).map(|i| format!("\"t{i}\"")).collect();
     assert_rejected(
@@ -1117,6 +1212,8 @@ fn license_expressions() {
         "MIT",
         "MIT OR Apache-2.0",
         "(MIT OR Apache-2.0) AND LGPL-2.1+",
+        "GPL-2.0+ WITH Classpath-exception-2.0",
+        "(GPL-2.0 WITH a OR MIT)AND\t0BSD WITH b",
         "LicenseRef-Proprietary",
     ] {
         assert!(
@@ -1133,6 +1230,15 @@ fn license_expressions() {
         "MIT)",
         "MIT XOR Apache",
         "MIT AND (Apache-2.0",
+        "MIT WITH",
+        "MIT WITH (a)",
+        "MIT WITH AND a",
+        "MIT WITH a b",
+        "MIT WITH a WITH b",
+        "WITH a",
+        "MIT_X",
+        "MIT/X",
+        "\u{e9}",
     ] {
         assert_rejected(&src_with_license(license), "SPDX");
     }
@@ -1214,6 +1320,11 @@ fn an_unknown_kind_with_a_line_ending_in_its_name_errors_on_one_line() {
     );
     let e = parse(&src).expect_err("an undeclared kind is rejected");
     assert!(!e.message.contains('\n'), "{:?}", e.message);
+    // Any other control character is written as its code point.
+    let e = parse(&src.replace("saample>\\n", "sa\\u0007\\u0085\\t\\r"))
+        .expect_err("an undeclared kind is rejected");
+    assert!(e.message.contains(r"sa\u{7}\u{85}\t\r"), "{:?}", e.message);
+    let e = parse(&src).expect_err("an undeclared kind is rejected");
     let span = e.span.expect("the error points at the input");
     assert!(span.start <= span.end && span.end <= src.len());
 }

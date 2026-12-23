@@ -15,30 +15,32 @@
 //! `render_override`, `filters_html`, `html_filter` — keep their
 //! neutral defaults, so they decline.
 //!
-//! # Per-parse state
+//! # State of one parse or render
 //!
-//! The component's state is its own instance memory: per the sandbox's
-//! rule, one instance lives across a document's hook calls and is
-//! dropped after. `begin_parse` creates it — instantiation and `init`
-//! run there, outside any hook — and the next parse drops it and
-//! starts fresh, so hooks never see state from a previous document.
+//! The component's state is its own instance memory: one component
+//! instance serves one parse, or one render, and is dropped after. The
+//! registered [`WasmExtension`] runs no document itself. Each parse and
+//! each render gets a `WasmExtension` of its own from it
+//! (`parse_instance`, `render_instance`), which shares the compiled
+//! component and holds that document's component instance, so documents
+//! handled at the same time, on several threads or one inside another's
+//! render hook, never reach each other's state (decision 0093).
+//! Instantiation and `init` run in `begin_parse` for a parse, and at
+//! the first `render` call for a render, so rendering a document
+//! without the component's kinds costs nothing.
 //!
 //! # Latched errors
 //!
 //! A hook call that fails — a trap, fuel exhaustion, the memory limit,
 //! a malformed reply, or a component that declines `init` or `render` —
-//! latches the first such error: later failures do not overwrite it,
-//! the instance is dropped, and every hook declines (returns the
-//! neutral result) until the host takes the error with `take_error`
-//! and a new parse begins. That is the format's error-surfacing rule
-//! for tier 2 in `docs/extensions/format.md`: the error surfaces as a
-//! parse problem the host reports, the document still parses, and the
-//! extension's effects stop at the failure.
-//!
-//! The latch and the live instance share one mutex, so the trait's
-//! `&self` hook signatures see a consistent view. This is the
-//! adapter's own per-extension state, which the format allows — the
-//! core stays free of global state.
+//! drops the component instance, and every later hook of that parse or
+//! render declines (returns the neutral result). The first error is
+//! kept, on the instance's extension and on the one it was made from,
+//! until the host takes it with `take_error`. That is the format's
+//! error-surfacing rule for tier 2 in `docs/extensions/format.md`: the
+//! error surfaces as a parse problem the host reports, the document
+//! still parses, and the extension's effects stop at the failure. The
+//! next parse or render starts afresh.
 //!
 //! # Decision mappings the trait cannot express
 //!
@@ -63,7 +65,7 @@
 //! becomes the node's rendering (see `close`).
 
 use std::borrow::Cow;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
@@ -85,19 +87,24 @@ use crate::sandbox::{
 /// succeed for every frame this adapter opened.
 struct BlockState;
 
-/// The adapter's per-parse runtime: the live instance of the current
-/// parse and the latched error, if any.
-struct Runtime {
-    instance: Option<SandboxInstance>,
-    error: Option<String>,
+/// Where one parse or render is with its component instance.
+enum Runtime {
+    /// Nothing asked for it yet; a render instance's `render` calls
+    /// `init` with these option values when it first needs it.
+    Waiting(Vec<(String, crate::types::OptionValue)>),
+    /// The live component instance.
+    Running(Box<SandboxInstance>),
+    /// No component to call: the registered extension, which runs no
+    /// document, or a run that failed. Every hook declines.
+    Off,
 }
 
-/// A tier-2 extension: a WebAssembly component behind the
-/// [`zmark_core::extension::Extension`] trait.
-///
-/// Built from a validated tier-2 manifest and the component binary it
-/// names; `crate::package::load` is the normal constructor path.
-pub struct WasmExtension {
+/// The first error of an extension and the instances made from it,
+/// until the host takes it.
+type Latch = Arc<Mutex<Option<String>>>;
+
+/// What a registered extension and its instances share.
+struct Shared {
     /// The validated manifest: the name, the declared kinds and their
     /// shapes, the options with their defaults, and the `[wasm]`
     /// section (limits, trigger bytes).
@@ -108,8 +115,24 @@ pub struct WasmExtension {
     /// `inline-trigger` hook, taken from the manifest's
     /// `[wasm] inline_triggers` at construction.
     triggers: Vec<u8>,
-    /// The per-parse runtime, behind a mutex for the `&self` hooks.
+}
+
+/// A tier-2 extension: a WebAssembly component behind the
+/// [`zmark_core::extension::Extension`] trait.
+///
+/// Built from a validated tier-2 manifest and the component binary it
+/// names; `crate::package::load` is the normal constructor path.
+pub struct WasmExtension {
+    /// The manifest and the compiled component.
+    shared: Arc<Shared>,
+    /// This parse's or render's component instance, behind a mutex for
+    /// the `&self` hooks.
     runtime: Mutex<Runtime>,
+    /// The latched error, for `take_error`.
+    error: Latch,
+    /// The latch of the extension this instance was made from; `None`
+    /// for the registered extension.
+    origin: Option<Latch>,
 }
 
 impl WasmExtension {
@@ -126,42 +149,63 @@ impl WasmExtension {
             .map(|wasm| wasm.inline_triggers.clone())
             .unwrap_or_default();
         Self {
-            manifest,
-            extension,
-            triggers,
-            runtime: Mutex::new(Runtime {
-                instance: None,
-                error: None,
+            shared: Arc::new(Shared {
+                manifest,
+                extension,
+                triggers,
             }),
+            runtime: Mutex::new(Runtime::Off),
+            error: Latch::default(),
+            origin: None,
         }
     }
 
-    /// Locks the runtime. The lock guards only this extension's own
-    /// per-parse state. It cannot be poisoned in practice: every
+    /// An extension for one parse or render, which latches its error
+    /// here too.
+    fn instance(&self, runtime: Runtime) -> Self {
+        Self {
+            shared: Arc::clone(&self.shared),
+            runtime: Mutex::new(runtime),
+            error: Latch::default(),
+            origin: Some(Arc::clone(&self.error)),
+        }
+    }
+
+    /// The validated manifest.
+    fn manifest(&self) -> &crate::types::Manifest {
+        &self.shared.manifest
+    }
+
+    /// Locks the runtime. It cannot be poisoned in practice: every
     /// critical section only moves plain data, and a component call
     /// reports failures as returned errors, never as unwinds.
     fn lock(&self) -> std::sync::MutexGuard<'_, Runtime> {
         self.runtime.lock().expect("the runtime mutex stays sound")
     }
 
-    /// Runs one component call against the current parse's instance.
+    /// Runs one component call against this run's component instance,
+    /// starting it when it was waiting for a first call.
     ///
-    /// Returns `None` when there is no instance to call — `begin_parse`
-    /// has not run, an earlier failure is latched, or the call itself
-    /// just failed. A failure latches its message (the first one wins)
-    /// and drops the instance, so every later hook declines until the
-    /// host takes the error and a new parse begins.
+    /// Returns `None` when there is no component to call (an earlier
+    /// failure ended it) or the call itself just failed. A failure
+    /// latches its message and drops the component instance, so every
+    /// later hook of this run declines.
     fn call<T>(
         &self,
         run: impl FnOnce(&mut SandboxInstance) -> Result<T, SandboxError>,
     ) -> Option<T> {
         let mut runtime = self.lock();
-        let instance = runtime.instance.as_mut()?;
+        if let Runtime::Waiting(values) = &*runtime {
+            *runtime = self.start(values);
+        }
+        let Runtime::Running(instance) = &mut *runtime else {
+            return None;
+        };
         match run(instance) {
             Ok(value) => Some(value),
             Err(error) => {
-                runtime.error.get_or_insert(error.to_string());
-                runtime.instance = None;
+                *runtime = Runtime::Off;
+                self.keep(&error.to_string());
                 None
             }
         }
@@ -172,46 +216,61 @@ impl WasmExtension {
     /// route another extension's renderer — or an undeclared shape —
     /// against content the component chose.
     fn owns_kind(&self, kind: &str) -> bool {
-        self.manifest.kinds.iter().any(|entry| entry.kind == kind)
+        self.manifest().kinds.iter().any(|entry| entry.kind == kind)
     }
 
     /// Latches a protocol violation: the component answered, but with
     /// data the manifest does not allow. The consequence matches a
-    /// failed call — the message is recorded, the instance drops, and
-    /// the later hooks decline.
-    fn latch(&self, message: String) {
-        let mut runtime = self.lock();
-        runtime.error.get_or_insert(message);
-        runtime.instance = None;
+    /// failed call: the message is kept, the component instance drops,
+    /// and the later hooks decline.
+    fn latch(&self, message: &str) {
+        *self.lock() = Runtime::Off;
+        self.keep(message);
     }
 
-    /// Begins a parse when no error is latched: builds a fresh
-    /// instance, initializes it with the manifest's kinds and option
-    /// defaults, and keeps it for the hooks. Any failure —
-    /// instantiation, `init`, a limit hit during either — latches.
-    fn start_instance(&self, options: &[(String, crate::types::OptionValue)]) {
-        let kinds: Vec<crate::types::KindEntry> = self.manifest.kinds.clone();
-        match self.extension.instantiate().and_then(|mut instance| {
-            instance.init(&kinds, options)?;
-            Ok(instance)
-        }) {
-            Ok(instance) => self.lock().instance = Some(instance),
-            Err(error) => self.lock().error = Some(error.to_string()),
+    /// Keeps an error for `take_error`, here and on the extension this
+    /// instance was made from, unless an earlier one waits there.
+    fn keep(&self, message: &str) {
+        for latch in std::iter::once(&self.error).chain(&self.origin) {
+            latch
+                .lock()
+                .expect("the error mutex stays sound")
+                .get_or_insert_with(|| message.to_owned());
+        }
+    }
+
+    /// A fresh component instance, initialized with the manifest's
+    /// kinds and the option values. Any failure (instantiation, `init`,
+    /// a limit hit during either) latches and leaves none.
+    fn start(&self, options: &[(String, crate::types::OptionValue)]) -> Runtime {
+        match self
+            .shared
+            .extension
+            .instantiate()
+            .and_then(|mut instance| {
+                instance.init(&self.manifest().kinds, options)?;
+                Ok(instance)
+            }) {
+            Ok(instance) => Runtime::Running(Box::new(instance)),
+            Err(error) => {
+                self.keep(&error.to_string());
+                Runtime::Off
+            }
         }
     }
 }
 
 impl zmark_core::extension::Extension for WasmExtension {
     fn name(&self) -> &str {
-        &self.manifest.extension.name
+        &self.manifest().extension.name
     }
 
     fn inline_triggers(&self) -> &[u8] {
-        &self.triggers
+        &self.shared.triggers
     }
 
     fn kinds(&self) -> Vec<KindDecl> {
-        self.manifest
+        self.manifest()
             .kinds
             .iter()
             .map(|entry| KindDecl {
@@ -232,16 +291,28 @@ impl zmark_core::extension::Extension for WasmExtension {
         true
     }
 
-    /// Starts a parse: a fresh instance under this extension's limits,
-    /// initialized with the manifest's kinds and option defaults,
-    /// exactly the state the sandbox's per-parse rule describes.
-    ///
-    /// While an error stays latched (from an earlier parse the host
-    /// has not drained with `take_error`), every hook declines; the
-    /// latch survives `begin_parse` until it is taken.
+    /// An extension for one parse, whose component instance
+    /// `begin_parse` starts.
+    fn parse_instance(&self) -> Option<Arc<dyn zmark_core::extension::Extension>> {
+        Some(Arc::new(self.instance(Runtime::Off)))
+    }
+
+    /// An extension for one render, whose component instance starts at
+    /// the first `render` call.
+    fn render_instance(
+        &self,
+        values: &[(String, crate::types::OptionValue)],
+    ) -> Option<Arc<dyn zmark_core::extension::Extension>> {
+        Some(Arc::new(self.instance(Runtime::Waiting(values.to_vec()))))
+    }
+
+    /// Starts a parse: a fresh component instance under this
+    /// extension's limits, initialized with the manifest's kinds and
+    /// option defaults, exactly the state the sandbox's per-parse rule
+    /// describes.
     fn begin_parse(&self) {
         let defaults: Vec<(String, crate::types::OptionValue)> = self
-            .manifest
+            .manifest()
             .options
             .iter()
             .map(|(name, decl)| (name.clone(), decl.default.clone()))
@@ -252,28 +323,20 @@ impl zmark_core::extension::Extension for WasmExtension {
     /// The manifest's `[options.*]` declarations, so the host can set
     /// their values on the parse options.
     fn option_decls(&self) -> Vec<zmark_core::extension::OptionDecl> {
-        crate::compile::option_decls(&self.manifest)
+        crate::compile::option_decls(self.manifest())
     }
 
     /// [`begin_parse`](zmark_core::extension::Extension::begin_parse) with the option values the
     /// host set: the component's `init` receives them in place of the
     /// manifest's defaults.
     fn begin_parse_with(&self, values: &[(String, crate::types::OptionValue)]) {
-        let mut runtime = self.lock();
-        runtime.instance = None;
-        if runtime.error.is_some() {
-            // Still latched from an earlier parse: hooks decline until
-            // the host takes the error and a new parse begins.
-            return;
-        }
-        drop(runtime);
-        self.start_instance(values);
+        *self.lock() = self.start(values);
     }
 
     /// The class the manifest's `[wasm] incremental` declares; a full
     /// parse by default.
     fn incremental(&self) -> zmark_core::extension::Incremental {
-        self.manifest
+        self.manifest()
             .wasm
             .as_ref()
             .map_or(zmark_core::extension::Incremental::FullParse, |wasm| {
@@ -282,10 +345,12 @@ impl zmark_core::extension::Extension for WasmExtension {
     }
 
     /// The latched error, if one has occurred: returned and taken. The
-    /// next call returns `None` until a new error is latched, and the
-    /// next `begin_parse` builds a fresh instance again.
+    /// next call returns `None` until a new error is latched.
     fn take_error(&self) -> Option<String> {
-        self.lock().error.take()
+        self.error
+            .lock()
+            .expect("the error mutex stays sound")
+            .take()
     }
 
     /// The pure `block-start-look` call: whether the component would
@@ -346,9 +411,10 @@ impl zmark_core::extension::Extension for WasmExtension {
             return;
         };
         if !self.owns_kind(&start.kind) {
-            self.latch(format!(
+            self.latch(&format!(
                 "extension `{}` answered block-start with the undeclared kind `{}`",
-                self.manifest.extension.name, start.kind
+                self.manifest().extension.name,
+                start.kind
             ));
             return;
         }
@@ -445,28 +511,30 @@ impl zmark_core::extension::Extension for WasmExtension {
     /// bytes the manifest's `[wasm] inline_triggers` registers, which
     /// the adapter hands the engine at load. The line is the prefix
     /// before the cursor joined with the rest of the line, and `pos`
-    /// is the prefix's length. A `delimiter` decision scans the run
+    /// is the prefix's length; of a line longer than
+    /// `TRIGGER_CONTEXT` bytes on either side, the component gets
+    /// that much of it, so a long line of trigger bytes costs a bounded
+    /// copy for each rather than its whole length. A `delimiter` decision scans the run
     /// at the cursor and tags it with the decision's kind, the way a
     /// tier-1 span's delimiter works; `literal` leaves the byte as
     /// text; `node` declines, as the trait has no claim API here — a
     /// component that wants to claim a span whole uses the
     /// `inline-bracket` hook instead, whose claims carry `end`.
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
-        let pos = u32::try_from(ctx.line_prefix().len()).unwrap_or(u32::MAX);
-        let prefix = String::from_utf8_lossy(ctx.line_prefix());
-        let rest = String::from_utf8_lossy(ctx.rest_of_line());
-        let line = format!("{prefix}{rest}");
+        let line = ctx.line();
+        let (line, pos) = around(line.text, line.column, TRIGGER_CONTEXT);
+        let pos = u32::try_from(pos).unwrap_or(u32::MAX);
         let Some(Some(InlineAction::Delimiter { kind, .. })) =
-            self.call(|instance| instance.inline_trigger(&line, pos))
+            self.call(|instance| instance.inline_trigger(line, pos))
         else {
             // `literal`, `node`, a declined call, or an error: the
             // trigger byte stays literal text.
             return;
         };
         if !self.owns_kind(&kind) {
-            self.latch(format!(
+            self.latch(&format!(
                 "extension `{}` answered inline-trigger with the undeclared kind `{kind}`",
-                self.manifest.extension.name
+                self.manifest().extension.name
             ));
             return;
         }
@@ -492,9 +560,9 @@ impl zmark_core::extension::Extension for WasmExtension {
             return;
         };
         if !self.owns_kind(&kind) {
-            self.latch(format!(
+            self.latch(&format!(
                 "extension `{}` answered inline-bracket with the undeclared kind `{kind}`",
-                self.manifest.extension.name
+                self.manifest().extension.name
             ));
             return;
         }
@@ -552,6 +620,24 @@ impl zmark_core::extension::Extension for WasmExtension {
             out.push_str(&html);
         }
     }
+}
+
+/// How many bytes of the line before the trigger byte, and from it on,
+/// the component's `inline-trigger` hook sees at most.
+const TRIGGER_CONTEXT: usize = 4096;
+
+/// At most `reach` bytes of `line` on each side of `at`, cut at
+/// character boundaries, and where `at` falls in them.
+fn around(line: &str, at: usize, reach: usize) -> (&str, usize) {
+    let mut start = at.saturating_sub(reach);
+    while !line.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut end = at.saturating_add(reach).min(line.len());
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&line[start..end], at - start)
 }
 
 /// A node attribute's value in the world's string form: a string value

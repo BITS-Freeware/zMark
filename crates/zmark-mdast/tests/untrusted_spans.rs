@@ -69,3 +69,95 @@ fn a_wiki_link_in_text_kept_in_front_of_a_table_exports() {
         "{json}"
     );
 }
+
+/// Puts every block quote inside a document node of its own.
+struct Nested;
+
+impl Extension for Nested {
+    fn name(&self) -> &str {
+        "nested"
+    }
+
+    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+        let mut blocks = ctx.arena.take_children(ctx.root);
+        for block in &mut blocks {
+            if matches!(ctx.arena.kind(*block), Node::BlockQuote) {
+                let inner = ctx.arena.alloc(Node::Document, ctx.arena.span(*block));
+                ctx.arena.push_child(inner, *block);
+                *block = inner;
+            }
+        }
+        ctx.arena.set_children(ctx.root, blocks);
+    }
+}
+
+#[test]
+fn a_document_inside_the_document_exports_as_its_blocks() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Nested));
+    let source = "a\n\n> b\n\nc\n";
+    let export = |options: &Options| {
+        zmark_mdast::to_json(
+            &zmark_mdast::to_mdast(source, &parse_with(source, options)),
+            false,
+        )
+    };
+    assert_eq!(export(&options), export(&Options::new()));
+}
+
+/// Takes the headings out of the tree and stretches every paragraph over
+/// the whole source.
+struct Trim {
+    stretch: bool,
+}
+
+impl Extension for Trim {
+    fn name(&self) -> &str {
+        "trim"
+    }
+
+    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+        let whole = ctx.arena.span(ctx.root);
+        let mut stack = vec![ctx.root];
+        while let Some(id) = stack.pop() {
+            let mut blocks = ctx.arena.children(id).to_vec();
+            stack.extend(&blocks);
+            blocks.retain(|&kid| !matches!(ctx.arena.kind(kid), Node::Heading(_)));
+            if blocks.len() < ctx.arena.children(id).len() {
+                ctx.arena.set_children(id, blocks);
+            }
+            if self.stretch && matches!(ctx.arena.kind(id), Node::Paragraph) {
+                ctx.arena.set_span(id, whole);
+            }
+        }
+    }
+}
+
+fn export_trimmed(source: &str, stretch: bool) -> serde_json::Value {
+    let mut options = Options::new();
+    options.extension(Arc::new(Trim { stretch }));
+    let document = parse_with(source, &options);
+    let json = zmark_mdast::to_json(&zmark_mdast::to_mdast(source, &document), false);
+    serde_json::from_str(&json).expect("the export is JSON")
+}
+
+#[test]
+fn a_line_left_between_blocks_is_not_a_blank_one() {
+    // Where a heading was, no blank line separates the paragraphs.
+    let spread =
+        |source| export_trimmed(source, false)["children"][0]["children"][0]["spread"].clone();
+    assert_eq!(spread("- a\n  # x\n  b\n"), false);
+    assert_eq!(spread("- a\n  # x\n\n  b\n"), true);
+}
+
+#[test]
+fn a_definition_under_a_stretched_paragraph_is_still_exported() {
+    let tree = export_trimmed("a\n\n[b]: /u\n", true);
+    let kinds: Vec<_> = tree["children"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|node| node["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["paragraph", "definition"]);
+}

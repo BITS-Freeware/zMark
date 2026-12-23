@@ -17,6 +17,7 @@ use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
 use crate::parser::gathered::within;
+pub(crate) use entities::unescape;
 use unicode::{is_ascii_punct_byte, is_punct_or_symbol, is_space};
 
 /// The longest link label the inline phase will scan.
@@ -183,6 +184,11 @@ struct DelimList {
 }
 
 impl DelimList {
+    /// The text node of the last run on the stack.
+    fn last_node(&self) -> Option<u32> {
+        self.last.map(|id| self.cells[id as usize].node)
+    }
+
     fn push(&mut self, cell: DelimCell) {
         let id = self.cells.len() as u32;
         self.cells.push(DelimCell {
@@ -305,6 +311,9 @@ struct Parser<'defs, 'a, 'ext> {
     reference_budget: usize,
     /// Whether this text passed a reference over at the limit.
     reference_capped: bool,
+    /// How many bytes of bracket groups this text may still offer the
+    /// extensions' hooks (see [`BRACKET_OFFERS`]).
+    bracket_budget: usize,
     /// Reusable buffer for normalized link-label lookups; taken from the
     /// session so one document's lookups share its capacity.
     label_scratch: String,
@@ -338,11 +347,28 @@ struct Parser<'defs, 'a, 'ext> {
     /// comes from bytes the text runs did not read past, or from a
     /// decoded or substituted string.
     marked: bool,
+    /// A stretch of bytes the flanking walk steps over, `start..end`,
+    /// as far as the last long walk saw it. Delimiter runs of different
+    /// extensions can stand side by side (`=~=~`), each transparent to
+    /// the others, so without it every run would walk over all of them.
+    transparent: (usize, usize),
 }
 
 /// Runs of a literal span's trigger byte longer than this never open,
 /// so the number of distinct run lengths scanned for stays bounded.
 const MAX_LITERAL_RUN: usize = 32;
+
+/// How many times over a text's bytes may reach the extensions' bracket
+/// hooks as the content of groups they are in. A group inside another
+/// is offered on its own and then as part of the outer one, so without
+/// a bound a run of nested brackets would be copied once per level,
+/// which is quadratic in its length. Past the bound a group's content
+/// reads as absent, as it does for a group that is not plain text.
+const BRACKET_OFFERS: usize = 16;
+
+/// What a text may offer beyond [`BRACKET_OFFERS`] times its length, so
+/// a short text's groups may nest deeper than that.
+const BRACKET_OFFER_FLOOR: usize = 4096;
 
 /// Backtick runs longer than this are never scanned for closers, as in
 /// the reference implementation's `MAXBACKTICKS`.
@@ -1170,7 +1196,13 @@ fn attach_pool<'a, 'i>(
             cell.kind
         };
         let list = frame.parent;
-        let span = span_map.map_span(start, end);
+        let mut span = span_map.map_span(start, end);
+        // The leaf's text joins its lines with a `\n` whatever ended
+        // them, and that byte maps to the ending's last: a break that is
+        // the whole of a `\r\n` starts at the `\r`.
+        if matches!(kind, Kind::SoftBreak) && source.as_bytes()[..span.start].ends_with(b"\r") {
+            span.start -= 1;
+        }
         let node = node_from_kind(kind, links, owned, exts, span, source, input, &span_map);
         let id = match spare.take() {
             Some(id) => {
@@ -1367,12 +1399,20 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
         }
     }
 
-    /// Builds the group's text content, or `None` when a non-text node
-    /// sits inside the brackets.
-    fn build_content(&mut self) -> Option<String> {
-        if let Some(cached) = &self.content {
-            return cached.clone();
+    /// Builds the group's text content when it is not built yet: `None`
+    /// when a non-text node sits inside the brackets, or when the text
+    /// has offered as much as it may (see [`BRACKET_OFFERS`]).
+    fn build_content(&mut self) {
+        if self.content.is_some() {
+            return;
         }
+        // Paid for before the walk, which costs as much as the copy.
+        let size = self.parser.pos.saturating_sub(self.opener_position);
+        let Some(left) = self.parser.bracket_budget.checked_sub(size) else {
+            self.content = Some(None);
+            return;
+        };
+        self.parser.bracket_budget = left;
         let mut text = String::new();
         let mut ok = true;
         let mut id = self.parser.pool[self.opener_node as usize].next;
@@ -1388,9 +1428,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
             }
             id = self.parser.pool[cur as usize].next;
         }
-        let built = ok.then_some(text);
-        self.content = Some(built.clone());
-        built
+        self.content = Some(ok.then_some(text));
     }
 }
 
@@ -1407,7 +1445,10 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineBracketCtx<'p, 'defs, 'a, 'ext
     /// The `[`…`]` group's text content: every Text and inline HTML
     /// node between the brackets, concatenated, already entity-decoded
     /// where the inline phase decoded it. `None` when a code span,
-    /// emphasis, break or other non-text node sits inside the brackets.
+    /// emphasis, break or other non-text node sits inside the brackets,
+    /// or when groups nest so deep that a block's hooks have been offered
+    /// its text many times over (sixteen, and 4 KiB more), which keeps a
+    /// run of brackets from costing its length at every level.
     /// Build this only after [`content_starts_with`](Self::content_starts_with)
     /// passed, so bracket-heavy input stays linear.
     pub fn content(&mut self) -> Option<&str> {
@@ -1483,7 +1524,13 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// including the flanking rules. The run stays pending;
     /// [`push_delim`](crate::extension::InlineTriggerCtx::push_delim)
     /// decides whether it joins the delimiter stack.
+    ///
+    /// Where the hook has already consumed the trigger byte, there is
+    /// no run: its length is zero and it neither opens nor closes.
     pub fn scan_run(&mut self) -> crate::extension::Run {
+        if !self.at_trigger() {
+            return self.empty_run();
+        }
         let (length, can_open, can_close) = self.inner.parser.scan_delims(self.inner.byte);
         let text = Txt::Slice(
             &self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos],
@@ -1505,8 +1552,12 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// length one: the byte is consumed, its text node is pushed, and
     /// the flanking rules are applied to it alone, the way the
     /// reference scans a quote. The run stays pending, as after
-    /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run).
+    /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run), and
+    /// is empty where a run would be.
     pub fn scan_one(&mut self) -> crate::extension::Run {
+        if !self.at_trigger() {
+            return self.empty_run();
+        }
         let (can_open, can_close) = self.inner.parser.scan_one_delim();
         let end = self.inner.parser.pos;
         let text = Txt::Slice(&self.inner.parser.input[end - 1..end]);
@@ -1519,6 +1570,25 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             length: 1,
             can_open,
             can_close,
+        }
+    }
+
+    /// Whether the byte at the cursor is still the trigger byte.
+    fn at_trigger(&self) -> bool {
+        let parser = &*self.inner.parser;
+        parser.bytes.get(parser.pos) == Some(&self.inner.byte)
+    }
+
+    /// The pending run of a scan that finds none.
+    fn empty_run(&mut self) -> crate::extension::Run {
+        let parser = &mut *self.inner.parser;
+        let at = parser.pos;
+        let node = parser.push_spanned(Kind::Text(Txt::Slice("")), at, at);
+        self.inner.pending = Some((node, at));
+        crate::extension::Run {
+            length: 0,
+            can_open: false,
+            can_close: false,
         }
     }
 
@@ -1853,7 +1923,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// Unwrites `n` bytes of trailing text: walks back over the text
     /// cells before the cursor shortening them, as the reference's
     /// node_unput does for an extended URL autolink's scheme. Stops at
-    /// a non-text cell or the list's start. A count that ends inside a
+    /// a non-text cell, at a delimiter run or a bracket that may still
+    /// match, or at the list's start. A count that ends inside a
     /// character unwrites the whole character.
     pub fn unput(&mut self, n: usize) {
         self.inner.unput(n);
@@ -1920,7 +1991,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
 
     /// Unwrites `n` bytes of trailing text, walking back over text
     /// cells exactly as the reference's node_unput does, and returns
-    /// how many it unwrote: fewer at a non-text cell or the list's
+    /// how many it unwrote: fewer at a cell it stops at or the list's
     /// start, more when `n` ends inside a character, which goes whole.
     fn unput(&mut self, mut n: usize) -> usize {
         let mut unwritten = 0;
@@ -1928,6 +1999,14 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
         while n > 0 {
             let Some(id) = cursor else { break };
             let parser = &mut *self.parser;
+            // The text of a delimiter run or a bracket that may still
+            // match belongs to that match, which counts its bytes. The
+            // walk meets the latest of each first.
+            if parser.delims.last_node() == Some(id)
+                || parser.brackets.last().map(|bracket| bracket.node) == Some(id)
+            {
+                break;
+            }
             let cell = &mut parser.pool[id as usize];
             let Kind::Text(text) = cell.kind else {
                 break;
@@ -1946,7 +2025,9 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
                 }
                 let gone = chars.len() - keep;
                 cell.kind = Kind::Text(text.truncated(keep));
-                cell.end -= gone as u32;
+                // Text an extension emitted in place of a shorter span
+                // has more bytes than the span to take them from.
+                cell.end = cell.end.saturating_sub(gone as u32).max(cell.start);
                 unwritten += gone;
                 n = 0;
             }
@@ -2057,6 +2138,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             scanned_for_backticks: false,
             link_defs,
             reference_budget: session.reference_budget,
+            bracket_budget: text
+                .len()
+                .saturating_mul(BRACKET_OFFERS)
+                .saturating_add(BRACKET_OFFER_FLOOR),
             reference_capped: false,
             label_scratch: std::mem::take(&mut session.label_scratch),
             block_span,
@@ -2066,6 +2151,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             literal_failed: Vec::new(),
             reference_memo: session.reference_memo,
             marked: false,
+            transparent: (0, 0),
         };
         session.memo_gen = parser.memo_gen;
         parser
@@ -2715,45 +2801,64 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// The walk steps over transparent bytes; when it reaches the
     /// subject's start through them, the before-character is the
     /// newline stand-in, as in the reference implementation.
-    fn char_before(&self, pos: usize) -> Option<char> {
-        if pos == 0 {
+    fn char_before(&mut self, pos: usize) -> Option<char> {
+        let mut start = pos;
+        while start > 0 && self.is_walk_through(self.bytes[start - 1]) {
+            let (from, to) = self.transparent;
+            start = if from < start && start <= to {
+                from
+            } else {
+                start - 1
+            };
+        }
+        self.note_transparent(start, pos);
+        if start == 0 {
             return Some('\n');
         }
-        let bytes = &self.bytes[..pos];
-        // Step back over transparent bytes.
-        let mut start = pos - 1;
-        while start > 0 && self.is_walk_through(bytes[start]) {
-            start -= 1;
-        }
-        if self.is_walk_through(bytes[start]) {
-            return Some('\n');
-        }
-        if bytes[start].is_ascii() {
-            return Some(char::from(bytes[start]));
-        }
-        std::str::from_utf8(&bytes[start..])
-            .ok()
-            .and_then(|s| s.chars().next())
-            .or(Some('\n'))
+        // The byte before is no continuation byte, so a character starts
+        // there, and the bytes after it hold all of it.
+        self.char_starting(start - 1)
     }
 
     /// The character at `pos`, or a newline stand-in at the end of the
     /// input, as the reference parser's decoder yields. Transparent
     /// bytes are stepped over first.
-    fn char_at(&self, pos: usize) -> Option<char> {
-        let mut pos = pos;
-        while pos < self.bytes.len() && self.is_walk_through(self.bytes[pos]) {
-            pos += 1;
+    fn char_at(&mut self, pos: usize) -> Option<char> {
+        let mut end = pos;
+        while end < self.bytes.len() && self.is_walk_through(self.bytes[end]) {
+            let (from, to) = self.transparent;
+            end = if from <= end && end < to { to } else { end + 1 };
         }
-        if pos >= self.bytes.len() {
+        self.note_transparent(pos, end);
+        if end == self.bytes.len() {
             return Some('\n');
         }
-        let bytes = &self.bytes[pos..];
-        if bytes[0].is_ascii() {
-            return Some(char::from(bytes[0]));
+        self.char_starting(end)
+    }
+
+    /// Remembers that every byte of `from..to` is transparent to the
+    /// flanking walk. A stretch that continues the remembered one
+    /// extends it; a short one is cheaper to walk again than to keep.
+    fn note_transparent(&mut self, from: usize, to: usize) {
+        const WORTH_KEEPING: usize = 16;
+        let known = &mut self.transparent;
+        if to - from >= WORTH_KEEPING {
+            *known = if from <= known.1 && known.0 <= to {
+                (known.0.min(from), known.1.max(to))
+            } else {
+                (from, to)
+            };
         }
-        let len = utf8_len(bytes[0]);
-        std::str::from_utf8(&bytes[..len.min(bytes.len())])
+    }
+
+    /// The character whose first byte is at `at`.
+    fn char_starting(&self, at: usize) -> Option<char> {
+        let first = self.bytes[at];
+        if first.is_ascii() {
+            return Some(char::from(first));
+        }
+        let end = (at + utf8_len(first)).min(self.bytes.len());
+        std::str::from_utf8(&self.bytes[at..end])
             .ok()
             .and_then(|s| s.chars().next())
             .or(Some('\n'))
@@ -2847,14 +2952,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 };
                 let endall = endtitle + scan_spacechars(self.bytes, endtitle);
                 if self.bytes.get(endall) == Some(&b')') {
-                    let title_raw = if endtitle > starttitle {
-                        Some(&self.input[starttitle..endtitle])
-                    } else {
-                        None
-                    };
                     matched = Some((
-                        clean_url(&self.input[url_start..url_start + url_len]),
-                        title_raw.and_then(clean_title),
+                        // Whitespace at either end stays; only angle
+                        // brackets let a destination have it.
+                        unescape(&self.input[url_start..url_start + url_len]),
+                        (endtitle > starttitle)
+                            .then(|| clean_title(&self.input[starttitle..endtitle])),
                     ));
                     self.pos = endall + 1;
                 }
@@ -3651,12 +3754,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Scans raw inline HTML starting at the byte after a `<`.
     /// Returns the total length including that `<`.
     fn scan_inline_html(&mut self) -> Option<usize> {
-        let len = self.bytes.len();
         let &c = self.bytes.get(self.pos)?;
         let at = |i: usize| self.bytes.get(i).copied();
-        // A construct of `total` bytes starting at the `<` (index `pos - 1`)
-        // must fit inside the input.
-        let fits = |total: usize| self.pos - 1 + total <= len;
         if c == b'!' {
             if at(self.pos + 1) == Some(b'-') && at(self.pos + 2) == Some(b'-') {
                 // The two minimal comments HTML5 accepts, then full ones.
@@ -3667,51 +3766,38 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     return Some(6);
                 }
                 if !self.skip_comment {
-                    if let Some(body) = scan_html_comment(self.bytes, self.pos + 3) {
-                        let total = body + 7; // `<!--` + body + `-->`
-                        if fits(total) {
-                            return Some(total);
-                        }
+                    if let Some(body) = find_closer(self.bytes, self.pos + 3, b"-->") {
+                        return Some(body + 7); // `<!--` + body + `-->`
                     }
-                    // No closing `-->` anywhere: later `<!--` scans would
-                    // fail again, so remember that.
+                    // No `-->` from here on, so none for a later opener:
+                    // not scanned for again.
                     self.skip_comment = true;
                 }
                 return None;
             }
             if at(self.pos + 1) == Some(b'[') {
-                if !self.skip_cdata {
-                    if let Some(body) = scan_html_cdata(self.bytes, self.pos + 2) {
-                        let total = body + 6; // `<![` + body + `]]>`
-                        if fits(total) {
-                            return Some(total);
-                        }
-                        // The body ran to the end of the text with no
-                        // `]]>`: an opener after this one would run
-                        // there too, so none is scanned again.
-                        self.skip_cdata = true;
+                const PREFIX: &[u8] = b"CDATA[";
+                let body_start = self.pos + 2 + PREFIX.len();
+                if !self.skip_cdata && self.bytes[self.pos + 2..].starts_with(PREFIX) {
+                    if let Some(body) = find_closer(self.bytes, body_start, b"]]>") {
+                        return Some(body + 12); // `<![CDATA[` + body + `]]>`
                     }
+                    self.skip_cdata = true;
                 }
                 return None;
             }
-            if !self.skip_declaration {
-                if let Some(body) = scan_html_declaration(self.bytes, self.pos + 1) {
-                    let total = body + 3; // `<!` + body + `>`
-                    if fits(total) {
-                        return Some(total);
-                    }
-                    self.skip_declaration = true;
+            if !self.skip_declaration && at(self.pos + 1).is_some_and(|b| b.is_ascii_alphabetic()) {
+                if let Some(body) = find_closer(self.bytes, self.pos + 1, b">") {
+                    return Some(body + 3); // `<!` + body + `>`
                 }
+                self.skip_declaration = true;
             }
             return None;
         }
         if c == b'?' {
             if !self.skip_pi {
-                // An empty processing instruction body is allowed.
-                let body = scan_html_pi(self.bytes, self.pos + 1).unwrap_or(0);
-                let total = body + 4; // `<?` + body + `?>`
-                if fits(total) {
-                    return Some(total);
+                if let Some(body) = find_closer(self.bytes, self.pos + 1, b"?>") {
+                    return Some(body + 4); // `<?` + body + `?>`
                 }
                 self.skip_pi = true;
             }
@@ -3797,19 +3883,19 @@ fn scan_spacechars(bytes: &[u8], start: usize) -> usize {
     i - start
 }
 
-/// Scans a link destination. Returns the total bytes consumed (including
-/// pointy brackets when present), the content's start and its length.
-fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
+/// Scans a link destination, of an inline link or of a definition.
+/// Returns the total bytes consumed (including pointy brackets when
+/// present), the content's start and its length. A bare destination may
+/// come back empty, where another part or the end of the link stands in
+/// its place.
+pub(crate) fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
     let len = bytes.len();
     let mut i = start;
     if bytes.get(i) == Some(&b'<') {
         i += 1;
         while i < len {
             match bytes[i] {
-                b'>' => {
-                    i += 1;
-                    break;
-                }
+                b'>' => return Some((i + 1 - start, start + 1, i - start - 1)),
                 // A backslash escapes ASCII punctuation only. Before any
                 // other byte it is a backslash, and the byte is read on
                 // its own: a line ending there ends the scan like any
@@ -3825,10 +3911,7 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
                 _ => i += 1,
             }
         }
-        if i >= len {
-            return None;
-        }
-        Some((i - start, start + 1, i - 2 - start))
+        None
     } else {
         // A bare destination: balanced parentheses, no unescaped spaces,
         // backslash escapes.
@@ -3862,7 +3945,7 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
                 i += 1;
             }
         }
-        if i >= len || nb_parens != 0 {
+        if nb_parens != 0 {
             return None;
         }
         Some((i - start, start, i - start))
@@ -3871,7 +3954,7 @@ fn scan_link_url(bytes: &[u8], start: usize) -> Option<(usize, usize, usize)> {
 
 /// Scans a link title in single quotes, double quotes or parentheses.
 /// Returns the number of bytes consumed, including the quotes.
-fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
     let len = bytes.len();
     let open = *bytes.get(start)?;
     let close = match open {
@@ -3897,7 +3980,7 @@ fn scan_link_title(bytes: &[u8], start: usize) -> Option<usize> {
 
 /// Scans a link label. Returns the raw label text and the number of bytes
 /// consumed, including the brackets. Unescaped brackets are not allowed.
-fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
+pub(crate) fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
     let bytes = input.as_bytes();
     let len = bytes.len();
     if bytes.get(start) != Some(&b'[') {
@@ -3933,136 +4016,20 @@ fn scan_link_label(input: &str, start: usize) -> Option<(&str, usize)> {
     None
 }
 
-/// Decodes every HTML entity in `text` using the full entity table.
-pub(crate) fn unescape_entities(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(amp) = rest.find('&') {
-        out.push_str(&rest[..amp]);
-        rest = &rest[amp + 1..];
-        if let Some((decoded, len)) = entities::scan_entity(rest) {
-            out.push_str(&decoded);
-            rest = &rest[len..];
-        } else {
-            out.push('&');
-        }
-    }
-    out.push_str(rest);
-    out
+/// Cleans a link title as scanned, with its quotes: takes them off, then
+/// resolves escapes and character references.
+pub(crate) fn clean_title(title: &str) -> Cow<'_, str> {
+    unescape(&title[1..title.len() - 1])
 }
 
-/// Resolves a link label's escapes the way the reference reads labels: one
-/// pass where a backslash before ASCII punctuation yields the character
-/// and a character reference decodes, with the backslash winning where
-/// both could apply. `a\&b` is `a&b`, `a&amp;b` is `a&b`, and a backslash
-/// before a non-punctuation character stays literal.
-pub(crate) fn decode_label(raw: &str) -> String {
-    let bytes = raw.as_bytes();
-    let mut out = String::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' if bytes.get(i + 1).is_some_and(|b| b.is_ascii_punctuation()) => {
-                out.push(bytes[i + 1] as char);
-                i += 2;
-            }
-            b'&' => match entities::scan_entity(&raw[i + 1..]) {
-                Some((decoded, len)) => {
-                    out.push_str(&decoded);
-                    i += 1 + len;
-                }
-                None => {
-                    out.push('&');
-                    i += 1;
-                }
-            },
-            _ => {
-                let ch = raw[i..].chars().next().expect("a byte inside a char");
-                out.push(ch);
-                i += ch.len_utf8();
-            }
-        }
-    }
-    out
-}
-
-/// Cleans a link destination: trims whitespace, decodes entities, then
-/// removes backslash escapes.
-pub(crate) fn clean_url(url: &str) -> Cow<'_, str> {
-    // The trim follows the reference's `cmark_isspace`, whose class is
-    // the spec's whitespace definition: vertical tab and form feed are
-    // whitespace and trim away.
-    let trimmed =
-        url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    unescape_all(trimmed)
-}
-
-/// Cleans a link title: removes the surrounding quotes when present, then
-/// decodes entities and removes backslash escapes.
-pub(crate) fn clean_title(title: &str) -> Option<Cow<'_, str>> {
-    let bytes = title.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    let inner = match (bytes.first(), bytes.last()) {
-        (Some(&b'\''), Some(&b'\'')) | (Some(&b'('), Some(&b')')) | (Some(&b'"'), Some(&b'"'))
-            if bytes.len() >= 2 =>
-        {
-            &title[1..title.len() - 1]
-        }
-        _ => title,
-    };
-    Some(unescape_all(inner))
-}
-
-/// Cleans an autolink destination: trims, prepends `mailto:` for email
-/// autolinks, then decodes entities.
+/// Cleans an autolink destination: decodes entities, and prepends
+/// `mailto:` for email autolinks.
 fn clean_autolink(url: &str, is_email: bool) -> Cow<'_, str> {
-    // The trim follows the reference's `cmark_isspace`, whose class is
-    // the spec's whitespace definition: vertical tab and form feed are
-    // whitespace and trim away.
-    let trimmed =
-        url.trim_matches(|c: char| matches!(c, ' ' | '\t' | '\x0B' | '\x0C' | '\r' | '\n'));
-    let decoded = entities::unescape_html_f(trimmed);
+    let decoded = entities::unescape_html_f(url);
     if is_email {
         Cow::Owned(format!("mailto:{decoded}"))
     } else {
         decoded
-    }
-}
-
-/// Removes backslashes that escape ASCII punctuation, copying the text
-/// between them a run at a time; text without one comes back borrowed.
-fn unescape_backslashes(text: &str) -> Cow<'_, str> {
-    if !text.contains('\\') {
-        return Cow::Borrowed(text);
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len());
-    let mut run = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 1 < bytes.len() && is_ascii_punct_byte(bytes[i + 1]) {
-            // Both bytes are ASCII, so the run ends on a boundary.
-            out.push_str(&text[run..i]);
-            out.push(char::from(bytes[i + 1]));
-            i += 2;
-            run = i;
-        } else {
-            i += 1;
-        }
-    }
-    out.push_str(&text[run..]);
-    Cow::Owned(out)
-}
-
-/// Decodes entities, then removes backslash escapes; text holding
-/// neither comes back borrowed.
-fn unescape_all(text: &str) -> Cow<'_, str> {
-    let decoded = entities::unescape_html_f(text);
-    match unescape_backslashes(&decoded) {
-        Cow::Borrowed(_) => decoded,
-        Cow::Owned(unescaped) => Cow::Owned(unescaped),
     }
 }
 
@@ -4152,145 +4119,31 @@ fn scan_autolink_email(bytes: &[u8], start: usize) -> Option<usize> {
     Some(i + 1 - start)
 }
 
-/// Scans one domain label of an email autolink.
+/// Scans one domain label of an email autolink: at most 63 letters,
+/// digits and hyphens, with a letter or digit at each end. Returns the
+/// label's end.
 fn scan_email_domain_label(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    if !bytes.get(i).is_some_and(|b| b.is_ascii_alphanumeric()) {
-        return None;
+    let label = &bytes[start..];
+    let is_label_byte = |b: &u8| b.is_ascii_alphanumeric() || *b == b'-';
+    let len = label.iter().take_while(|b| is_label_byte(b)).count();
+    // No byte after the run can belong to a domain, so a run that is too
+    // long or has a hyphen at an end is no label, whole or in part.
+    if (1..=63).contains(&len) && label[0] != b'-' && label[len - 1] != b'-' {
+        Some(start + len)
+    } else {
+        None
     }
-    i += 1;
-    let mut run = 0usize;
-    while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') && run < 62 {
-        i += 1;
-        run += 1;
-    }
-    if run >= 2 && bytes[i - 1] == b'-' {
-        // The label must end in an alphanumeric, not a hyphen: back up one.
-        i -= 1;
-    }
-    Some(i)
 }
 
-/// Scans an HTML comment body (after `<!--`). Returns the length of the
-/// body, excluding the `<!--` prefix and `-->` suffix.
-fn scan_html_comment(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    while i < len {
-        // Runs of non-dash non-NUL characters, a dash followed by a
-        // non-dash, or two dashes followed by anything but `>`. A NUL
-        // byte is not comment content in the reference scanner.
-        if bytes[i] == 0 {
-            return None;
-        }
-        if bytes[i] != b'-' {
-            while i < len && bytes[i] != b'-' && bytes[i] != 0 {
-                i += 1;
-            }
-        } else if bytes[i] == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            match bytes.get(i + 2) {
-                Some(&b'>') => return Some(i - start),
-                // `--` followed by any other byte (a dash included) is
-                // comment content, as in the reference scanner.
-                Some(&b) if b != 0 => i += 3,
-                _ => return None,
-            }
-        } else if bytes.get(i + 1).is_some_and(|&b| b != b'-' && b != 0) {
-            i += 2;
-        } else {
-            // A dash at end of input.
-            return None;
-        }
-    }
-    None
-}
-
-/// Scans a processing instruction body (after `<?`). Returns the body's
-/// length, excluding the `?>` suffix.
-fn scan_html_pi(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    while i < len {
-        // A NUL byte cannot appear in the instruction body.
-        if bytes[i] == 0 {
-            return None;
-        }
-        if bytes[i] == b'?' {
-            if bytes.get(i + 1) == Some(&b'>') {
-                return Some(i - start);
-            }
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-    // An unterminated instruction matches only at end of input; the
-    // caller's fit check then rejects it.
-    Some(i - start)
-}
-
-/// Scans an HTML declaration body (after `<!`). Returns the body's length,
-/// excluding the `>` suffix.
-fn scan_html_declaration(bytes: &[u8], start: usize) -> Option<usize> {
-    let len = bytes.len();
-    let mut i = start;
-    while i < len && bytes[i].is_ascii_alphabetic() {
-        i += 1;
-    }
-    if i == start {
-        return None;
-    }
-    // The declaration body stops at `>` and cannot contain a NUL byte.
-    while i < len && bytes[i] != b'>' {
-        if bytes[i] == 0 {
-            return None;
-        }
-        i += 1;
-    }
-    Some(i - start)
-}
-
-/// Scans a CDATA body (after `<![`). Returns the length of the body the
-/// reference's scanner takes, `None` when the text does not go on with
-/// `CDATA[`. The body stops at the closing `]]>`, which the scan does
-/// not check for: it stops as well where the text ends first, so the
-/// caller's fit check is what tells a closed section from an unclosed
-/// one, and an unclosed one says that every later opener is unclosed
-/// too.
-fn scan_html_cdata(bytes: &[u8], start: usize) -> Option<usize> {
-    const PREFIX: &[u8] = b"CDATA[";
-    if bytes.len() < start + PREFIX.len() || &bytes[start..start + PREFIX.len()] != PREFIX {
-        return None;
-    }
-    let mut i = start + PREFIX.len();
-    let len = bytes.len();
-    // Runs of bytes that are no `]`, a `]` before a byte that is no
-    // `]`, and `]]` before a byte that is no `>`. A NUL byte is not
-    // section content in the reference scanner; it ends the body like
-    // the end of the text does, so the body is measured as if the text
-    // ended there.
-    while i < len {
-        if bytes[i] == 0 {
-            return Some(len - start);
-        }
-        if bytes[i] != b']' {
-            while i < len && bytes[i] != b']' && bytes[i] != 0 {
-                i += 1;
-            }
-        } else if bytes.get(i + 1) == Some(&b']') {
-            match bytes.get(i + 2) {
-                Some(&b'>') => return Some(i - start),
-                Some(&b) if b != 0 => i += 3,
-                _ => return Some(len - start),
-            }
-        } else if bytes.get(i + 1).is_some_and(|&b| b != b']' && b != 0) {
-            i += 2;
-        } else {
-            return Some(len - start);
-        }
-    }
-    Some(len - start)
+/// The length of the text from `start` up to the first `closer`, `None`
+/// when there is none. A comment, a processing instruction, a
+/// declaration and a CDATA section each run to the first place their
+/// closer stands, whatever comes before it: `--->` and `]]]>` close
+/// like `-->` and `]]>` (decision 0096).
+fn find_closer(bytes: &[u8], start: usize, closer: &[u8]) -> Option<usize> {
+    bytes[start..]
+        .windows(closer.len())
+        .position(|window| window == closer)
 }
 
 /// Scans an HTML open or close tag, inline or at the start of an HTML

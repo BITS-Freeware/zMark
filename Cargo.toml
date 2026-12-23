@@ -17,6 +17,7 @@ members = [
     "crates/zmark-highlight",
     "crates/zmark-incremental",
     "crates/zmark-bench",
+    "crates/zmark-testing",
 ]
 # The fuzz crate builds with nightly instrumentation flags and must not
 # join the workspace (it would drag libfuzzer into deny checks and

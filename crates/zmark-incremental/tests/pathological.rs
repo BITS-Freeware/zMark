@@ -5,8 +5,6 @@
 //! which is quadratic. These are timing tests, so mutation runs skip
 //! them by name (decision 0040).
 
-use std::time::{Duration, Instant};
-
 use zmark_core::extension::Options;
 use zmark_core::parser::parse_with;
 use zmark_incremental::Editor;
@@ -20,35 +18,24 @@ fn paragraphs(n: usize) -> String {
         .collect()
 }
 
-/// The best of five timed updates that open a fence before `n`
-/// paragraphs.
-fn timed(n: usize) -> Duration {
+/// An update that opens a fence before `n` paragraphs.
+fn update(n: usize) -> impl Fn() {
     let options = Options::new();
     let editor = Editor::new(options.clone());
     let old = format!("{}{}", paragraphs(BEFORE), paragraphs(n));
     let at = paragraphs(BEFORE).len();
     let new = format!("{}```\n{}", &old[..at], &old[at..]);
-    let previous = parse_with(&old, &options);
-    let mut best = Duration::MAX;
-    for _ in 0..5 {
-        let start = Instant::now();
+    move || {
+        let previous = parse_with(&old, &options);
         let (document, spans) = editor.update(&previous, &old, &new);
-        best = best.min(start.elapsed());
         assert_eq!(spans.len(), 1);
         assert_eq!(document.arena.children(document.root).len(), BEFORE + 1);
     }
-    best
 }
 
 #[test]
 fn an_edit_that_keeps_every_boundary_open_scales_linearly() {
     // kills (in a timing run): lib.rs `attempts += 1` with `*=`, which
     // took 10n from 0.3 s to 30 s, a ratio of 95
-    let small = timed(1_000);
-    let big = timed(10_000);
-    let ratio = big.as_secs_f64() / small.as_secs_f64().max(1e-6);
-    assert!(
-        ratio < 25.0,
-        "the window search looks superlinear: {small:?} at n vs {big:?} at 10n (ratio {ratio:.1})"
-    );
+    zmark_testing::assert_linear("the window search", update(1_000), update(10_000));
 }

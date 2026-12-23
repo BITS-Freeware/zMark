@@ -2,12 +2,12 @@
 //!
 //! Inputs are generated deterministically from a Markdown vocabulary and
 //! run through both engines; the HTML output must be byte-identical,
-//! except in the three ways `explained` checks: zMark's URL policy, a
-//! definition title that cmark 0.31.2 as released keeps by mistake, and
-//! the leading whitespace of a lazy continuation line, which it keeps. The
-//! test skips itself when the `cmark` binary is not on PATH (CI installs
-//! it on Linux and macOS; Windows has no package, so the differential
-//! layer runs only where the reference binary exists).
+//! except in the ways `explained` checks: zMark's URL policy, and places
+//! where cmark 0.31.2 departs from the specification. The
+//! tests skip themselves when cmark 0.31.2 is not on PATH, unless
+//! `ZMARK_REQUIRE_CMARK` is set, which makes that a failure. CI builds
+//! that version on Linux and macOS and sets it, so a skip there cannot
+//! pass for a comparison.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -118,9 +118,28 @@ fn generate(rng: &mut Rng, token_count: usize) -> String {
     out
 }
 
-/// Returns the reference implementation's version, or `None` when the
-/// binary is missing. Only 0.31.2 output matches this suite: other
-/// versions differ by spec changes, so they must not be compared.
+/// Whether the reference implementation is there to compare with. Only
+/// 0.31.2 output matches this suite: other versions differ by spec
+/// changes, so they must not be compared.
+///
+/// # Panics
+///
+/// When it is not and `ZMARK_REQUIRE_CMARK` is set.
+fn reference_available() -> bool {
+    let found = cmark_version();
+    if found.as_deref() == Some("0.31.2") {
+        return true;
+    }
+    let found = found.map_or("no cmark".to_owned(), |version| format!("cmark {version}"));
+    assert!(
+        std::env::var_os("ZMARK_REQUIRE_CMARK").is_none(),
+        "this suite needs cmark 0.31.2 on PATH and found {found}"
+    );
+    eprintln!("skipping: this suite needs cmark 0.31.2 on PATH and found {found}");
+    false
+}
+
+/// The version of the `cmark` on PATH, or `None` when there is none.
 fn cmark_version() -> Option<String> {
     let out = Command::new("cmark").arg("--version").output().ok()?;
     if !out.status.success() {
@@ -256,8 +275,83 @@ fn without_lazy_whitespace(html: &str) -> String {
     out
 }
 
+/// `html` without the escaped whitespace at the ends of each URL.
+fn without_url_edges(html: &str) -> String {
+    const SPACES: [&str; 4] = ["%20", "%09", "%0B", "%0C"];
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some(at) = ["href=\"", "src=\""]
+        .iter()
+        .filter_map(|attribute| rest.find(attribute).map(|at| at + attribute.len()))
+        .min()
+    {
+        let (before, value) = rest.split_at(at);
+        out.push_str(before);
+        let end = value.find('"').unwrap_or(value.len());
+        let mut url = &value[..end];
+        while let Some(inner) = SPACES
+            .iter()
+            .find_map(|space| url.strip_prefix(space).or_else(|| url.strip_suffix(space)))
+        {
+            url = inner;
+        }
+        out.push_str(url);
+        rest = &value[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// `input` with the text cmark 0.31.2 misreads written another way that
+/// means the same, or nearly so, to both engines (decision 0096), `None`
+/// when it holds none:
+///
+/// - Dashes before a comment's `-->`, question marks before an
+///   instruction's `?>` and brackets before a CDATA section's `]]>`:
+///   cmark steps past them two or three at a time and misses the closer.
+/// - An escaped `&` that a reference's name follows: cmark decodes the
+///   reference first, and the backslash with it.
+fn respelled(input: &str) -> Option<String> {
+    let mut out = input.to_owned();
+    for (misread, instead) in [
+        ("--->", "-x-->"),
+        ("??>", "?x?>"),
+        ("]]]>", "]x]]>"),
+        ("\\&amp;", "&amp;amp;"),
+    ] {
+        // One pass can leave another: `---->` becomes `--x-->`, but
+        // `----->` and the like overlap.
+        while out.contains(misread) {
+            out = out.replace(misread, instead);
+        }
+    }
+    (out != input).then_some(out)
+}
+
+/// Whether a link reference definition of `input` stands in a list item.
+fn defines_in_an_item(input: &str) -> bool {
+    let document = zmark_core::parser::parse_document(input);
+    let arena = &document.arena;
+    arena.iter().any(|id| {
+        let item = arena.span(id);
+        matches!(arena.kind(id), zmark_core::node::Node::Item(_))
+            && document
+                .defs
+                .iter()
+                .any(|def| item.start <= def.span.start && def.span.end <= item.end)
+    })
+}
+
+/// `html` without paragraph tags and the line endings around them, so a
+/// loose list and a tight one with the same items read alike.
+fn without_looseness(html: &str) -> String {
+    html.replace("<p>", "")
+        .replace("</p>", "")
+        .replace('\n', "")
+}
+
 /// Whether zMark's output for `input` is right where it differs from
-/// the reference's in one of the four known, explained ways:
+/// the reference's in one of the known, explained ways:
 ///
 /// - The source links to a dangerous URL. zMark's renderer writes an
 ///   empty destination (decision 0010) where `cmark --unsafe` writes
@@ -287,7 +381,27 @@ fn without_lazy_whitespace(html: &str) -> String {
 ///   while scanning for that span's closer, so later spans of the same
 ///   length stay literal; the specification and commonmark.js form
 ///   them (decision 0082). See [`code_span_memo`].
+/// - An angle-bracket link destination has whitespace at an end, which
+///   belongs to it by the specification and commonmark.js; cmark trims
+///   it (decision 0096). The two must agree once it is taken out of
+///   both.
+/// - A comment, an instruction or a CDATA section ends in one more of
+///   its closer's characters, or an escaped `&` stands before a
+///   reference's name (decision 0096). The two must agree, or differ in
+///   an explained way, once that text is [`respelled`].
+/// - A list item holds a link reference definition. It is a block of
+///   the item, so a blank line beside it makes the list loose, as the
+///   specification and commonmark.js have it; cmark removes it before
+///   it looks (decision 0071). The two must agree once the paragraph
+///   tags that tell a loose list from a tight one are taken out of both.
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
+    if let Some(respelled) = respelled(input) {
+        let (ours, theirs) = (ours_html(&respelled), reference_html(&respelled));
+        return ours == theirs || explained(&respelled, &ours, &theirs);
+    }
+    if input.contains('<') && without_url_edges(ours) == without_url_edges(theirs) {
+        return true;
+    }
     if code_span_memo(input, theirs, false) {
         return true;
     }
@@ -305,6 +419,9 @@ fn explained(input: &str, ours: &str, theirs: &str) -> bool {
             &options,
         );
         return safe == reference_safe_html(input);
+    }
+    if defines_in_an_item(input) && without_looseness(ours) == without_looseness(theirs) {
+        return true;
     }
     let lazy_whitespace = input.lines().any(|line| line.starts_with([' ', '\t']));
     if lazy_whitespace
@@ -339,19 +456,8 @@ fn code_span_memo(input: &str, theirs: &str, omit: bool) -> bool {
 
 #[test]
 fn differential_against_reference() {
-    match cmark_version() {
-        None => {
-            eprintln!("skipping: the cmark reference binary is not installed");
-            return;
-        }
-        Some(version) if version != "0.31.2" => {
-            eprintln!(
-                "skipping: the installed cmark is {version}, but this suite \
-                 compares against 0.31.2; install cmark 0.31.2 to run it"
-            );
-            return;
-        }
-        Some(_) => {}
+    if !reference_available() {
+        return;
     }
     let mut rng = Rng(SEED);
     let mut failures = 0usize;
@@ -382,12 +488,8 @@ fn differential_against_reference() {
 /// marker in both, and nothing else changes (decision 0054).
 #[test]
 fn omit_policy_against_reference_safe_mode() {
-    match cmark_version() {
-        Some(version) if version == "0.31.2" => {}
-        _ => {
-            eprintln!("skipping: cmark 0.31.2 is not installed");
-            return;
-        }
+    if !reference_available() {
+        return;
     }
     let mut options = zmark_core::extension::Options::new();
     options.raw_html(zmark_core::extension::RawHtml::Omit);
@@ -397,6 +499,8 @@ fn omit_policy_against_reference_safe_mode() {
     for _case in 0..400 {
         let token_count = 8 + rng.below(40);
         let input = generate(&mut rng, token_count);
+        // The text cmark misreads goes the way `explained` takes it.
+        let input = respelled(&input).unwrap_or(input);
         let theirs = reference_safe_html(&input);
         let ours = zmark_core::basic_html::render_with(
             &zmark_core::parser::parse_with(&input, &options),
@@ -423,16 +527,8 @@ fn omit_policy_against_reference_safe_mode() {
 /// has not been checked out.
 #[test]
 fn differential_over_fuzz_corpus() {
-    match cmark_version() {
-        None => {
-            eprintln!("skipping: the cmark reference binary is not installed");
-            return;
-        }
-        Some(version) if version != "0.31.2" => {
-            eprintln!("skipping: the installed cmark is {version}, not 0.31.2");
-            return;
-        }
-        Some(_) => {}
+    if !reference_available() {
+        return;
     }
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
     let Ok(corpus_dirs) = std::fs::read_dir(&dir) else {
@@ -486,4 +582,21 @@ fn differential_over_fuzz_corpus() {
             path.display()
         );
     }
+}
+
+/// A definition in a list item explains a loose list where cmark has a
+/// tight one, and nothing else.
+#[test]
+fn a_definition_in_an_item_explains_looseness_alone() {
+    let input = "- a\n- b\n\n  [r]: /u\n";
+    let ours = ours_html(input);
+    assert_eq!(
+        ours,
+        "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n"
+    );
+    let tight = "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n";
+    assert!(explained(input, &ours, tight));
+    assert!(!explained(input, &ours, &tight.replace('b', "c")));
+    let bare = "- a\n- b\n\n[r]: /u\n";
+    assert!(!explained(bare, &ours_html(bare), &ours));
 }

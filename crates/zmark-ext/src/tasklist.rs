@@ -144,27 +144,19 @@ pub fn scan_tasklist(line: &[u8]) -> bool {
     }
     match line.get(i) {
         Some(b'-') | Some(b'+') | Some(b'*') => scan_box_after(line, i + 1),
-        Some(c) if c.is_ascii_digit() => {
-            // The digit run's splits into digits plus one any-character
-            // are all candidates, longest first as the generated
-            // scanner matches; any split that reaches the box matches.
-            let mut end = i;
-            while end < line.len() && line[end].is_ascii_digit() {
-                end += 1;
-            }
-            let digits = end - i;
-            for k in (1..=digits).rev() {
-                let marker_end = i + k + 1;
-                if marker_end > line.len() || line[marker_end - 1] == b'\n' {
-                    continue;
-                }
-                if scan_box_after(line, marker_end) {
-                    return true;
-                }
-            }
-            false
+        // The digit run's splits into digits plus one any-character are
+        // all candidates; any split that reaches the box matches.
+        Some(_) => {
+            let digits = line[i..]
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            (i + 1..=i + digits).any(|at| {
+                line.get(at)
+                    .is_some_and(|&byte| byte != b'\n' && scan_box_after(line, at + 1))
+            })
         }
-        _ => false,
+        None => false,
     }
 }
 

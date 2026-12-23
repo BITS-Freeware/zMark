@@ -6,8 +6,7 @@ aggregates line coverage per crate, and exits 1 unless zmark-core (and
 zmark-html, if it has any instrumentable lines) reach 95% and
 zmark-ext reaches 90%. The rest of the workspace is reported for the
 record but not gated: the binding crates are pinned by their byte-exact
-contract suites, and the loader/mdast/writer gaps are tracked in
-TESTING.md.
+contract suites (TESTING.md, "Coverage").
 
 Usage: check_coverage.py <coverage.json> [min-percent]
 """

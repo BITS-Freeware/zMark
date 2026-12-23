@@ -78,6 +78,11 @@ Darwin)
         echo 'iOS simulator), not only the Command Line Tools (decision 0062)' >&2
         exit 1
     }
+    # A simulator that starts for the first time keeps every core busy for
+    # about ten minutes, and nothing that must load a page in time can run
+    # beside it. The builds that come first can, so it starts now; no
+    # check that measures time comes between here and the wait below.
+    sh scripts/ios-simulator.sh boot >/dev/null
     # Builds the full XCFramework — macOS, iOS device and both iOS
     # simulator triples — and assembles it. A staticlib never links, so
     # the iOS slices need no Apple SDK.
@@ -88,32 +93,8 @@ Darwin)
     # module Web Worker, and the cross-binding cases against the Swift
     # binding), and the JavaScriptCore WebAssembly probe. First on macOS,
     # then on an iOS simulator: the newest available iPhone.
+    simulator=$(sh scripts/ios-simulator.sh settle)
     (cd bindings/swift && swift test)
-    simulator=$(xcrun simctl list devices available --json | "${PYTHON:-python3}" -c '
-import json, re, sys
-runtimes = json.load(sys.stdin)["devices"]
-def version(runtime):
-    # com.apple.CoreSimulator.SimRuntime.iOS-26-5 -> (26, 5)
-    found = re.search(r"iOS-([0-9-]+)$", runtime)
-    return tuple(int(part) for part in found.group(1).split("-")) if found else ()
-phones = [
-    (version(runtime), device["udid"])
-    for runtime, devices in runtimes.items()
-    if "iOS" in runtime
-    for device in devices
-    if device["name"].startswith("iPhone")
-]
-print(max(phones)[1] if phones else "")
-')
-    [ -n "$simulator" ] || {
-        echo 'no iOS simulator with an iPhone is available; add an iOS runtime in Xcode' >&2
-        exit 1
-    }
-    # Boot the simulator and wait until its first-boot work is done.
-    # Left to xcodebuild, the boot overlaps the first test, and WebKit's
-    # first web content process sat unresponsive for four minutes of a
-    # five-minute deadline.
-    xcrun simctl bootstatus "$simulator" -b >/dev/null
     (cd bindings/swift && xcodebuild test -scheme ZMark-Package \
         -destination "platform=iOS Simulator,id=$simulator")
     ;;

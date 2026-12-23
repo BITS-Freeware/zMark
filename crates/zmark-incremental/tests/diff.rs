@@ -239,3 +239,77 @@ fn long_common_ends_diff_as_the_contract_says() {
     }
     assert!(checked > 500_000);
 }
+
+/// The region as the definition gives it: the lines both sources start
+/// with and, of the rest, those both end with are common.
+fn region_by_lines(old: &str, new: &str) -> Option<[usize; 4]> {
+    let lines = |source: &str| -> Vec<std::ops::Range<usize>> {
+        let mut starts = line_starts(source);
+        if starts.last() != Some(&source.len()) {
+            starts.push(source.len());
+        }
+        starts.windows(2).map(|pair| pair[0]..pair[1]).collect()
+    };
+    let (a, b) = (lines(old), lines(new));
+    let same = |x: usize, y: usize| old[a[x].clone()] == new[b[y].clone()];
+    let shorter = a.len().min(b.len());
+    let before = (0..shorter).take_while(|&at| same(at, at)).count();
+    let after = (1..=shorter - before)
+        .take_while(|&back| same(a.len() - back, b.len() - back))
+        .count();
+    let edge = |lines: &[std::ops::Range<usize>], at: usize, source: &str| {
+        lines.get(at).map_or(source.len(), |line| line.start)
+    };
+    (old != new).then(|| {
+        [
+            edge(&a, before, old),
+            edge(&a, a.len() - after, old),
+            edge(&b, before, new),
+            edge(&b, b.len() - after, new),
+        ]
+    })
+}
+
+#[track_caller]
+fn check_region(old: &str, new: &str) {
+    let regions: Vec<[usize; 4]> = diff_regions(old, new)
+        .iter()
+        .map(|r| [r.old_start, r.old_end, r.new_start, r.new_end])
+        .collect();
+    let expected: Vec<[usize; 4]> = region_by_lines(old, new).into_iter().collect();
+    assert_eq!(regions, expected, "{old:?} to {new:?}");
+}
+
+#[test]
+fn every_short_pair_differs_in_the_lines_that_differ() {
+    let mut sources = vec![String::new()];
+    let mut from = 0;
+    for _ in 0..4 {
+        let to = sources.len();
+        for at in from..to {
+            for c in ['a', '\n', '\r'] {
+                sources.push(format!("{}{c}", sources[at]));
+            }
+        }
+        from = to;
+    }
+    for old in &sources {
+        for new in &sources {
+            check_region(old, new);
+        }
+    }
+}
+
+#[test]
+fn an_edit_anywhere_in_a_long_source_bounds_its_own_line() {
+    // Longer than a few of the chunks the comparison takes at a time.
+    let old: String = (0..45).map(|n| format!("{}\n", n % 7 + 10)).collect();
+    let old = format!("{old}{}\n{old}", "long ".repeat(30));
+    for at in 0..=old.len() {
+        for (delete, insert) in [(0, "x"), (0, "\n"), (1, ""), (1, "y"), (4, "\r\n")] {
+            let end = (at + delete).min(old.len());
+            let new = format!("{}{insert}{}", &old[..at], &old[end..]);
+            check_region(&old, &new);
+        }
+    }
+}

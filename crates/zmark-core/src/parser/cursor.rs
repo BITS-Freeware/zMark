@@ -65,25 +65,20 @@ impl<'t> Cursor<'t> {
         self.col
     }
 
-    /// Advances one byte. A tab advances to the next tab stop of four.
+    /// Advances one byte. A tab advances to the next tab stop of four,
+    /// and a character is one column, however many bytes it takes: its
+    /// first byte counts, and the bytes that continue it do not.
     pub(super) fn bump(&mut self) {
-        if self.pos >= self.line.len() {
+        let Some(&byte) = self.line.get(self.pos) else {
             return;
-        }
-        if self.line[self.pos] == b'\t' {
+        };
+        if byte == b'\t' {
             self.col = (self.col / 4 + 1) * 4;
         } else {
-            self.col += 1;
+            self.col += usize::from(byte & 0xC0 != 0x80);
         }
         self.pos += 1;
         self.partial_tab = 0;
-    }
-
-    /// Skips spaces and tabs.
-    pub(super) fn skip_spaces(&mut self) {
-        while matches!(self.peek(), Some(b' ') | Some(b'\t')) {
-            self.bump();
-        }
     }
 
     /// The position and virtual column of the next byte that is not a space
@@ -177,24 +172,14 @@ impl<'t> Cursor<'t> {
         self.partial_tab = 0;
     }
 
-    /// Advances `n` bytes, tracking the column the way
-    /// [`advance_cols`](Self::advance_cols) does; a tab inside the run
-    /// moves to the tab's own column end. Used by hooks that matched a
-    /// marker by byte length.
-    pub(crate) fn advance_bytes(&mut self, n: usize) {
-        for _ in 0..n {
-            if self.at_end() {
-                return;
-            }
-            if self.line[self.pos] == b'\t' {
-                let chars_to_tab = 4 - self.col % 4;
-                self.col += chars_to_tab;
-                self.pos += 1;
-                self.partial_tab = 0;
-            } else {
-                self.pos += 1;
-                self.col += 1;
-            }
+    /// Advances `n` bytes, tabs expanding to tab stops of four, and on
+    /// to the end of the character that holds the last one. It stops at
+    /// the end of the line. The count can come from a host (up to
+    /// `u32::MAX`), so the walk is bounded by the line, not by the
+    /// count.
+    pub(crate) fn bump_n(&mut self, n: usize) {
+        for _ in 0..n.min(self.rest_len()) {
+            self.bump();
         }
         self.finish_char();
     }
@@ -216,12 +201,6 @@ impl<'t> Cursor<'t> {
         self.partial_tab == 0
     }
 
-    /// How many columns of a partially consumed tab remain, and thus how
-    /// many spaces the rest of the line is prefixed with.
-    pub(super) fn partial_tab(&self) -> usize {
-        self.partial_tab
-    }
-
     /// Moves the cursor to byte `pos` at virtual column `col`, clearing any
     /// partially consumed tab.
     pub(super) fn set_pos_col(&mut self, pos: usize, col: usize) {
@@ -230,29 +209,11 @@ impl<'t> Cursor<'t> {
         self.partial_tab = 0;
     }
 
-    /// Advances `n` bytes, tabs expanding to tab stops of four, and
-    /// stops at the end of the line. The count can come from a host
-    /// (up to `u32::MAX`), so the walk is bounded by the line, not by
-    /// the count.
-    pub(super) fn bump_n(&mut self, n: usize) {
-        for _ in 0..n.min(self.line.len().saturating_sub(self.pos)) {
-            self.bump();
-        }
-    }
-
-    /// Advances to the end of the line. Without a tab in the rest of
-    /// the line, the column moves on by its length in one step.
+    /// Advances to the end of the line. Nothing is left there to measure
+    /// from, so the column stays behind.
     pub(super) fn bump_all(&mut self) {
-        let rest = self.line.get(self.pos..).unwrap_or_default();
-        if rest.contains(&b'\t') {
-            while !self.at_end() {
-                self.bump();
-            }
-        } else if !rest.is_empty() {
-            self.col += rest.len();
-            self.pos = self.line.len();
-            self.partial_tab = 0;
-        }
+        self.pos = self.line.len();
+        self.partial_tab = 0;
     }
 
     /// Consumes only spaces and tabs, up to `n` virtual columns, leaving the
@@ -267,14 +228,9 @@ impl<'t> Cursor<'t> {
                     left -= 1;
                 }
                 Some(b'\t') => {
-                    let to_tab = 4 - self.col % 4;
-                    if to_tab > left {
-                        self.advance_cols(left);
-                        left = 0;
-                    } else {
-                        self.bump();
-                        left -= to_tab;
-                    }
+                    let cols = (4 - self.col % 4).min(left);
+                    self.advance_cols(cols);
+                    left -= cols;
                 }
                 _ => break,
             }
@@ -300,28 +256,123 @@ mod tests {
     use super::Cursor;
 
     #[test]
-    fn bump_all_ends_where_bumping_each_byte_ends() {
-        let lines: [&[u8]; 6] = [b"", b"abc", b"a\tb", b"\t\tx", b"  \t", b"x y z\t"];
-        for line in lines {
-            for start in 0..=line.len() {
-                // From a partly consumed tab as well as from a byte.
-                for cols in [0, 1] {
-                    let mut one = Cursor::new(line);
-                    one.bump_n(start);
-                    one.advance_cols(cols);
-                    let mut each = Cursor::new(line);
-                    each.bump_n(start);
-                    each.advance_cols(cols);
-                    one.bump_all();
-                    while !each.at_end() {
-                        each.bump();
+    fn advancing_bytes_ends_at_the_columns_of_the_text_before_it() {
+        for line in ["a\tb\t\tc", "\t\ta", " \té\té\t", "é€\t𝄞a", "a", ""] {
+            for start in 0..12 {
+                for bytes in 1..=line.len() + 2 {
+                    let mut cursor = Cursor::new(line.as_bytes());
+                    // Within the line, and maybe inside a tab.
+                    cursor.advance_cols(start);
+                    let mut end = (cursor.pos() + bytes).min(line.len());
+                    while !line.is_char_boundary(end) {
+                        end += 1;
                     }
+                    let column = line[..end].chars().fold(0, |column, c| match c {
+                        '\t' => (column / 4 + 1) * 4,
+                        _ => column + 1,
+                    });
+                    cursor.bump_n(bytes);
                     assert_eq!(
-                        (one.pos(), one.col(), one.partial_tab),
-                        (each.pos(), each.col(), each.partial_tab),
-                        "{line:?} from {start}, {cols} columns on"
+                        (cursor.pos(), cursor.partial_tab),
+                        (end, 0),
+                        "{line:?} from column {start}, {bytes} bytes on"
                     );
+                    if !line.is_empty() {
+                        assert_eq!(cursor.col(), column, "{line:?}, {start}, {bytes}");
+                    }
                 }
+            }
+        }
+    }
+
+    /// Every line of up to five characters over a small alphabet.
+    fn lines() -> Vec<String> {
+        let mut lines = vec![String::new()];
+        let mut start = 0;
+        for _ in 0..5 {
+            let end = lines.len();
+            for at in start..end {
+                for c in [' ', '\t', 'a', 'é'] {
+                    lines.push(format!("{}{c}", lines[at]));
+                }
+            }
+            start = end;
+        }
+        lines
+    }
+
+    /// The columns a line's bytes take: for each column, the byte that
+    /// takes it.
+    fn columns(line: &str) -> Vec<usize> {
+        let mut columns = Vec::new();
+        for (at, c) in line.char_indices() {
+            columns.push(at);
+            while c == '\t' && columns.len() % 4 != 0 {
+                columns.push(at);
+            }
+        }
+        columns
+    }
+
+    /// A line as its columns: tabs written out as the spaces they stand
+    /// for.
+    fn written_out(line: &str) -> String {
+        columns(line)
+            .iter()
+            .map(|&at| line[at..].chars().next().unwrap())
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .collect()
+    }
+
+    /// From every column of every line, the cursor sees what a cursor
+    /// sees in the same line with its tabs written out.
+    #[test]
+    fn a_tab_reads_as_the_spaces_it_stands_for() {
+        for line in lines() {
+            let plain = written_out(&line);
+            let width = plain.chars().count();
+            for start in 0..=width {
+                let mut cursor = Cursor::new(line.as_bytes());
+                assert!(cursor.advance_cols(start), "{line:?} has {start} columns");
+                assert!(!cursor.clone().advance_cols(width - start + 1), "{line:?}");
+                let left: String = plain.chars().skip(start).collect();
+                let written = |cursor: &Cursor<'_>| {
+                    // What is left may start inside a tab and hold more:
+                    // write those out from the column they are at.
+                    let rest = String::from_utf8(cursor.rest()).unwrap();
+                    let pad = "x".repeat(cursor.col());
+                    written_out(&(pad + &rest))[cursor.col()..].to_owned()
+                };
+                assert_eq!(written(&cursor), left, "{line:?} from column {start}");
+                assert_eq!(cursor.at_end(), left.is_empty(), "{line:?} {start}");
+
+                let blank = left.chars().take_while(|&c| c == ' ').count();
+                let (pos, col) = cursor.find_nonspace();
+                assert_eq!(col, start + blank, "{line:?} from column {start}");
+                assert_eq!(
+                    pos,
+                    columns(&line).get(col).copied().unwrap_or(line.len()),
+                    "{line:?} from column {start}"
+                );
+                // The answer is kept: ask again.
+                assert_eq!(cursor.find_nonspace(), (pos, col));
+                assert_eq!(cursor.blank_from_here(), blank == left.chars().count());
+
+                for most in 0..=5 {
+                    let mut cursor = cursor.clone();
+                    cursor.skip_up_to_cols(most);
+                    assert_eq!(
+                        cursor.col(),
+                        start + blank.min(most),
+                        "{line:?} from column {start}, up to {most}"
+                    );
+                    let kept: String = left.chars().skip(blank.min(most)).collect();
+                    assert_eq!(written(&cursor), kept, "{line:?} {start} {most}");
+                }
+
+                let mut end = cursor.clone();
+                end.bump_all();
+                assert!(end.at_end() && end.rest().is_empty(), "{line:?} {start}");
             }
         }
     }

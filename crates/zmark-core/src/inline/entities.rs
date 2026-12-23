@@ -45,9 +45,6 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
             codepoint = codepoint
                 .saturating_mul(10)
                 .saturating_add(u32::from(bytes[i] - b'0'));
-            if codepoint >= 0x110_000 {
-                codepoint = 0x110_000;
-            }
             i += 1;
         }
         (i - 1, 7)
@@ -57,9 +54,6 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
             codepoint = codepoint
                 .saturating_mul(16)
                 .saturating_add(hex_value(bytes[i]));
-            if codepoint >= 0x110_000 {
-                codepoint = 0x110_000;
-            }
             i += 1;
         }
         (i - 2, 6)
@@ -68,13 +62,10 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
     };
     if (1..=max_digits).contains(&num_digits) && bytes.get(i) == Some(&b';') {
         // Zero, surrogates and out-of-range values become U+FFFD.
-        let cp =
-            if codepoint == 0 || (0xD800..0xE000).contains(&codepoint) || codepoint >= 0x110_000 {
-                0xFFFD
-            } else {
-                codepoint
-            };
-        let text = char::from_u32(cp).unwrap_or('\u{FFFD}').to_string();
+        let text = char::from_u32(codepoint)
+            .filter(|&c| c != '\0')
+            .unwrap_or(char::REPLACEMENT_CHARACTER)
+            .to_string();
         return Some((Cow::Owned(text), i + 1));
     }
     None
@@ -175,6 +166,47 @@ pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
         out.push_str(&rest[..run]);
         rest = &rest[run..];
     }
+    Cow::Owned(out)
+}
+
+/// Resolves the backslash escapes and the character references of a
+/// destination, a title, a label or an info string in one pass, as the
+/// specification reads them (decision 0096): an escaped `&` starts no
+/// reference, and a character a reference stands for escapes nothing.
+/// `\&amp;` is `&amp;`, and `&#92;*` is `\*`. Text without either comes
+/// back borrowed.
+pub(crate) fn unescape(text: &str) -> Cow<'_, str> {
+    let bytes = text.as_bytes();
+    let mut at = crate::scan::find_any(bytes, 0, *b"&\\");
+    if at == bytes.len() {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    // Where the text not yet copied starts.
+    let mut run = 0;
+    while at < bytes.len() {
+        let next = at + 1;
+        if bytes[at] == b'\\' {
+            if bytes.get(next).is_some_and(u8::is_ascii_punctuation) {
+                out.push_str(&text[run..at]);
+                // The escaped character starts the next run, and the
+                // search goes on after it.
+                run = next;
+                at = next + 1;
+            } else {
+                at = next;
+            }
+        } else if let Some((replacement, consumed)) = scan_entity(&text[next..]) {
+            out.push_str(&text[run..at]);
+            out.push_str(&replacement);
+            run = next + consumed;
+            at = run;
+        } else {
+            at = next;
+        }
+        at = crate::scan::find_any(bytes, at, *b"&\\");
+    }
+    out.push_str(&text[run..]);
     Cow::Owned(out)
 }
 

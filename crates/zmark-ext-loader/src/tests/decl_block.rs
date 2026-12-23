@@ -3,17 +3,12 @@
 //! the core parser and renderer.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use zmark_core::arena::NodeId;
 use zmark_core::basic_html::render_with;
-use zmark_core::extension::{
-    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, Options, RenderedChild, TreeCtx,
-};
+use zmark_core::extension::{AttrValue, Options};
 use zmark_core::parser::{Document, parse_with};
-use zmark_ext_loader::decl_block::{BlockTier, PostTier};
-use zmark_ext_loader::decl_inline::InlineTier;
+use zmark_ext_loader::compile::compile;
 use zmark_ext_loader::types::{
     AttributeList, Behavior, BlockContainer, Extension as ManifestExtension, InlineSpan, KindEntry,
     Manifest, Replace,
@@ -23,111 +18,6 @@ use zmark_ext_loader::types::{
 const NOTE: &str = "note_container";
 const WARN: &str = "warn_container";
 const QUOTE: &str = "quote_container";
-
-/// A manifest compiled under test: the inline tier, the block tier and
-/// the post-process tier forwarded from one [`Extension`], the way the
-/// host's compiler composes the three.
-struct Compiled {
-    /// The extension's name.
-    name: String,
-    /// The manifest's kinds, as declarations.
-    kinds: Vec<KindDecl>,
-    /// The inline tier.
-    inline: InlineTier,
-    /// The block tier.
-    block: BlockTier,
-    /// The post-process tier.
-    post: PostTier,
-    /// The kinds the block tier renders.
-    block_kinds: Vec<String>,
-}
-
-impl Compiled {
-    /// Compiles a manifest.
-    fn new(manifest: &Manifest) -> Self {
-        let block = BlockTier::from_manifest(manifest);
-        let block_kinds: Vec<String> = manifest
-            .behavior
-            .iter()
-            .filter_map(|behavior| match behavior {
-                Behavior::BlockContainer(entry) => Some(entry.kind.clone()),
-                _ => None,
-            })
-            .collect();
-        Self {
-            name: manifest.extension.name.clone(),
-            kinds: manifest
-                .kinds
-                .iter()
-                .map(|entry| KindDecl {
-                    kind: entry.kind.clone(),
-                    container: entry.container,
-                    inline_text: entry.inline_text,
-                    attrs: entry.attrs.clone(),
-                })
-                .collect(),
-            inline: InlineTier::from_manifest(manifest),
-            block_kinds,
-            block,
-            post: PostTier::from_manifest(manifest),
-        }
-    }
-}
-
-impl Extension for Compiled {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn kinds(&self) -> Vec<KindDecl> {
-        self.kinds.clone()
-    }
-
-    fn inline_triggers(&self) -> &[u8] {
-        self.inline.inline_triggers()
-    }
-
-    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
-        self.inline.inline_trigger(ctx);
-    }
-
-    fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
-        self.inline.inline_bracket(ctx);
-    }
-
-    fn contains_blocks(&self) -> bool {
-        self.block.contains_blocks()
-    }
-
-    fn block_start_looks(&self, ctx: &LookCtx<'_, '_>) -> bool {
-        self.block.block_start_looks(ctx)
-    }
-
-    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
-        self.block.try_start(ctx);
-    }
-
-    fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
-        self.block.try_continue(ctx)
-    }
-
-    fn close(&self, state: &mut dyn std::any::Any, ctx: &mut CloseCtx<'_, '_>) {
-        self.block.close(state, ctx);
-    }
-
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        if self.block_kinds.iter().any(|kind| node.kind == *kind) {
-            self.block.render(node, children, out);
-        } else {
-            self.inline.render(node, children, out);
-        }
-    }
-
-    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
-        self.inline.post_process(ctx);
-        self.post.post_process(ctx);
-    }
-}
 
 /// One declared kind.
 fn kind(name: &str, container: bool, inline_text: bool) -> KindEntry {
@@ -231,7 +121,7 @@ fn manifest(behavior: Vec<Behavior>) -> Manifest {
 /// Parses and renders `src` under the manifest.
 fn html(src: &str, manifest: &Manifest) -> String {
     let mut options = Options::new();
-    options.extension(Arc::new(Compiled::new(manifest)));
+    options.extension(compile(manifest.clone()));
     let document = parse_with(src, &options);
     render_with(&document, &options)
 }
@@ -239,14 +129,14 @@ fn html(src: &str, manifest: &Manifest) -> String {
 /// Parses `src` under the manifest, for tree-level assertions.
 fn parsed<'a>(src: &'a str, manifest: &Manifest) -> Document<'a> {
     let mut options = Options::new();
-    options.extension(Arc::new(Compiled::new(manifest)));
+    options.extension(compile(manifest.clone()));
     parse_with(src, &options)
 }
 
 /// Renders a document already parsed under `manifest`.
 fn rendered(document: &Document<'_>, manifest: &Manifest) -> String {
     let mut options = Options::new();
-    options.extension(Arc::new(Compiled::new(manifest)));
+    options.extension(compile(manifest.clone()));
     render_with(document, &options)
 }
 
@@ -410,6 +300,30 @@ fn info_string_is_rendered() {
 }
 
 #[test]
+fn spaces_and_tabs_may_surround_the_name_and_the_info() {
+    let expected = html("+++quote See `this`\nbody\n+++\n", &block_manifest());
+    for open in ["+++ quote", "+++\t quote", "+++  \tquote"] {
+        for info in [" See `this`", "\t See `this` \t", " \tSee `this`\t "] {
+            let source = format!("{open}{info}\nbody\n+++\n");
+            assert_eq!(html(&source, &block_manifest()), expected, "{source:?}");
+        }
+    }
+}
+
+/// A fence after a quote's paragraph starts a container, not a lazy
+/// line of the paragraph.
+#[test]
+fn a_fence_ends_the_paragraph_of_a_quote_before_it() {
+    let document = parsed("> a\n+++quote b\nc\n+++\n", &block_manifest());
+    let id = find_extension(&document, QUOTE).expect("the container opens");
+    assert_eq!(document.arena.parent(id), Some(document.root));
+    assert_eq!(
+        attr(&document, id, "info"),
+        Some("<span class=\"info\">b</span>")
+    );
+}
+
+#[test]
 fn info_without_template_is_ignored() {
     let out = html(":::note custom info\nhi\n:::\n", &block_manifest());
     assert_eq!(out, "<div class=\"note\"><p>hi</p>\n</div>");
@@ -539,6 +453,7 @@ fn attribute_list_attaches_to_preceding_paragraph() {
     let manifest = attr_manifest();
     let document = parsed("hello\n\n{: #intro .note k=v}\n", &manifest);
     let id = document.arena.children(document.root)[0];
+    assert_eq!(document.arena.attrs(id).len(), 3);
     assert_eq!(attr(&document, id, "id"), Some("intro"));
     assert_eq!(attr(&document, id, "class"), Some("note"));
     assert_eq!(attr(&document, id, "k"), Some("v"));
@@ -575,6 +490,36 @@ fn bare_key_and_quoted_value() {
     assert_eq!(attr(&document, id, "draft"), Some(""));
 }
 
+/// The inline parse has decoded a value's character references, once,
+/// as anywhere in a text; a quotation mark written as one does not end
+/// the value it is in.
+#[test]
+fn references_in_a_value_are_decoded_once() {
+    let manifest = attr_manifest();
+    for (written, value) in [
+        ("\"a &amp; b\"", "a & b"),
+        ("\"a &amp;amp; b\"", "a &amp; b"),
+        ("\"&amp;lt;&amp;#65;\"", "&lt;&#65;"),
+        ("\"\\&amp;\"", "&amp;"),
+        ("\"&#x2F;&#65;&copy;\"", "/A\u{a9}"),
+        ("\"a &quot;b&#34; &#x22;c\"", "a \"b\" \"c"),
+        ("&quot;a&quot;", "\"a\""),
+        ("&;&#;&#x;", "&;&#;&#x;"),
+    ] {
+        let list = format!("{{: k={written} .c}}");
+        let source = format!("hello\n\n{list}\n");
+        let document = parsed(&source, &manifest);
+        let block = document.arena.children(document.root)[0];
+        assert_eq!(attr(&document, block, "k"), Some(value), "{list}");
+        assert_eq!(attr(&document, block, "class"), Some("c"), "{list}");
+        let source = format!("a ==b=={list} d\n");
+        let document = parsed(&source, &manifest);
+        let span = find_extension(&document, "hl").expect("the span opens");
+        assert_eq!(attr(&document, span, "k"), Some(value), "{list}");
+        assert_eq!(attr(&document, span, "class"), Some("c"), "{list}");
+    }
+}
+
 #[test]
 fn over_the_entry_cap_stays_text() {
     let items: Vec<String> = (0..33)
@@ -602,11 +547,38 @@ fn attribute_list_attaches_to_container_node() {
         rendered(&document, &manifest),
         "<div class=\"note\"><p>x</p>\n</div>"
     );
+    // The attributes the node already has stay.
+    let manifest = manifest_of_quote_and_lists();
+    let document = parsed("+++quote a\nx\n+++\n\n{: .big}\n", &manifest);
+    let id = find_extension(&document, QUOTE).expect("the container opens");
+    assert!(attr(&document, id, "info").is_some());
+    assert_eq!(attr(&document, id, "class"), Some("big"));
+}
+
+/// A container with an info line, and attribute lists.
+fn manifest_of_quote_and_lists() -> Manifest {
+    let quote = container(QUOTE, "+++", "quote", "<i>{children}</i>", true);
+    manifest(vec![
+        Behavior::BlockContainer(quote),
+        Behavior::AttributeList(attr_list()),
+    ])
 }
 
 #[test]
 fn attribute_list_attaches_to_inline_span() {
     let manifest = attr_manifest();
+    // The text the list took whole leaves no node behind.
+    let alone = parsed("==b=={:.c}\nd\n", &manifest);
+    assert_eq!(
+        zmark_core::debug::print(&alone.arena, alone.root),
+        "Document [0, 13]
+  Paragraph [0, 12]
+    Extension(hl) [0, 5]
+      Text(\"b\") [2, 3]
+    SoftBreak [10, 11]
+    Text(\"d\") [11, 12]
+"
+    );
     let document = parsed("a ==b=={:.c} d\n", &manifest);
     let id = find_extension(&document, "hl").expect("the span opens");
     assert_eq!(attr(&document, id, "class"), Some("c"));
@@ -620,4 +592,86 @@ fn attribute_list_attaches_to_inline_span() {
 fn list_without_target_stays_text() {
     let out = html("{: .x}\n", &attr_manifest());
     assert_eq!(out, "<p>{: .x}</p>\n");
+}
+
+/// Lists keep to their order: each spent line adds to the block before
+/// it, a list line inside a paragraph to that paragraph, and one with
+/// nothing before it stays text.
+#[test]
+fn lists_attach_in_order() {
+    let manifest = attr_manifest();
+    let source = "{: .z}\n\na\n{: .b #i}\n\n{: .c #j k=1}\n\n{: .d k=2}\n\n> {: .e}\n\n{: .f}\n";
+    let document = parsed(source, &manifest);
+    let blocks = document.arena.children(document.root);
+    assert_eq!(blocks.len(), 3, "the spent lines are gone");
+    assert_eq!(attr(&document, blocks[0], "class"), None);
+    assert_eq!(attr(&document, blocks[1], "class"), Some("b c d"));
+    assert_eq!(attr(&document, blocks[1], "id"), Some("j"));
+    assert_eq!(attr(&document, blocks[1], "k"), Some("2"));
+    assert_eq!(attr(&document, blocks[2], "class"), Some("f"));
+    assert_eq!(
+        rendered(&document, &manifest),
+        "<p>{: .z}</p>\n<p>a</p>\n<blockquote>\n<p>{: .e}</p>\n</blockquote>\n"
+    );
+}
+
+/// Several spans in one paragraph, one inside another, each take their
+/// own list and leave the text after it.
+#[test]
+fn lists_attach_to_each_span() {
+    let manifest = attr_manifest();
+    let document = parsed("==a=={:.b} ==c=={:.d}x *==e=={: k=1 .f}*\n", &manifest);
+    let mut classes = Vec::new();
+    let mut stack = vec![document.root];
+    while let Some(id) = stack.pop() {
+        if matches!(
+            document.arena.kind(id),
+            zmark_core::node::Node::Extension(_)
+        ) {
+            classes.push(attr(&document, id, "class"));
+        }
+        stack.extend(document.arena.children(id).iter().rev());
+    }
+    assert_eq!(classes, [Some("b"), None, Some("f")]);
+    assert_eq!(
+        rendered(&document, &manifest),
+        "<p><mark>a</mark> <mark>c</mark>{:.d}x <em><mark>e</mark></em></p>\n"
+    );
+}
+
+/// Many lists, in one container, on one block or in one paragraph, take
+/// time in proportion to their number: ten times the input takes far less
+/// than the hundred times a pass that searched the siblings for each
+/// would (decision 0094).
+#[test]
+fn many_attribute_lists_scale_linearly() {
+    let manifest = attr_manifest();
+    /// Builds a family's input at a size.
+    type Build = fn(usize) -> String;
+    let families: [(&str, Build); 4] = [
+        ("a list for each paragraph", |n| "a\n\n{: .b}\n\n".repeat(n)),
+        ("classes on one block", |n| {
+            format!("a\n\n{}", "{: .b}\n\n".repeat(n))
+        }),
+        ("attributes on one block", |n| {
+            let name = |mut at: usize| {
+                let mut name = String::new();
+                for _ in 0..5 {
+                    name.push(char::from(b'a' + (at % 26) as u8));
+                    at /= 26;
+                }
+                name
+            };
+            let lists: String = (0..n)
+                .map(|at| format!("{{: {}=1}}\n\n", name(at)))
+                .collect();
+            format!("a\n\n{lists}")
+        }),
+        ("a list for each span", |n| "==a=={:.b} ".repeat(n)),
+    ];
+    for (name, build) in families {
+        let (small, big) = (build(1_000), build(10_000));
+        let work = |source: &str| drop(html(source, &manifest));
+        zmark_testing::assert_linear(name, || work(&small), || work(&big));
+    }
 }

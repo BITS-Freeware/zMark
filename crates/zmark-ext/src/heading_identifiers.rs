@@ -275,9 +275,6 @@ fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: 
         match arena.kind(child) {
             Node::Text(text) => out.push_str(text),
             Node::CodeSpan(text) => out.push_str(&zmark_core::normalize_code(text)),
-            // Both break forms leave a newline in the reference's
-            // output; the removal step drops it either way.
-            Node::SoftBreak | Node::HardBreak => out.push('\n'),
             // Emphasis, a link and an extension's inline node contribute
             // their children's text; an image contributes nothing.
             Node::Emphasis | Node::Strong | Node::Extension(_) => {
@@ -287,8 +284,10 @@ fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: 
                 stack.extend(arena.children(child).iter().rev());
             }
             // Raw HTML (a tag, comment or processing instruction)
-            // contributes nothing, like its DOM counterpart, and blocks
-            // cannot appear in a heading's inline content.
+            // contributes nothing, like its DOM counterpart. A break of
+            // either form is a newline in the reference's output, which
+            // the slugger removes. Blocks cannot appear in a heading's
+            // inline content.
             _ => {}
         }
     }

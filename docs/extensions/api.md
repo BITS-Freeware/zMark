@@ -57,12 +57,58 @@ same source and options always produce the same tree. That is what
 makes a declarative definition and a sandboxed WebAssembly extension
 interchangeable, and it keeps the core free of global state.
 
+## State belongs to one parse or render
+
+One `Options` may serve several threads at once, and a render hook may
+render another document while its own renders. The registered extension
+is shared by all of them, so what a hook keeps for a later hook must
+not live in it: one document's text would reach another's output.
+`parse_instance` and `render_instance` return the extension one parse,
+or one render, works with; the engine calls every hook of that run on
+it and drops it at the end (decision 0093).
+
+```rust
+struct Endnotes {
+    /// This render's notes. The registered extension's stays empty.
+    notes: Mutex<Vec<String>>,
+}
+
+impl Extension for Endnotes {
+    fn render_instance(&self, _values: &[(String, OptionValue)]) -> Option<Arc<dyn Extension>> {
+        Some(Arc::new(Endnotes { notes: Mutex::default() }))
+    }
+    // The render hooks push to `self.notes`; `document_suffix` writes them.
+}
+```
+
+An instance declares what the registered extension declares: names,
+kinds, triggers and options are read once, from the registered one.
+`render_instance` receives the option values of the options the render
+was given, so a render hook that reads an option takes it from there.
+A block's own state needs neither: it travels in the state box
+`try_start` opens the block with.
+
 ## Limits
 
 Built-in extensions enforce the reference implementations' limits
 (table column count, footnote nesting) the way the core does; loaded
 extensions inherit the format's limits (M6). A hook that returns an
-error aborts the parse with a span-carrying problem, not a panic.
+error ends its extension's part in the document and is reported as a
+problem, not a panic.
+
+A few bounds keep a document's cost linear whatever its extensions do
+(decision 0094). No document people write comes near one:
+
+- a line opens at most 16 extension blocks, and none once it has passed
+  through 100 open extension containers without taking any of it; the
+  marker stays text;
+- a block's text reaches the bracket hooks, as the content of groups
+  nested in one another, at most 16 times over and 4 KiB more; a group
+  past that has no `content`, like one that is not plain text;
+- a host's or component's trigger hook sees at most 4 KiB of the line on
+  each side of the trigger (a Rust hook borrows the whole line);
+- `unput` stops at a delimiter run or a bracket that may still match,
+  and `scan_run` gives an empty run once the hook has taken the trigger.
 
 ## Saying where a hook can act
 
@@ -354,11 +400,14 @@ the output is never searched.
 A render hook may parse and render another document, with the options
 of the render it is in or with others: transclusion renders the
 embedded document with its own options and its own nesting limit.
-The inner render runs `begin_render`, `document_suffix` and the slot
-fill for itself, so an extension registered on both renders keeps the
-outer render's state across the call (or the embed uses another
-instance). Each level of embedding takes a level of the call stack;
-the host bounds the depth.
+The inner render has its own instance of each extension that answers
+`render_instance`, and runs `begin_render`, `document_suffix` and the
+slot fill on it, so neither render touches what the other has collected.
+A host extension's callbacks are the same in both, so a host that
+collects during a render keeps one collection per open render: push a
+fresh one in `begin_render` and pop it when the render's last hook has
+run. Each level of embedding takes a level of the call stack; the host
+bounds the depth.
 
 ## Claiming a whole span
 
@@ -391,8 +440,9 @@ in JS, `{"kind": ..., "open": n}` in Python and `.bracket` in Swift
 
 ## Before and after a render
 
-`begin_render` runs before any node of a render, so a hook can reset
-what it collects; `document_suffix` appends HTML after the last block,
+`begin_render` runs before any node of a render, on the render's
+instance, which starts empty; a host callback starts what it collects
+there. `document_suffix` appends HTML after the last block,
 the way footnote definitions follow the document. Together with
 `render_kind` they carry a house footnote or endnote style: number
 each reference as it renders, then list the notes at the end. Slots

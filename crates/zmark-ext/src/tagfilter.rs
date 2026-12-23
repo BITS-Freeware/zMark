@@ -77,31 +77,21 @@ impl Extension for Tagfilter {
 /// Whether `literal` starts at a `<` that opens a raw tag named `tag`
 /// per the reference's `is_tag`.
 fn starts_with_tag(literal: &[u8], tag: &str) -> bool {
-    if literal.len() < 3 || literal[0] != b'<' {
-        return false;
-    }
-    let mut i = 1;
-    if literal[i] == b'/' {
-        i += 1;
-    }
-    let tag = tag.as_bytes();
-    for expected in tag {
-        let Some(&byte) = literal.get(i) else {
-            return false;
-        };
-        if byte.to_ascii_lowercase() != *expected {
-            return false;
-        }
-        i += 1;
-    }
-    // The tag name ran out: the next byte decides. A literal that ends
-    // right after the name has no boundary byte and is not filtered.
-    let Some(&boundary) = literal.get(i) else {
+    let Some(rest) = literal.strip_prefix(b"<") else {
         return false;
     };
-    is_boundary_space(boundary)
-        || boundary == b'>'
-        || (boundary == b'/' && literal.get(i + 1) == Some(&b'>'))
+    let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+    let Some((name, after)) = rest.split_at_checked(tag.len()) else {
+        return false;
+    };
+    // The byte after the name decides. A literal that ends right after
+    // the name has none and is not filtered.
+    name.eq_ignore_ascii_case(tag.as_bytes())
+        && match after {
+            [b'/', b'>', ..] => true,
+            [byte, ..] => *byte == b'>' || is_boundary_space(*byte),
+            [] => false,
+        }
 }
 
 /// The reference's `cmark_isspace` as tagfilter sees it: space, tab,

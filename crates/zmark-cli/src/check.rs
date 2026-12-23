@@ -71,19 +71,43 @@ pub(crate) fn run(file: &Path, extra: &[PathBuf], builtins: &[String]) -> ExitCo
 }
 
 /// The one-based line and character column of a byte offset in `text`.
-/// Lines are counted by newline bytes; the column counts characters,
-/// not bytes, so multibyte characters count as one.
+/// A line ends as the parser ends it: at a line feed, a carriage return,
+/// or the two together. The column counts characters, not bytes, so
+/// multibyte characters count as one.
 fn line_col(text: &str, offset: usize) -> (usize, usize) {
     let mut offset = offset.min(text.len());
     while offset > 0 && !text.is_char_boundary(offset) {
         offset -= 1;
     }
-    let prefix = &text[..offset];
-    let line = 1 + prefix.bytes().filter(|byte| *byte == b'\n').count();
-    let line_start = prefix
-        .bytes()
-        .rposition(|byte| byte == b'\n')
-        .map_or(0, |position| position + 1);
+    let bytes = text.as_bytes();
+    let ends = |at: &usize| match bytes[*at] {
+        b'\n' => true,
+        b'\r' => bytes.get(at + 1) != Some(&b'\n'),
+        _ => false,
+    };
+    let line = 1 + (0..offset).filter(ends).count();
+    let line_start = (0..offset).rev().find(ends).map_or(0, |at| at + 1);
     let column = text[line_start..offset].chars().count() + 1;
     (line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::line_col;
+
+    #[test]
+    fn every_line_end_the_parser_knows_counts_once() {
+        for line_end in ["\n", "\r", "\r\n"] {
+            let text = ["é a", "", "b c"].join(line_end);
+            assert_eq!(line_col(&text, 0), (1, 1), "{line_end:?}");
+            assert_eq!(line_col(&text, 3), (1, 3), "{line_end:?}");
+            // Inside the character: where it starts.
+            assert_eq!(line_col(&text, 1), (1, 1), "{line_end:?}");
+            let second = 4 + line_end.len();
+            assert_eq!(line_col(&text, second), (2, 1), "{line_end:?}");
+            let third = second + line_end.len();
+            assert_eq!(line_col(&text, third + 2), (3, 3), "{line_end:?}");
+            assert_eq!(line_col(&text, 99), (3, 4), "{line_end:?}");
+        }
+    }
 }

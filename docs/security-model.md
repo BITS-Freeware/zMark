@@ -36,8 +36,8 @@ what the host must still do.
 
 ## What the engine guarantees
 
-- **Memory safety.** The workspace compiles with `unsafe_code = "forbid"`
-  — with two carve-outs. The C ABI crate `zmark-ffi` (decision 0028)
+- **Memory safety.** The workspace compiles with `unsafe_code = "forbid"`,
+  with two exceptions. The C ABI crate `zmark-ffi` (decision 0028)
   confines `unsafe` to the `extern "C"` boundaries. Every one
   of those entry points validates its raw arguments before use (null
   pointers → `ZMARK_ERR_NULL`, lengths checked, UTF-8 validated) and
@@ -66,6 +66,13 @@ what the host must still do.
   implementations (20,000 to 50,000 levels) complete normally. This
   matters beyond speed: a stack overflow is not a panic, so no
   `catch_unwind` could keep it from ending the host process.
+- **Documents stay apart.** The parser and renderer keep nothing
+  between calls except a `Session`'s emptied storage. One set of options
+  may serve several threads, and a render hook may render another
+  document: every extension that keeps something between hooks works on
+  an instance made for that one parse or render, so no document's text,
+  errors, or line ids reach another's (decision 0093). State behind a
+  host's own callbacks is the host's to keep apart.
 - **No panics on arbitrary input.** Property tests
   (`crates/zmark-core/tests/properties.rs`) feed generated inputs to
   the parser and renderer and assert no panic and deterministic output;
@@ -208,7 +215,16 @@ work*, not the host's document:
   (`crates/zmark-core/src/inline/`);
 - the extension hook surface: a line opens at most 16 extension blocks
   (`EXTENSION_OPENS_PER_LINE` in the block parser), so a hostile
-  extension cannot spin the parse by re-opening itself endlessly.
+  extension cannot spin the parse by re-opening itself endlessly;
+- what the extension hooks repeat (decision 0094): a line that has passed
+  through 100 extension containers without a mark of its own for them
+  opens no more, a block's text reaches the bracket hooks at most 16
+  times over and 4 KiB more, and a host's or component's trigger hook
+  sees at most 4 KiB of its line on each side;
+- the `CommonMark` writer's line prefixes: past eight times the source
+  and 64 KiB, lines that mean the same without their containers' markers
+  are written without them, so nested containers and lazy lines cannot
+  multiply.
 
 ## The boundaries, re-checked at the 0.1.0 gate
 
@@ -231,17 +247,19 @@ the source range.
 
 A third-party extension declares itself in a TOML manifest, and the
 loader validates the manifest before anything loads: the name must
-match `[a-z][a-z0-9-]*` (1–64 bytes); the nine built-in extension
-names are reserved and rejected; kinds must be unique within the
+match `[a-z][a-z0-9-]*` (1–64 bytes); nine built-in extension
+names are reserved and rejected (decision 0049); kinds must be unique within the
 manifest and each kind must be served by exactly one behavior entry;
 trigger and attribute declarations are shape- and size-checked
 (a `[[wiki_link]]` prefix/suffix is 1–16 bytes, and similar caps for
 the other declarations); `[wasm] fuel` and `[wasm] memory_pages` must
 be positive numbers. A rejected manifest is a load error naming the
-offending field — never a silent default. On top of the per-package
-checks, the CLI's package loader rejects duplicate extension names
-across the loaded set and enforces each package's declared
-`conflicts` before any parse runs.
+offending field — never a silent default. The manifest is at most 64 KiB
+and `spec.md` at most 4 MiB, and a component's path stays inside its
+package. On top of the per-package checks, the CLI and the bindings
+reject two extensions of one name or with one node kind, and a package
+that declares a conflict with a registered extension, before any parse
+runs.
 
 ### The Wasm sandbox (`zmark-ext-loader`)
 
@@ -256,8 +274,16 @@ loader:
   `[wasm] fuel`, capped by the loader at 1,000,000,000 units) — a
   spinning or looping guest is stopped, not hung;
 - enforces a **memory cap** (the manifest's `[wasm] memory_pages`,
-  capped at 256 pages, 16 MiB) — an allocating guest traps instead of
-  exhausting the host process;
+  capped at 256 pages, 16 MiB) over all the guest's memories and tables
+  together, and over what one call returns — an allocating guest traps
+  instead of exhausting the host process;
+- gives each parse and each render a **budget over all its calls** (a
+  hundred times the per-call fuel and sixteen times the memory cap of
+  returned data, with a small allowance for each call), so a guest that
+  stays just inside the per-call limits cannot hold a long document for
+  hours or fill the host's memory with what it returns (decision 0095);
+- runs every parse and every render in an instance of its own, so
+  nothing a guest remembers crosses from one document to another;
 - validates the manifest before anything loads: format version (same
   major, no greater minor), positive fuel/pages, kind and attribute
   shapes, reserved names;
@@ -266,8 +292,9 @@ loader:
 
 The hostile-fixture battery pins this: `hostile.wasm` (burns fuel),
 `nohooks.wasm` (exports nothing the ABI wants), `pollution.wasm`
-(pads memory), `minimal.wasm` (well-behaved control) in
-`crates/zmark-ext-loader/tests/`, plus the manifest-rejection tests
+(imports a function), `minimal.wasm` (well-behaved control) in
+`crates/zmark-ext-loader/tests/`, components written in the tests as
+text for each limit (`tests/sandbox.rs`), plus the manifest-rejection tests
 and the `parse_manifest`/`load_component` fuzz targets in the fuzz
 crate. A host that loads packages should still load only packages it
 chose to trust: the sandbox bounds what a guest can *do*, not whether
@@ -275,13 +302,8 @@ its output is *good*.
 
 ### The C ABI (`zmark-ffi`)
 
-Eleven C entry points: ten `unsafe extern "C"` functions
-(`zmark_version`, `zmark_options_free`,
-`zmark_options_enable_builtin`, `zmark_options_enable_host`,
-`zmark_parse`, `zmark_document_html/problems/free`,
-`zmark_render_html`, `zmark_string_free`) plus
-`zmark_options_create`, which takes no pointers and is a plain
-`extern "C"`. Each one:
+The entry points of `include/zmark.h`, all `extern "C"` functions. Each
+one that takes a pointer:
 
 - treats a null pointer as an error value (`ZMARK_ERR_NULL`), never a
   dereference;
@@ -291,8 +313,18 @@ Eleven C entry points: ten `unsafe extern "C"` functions
   this — mapping a panic to `ZMARK_ERR_PANIC` and a message buffer,
   so nothing unwinds into a C, Swift, Python or JavaScript caller;
 - returns owned allocations (`ZMarkString`, document handles) that
-  the host releases with the matching `*_free`, each of which accepts
-  null and tolerates a double free.
+  the host releases once with the matching `*_free`, each of which
+  accepts null. Freeing a handle twice, or using it afterwards, is
+  undefined behavior, as with any C allocation.
+
+A struct the host fills (`zmark_host_vtable`, `zmark_highlighter`)
+declares its size, and the library reads that many bytes and no more. It
+refuses one that is shorter than 1.0's or sets a field the library does
+not know (decision 0069). `zmark_update_in_place` needs the handle to
+itself; every other call on a document takes it by shared reference, so
+several threads may read one document. A document that is rendered again
+and again reports a hook that fails each time once, so its list of
+problems does not grow with the renders.
 
 The `safe` module exposes the same behavior over plain Rust types for
 the wasm-bindgen layer and tests, so every binding shares one reviewed
@@ -316,7 +348,10 @@ writer of their own that is tested against `serde_json` byte for byte
 re-reads; it carries no execution semantics of its own, and its
 escaping is verified by the 652-example round-trip and idempotence
 gates. No exporter executes anything, reads anything, or touches the
-network.
+network. Each takes time in proportion to the document
+(`crates/zmark-mdast/tests/scaling.rs`, and the writer's
+`pathological.rs`): the mdast export once cost the cube of a list's depth
+for lines of quote marks after it, found while mutation testing.
 
 ### The CLI (`zmark-cli`)
 
@@ -458,6 +493,19 @@ permissions granted, and the browser suites run it on a page and in a
 module worker (decision 0062). Input crosses as a string copied into
 the module's memory, so the host cannot change it during a parse.
 
+### One-call HTML, sessions, and the HTML-only module
+
+`to_html` and `Session::to_html` (decisions 0074, 0088, and 0089) render
+without building the tree nodes a document's text would take. The risk
+is output that differs from the tree path's, where the policies above
+are tested. Both go through the same renderer methods for text, links,
+images, and raw HTML, and the `to_html` fuzz target compares the two
+paths byte for byte. A session keeps only emptied storage between
+documents. A call that panics leaves the bindings' session behind, and
+the next one starts over. The page-load WebAssembly module (decision
+0075) is the same code with the exporters, packages, and updates left
+out, and passes the same contract.
+
 ### The release pipeline
 
 Releases publish from the Release workflow through trusted publishing
@@ -466,6 +514,18 @@ long-lived registry tokens. npm packages carry provenance and PyPI
 files carry attestations naming the workflow run (decision 0057's
 amendment). GitHub Actions are pinned to commit SHAs with read-only
 default permissions, and `cargo deny` gates every dependency.
+
+## The review of December 2026
+
+Before 1.0.0, the code added since M20 and every boundary above were read
+again, with three programs searching beside the reading: one repeated
+random fragments at growing sizes to find work that is not linear, one
+answered every extension hook at random, and one wrote random documents
+through the CommonMark writer and compared the HTML. The findings are
+fixed: extensions that shared state between documents (decision 0093),
+work that nested containers, brackets, delimiter runs, attribute lists,
+and lazy lines multiplied (decision 0094), and three ways past the
+sandbox's limits (decision 0095). The regression tests are listed below.
 
 ## What a caller must still do
 
@@ -504,7 +564,7 @@ default permissions, and `cargo deny` gates every dependency.
 - `crates/zmark-ext-loader/tests/` — the hostile-fixture battery,
   manifest-rejection tests, adapter failure paths.
 - `crates/zmark-ffi` contract tests — null-pointer, invalid-UTF-8 and
-  double-free paths on every entry point; the fuzz crate covers the
+  free-of-null paths on every entry point; the fuzz crate covers the
   manifest parsers and FFI input decoders.
 - `crates/zmark-json/tests/schema.rs` — every span in every exported
   tree stays inside the source, across the whole 1,411-case corpus.
@@ -517,10 +577,22 @@ default permissions, and `cargo deny` gates every dependency.
   processing instruction or CDATA section, where a browser parses it
   as markup; `crates/zmark-ext/tests/cmark_gfm.rs` holds the output to
   cmark-gfm's on 4,511 documents, every difference explained.
-- The fuzz crate's eleven targets, including `edit_sequence`,
+- `crates/zmark-core/tests/hostile_hooks.rs` — an extension that
+  answers every hook from random bytes and misuses every method the
+  contexts offer cannot make the parser or the renderer panic, or a span
+  leave the source; `hook_bounds.rs` holds the bounds on what hooks
+  repeat.
+- `crates/zmark-core/tests/run_instances.rs`, and `shared_options.rs` in
+  `zmark-ext` and `zmark-ffi` — one set of options on several threads and
+  in nested renders gives each document its own output, problems, and
+  line ids.
+- `crates/zmark-ext-loader/tests/sandbox.rs` — a component for each
+  sandbox limit: many memories, a huge table, one string returned
+  hundreds of times, and calls that each stay just inside their limit.
+- The fuzz crate's twelve targets, including `edit_sequence`,
   `exports`, `safe_preset`, `load_package` and `host_boundary` (M20),
   each run for three minutes on every pull request and for an hour per
-  milestone (results in `TESTING.md`).
+  milestone (results in `docs/testing/results.md`).
 
 Any change that weakens a guarantee above must come with a failing test
 first — the suite is the enforcement mechanism for this document.

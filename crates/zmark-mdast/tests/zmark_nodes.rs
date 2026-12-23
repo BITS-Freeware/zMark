@@ -234,3 +234,157 @@ fn a_host_extension_node_keeps_its_kind_and_attributes() {
     );
     assert_eq!(offsets(&value["children"][0]["children"][0]), [0, 11]);
 }
+
+/// The same node around a block, or inside a paragraph, holds its
+/// children as blocks or as inline content.
+#[test]
+fn a_host_node_around_blocks_holds_blocks() {
+    struct Wrapper;
+    impl Extension for Wrapper {
+        fn name(&self) -> &str {
+            "wrapper"
+        }
+        fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+            let blocks = ctx.arena.take_children(ctx.root);
+            let span = ctx.arena.span(ctx.root);
+            let node = |kind: &str| {
+                Node::Extension(Box::new(ExtNode {
+                    kind: kind.into(),
+                    attrs: Vec::new(),
+                }))
+            };
+            // One node holds the first paragraph's text, one the rest.
+            let texts = ctx.arena.take_children(blocks[0]);
+            let line = ctx.arena.alloc(node("line"), ctx.arena.span(blocks[0]));
+            ctx.arena.set_children(line, texts);
+            let wrapped = ctx.arena.alloc(node("panel"), span);
+            ctx.arena.set_children(wrapped, blocks[1..].to_vec());
+            ctx.arena.set_children(ctx.root, vec![line, wrapped]);
+        }
+    }
+    let mut options = Options::new();
+    options.extension(Arc::new(Wrapper));
+    let value = shape(export("a *b*\n\nc\n\n- d\n", &options));
+    let paragraph =
+        |text: &str| json!({"type": "paragraph", "children": [{"type": "text", "value": text}]});
+    assert_eq!(
+        value["children"],
+        json!([
+            {
+                "type": "line",
+                "attributes": {},
+                "children": [
+                    {"type": "text", "value": "a "},
+                    {"type": "emphasis", "children": [{"type": "text", "value": "b"}]}
+                ]
+            },
+            {
+                "type": "panel",
+                "attributes": {},
+                "children": [
+                    paragraph("c"),
+                    {
+                        "type": "list",
+                        "ordered": false,
+                        "start": null,
+                        "spread": false,
+                        "children": [
+                            {"type": "listItem", "spread": false, "checked": null, "children": [paragraph("d")]}
+                        ]
+                    }
+                ]
+            }
+        ])
+    );
+}
+
+#[test]
+fn a_table_has_its_columns_and_its_cells_places() {
+    // Escaped pipes stay in their cell, space around a row is no cell,
+    // and a table of only its header still covers its delimiter row.
+    let source = "  a \\| b | c |d| e  \n:-|-:|:-:|-\n| 1 | \\\\ |\n";
+    let value = tree(source, &["tables"]);
+    let table = &value["children"][0];
+    assert_eq!(table["align"], json!(["left", "right", "center", null]));
+    let cells = |row: &Value| -> Vec<&str> {
+        row["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|cell| {
+                let [start, end] = offsets(cell);
+                &source[start as usize..end as usize]
+            })
+            .collect()
+    };
+    let rows = table["children"].as_array().unwrap();
+    assert_eq!(cells(&rows[0]), ["a \\| b ", "| c ", "|d", "| e  "]);
+    assert_eq!(cells(&rows[1]), ["| 1 ", "| \\\\ |"]);
+    assert_eq!(offsets(table)[1] as usize, source.trim_end().len());
+
+    let header = tree("> | a |\r\n> |---| \r\n\r\nb", &["tables"]);
+    assert_eq!(offsets(&header["children"][0]["children"][0]), [2, 17]);
+}
+
+#[test]
+fn front_matter_is_the_lines_between_its_fences() {
+    // The node covers the blank lines after it; the yaml node does not.
+    for (source, value, end) in [
+        ("---\na: b\n---\n\n\nc\n", "a: b", 12),
+        ("---\r\na: b\r\n\r\n---\r\n\r\nc\r\n", "a: b\r\n", 16),
+        ("---\n\n---\nc\n", "", 8),
+        ("---\r\n\r\n---\r\nc\r\n", "", 10),
+        ("---\n\n\na\n\n---\n", "\n\na\n", 12),
+    ] {
+        let tree = tree(source, &["front_matter"]);
+        let yaml = &tree["children"][0];
+        assert_eq!(yaml["type"], "yaml", "{source:?}");
+        assert_eq!(yaml["value"], value, "{source:?}");
+        assert_eq!(offsets(yaml), [0, end], "{source:?}");
+    }
+}
+
+#[test]
+fn a_definitions_label_is_the_text_between_its_brackets() {
+    let value = tree("[a\\]b&amp;\n c]: /u\n", &[]);
+    let definition = &value["children"][0];
+    assert_eq!(definition["label"], "a]b&\n c");
+    assert_eq!(definition["identifier"], "a\\]b&amp; c");
+}
+
+#[test]
+fn definitions_come_where_they_stand() {
+    // Into the item that holds them, before the block after them, and
+    // out of a list that ended.
+    let kinds = |node: &Value| -> Vec<String> {
+        node["children"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|node| node["type"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let root = tree("- [a]: /u\n\n  b\n- [c]: /v\n\n[d]: /w\n[e]: /x\nf\n", &[]);
+    assert_eq!(
+        kinds(&root),
+        ["list", "definition", "definition", "paragraph"]
+    );
+    let items = &root["children"][0]["children"];
+    assert_eq!(kinds(&items[0]), ["definition", "paragraph"]);
+    assert_eq!(items[0]["spread"], true);
+    assert_eq!(kinds(&items[1]), ["definition"]);
+}
+
+#[test]
+fn a_line_of_quote_marks_and_spaces_is_blank() {
+    for (source, list, item) in [
+        ("> - a\n>  \n>   b\n", false, true),
+        ("> - a\n> \t\n> - b\n", true, false),
+        ("> - a\n>   b\n> - c\n", false, false),
+    ] {
+        let root = tree(source, &[]);
+        let found = &root["children"][0]["children"][0];
+        assert_eq!(found["spread"], list, "{source:?}");
+        assert_eq!(found["children"][0]["spread"], item, "{source:?}");
+    }
+}

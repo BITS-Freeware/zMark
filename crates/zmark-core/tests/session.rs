@@ -146,3 +146,8 @@ fn a_large_document_then_small_ones_render_alike() {
         assert_eq!(html, render(&parse_document(small)), "{small:?}");
     }
 }
+
+#[test]
+fn a_session_prints_its_name() {
+    assert_eq!(format!("{:?}", Session::new()), "Session { .. }");
+}

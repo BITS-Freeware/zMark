@@ -14,6 +14,7 @@ rust-version.workspace = true
 workspace = true
 
 [dev-dependencies]
+zmark-testing = { path = "../zmark-testing" }
 zmark-ext = { path = "../zmark-ext" }
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 proptest = { version = "1", default-features = false, features = ["std"] }

@@ -26,7 +26,6 @@ use crate::nodes::{
 pub(super) mod kind {
     pub const TABLE: &str = "table";
     pub const TABLE_ROW: &str = "table_row";
-    pub const TABLE_CELL: &str = "table_cell";
     pub const STRIKETHROUGH: &str = "strikethrough";
     pub const FOOTNOTE_REFERENCE: &str = "footnote_reference";
     pub const FOOTNOTE_DEFINITION: &str = "footnote_definition";
@@ -83,11 +82,6 @@ impl<'a> Cx<'a> {
         match node.kind.as_str() {
             kind::TABLE => vec![self.table(id, node)],
             kind::TABLE_ROW => vec![self.table_row(id)],
-            kind::TABLE_CELL => vec![Mdast::TableCell(TableCell {
-                type_: "tableCell",
-                children: self.deferred_inlines(id),
-                position,
-            })],
             kind::FOOTNOTE_DEFINITION => vec![self.footnote_definition(id, node)],
             kind::FRONT_MATTER => vec![self.front_matter(id)],
             kind::DESCRIPTION_LIST => vec![Mdast::Element(Element {
@@ -144,24 +138,11 @@ impl<'a> Cx<'a> {
             })
             .unwrap_or_default();
         let children = self.ext_block_children(id);
-        let rows = self.doc.arena.children(id);
-        // The delimiter row has no node; a table of only its header row
-        // still ends with it.
-        let end = match rows {
-            [] => span.end,
-            [header] => {
-                let header_end = self.row_end(*header);
-                let next_line = self.after_line_ending(header_end);
-                self.line_content_end(next_line)
-                    .min(span.end.max(header_end))
-            }
-            [.., last] => self.row_end(*last),
-        };
         Mdast::Table(Table {
             type_: "table",
             align,
             children,
-            position: self.position(span.start, end),
+            position: self.position(span.start, span.end),
         })
     }
 
@@ -171,8 +152,7 @@ impl<'a> Cx<'a> {
     /// fill a short row have no source and are left out.
     fn table_row(&self, id: NodeId) -> Mdast {
         let span = self.span(id);
-        let end = self.row_end(id);
-        let bounds = self.cell_bounds(span.start, end);
+        let bounds = self.cell_bounds(span.start, span.end);
         let mut children = Vec::new();
         for (index, &cell) in self.doc.arena.children(id).iter().enumerate() {
             let Some(&(start, stop)) = bounds.get(index) else {
@@ -187,7 +167,7 @@ impl<'a> Cx<'a> {
         Mdast::TableRow(TableRow {
             type_: "tableRow",
             children,
-            position: self.position(span.start, end),
+            position: self.position(span.start, span.end),
         })
     }
 
@@ -196,22 +176,13 @@ impl<'a> Cx<'a> {
     fn cell_bounds(&self, start: usize, end: usize) -> Vec<(usize, usize)> {
         let bytes = &self.bytes[start..end];
         let mut pipes = Vec::new();
-        let mut i = 0usize;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\\' => i += 2,
-                b'|' => {
-                    pipes.push(start + i);
-                    i += 1;
-                }
-                _ => i += 1,
+        let mut escaped = false;
+        for (at, byte) in bytes.iter().enumerate() {
+            if *byte == b'|' && !escaped {
+                pipes.push(start + at);
             }
+            escaped = *byte == b'\\' && !escaped;
         }
-        let content_start = start
-            + bytes
-                .iter()
-                .take_while(|byte| matches!(byte, b' ' | b'\t'))
-                .count();
         let content_end = start + bytes.len()
             - bytes
                 .iter()
@@ -219,8 +190,8 @@ impl<'a> Cx<'a> {
                 .take_while(|byte| matches!(byte, b' ' | b'\t'))
                 .count();
         let mut starts = Vec::new();
-        if pipes.first() != Some(&content_start) {
-            starts.push(content_start);
+        if pipes.first() != Some(&start) {
+            starts.push(start);
         }
         for &pipe in &pipes {
             // A trailing pipe closes the last cell; it opens none.
@@ -237,16 +208,6 @@ impl<'a> Cx<'a> {
         bounds
     }
 
-    /// The offset just past the line ending at `at`, or `at` at the
-    /// source's end.
-    fn after_line_ending(&self, at: usize) -> usize {
-        match self.bytes.get(at) {
-            Some(b'\r') if self.bytes.get(at + 1) == Some(&b'\n') => at + 2,
-            Some(b'\n' | b'\r') => at + 1,
-            _ => at,
-        }
-    }
-
     /// Where a footnote's `[^` opens at or after `start`: a definition's
     /// span starts at its line, before indentation and container
     /// prefixes, and a reference's can start at a `!` before it.
@@ -256,54 +217,42 @@ impl<'a> Cx<'a> {
             .map_or(start, |at| start + at)
     }
 
-    /// The end of a table row: the end of its line's content.
-    fn row_end(&self, id: NodeId) -> usize {
-        self.line_content_end(self.span(id).start)
-    }
-
     /// A footnote definition: the label as written, the identifier
     /// normalized, and the definition's blocks.
     fn footnote_definition(&self, id: NodeId, node: &ExtNode) -> Mdast {
         let span = self.span(id);
         let label = str_attr(node, "label").unwrap_or_default();
-        let end = self
-            .subtree_end(id)
-            .unwrap_or_else(|| self.trim_line_ending(span.end));
-        let start = self.footnote_open(span.start, span.end);
         Mdast::FootnoteDefinition(FootnoteDefinition {
             type_: "footnoteDefinition",
             identifier: zmark_core::parser::normalize_label(label),
             label: label.to_string(),
             children: self.deferred_blocks(id),
-            position: self.position(start, end.max(start)),
+            position: self.position(span.start, span.end),
         })
     }
 
-    /// YAML front matter: the lines between the fences.
+    /// YAML front matter: the lines between the fences, without the
+    /// blank lines after them that the node also covers.
     fn front_matter(&self, id: NodeId) -> Mdast {
         let span = self.span(id);
-        let raw = &self.src[span.start..self.trim_line_ending(span.end)];
-        let first_line_end = raw.find(['\n', '\r']).unwrap_or(raw.len());
-        let body = &raw[first_line_end..];
-        let body = body
+        let fenced = self.src[span.start..span.end].trim_end_matches(['\n', '\r']);
+        // From the opening fence's line ending through the one before the
+        // closing fence.
+        let from = fenced.find(['\n', '\r']).unwrap_or(fenced.len());
+        let to = fenced.rfind(['\n', '\r']).map_or(from, |at| at + 1);
+        let between = &fenced[from..to];
+        let value = between
             .strip_prefix("\r\n")
-            .or_else(|| body.strip_prefix('\n'))
-            .or_else(|| body.strip_prefix('\r'))
-            .unwrap_or(body);
-        let value = match body.rfind(['\n', '\r']) {
-            Some(at) => {
-                let mut value_end = at;
-                if body[..value_end].ends_with('\r') && body.as_bytes()[at] == b'\n' {
-                    value_end -= 1;
-                }
-                &body[..value_end]
-            }
-            None => "",
-        };
+            .or_else(|| between.strip_prefix(['\n', '\r']))
+            .unwrap_or(between);
+        let value = value
+            .strip_suffix("\r\n")
+            .or_else(|| value.strip_suffix(['\n', '\r']))
+            .unwrap_or(value);
         Mdast::Yaml(Yaml {
             type_: "yaml",
             value: value.to_string(),
-            position: self.position(span.start, self.trim_line_ending(span.end)),
+            position: self.position(span.start, span.start + fenced.len()),
         })
     }
 

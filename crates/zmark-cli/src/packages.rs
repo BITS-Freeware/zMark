@@ -30,14 +30,14 @@ pub(crate) fn report_load_failure(path: &Path, message: &str) {
     eprintln!("{}: {message}", path.display());
 }
 
-/// Checks the loaded set for duplicate names and declared conflicts,
-/// walking it in load order. The `after` field is ordering information
-/// only and is not validated here.
+/// Checks the loaded set for duplicate names, declared conflicts, and
+/// kinds two packages declare, walking it in load order. The `after`
+/// field is ordering information only and is not validated here.
 ///
 /// # Errors
 ///
-/// Returns a one-line message when two packages share a name or one
-/// package's `conflicts` names another loaded extension.
+/// Returns a one-line message when two packages share a name or a kind,
+/// or one package's `conflicts` names another loaded extension.
 pub(crate) fn check_names(packages: &[Package]) -> Result<(), String> {
     for (index, package) in packages.iter().enumerate() {
         let name = &package.manifest().extension.name;
@@ -48,21 +48,58 @@ pub(crate) fn check_names(packages: &[Package]) -> Result<(), String> {
             return Err(format!("duplicate extension name '{name}'"));
         }
     }
+    let names: Vec<&str> = packages
+        .iter()
+        .map(|package| package.manifest().extension.name.as_str())
+        .collect();
     for package in packages {
-        let own = &package.manifest().extension.name;
-        for conflict in &package.manifest().extension.conflicts {
-            if conflict == own {
-                continue;
-            }
-            let loaded = packages
-                .iter()
-                .any(|other| &other.manifest().extension.name == conflict);
-            if loaded {
-                return Err(format!("extension '{own}' conflicts with '{conflict}'"));
-            }
+        check_conflicts(package, &names)?;
+    }
+    for (index, package) in packages.iter().enumerate() {
+        for other in &packages[..index] {
+            let kinds = other.manifest().kinds.iter();
+            let kinds: Vec<&str> = kinds.map(|entry| entry.kind.as_str()).collect();
+            check_kinds(package, &other.manifest().extension.name, &kinds)?;
         }
     }
     Ok(())
+}
+
+/// Refuses `package` when its `conflicts` names one of the `loaded`
+/// extensions other than itself.
+fn check_conflicts(package: &Package, loaded: &[&str]) -> Result<(), String> {
+    let own = &package.manifest().extension;
+    match own
+        .conflicts
+        .iter()
+        .find(|conflict| **conflict != own.name && loaded.contains(&conflict.as_str()))
+    {
+        Some(conflict) => Err(format!(
+            "extension '{}' conflicts with '{conflict}'",
+            own.name
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Refuses `package` when it declares one of the `kinds` the extension
+/// `other` has: a node's kind is what picks the extension that renders
+/// it, so a kind two extensions declared would give one of them the
+/// other's nodes.
+fn check_kinds(package: &Package, other: &str, kinds: &[&str]) -> Result<(), String> {
+    match package
+        .manifest()
+        .kinds
+        .iter()
+        .find(|entry| kinds.contains(&entry.kind.as_str()))
+    {
+        Some(entry) => Err(format!(
+            "extensions '{other}' and '{}' both declare the kind '{}'",
+            package.manifest().extension.name,
+            entry.kind
+        )),
+        None => Ok(()),
+    }
 }
 
 /// The parse options for `--builtin NAME` flags and loaded packages:
@@ -72,10 +109,11 @@ pub(crate) fn check_names(packages: &[Package]) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// Returns a one-line message for a name no built-in answers to, or
-/// for a package whose name is also the name of an enabled built-in
-/// (two extensions under one name would make `Options::by_name`
-/// ambiguous).
+/// Returns a one-line message for a name no built-in answers to, for a
+/// set of packages [`check_names`] refuses, or for a package that has
+/// the name of an enabled built-in (two extensions under one name would
+/// make `Options::by_name` ambiguous), conflicts with it, or declares a
+/// kind of it.
 pub(crate) fn options(builtins: &[String], packages: &[Package]) -> Result<Options, String> {
     let mut options = Options::new();
     for name in builtins {
@@ -91,12 +129,21 @@ pub(crate) fn options(builtins: &[String], packages: &[Package]) -> Result<Optio
             }
         }
     }
+    check_names(packages)?;
+    let builtins = options.extensions().to_vec();
+    let names: Vec<&str> = builtins.iter().map(|builtin| builtin.name()).collect();
     for package in packages {
         let name = &package.manifest().extension.name;
-        if options.by_name(name).is_some() {
+        if names.contains(&name.as_str()) {
             return Err(format!(
                 "extension '{name}' has the name of an enabled built-in"
             ));
+        }
+        check_conflicts(package, &names)?;
+        for builtin in &builtins {
+            let kinds = builtin.kinds();
+            let kinds: Vec<&str> = kinds.iter().map(|decl| decl.kind.as_str()).collect();
+            check_kinds(package, builtin.name(), &kinds)?;
         }
         options.extension(package.extension().clone());
     }

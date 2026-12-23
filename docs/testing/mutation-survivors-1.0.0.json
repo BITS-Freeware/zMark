@@ -1,0 +1,1961 @@
+{
+ "run": "Before 1.0.0, 2026-12-23: every Rust crate, under decision 0040's policy, in three runs. Each change that the last run over its crate missed and that is still in the code has a verdict here; the line numbers are those of the code this file came with. It replaces the killable ones of the earlier files. The counts are in docs/testing/results.md.",
+ "verdicts": {
+  "KILLED": "A test written after the run catches it; kill_test names the test.",
+  "EQUIVALENT": "No reachable input tells the mutant from the original; the rationale says why.",
+  "KILLABLE": "A test could tell it apart; the rationale says which and why it does not count.",
+  "HANG": "The code would run without end."
+ },
+ "mutants": [
+  {
+   "id": "crates/zmark-cli/src/check.rs:79:18: replace > with >= in line_col",
+   "verdict": "EQUIVALENT",
+   "rationale": "Offset zero is always a character's start."
+  },
+  {
+   "id": "crates/zmark-cli/src/ext_check.rs:101:15: replace > with >= in run",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-cli/tests/cli.rs ext_check_prints_at_most_ten_failing_examples_in_full"
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:239:9: replace Arena<'a>::from_storage -> Self with Default::default()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only the vectors' capacity is kept from one document to the next; without it a session allocates again and parses the same."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:255:9: replace Arena<'a>::into_storage -> Storage with Default::default()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only the vectors' capacity is kept from one document to the next; without it a session allocates again and parses the same."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:323:39: replace / with * in Arena<'a>::note_change",
+   "verdict": "EQUIVALENT",
+   "rationale": "Each node still has a word of its own, so what was seen is exact; the bit set only grows larger."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:346:9: replace Arena<'a>::reserve with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint: the vectors grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:519:22: replace > with >= in Arena<'a>::clear_children",
+   "verdict": "EQUIVALENT",
+   "rationale": "Notes a write to a node with no children to detach. take_changes compares each noted node with what it held and drops one that did not change."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:533:22: replace > with >= in Arena<'a>::take_children",
+   "verdict": "EQUIVALENT",
+   "rationale": "Notes a write to a node with no children to detach. take_changes compares each noted node with what it held and drops one that did not change."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:53:44: replace - with +",
+   "verdict": "EQUIVALENT",
+   "rationale": "MAX_NODES moves by one or two in more than four billion nodes; no document that fits a parse reaches it."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:53:44: replace - with /",
+   "verdict": "EQUIVALENT",
+   "rationale": "MAX_NODES moves by one or two in more than four billion nodes; no document that fits a parse reaches it."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:688:37: replace - with + in Arena<'a>::compact",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint: the vectors grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:732:9: replace Arena<'a>::reserve_children with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint: the vectors grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:746:42: replace * with + in Arena<'a>::room_for",
+   "verdict": "EQUIVALENT",
+   "rationale": "How much room a moved child list gets; the children are the same. The growth keeps appends amortized constant, which the timing tests hold and mutation runs skip (decision 0040)."
+  },
+  {
+   "id": "crates/zmark-core/src/arena.rs:746:42: replace * with / in Arena<'a>::room_for",
+   "verdict": "EQUIVALENT",
+   "rationale": "How much room a moved child list gets; the children are the same. The growth keeps appends amortized constant, which the timing tests hold and mutation runs skip (decision 0040)."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1371:13: delete match arm [only] in Renderer<'a>::leaf_inlines",
+   "verdict": "EQUIVALENT",
+   "rationale": "The arm for several text parts joins one part into the same text."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:139:28: replace + with - in render_into",
+   "verdict": "EQUIVALENT",
+   "rationale": "A guess at how long the output or the work stack gets, to reserve room once; both grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:139:41: replace / with % in render_into",
+   "verdict": "EQUIVALENT",
+   "rationale": "A guess at how long the output or the work stack gets, to reserve room once; both grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:139:41: replace / with * in render_into",
+   "verdict": "EQUIVALENT",
+   "rationale": "A guess at how long the output or the work stack gets, to reserve room once; both grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:139:45: replace + with * in render_into",
+   "verdict": "EQUIVALENT",
+   "rationale": "A guess at how long the output or the work stack gets, to reserve room once; both grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1431:43: delete ! in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "Without kind hooks only a claimed node's block children are rendered ahead, and this writes inline children, so both ways through give the same output."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1442:21: delete match arm Node::Text(text) in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The child takes a step of its own instead, which writes the same."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1446:21: delete match arm Node::SoftBreak in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The child takes a step of its own instead, which writes the same."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1450:21: delete match arm Node::HardBreak in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The child takes a step of its own instead, which writes the same."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1454:21: delete match arm Node::CodeSpan(text) in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The child takes a step of its own instead, which writes the same."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1458:21: delete match arm Node::Emphasis in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The node takes a step of its own instead, which writes the same tags around the same children."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1462:21: delete match arm Node::Strong in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The node takes a step of its own instead, which writes the same tags around the same children."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1466:41: replace match guard !data.image with false in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "The node takes a step of its own instead, which writes the same tags around the same children."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1471:34: replace + with * in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "Leaves a step behind for the children after the last one, which writes nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1471:38: replace < with <= in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "Leaves a step behind for the children after the last one, which writes nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1478:26: replace + with * in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "Leaves a step behind for the children after the last one, which writes nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:1478:30: replace < with <= in Renderer<'a>::inline",
+   "verdict": "EQUIVALENT",
+   "rationale": "Leaves a step behind for the children after the last one, which writes nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:172:31: replace + with * in render_into",
+   "verdict": "EQUIVALENT",
+   "rationale": "A guess at how long the output or the work stack gets, to reserve room once; both grow on their own."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:421:9: replace KindCache::get -> Option<crate::prepared::KindEntry> with None",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which kinds the lookup cache keeps, and where. A kind it does not hold is looked up in the prepared options, with the same answer."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:428:34: replace % with / in KindCache::put",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which kinds the lookup cache keeps, and where. A kind it does not hold is looked up in the prepared options, with the same answer."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:428:9: replace KindCache::put with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which kinds the lookup cache keeps, and where. A kind it does not hold is looked up in the prepared options, with the same answer."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:431:26: replace + with * in KindCache::put",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which kinds the lookup cache keeps, and where. A kind it does not hold is looked up in the prepared options, with the same answer."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:487:21: replace < with <= in Renderer<'a>::push_filtered",
+   "verdict": "EQUIVALENT",
+   "rationale": "At the literal's end the search finds nothing and an empty rest is written."
+  },
+  {
+   "id": "crates/zmark-core/src/basic_html.rs:546:23: replace && with || in Renderer<'a>::schedule_extension",
+   "verdict": "EQUIVALENT",
+   "rationale": "scans is false for a node of blocks, and a node with inline content and nothing to scan renders its children through leaf_inlines, as inline content, which reads neither the child's place (StreamNode works it out) nor the fresh mark."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1009:9: replace Extension::html_filter -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1020:9: replace Extension::render with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1041:9: replace Extension::stream_kinds -> Vec<String> with vec![]",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1047:9: replace Extension::render_open with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1053:9: replace Extension::render_close with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1069:9: replace Extension::render_override with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1080:9: replace Extension::render_kinds -> Vec<String> with vec![]",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1108:9: replace Extension::render_kind -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1136:9: replace Extension::try_start with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:1157:9: replace Extension::close with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:677:9: replace Extension::kinds -> Vec<KindDecl> with vec![]",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:688:9: replace Extension::inline_triggers -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:702:9: replace Extension::inline_trigger_follow -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:714:9: replace Extension::inline_skip_bytes -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:726:9: replace Extension::inline_trigger with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:741:9: replace Extension::inline_bracket with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:781:9: replace Extension::render_instance -> Option<Arc<dyn Extension>> with None",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:799:9: replace Extension::option_decls -> Vec<OptionDecl> with vec![]",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:809:9: replace Extension::begin_parse_with with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:817:9: replace Extension::incremental -> Incremental with Default::default()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:867:9: replace Extension::block_start_looks -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:882:9: replace Extension::document_suffix with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:904:9: replace Extension::fill_slot -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:914:9: replace Extension::post_process with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:931:9: replace Extension::text_marks -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:979:9: replace Extension::post_process_window -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/extension.rs:989:9: replace Extension::owns_problem -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "The default hook does or returns exactly this."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/entities.rs:31:13: delete match arm b' ' in scan_entity",
+   "verdict": "EQUIVALENT",
+   "rationale": "No entity name holds a space, so the scan goes on to the semicolon and the lookup finds nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/entities.rs:88:9: delete match arm \"amp\" in lookup",
+   "verdict": "EQUIVALENT",
+   "rationale": "A name matched directly to save the search, which finds the same entry."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/entities.rs:89:9: delete match arm \"lt\" in lookup",
+   "verdict": "EQUIVALENT",
+   "rationale": "A name matched directly to save the search, which finds the same entry."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/entities.rs:90:9: delete match arm \"gt\" in lookup",
+   "verdict": "EQUIVALENT",
+   "rationale": "A name matched directly to save the search, which finds the same entry."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/entities.rs:91:9: delete match arm \"quot\" in lookup",
+   "verdict": "EQUIVALENT",
+   "rationale": "A name matched directly to save the search, which finds the same entry."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/entities.rs:92:9: delete match arm \"apos\" in lookup",
+   "verdict": "EQUIVALENT",
+   "rationale": "A name matched directly to save the search, which finds the same entry."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1032:18: replace != with == in AttachFrame::cover",
+   "verdict": "EQUIVALENT",
+   "rationale": "A node that holds a cell with the range (0, 0) begins at the first byte itself, so counting that range in moves nothing. The outermost list, which can hold one that was never recorded, does not read what it covers."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1155:35: replace && with || in attach_pool",
+   "verdict": "EQUIVALENT",
+   "rationale": "joins asks again that both cells are text, and a wrapped escape is the only cell of its list, so there is none to join it with."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1181:34: replace && with || in attach_pool",
+   "verdict": "EQUIVALENT",
+   "rationale": "An escaped character has the range of the wrapper around it, so taking it in or leaving it out covers the same bytes."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1181:48: replace != with == in attach_pool",
+   "verdict": "EQUIVALENT",
+   "rationale": "An escaped character has the range of the wrapper around it, so taking it in or leaving it out covers the same bytes."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1181:53: replace || with && in attach_pool",
+   "verdict": "EQUIVALENT",
+   "rationale": "An escaped character has the range of the wrapper around it, so taking it in or leaving it out covers the same bytes."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1181:64: replace != with == in attach_pool",
+   "verdict": "EQUIVALENT",
+   "rationale": "An escaped character has the range of the wrapper around it, so taking it in or leaving it out covers the same bytes."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1222:21: replace match guard nested with true in attach_pool",
+   "verdict": "EQUIVALENT",
+   "rationale": "What a list covers is read only when nodes nest."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1247:24: replace match guard bytes == text with false in settled",
+   "verdict": "EQUIVALENT",
+   "rationale": "A string that reads as the source is copied instead of borrowed: the same text in another place."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1317:22: replace % with + in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1317:22: replace % with / in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1317:26: replace == with != in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1318:44: replace / with % in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1318:44: replace / with * in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1318:53: replace / with % in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1318:53: replace / with * in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1318:57: replace + with * in node_from_kind",
+   "verdict": "EQUIVALENT",
+   "rationale": "Whether the code text is found in the source around its padding and borrowed, or copied: the same text in another place. A wrong place never passes, as the bytes found there are compared with the text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1768:13: replace | with ^ in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::literal_span",
+   "verdict": "EQUIVALENT",
+   "rationale": "The key's fields share no bit."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1769:13: replace | with ^ in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::literal_span",
+   "verdict": "EQUIVALENT",
+   "rationale": "The key's fields share no bit."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1770:13: replace | with ^ in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::literal_span",
+   "verdict": "EQUIVALENT",
+   "rationale": "The key's fields share no bit."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1774:48: replace <= with > in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::literal_span",
+   "verdict": "EQUIVALENT",
+   "rationale": "The memo of failed scans saves the scan: without it the scan runs again and fails again. The triggers of a subject come in order, so a failure is never remembered from further on."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1803:65: replace == with != in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::literal_span",
+   "verdict": "EQUIVALENT",
+   "rationale": "A failure of one kind goes unrecorded, or lands on another kind's entry as the smaller of two places, which is the one it holds. The scan it would save runs and fails again."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1891:45: replace | with ^ in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::line",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two halves of the serial share no bit."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:1891:61: replace & with ^ in crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext>::line",
+   "verdict": "EQUIVALENT",
+   "rationale": "The number of the line inverted: a different serial for each line as before, which is all a serial promises."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:196:13: delete field next from struct DelimCell expression in DelimList::push",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cell given to push never has a next one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2042:36: replace > with >= in TriggerInner<'p, 'defs, 'a, 'ext>::emit_link",
+   "verdict": "EQUIVALENT",
+   "rationale": "Taking back no text takes back none."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2108:41: replace / with % in Parser<'defs, 'a, 'ext>::begin",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint: the pool grows on its own."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2108:41: replace / with * in Parser<'defs, 'a, 'ext>::begin",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint: the pool grows on its own."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2108:45: replace + with * in Parser<'defs, 'a, 'ext>::begin",
+   "verdict": "EQUIVALENT",
+   "rationale": "A capacity hint: the pool grows on its own."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2132:53: replace & with ^ in Parser<'defs, 'a, 'ext>::begin",
+   "verdict": "EQUIVALENT",
+   "rationale": "When the memo of backtick runs is emptied. An entry kept from an earlier subject is replaced by any run found further on; one that names a place further on only lets a scan through, which finds the truth."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2132:53: replace & with | in Parser<'defs, 'a, 'ext>::begin",
+   "verdict": "EQUIVALENT",
+   "rationale": "When the memo of backtick runs is emptied. An entry kept from an earlier subject is replaced by any run found further on; one that names a place further on only lets a scan through, which finds the truth."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2132:69: replace == with != in Parser<'defs, 'a, 'ext>::begin",
+   "verdict": "EQUIVALENT",
+   "rationale": "When the memo of backtick runs is emptied. An entry kept from an earlier subject is replaced by any run found further on; one that names a place further on only lets a scan through, which finds the truth."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2287:29: replace > with >= in Parser<'defs, 'a, 'ext>::trigger_or_mark",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cursor differs from where it was and never goes back, so both sides of the comparison hold, and a block marked without a mark byte only has its text looked at once more."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2287:38: replace && with || in Parser<'defs, 'a, 'ext>::trigger_or_mark",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cursor differs from where it was and never goes back, so both sides of the comparison hold, and a block marked without a mark byte only has its text looked at once more."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2390:9: replace Parser<'defs, 'a, 'ext>::unlink with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only a dead cell is unlinked, and every walk over a list passes dead cells by."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2399:37: replace == with != in Parser<'defs, 'a, 'ext>::unlink",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only a dead cell is unlinked, and every walk over a list passes dead cells by."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2546:44: replace - with + in Parser<'defs, 'a, 'ext>::handle_backslash",
+   "verdict": "EQUIVALENT",
+   "rationale": "The wrapper's range counts only together with the range of the character in it, which is the right one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2681:29: replace | with ^ in Parser<'defs, 'a, 'ext>::scan_to_closing_backticks",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two halves of the memo entry share no bit."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2748:39: replace > with >= in Parser<'defs, 'a, 'ext>::scan_delims",
+   "verdict": "EQUIVALENT",
+   "rationale": "A run is measured only where one starts, so its length is at least one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2753:40: replace > with >= in Parser<'defs, 'a, 'ext>::scan_delims",
+   "verdict": "EQUIVALENT",
+   "rationale": "A run is measured only where one starts, so its length is at least one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2778:17: delete ! in Parser<'defs, 'a, 'ext>::scan_one_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two differ only where the character before is neither a space nor punctuation. The run is then right-flanking and not after ( or [, so it may not open, flanking or not."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2830:27: replace <= with > in Parser<'defs, 'a, 'ext>::char_at",
+   "verdict": "EQUIVALENT",
+   "rationale": "The remembered stretch saves steps: without it the walk takes one byte at a time to the same end. The byte at the stretch's end is not skipped, so equality there adds nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2830:41: replace < with <= in Parser<'defs, 'a, 'ext>::char_at",
+   "verdict": "EQUIVALENT",
+   "rationale": "The remembered stretch saves steps: without it the walk takes one byte at a time to the same end. The byte at the stretch's end is not skipped, so equality there adds nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2830:41: replace < with == in Parser<'defs, 'a, 'ext>::char_at",
+   "verdict": "EQUIVALENT",
+   "rationale": "The remembered stretch saves steps: without it the walk takes one byte at a time to the same end. The byte at the stretch's end is not skipped, so equality there adds nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2843:9: replace Parser<'defs, 'a, 'ext>::note_transparent with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which stretches the flanking walk remembers. Without the memory it walks them byte by byte to the same end; the walks go forward, so a new stretch never lies wholly before the remembered one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2845:15: replace - with + in Parser<'defs, 'a, 'ext>::note_transparent",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which stretches the flanking walk remembers. Without the memory it walks them byte by byte to the same end; the walks go forward, so a new stretch never lies wholly before the remembered one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2845:22: replace >= with < in Parser<'defs, 'a, 'ext>::note_transparent",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which stretches the flanking walk remembers. Without the memory it walks them byte by byte to the same end; the walks go forward, so a new stretch never lies wholly before the remembered one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:2846:52: replace <= with > in Parser<'defs, 'a, 'ext>::note_transparent",
+   "verdict": "EQUIVALENT",
+   "rationale": "Which stretches the flanking walk remembers. Without the memory it walks them byte by byte to the same end; the walks go forward, so a new stretch never lies wholly before the remembered one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3209:44: replace > with == in Parser<'defs, 'a, 'ext>::handle_close_bracket",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cell reaches past the end the hook named and reads as its source, so the cut lies inside it."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3209:44: replace > with >= in Parser<'defs, 'a, 'ext>::handle_close_bracket",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cell reaches past the end the hook named and reads as its source, so the cut lies inside it."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3212:47: replace > with >= in Parser<'defs, 'a, 'ext>::handle_close_bracket",
+   "verdict": "EQUIVALENT",
+   "rationale": "Zero is a character boundary, so the loop stops there either way."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3225:47: replace > with >= in Parser<'defs, 'a, 'ext>::handle_close_bracket",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cell is cut only where it reaches past the end the hook named, so something is always left."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3353:30: replace < with <= in Parser<'defs, 'a, 'ext>::process_emphasis",
+   "verdict": "EQUIVALENT",
+   "rationale": "A delimiter's position is the end of its run and the bottom the start of a bracket's text, so they meet only for an empty run, which neither opens nor closes."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3377:17: delete match arm b'\"' in Parser<'defs, 'a, 'ext>::process_emphasis",
+   "verdict": "EQUIVALENT",
+   "rationale": "The arm for every other character gives the same index."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3383:45: replace % with + in Parser<'defs, 'a, 'ext>::process_emphasis",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bottoms are kept by length instead of by length modulo three: more entries, each a true one, so some searches run that would have been cut short, and find nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3472:56: replace < with <= in Parser<'defs, 'a, 'ext>::process_emphasis",
+   "verdict": "EQUIVALENT",
+   "rationale": "A delimiter's position is the end of its run and the bottom the start of a bracket's text, so they meet only for an empty run, which neither opens nor closes."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3527:32: replace && with || in Parser<'defs, 'a, 'ext>::insert_extension",
+   "verdict": "EQUIVALENT",
+   "rationale": "The opener always has a next node, the closer at least. Where it is the closer, the closer is removed right after with no next node, and a removed node is no child."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3532:32: replace == with != in Parser<'defs, 'a, 'ext>::insert_extension",
+   "verdict": "EQUIVALENT",
+   "rationale": "The last child still leads to the closer, which is removed with no next node, so the list ends there all the same. The runs between the two are gone by then, so nothing unlinks a child through its parent later."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3627:28: replace && with || in Parser<'defs, 'a, 'ext>::insert_emphasis",
+   "verdict": "EQUIVALENT",
+   "rationale": "The opener always has a next node, the closer at least. Where it is the closer, the closer is removed right after with no next node, and a removed node is no child."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3813:9: delete match arm 0x00..= 0x7F in utf8_len",
+   "verdict": "EQUIVALENT",
+   "rationale": "The catch-all arm gives 1 as well."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:3968:76: replace + with * in scan_link_title",
+   "verdict": "EQUIVALENT",
+   "rationale": "A backslash before a byte that is not punctuation skips that byte too, which is neither a quote, a parenthesis, nor a backslash."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:4058:7: replace += with *= in scan_autolink_uri",
+   "verdict": "EQUIVALENT",
+   "rationale": "The scan goes over the scheme or its colon again, which are neither a bracket nor a space."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:4058:7: replace += with -= in scan_autolink_uri",
+   "verdict": "EQUIVALENT",
+   "rationale": "The scan goes over the scheme or its colon again, which are neither a bracket nor a space."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:4215:7: replace += with *= in scan_tagname",
+   "verdict": "EQUIVALENT",
+   "rationale": "The scan stays on the first character instead of stepping past it, and the loop below then takes that character too: a letter, `:`, or `_` is a name character as well as a first one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:4241:7: replace += with *= in scan_attribute_name",
+   "verdict": "EQUIVALENT",
+   "rationale": "The scan stays on the first character instead of stepping past it, and the loop below then takes that character too: a letter, `:`, or `_` is a name character as well as a first one."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:4298:16: replace < with <=",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte 0xC0 occurs in no UTF-8 text."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:503:5: replace plain_run -> Option<usize> with None",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shortcut: the inline parse gives the same one text node."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:907:18: replace < with > in Dispatch::next_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "A guarded byte then always ends the text run. Its handler finds that no trigger fires and takes it as text, and the pieces join into one node."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:929:32: replace && with || in Dispatch::find_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte-by-byte search and the vector search find the same stop at any length."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:929:47: replace >= with < in Dispatch::find_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte-by-byte search and the vector search find the same stop at any length."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:946:58: replace && with || in Dispatch::guarded_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "More bytes end the text run than need to. The handler checks the follow bytes itself and takes the byte as text, and the pieces join into one node."
+  },
+  {
+   "id": "crates/zmark-core/src/inline/mod.rs:969:9: replace Dispatch::assert_unmarked with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "A check of the parser's own promise, made only where debug assertions are on; it changes nothing when it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/cursor.rs:108:16: replace > with >= in Cursor<'t>::find_nonspace",
+   "verdict": "EQUIVALENT",
+   "rationale": "An empty run is remembered and never matched: no position is at or past its start and before its end."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/cursor.rs:92:46: replace < with <= in Cursor<'t>::find_nonspace",
+   "verdict": "EQUIVALENT",
+   "rationale": "At the end of the remembered run the search finds the same place, a non-space byte."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/gathered.rs:129:22: replace + with * in Gathered<'a>::push_newline",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/gathered.rs:146:22: replace + with * in Gathered<'a>::push_join",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/gathered.rs:170:52: replace + with * in Gathered<'a>::push_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/gathered.rs:170:56: replace + with * in Gathered<'a>::push_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/gathered.rs:176:48: replace + with * in Gathered<'a>::push_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "The line's newline is copied instead of borrowed from the source; the text reads the same."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/leaf.rs:210:15: replace > with < in atx_heading",
+   "verdict": "EQUIVALENT",
+   "rationale": "The inline phase trims a heading's text at its end the same way."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1057:5: replace scans_leaf -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "The leaf goes through the tree instead of the scan: the same HTML, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1058:9: delete match arm Node::Paragraph | Node::Heading(_) in scans_leaf",
+   "verdict": "EQUIVALENT",
+   "rationale": "The leaf goes through the tree instead of the scan: the same HTML, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1059:9: delete match arm Node::Extension(ext) in scans_leaf",
+   "verdict": "EQUIVALENT",
+   "rationale": "The leaf goes through the tree instead of the scan: the same HTML, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1068:17: delete match arm Node::Text(text) in scans_leaf",
+   "verdict": "EQUIVALENT",
+   "rationale": "The leaf goes through the tree instead of the scan: the same HTML, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1202:66: replace + with * in Parser<'a, 'ext>::run",
+   "verdict": "EQUIVALENT",
+   "rationale": "The search for the line end starts at the NUL instead of after it, and a NUL is no line end."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1253:13: delete match arm (true, Some(_), Some(tree_bytes)) in Parser<'a, 'ext>::run",
+   "verdict": "EQUIVALENT",
+   "rationale": "The leaves go through the tree instead of the scan: the same HTML, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1369:9: replace Parser<'a, 'ext>::blank_top_line -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1370:13: delete match arm [_] in Parser<'a, 'ext>::blank_top_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1371:27: replace match guard matches!(frame.kind, OpenKind::Paragraph { .. }) with false in Parser<'a, 'ext>::blank_top_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1398:9: replace Parser<'a, 'ext>::fenced_code_line -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1441:9: replace Parser<'a, 'ext>::take_text_line -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1452:13: delete match arm OpenKind::Paragraph{..} in Parser<'a, 'ext>::take_text_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1453:27: replace < with <= in Parser<'a, 'ext>::take_text_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1453:31: replace && with || in Parser<'a, 'ext>::take_text_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1459:13: delete match arm OpenKind::Document | OpenKind::BlockQuote | OpenKind::Item{..} in Parser<'a, 'ext>::take_text_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "A shorter way through the general path: without it the line takes the general path, to the same tree."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1536:83: replace < with <= in Parser<'a, 'ext>::walk",
+   "verdict": "EQUIVALENT",
+   "rationale": "The walk goes on through lists that have nothing left to learn from the blank line, or treats a list's own place as an extension's, which it never is."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1536:83: replace < with == in Parser<'a, 'ext>::walk",
+   "verdict": "EQUIVALENT",
+   "rationale": "The walk goes on through lists that have nothing left to learn from the blank line, or treats a list's own place as an extension's, which it never is."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1721:21: replace > with < in Parser<'a, 'ext>::source_past_nuls",
+   "verdict": "EQUIVALENT",
+   "rationale": "The positions on one line are asked for in order, so the walk never has to go back: starting over gives the same answer."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1721:21: replace > with == in Parser<'a, 'ext>::source_past_nuls",
+   "verdict": "EQUIVALENT",
+   "rationale": "The positions on one line are asked for in order, so the walk never has to go back: starting over gives the same answer."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1721:21: replace > with >= in Parser<'a, 'ext>::source_past_nuls",
+   "verdict": "EQUIVALENT",
+   "rationale": "The walk starts again instead of standing still, and ends in the same place."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:1724:53: replace < with <= in Parser<'a, 'ext>::source_past_nuls",
+   "verdict": "EQUIVALENT",
+   "rationale": "A position on the line is reached before the source runs out."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2125:28: replace - with / in Parser<'a, 'ext>::open_list_item",
+   "verdict": "EQUIVALENT",
+   "rationale": "The loop may stop at another column, but only past five columns of padding, and every padding over four counts as one column."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2444:31: replace match guard matches!(self.arena.kind(*only), Node::Text(_)) with true in Parser<'a, 'ext>::parse_all_inlines",
+   "verdict": "EQUIVALENT",
+   "rationale": "A leaf whose one child is not text has no text either way: the inline phase parses an empty string."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2477:25: delete match arm Node::Text(text) in Parser<'a, 'ext>::parse_all_inlines",
+   "verdict": "EQUIVALENT",
+   "rationale": "The text takes the full inline scan instead of the short way for one plain run, and becomes the same node."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2592:40: replace + with * in Parser<'a, 'ext>::setext_heading_or_defs",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only the span's start is read: the inline phase replaces the text child and gives its own nodes their spans."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2913:27: replace + with * in Parser<'a, 'ext>::grow_last_line_blank",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2913:51: replace / with % in Parser<'a, 'ext>::grow_last_line_blank",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2913:51: replace / with * in Parser<'a, 'ext>::grow_last_line_blank",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2913:55: replace + with * in Parser<'a, 'ext>::grow_last_line_blank",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2915:27: replace - with + in Parser<'a, 'ext>::grow_last_line_blank",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much room the vector or string asks for changes, not what it holds."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:2956:33: replace && with || in Parser<'a, 'ext>::update_last_line_blank",
+   "verdict": "EQUIVALENT",
+   "rationale": "`blank_open` only says which flag to clear next, and clearing one that is not set changes nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3026:65: replace + with * in Parser<'a, 'ext>::close_last",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only the start of this span is read, to map the text; the inline phase then gives every node its own span."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3049:27: replace > with >= in Parser<'a, 'ext>::close_last",
+   "verdict": "EQUIVALENT",
+   "rationale": "An indented code block opens at a character that is no space, so the loop stops before the start."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3064:49: replace == with != in Parser<'a, 'ext>::close_last",
+   "verdict": "EQUIVALENT",
+   "rationale": "A line of the literal ends in a newline either way; the text is copied instead of borrowed."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3322:68: replace + with - in Parser<'a, 'ext>::extract_link_defs",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/tests/extension_boundaries.rs definitions_around_a_line_a_hook_consumed_are_read"
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3325:38: replace + with - in Parser<'a, 'ext>::extract_link_defs",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/tests/extension_boundaries.rs definitions_around_a_line_a_hook_consumed_are_read"
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3343:28: replace > with >= in Parser<'a, 'ext>::extract_link_defs",
+   "verdict": "EQUIVALENT",
+   "rationale": "A definition starts with a bracket, so the trim of line ends stops before its start."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:3372:5: replace may_start_block -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "The check saves the scanners a call each; they turn down the same lines."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:394:17: replace < with <= in sort_problems",
+   "verdict": "EQUIVALENT",
+   "rationale": "One more round over an empty range, which merges nothing."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:593:9: replace Scratch::keep with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only the storage a session keeps for its next parse is lost: the next parse allocates again and answers the same."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/mod.rs:907:23: replace < with <= in StartInner<'p, 'a, 'l, 'ext>::convert_paragraph",
+   "verdict": "EQUIVALENT",
+   "rationale": "A string is on a character boundary at its own length, so the loop stops there either way."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/textmap.rs:308:30: replace == with != in TextMaps::release",
+   "verdict": "EQUIVALENT",
+   "rationale": "Giving a map back only lets the pool reuse its storage: a map kept or reused is emptied before it is handed out."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/textmap.rs:308:9: replace TextMaps::release with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Giving a map back only lets the pool reuse its storage: a map kept or reused is emptied before it is handed out."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/textmap.rs:309:23: replace -= with /= in TextMaps::release",
+   "verdict": "EQUIVALENT",
+   "rationale": "The count only decides which storage the pool hands out next, and a map is emptied before it is handed out."
+  },
+  {
+   "id": "crates/zmark-core/src/parser/textmap.rs:60:13: delete field src_start from struct LineAnchor expression in LineAnchor::listed",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/tests/block_start_hooks.rs a_converted_paragraph_starts_after_the_text_kept_in_front"
+  },
+  {
+   "id": "crates/zmark-core/src/parser/textmap.rs:78:57: replace + with * in TextMap::from_offsets",
+   "verdict": "EQUIVALENT",
+   "rationale": "The end of the last line is read only for a line that another follows, and this map has one line."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:133:9: replace Prepared::scans_kind -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False sends the leaf through the tree, which gives the same HTML."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:182:5: replace scan_bytes -> Option<TreeBytes> with None",
+   "verdict": "EQUIVALENT",
+   "rationale": "None sends every leaf through the tree, which gives the same HTML."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:191:44: replace && with || in scan_bytes",
+   "verdict": "EQUIVALENT",
+   "rationale": "Answering yes too often only gives up a short way through the parse; what is written is the same."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:252:9: replace TreeBytes::held_in -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "True sends a leaf through the tree, which gives the same HTML."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:253:32: replace && with || in TreeBytes::held_in",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two ways to search give the same answer; the lengths and the flag choose the faster one."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:253:46: replace >= with < in TreeBytes::held_in",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two ways to search give the same answer; the lengths and the flag choose the faster one."
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:254:20: delete ! in TreeBytes::held_in",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/src/prepared.rs a_tree_byte_is_found_wherever_it_stands"
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:254:43: replace && with || in TreeBytes::held_in",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/src/prepared.rs a_tree_byte_is_found_wherever_it_stands"
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:254:69: replace < with <= in TreeBytes::held_in",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/src/prepared.rs a_tree_byte_is_found_wherever_it_stands"
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:254:69: replace < with == in TreeBytes::held_in",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/src/prepared.rs a_tree_byte_is_found_wherever_it_stands"
+  },
+  {
+   "id": "crates/zmark-core/src/prepared.rs:254:69: replace < with > in TreeBytes::held_in",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-core/src/prepared.rs a_tree_byte_is_found_wherever_it_stands"
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:102:9: delete match arm [] in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte loop answers the same as the word search, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:103:9: delete match arm [a] in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte loop answers the same as the word search, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:104:9: delete match arm [a, b] in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte loop answers the same as the word search, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:105:34: replace | with ^ in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:107:9: delete match arm [a, b, c] in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "The byte loop answers the same as the word search, more slowly."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:108:34: replace | with ^ in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:108:57: replace | with ^ in holds_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:133:13: replace | with ^ in find_destination_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:134:13: replace | with ^ in find_destination_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:135:13: replace | with ^ in find_destination_stop",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:152:28: replace && with || in find_line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only when the vector search takes over changes, and both answer the same."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:152:43: replace >= with < in find_line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only when the vector search takes over changes, and both answer the same."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:173:28: replace && with || in find_html_special",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only when the vector search takes over changes, and both answer the same."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:173:43: replace >= with < in find_html_special",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only when the vector search takes over changes, and both answer the same."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:184:47: replace | with ^ in find_html_special_in_words",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:49:12: replace < with <= in search_words",
+   "verdict": "EQUIVALENT",
+   "rationale": "Eight bytes padded to a word are the word the longer path reads."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:70:11: replace < with <= in search_words",
+   "verdict": "EQUIVALENT",
+   "rationale": "At the length every lane of the last word is read as skipped, so nothing is found."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:73:54: replace | with ^ in search_words",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/scan.rs:92:41: replace | with ^ in find_any",
+   "verdict": "EQUIVALENT",
+   "rationale": "Two different bytes never match in the same lane of a word up to the first match, so the bits are disjoint there."
+  },
+  {
+   "id": "crates/zmark-core/src/session.rs:96:9: replace Session::recycle with ()",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only the storage a session keeps for its next parse is lost: the next parse allocates again and answers the same."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/adapter.rs:297:9: replace <impl zmark_core::extension::Extension for WasmExtension>::parse_instance -> Option<Arc<dyn zmark_core::extension::Extension>> with None",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/adapter.rs a_document_parsed_inside_a_parse_fails_alone"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/adapter.rs:498:12: delete ! in <impl zmark_core::extension::Extension for WasmExtension>::close",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/adapter.rs a_block_that_closes_as_html_is_that_html"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/compile.rs:155:9: replace <impl Extension for Compiled>::contains_blocks -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "With no containers nothing asks: the extension opens no blocks."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/compile.rs:159:9: replace <impl Extension for Compiled>::block_start_looks -> bool with false",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/decl_block.rs a_fence_ends_the_paragraph_of_a_quote_before_it"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/compile.rs:180:9: replace <impl Extension for Compiled>::filters_html -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "Without denied tags the filter it asks for passes every tag."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_block.rs:112:9: replace BlockTier::contains_blocks -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "With no containers nothing asks: the extension opens no blocks."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_block.rs:125:9: replace BlockTier::block_start_looks -> bool with false",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/decl_block.rs a_fence_ends_the_paragraph_of_a_quote_before_it"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_block.rs:147:54: replace || with && in BlockTier::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "White space at the edges of the info string goes when it is parsed as inline text."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_block.rs:662:27: replace > with >= in attach_inline_attr_lists",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/decl_block.rs attribute_list_attaches_to_inline_span"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_block.rs:738:33: replace + with * in parse_one_item",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/decl_block.rs attribute_list_attaches_to_preceding_paragraph"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_block.rs:805:9: delete match arm Node::Extension(ext) in merge_attributes",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/decl_block.rs attribute_list_attaches_to_container_node"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_inline.rs:166:9: replace <impl Extension for InlineTier>::name -> &str with \"\"",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/compile.rs composed_extension_reports_its_name_and_kinds"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_inline.rs:166:9: replace <impl Extension for InlineTier>::name -> &str with \"xyzzy\"",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/compile.rs composed_extension_reports_its_name_and_kinds"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_inline.rs:170:9: replace <impl Extension for InlineTier>::kinds -> Vec<KindDecl> with vec![]",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/compile.rs attributes_flow_through_the_composed_extension"
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_inline.rs:364:13: replace || with && in unwrap_violations",
+   "verdict": "EQUIVALENT",
+   "rationale": "The children are gone through for the same few nodes either way, and one without any is rebuilt as it was."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/decl_inline.rs:443:16: replace < with <= in substitute",
+   "verdict": "EQUIVALENT",
+   "rationale": "At the template's end one more turn finds nothing and writes nothing."
+  },
+  {
+   "id": "crates/zmark-ext-loader/src/manifest.rs:655:50: replace == with != in is_tag_name",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ext-loader/src/tests/manifest.rs html_filter_rules"
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:157:21: replace match guard in_extension_bracket with true in autolink_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "Outside a bracket the count is never read."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:169:20: replace > with >= in autolink_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "The match never shrinks to nothing: its first byte, a w, the colon of :// or an @, is not one the trim cuts."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:185:31: replace > with >= in autolink_delim",
+   "verdict": "EQUIVALENT",
+   "rationale": "The walk back over letters stops before the first byte: at the period of www., the colon of :// or the @."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:461:17: replace && with || in Autolink::scan_tree",
+   "verdict": "EQUIVALENT",
+   "rationale": "Inside a link split_children splits nothing and returns every child, as the shorter path does; it only costs more."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:572:28: replace < with <= in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "starts holds one entry more than run, the text's end, and no address ends after it, so the second condition ends the loop there."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:582:21: replace - with + in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "A group of one node only has its own text written back to it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:582:29: replace > with >= in Autolink::split_run",
+   "verdict": "EQUIVALENT",
+   "rationale": "A group of one node only has its own text written back to it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:717:9: replace <impl Extension for Autolink>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:717:9: replace <impl Extension for Autolink>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:717:9: replace <impl Extension for Autolink>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:724:9: replace <impl Extension for Autolink>::inline_from_scan -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False sends every leaf through the tree, which gives the same HTML (tests/one_call_gfm.rs compares the two); true only saves the tree."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:742:9: replace <impl Extension for Autolink>::inline_trigger_follow -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes that must follow a trigger save calls the hook would decline: it checks the same bytes itself."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:743:13: delete match arm b'w' in <impl Extension for Autolink>::inline_trigger_follow",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes that must follow a trigger save calls the hook would decline: it checks the same bytes itself."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:744:13: delete match arm b':' in <impl Extension for Autolink>::inline_trigger_follow",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes that must follow a trigger save calls the hook would decline: it checks the same bytes itself."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:753:9: replace <impl Extension for Autolink>::inline_skip_bytes -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "An empty list is what the original returns, and a zero byte never reaches inline text: the parser writes U+FFFD for it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:753:9: replace <impl Extension for Autolink>::inline_skip_bytes -> &[u8] with Vec::leak(vec![0])",
+   "verdict": "EQUIVALENT",
+   "rationale": "An empty list is what the original returns, and a zero byte never reaches inline text: the parser writes U+FFFD for it."
+  },
+  {
+   "id": "crates/zmark-ext/src/autolink.rs:76:22: replace > with >= in sd_autolink_issafe",
+   "verdict": "EQUIVALENT",
+   "rationale": "At equal length the rest after the scheme is empty, which is no host character."
+  },
+  {
+   "id": "crates/zmark-ext/src/deflists.rs:237:45: replace match guard ext.kind == KIND_LIST with true in <impl Extension for DescriptionLists>::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "Another extension's block whose last child's last child is no details node returns below, and only a description list holds those."
+  },
+  {
+   "id": "crates/zmark-ext/src/deflists.rs:246:53: replace match guard ext.kind == KIND_DETAILS_LOOSE with true in <impl Extension for DescriptionLists>::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "An item's last child is always one of the two details kinds."
+  },
+  {
+   "id": "crates/zmark-ext/src/footnotes.rs:442:69: replace match guard name == ID_PREFIX with true in <impl Extension for Footnotes>::render_instance",
+   "verdict": "EQUIVALENT",
+   "rationale": "The values an extension gets are those of the options it declares, and this is the only one."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:103:9: replace <impl Extension for FrontMatter>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:103:9: replace <impl Extension for FrontMatter>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:103:9: replace <impl Extension for FrontMatter>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:62:9: replace <impl Extension for FrontMatterWith>::block_start_bytes -> Option<&[u8]> with None",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:62:9: replace <impl Extension for FrontMatterWith>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:62:9: replace <impl Extension for FrontMatterWith>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/front_matter.rs:62:9: replace <impl Extension for FrontMatterWith>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/heading_identifiers.rs:92:9: replace <impl Extension for HeadingIdentifiers>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/heading_identifiers.rs:92:9: replace <impl Extension for HeadingIdentifiers>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/heading_identifiers.rs:92:9: replace <impl Extension for HeadingIdentifiers>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/highlight.rs:42:9: replace <impl Extension for Highlight>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/highlight.rs:42:9: replace <impl Extension for Highlight>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/highlight.rs:42:9: replace <impl Extension for Highlight>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/lib.rs:38:9: replace <impl Extension for Strikethrough>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/lib.rs:38:9: replace <impl Extension for Strikethrough>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/lib.rs:38:9: replace <impl Extension for Strikethrough>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/lib.rs:45:9: replace <impl Extension for Strikethrough>::inline_from_scan -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False sends every leaf through the tree, which gives the same HTML (tests/one_call_gfm.rs compares the two); true only saves the tree."
+  },
+  {
+   "id": "crates/zmark-ext/src/math.rs:56:9: replace <impl Extension for Math>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/math.rs:56:9: replace <impl Extension for Math>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/math.rs:56:9: replace <impl Extension for Math>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/slug_table.rs:751:7: replace < with <= in slug_removed",
+   "verdict": "EQUIVALENT",
+   "rationale": "The last range ends at U+10FFFF, so every character falls at or before a range."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:108:9: replace <impl Extension for SmartTypography>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:108:9: replace <impl Extension for SmartTypography>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:108:9: replace <impl Extension for SmartTypography>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:122:9: replace <impl Extension for SmartTypography>::inline_trigger_follow -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes that must follow a trigger save calls the hook would decline: it checks the same bytes itself."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:123:13: delete match arm b'-' in <impl Extension for SmartTypography>::inline_trigger_follow",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes that must follow a trigger save calls the hook would decline: it checks the same bytes itself."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:124:13: delete match arm b'.' in <impl Extension for SmartTypography>::inline_trigger_follow",
+   "verdict": "EQUIVALENT",
+   "rationale": "The bytes that must follow a trigger save calls the hook would decline: it checks the same bytes itself."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:132:9: replace <impl Extension for SmartTypography>::inline_skip_bytes -> &[u8] with Vec::leak(Vec::new())",
+   "verdict": "EQUIVALENT",
+   "rationale": "An empty list is what the original returns, and a zero byte never reaches inline text: the parser writes U+FFFD for it."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:132:9: replace <impl Extension for SmartTypography>::inline_skip_bytes -> &[u8] with Vec::leak(vec![0])",
+   "verdict": "EQUIVALENT",
+   "rationale": "An empty list is what the original returns, and a zero byte never reaches inline text: the parser writes U+FFFD for it."
+  },
+  {
+   "id": "crates/zmark-ext/src/smart_typography.rs:156:21: replace match guard ctx.rest_of_line().starts_with(b\"...\") with true in <impl Extension for SmartTypography>::inline_trigger",
+   "verdict": "EQUIVALENT",
+   "rationale": "inline_trigger_follow already offers a period only where two more follow."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:146:9: replace <impl Extension for Tables>::inline_from_scan -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False sends every leaf through the tree, which gives the same HTML (tests/one_call_gfm.rs compares the two); true only saves the tree."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:182:49: replace match guard index == ctx.extension() with true in <impl Extension for Tables>::try_start",
+   "verdict": "EQUIVALENT",
+   "rationale": "For another extension's block the table state is missing, and try_row returns."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:445:47: replace == with != in Tables::try_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "The scan try_continue left is always of this line, so turning it away only scans the row again."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:528:45: replace match guard verbatim with false in Tables::try_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "Without the shortcut each cell gets offsets that say what its span's start already says."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:592:26: replace && with || in holds_replacement",
+   "verdict": "EQUIVALENT",
+   "rationale": "Asking for the line's source offsets when it holds no U+FFFD gives the offsets the shortcut computes."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:592:5: replace holds_replacement -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "Asking for the line's source offsets when it holds no U+FFFD gives the offsets the shortcut computes."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:592:63: replace == with != in holds_replacement",
+   "verdict": "EQUIVALENT",
+   "rationale": "Asking for the line's source offsets when it holds no U+FFFD gives the offsets the shortcut computes."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:780:18: replace < with <= in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "expect_more is false only once the scan has reached the end, and a pass at the end matches nothing and ends the loop."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:780:24: replace && with || in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "expect_more is false only once the scan has reached the end, and a pass at the end matches nothing and ends the loop."
+  },
+  {
+   "id": "crates/zmark-ext/src/tables.rs:804:24: replace > with >= in scan_row",
+   "verdict": "EQUIVALENT",
+   "rationale": "A cell scan stops at a pipe, a line end or the input's end, so with neither matched the offset is the length."
+  },
+  {
+   "id": "crates/zmark-ext/src/tagfilter.rs:55:9: replace <impl Extension for Tagfilter>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/tagfilter.rs:55:9: replace <impl Extension for Tagfilter>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/tagfilter.rs:55:9: replace <impl Extension for Tagfilter>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/tagfilter.rs:61:9: replace <impl Extension for Tagfilter>::inline_from_scan -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False sends every leaf through the tree, which gives the same HTML (tests/one_call_gfm.rs compares the two); true only saves the tree."
+  },
+  {
+   "id": "crates/zmark-ext/src/tasklist.rs:65:9: replace <impl Extension for Tasklist>::inline_from_scan -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False sends every leaf through the tree, which gives the same HTML (tests/one_call_gfm.rs compares the two); true only saves the tree."
+  },
+  {
+   "id": "crates/zmark-ext/src/wiki_links.rs:45:9: replace <impl Extension for WikiLinks>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(Vec::new()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/wiki_links.rs:45:9: replace <impl Extension for WikiLinks>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![0]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ext/src/wiki_links.rs:45:9: replace <impl Extension for WikiLinks>::block_start_bytes -> Option<&[u8]> with Some(Vec::leak(vec![1]))",
+   "verdict": "EQUIVALENT",
+   "rationale": "The extension starts no block, so the bytes only say which lines the parser may skip asking it about; it declines every line it is asked about."
+  },
+  {
+   "id": "crates/zmark-ffi/src/host.rs:2273:9: replace <impl Extension for HostExtension>::render_instance -> Option<Arc<dyn Extension>> with None",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-ffi/tests/host_decisions.rs a_render_the_engine_runs_has_an_instance_of_its_own"
+  },
+  {
+   "id": "crates/zmark-ffi/src/host.rs:2606:25: replace match guard self.failed() with false in <impl Extension for HostExtension>::post_process",
+   "verdict": "EQUIVALENT",
+   "rationale": "After a failure no hook is called, so the rest of the walk changes nothing."
+  },
+  {
+   "id": "crates/zmark-ffi/src/lib.rs:1768:13: replace safe::<impl Clone for SessionSlot>::clone -> Self with Default::default()",
+   "verdict": "EQUIVALENT",
+   "rationale": "The replacement is the function's own body."
+  },
+  {
+   "id": "crates/zmark-ffi/src/lib.rs:2001:13: replace safe::Options::enable_highlighting -> &mut Self with Box::leak(Box::new(Default::default()))",
+   "verdict": "EQUIVALENT",
+   "rationale": "Compiled only without the highlight feature, which the tests build with."
+  },
+  {
+   "id": "crates/zmark-ffi/src/lib.rs:273:5: replace zmark_version_major -> u32 with 0",
+   "verdict": "EQUIVALENT",
+   "rationale": "The major version is 0 until 1.0.0 is tagged."
+  },
+  {
+   "id": "crates/zmark-highlight/src/lib.rs:121:19: replace < with <= in highlight",
+   "verdict": "HANG",
+   "rationale": "The loop would go round forever at the line's end."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1126:47: replace - with + in assemble_owned",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1126:47: replace - with / in assemble_owned",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1209:22: replace && with || in Moved<'_, 'new>::text",
+   "verdict": "EQUIVALENT",
+   "rationale": "Decides whether a text is borrowed from the new source or copied; its bytes are the same."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1214:62: replace <= with > in Moved<'_, 'new>::text",
+   "verdict": "EQUIVALENT",
+   "rationale": "Skips comparing text already known to be the same; the comparison gives the same answer."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1215:30: replace || with && in Moved<'_, 'new>::text",
+   "verdict": "EQUIVALENT",
+   "rationale": "Decides whether a text is borrowed from the new source or copied; its bytes are the same."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1383:31: replace + with * in line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "The line is tried without its ending, and ends there anyway."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1384:13: delete match arm b'\\r' in line_end",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-incremental/tests/windows.rs an_edit_tries_one_whole_line_of_the_next_block"
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1385:32: replace + with * in line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "The line is tried with half of its `\\r\\n`, which ends it as well."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1385:32: replace + with - in line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "The line is tried with half of its `\\r\\n`, which ends it as well."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1385:37: replace == with != in line_end",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-incremental/tests/windows.rs an_edit_tries_one_whole_line_of_the_next_block"
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1388:26: replace + with * in line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "The line is tried without its ending, and ends there anyway."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1388:26: replace + with - in line_end",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-incremental/tests/windows.rs an_edit_tries_one_whole_line_of_the_next_block"
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1491:41: replace + with * in common_prefix",
+   "verdict": "EQUIVALENT",
+   "rationale": "Where the comparison by chunks stops: the one by bytes after it finds the same place."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1491:62: replace + with * in common_prefix",
+   "verdict": "EQUIVALENT",
+   "rationale": "Where the comparison by chunks stops: the one by bytes after it finds the same place."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1508:25: replace - with / in common_suffix",
+   "verdict": "EQUIVALENT",
+   "rationale": "Where the comparison by chunks stops: the one by bytes after it finds the same place."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:1508:62: replace - with / in common_suffix",
+   "verdict": "EQUIVALENT",
+   "rationale": "Where the comparison by chunks stops: the one by bytes after it finds the same place."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:350:31: replace && with || in Editor::update_from",
+   "verdict": "EQUIVALENT",
+   "rationale": "The copy is read only by the passes the condition asks about; making it without them only costs time."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:569:22: replace += with *= in Editor::plan_window",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cap on attempts bounds the work; every window gives the same document."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:570:25: replace > with == in Editor::plan_window",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cap on attempts bounds the work; every window gives the same document."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:570:25: replace > with >= in Editor::plan_window",
+   "verdict": "EQUIVALENT",
+   "rationale": "The cap on attempts bounds the work; every window gives the same document."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:894:53: replace > with >= in region_blocks",
+   "verdict": "EQUIVALENT",
+   "rationale": "No block's span ends where a line starts."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:930:40: replace + with * in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:930:63: replace + with * in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:930:63: replace + with - in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:932:77: replace - with + in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:932:77: replace - with / in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:933:40: replace + with * in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-incremental/src/lib.rs:933:56: replace + with * in assemble",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only how much storage is reserved."
+  },
+  {
+   "id": "crates/zmark-mdast/src/render.rs:249:27: replace <= with > in Cx<'a>::def_home",
+   "verdict": "KILLABLE",
+   "rationale": "The walk always starts from the root: the same output in more time. `crates/zmark-mdast/tests/scaling.rs` catches it by the clock, which does not count."
+  },
+  {
+   "id": "crates/zmark-mdast/src/render.rs:410:41: replace < with <= in Cx<'a>::has_container_blank_line",
+   "verdict": "EQUIVALENT",
+   "rationale": "The last line ends at the limit only when it is the block's own, which is not blank."
+  },
+  {
+   "id": "crates/zmark-mdast/src/render.rs:566:19: replace match guard to > line with true in Cx<'a>::list_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "With no line after the first, the last line covered is the first, whose end is the answer already."
+  },
+  {
+   "id": "crates/zmark-mdast/src/render.rs:566:22: replace > with >= in Cx<'a>::list_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "With no line after the first, the last line covered is the first, whose end is the answer already."
+  },
+  {
+   "id": "crates/zmark-simd/src/lib.rs:107:20: replace >= with < in find_html_special",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two ways to search give the same answer; the length chooses the faster one."
+  },
+  {
+   "id": "crates/zmark-simd/src/lib.rs:208:22: replace && with || in ByteSet::find",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two ways to search give the same answer; the length chooses the faster one."
+  },
+  {
+   "id": "crates/zmark-simd/src/lib.rs:208:37: replace >= with < in ByteSet::find",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two ways to search give the same answer; the length chooses the faster one."
+  },
+  {
+   "id": "crates/zmark-simd/src/lib.rs:92:20: replace >= with < in find_line_end",
+   "verdict": "EQUIVALENT",
+   "rationale": "The two ways to search give the same answer; the length chooses the faster one."
+  },
+  {
+   "id": "crates/zmark-simd/src/x86_64.rs:67:5: replace has_ssse3 -> bool with false",
+   "verdict": "EQUIVALENT",
+   "rationale": "False takes the byte search, which finds the same place; the machine that ran the mutants has SSSE3, so true is what the original returns."
+  },
+  {
+   "id": "crates/zmark-simd/src/x86_64.rs:67:5: replace has_ssse3 -> bool with true",
+   "verdict": "EQUIVALENT",
+   "rationale": "False takes the byte search, which finds the same place; the machine that ran the mutants has SSSE3, so true is what the original returns."
+  },
+  {
+   "id": "crates/zmark-testing/src/lib.rs:21:5: replace assert_linear with ()",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-testing/src/lib.rs each_work_runs_in_every_round"
+  },
+  {
+   "id": "crates/zmark-testing/src/lib.rs:37:5: replace assert_takes_at_most with ()",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-testing/src/lib.rs each_work_runs_in_every_round"
+  },
+  {
+   "id": "crates/zmark-testing/src/lib.rs:63:19: replace < with <= in compare",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-testing/src/lib.rs each_work_runs_in_every_round"
+  },
+  {
+   "id": "crates/zmark-testing/src/lib.rs:63:19: replace < with == in compare",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-testing/src/lib.rs each_work_runs_in_every_round"
+  },
+  {
+   "id": "crates/zmark-testing/src/lib.rs:70:20: replace - with + in compare",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-testing/src/lib.rs a_busy_spell_does_not_fail_fast_work"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:1110:64: replace && with || in Writer<'a, 's>::block",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:1359:61: replace < with <= in Writer<'a, 's>::definition_before",
+   "verdict": "EQUIVALENT",
+   "rationale": "No definition starts where a paragraph ends."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:1450:51: replace && with || in Writer<'a, 's>::descendant_opener_after_content",
+   "verdict": "EQUIVALENT",
+   "rationale": "The filter skips nodes already worked out; working one out again gives the same answer."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:1607:25: replace match guard self.source_slice(id).is_some() with false in Writer<'a, 's>::own_edge",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:1690:13: delete match arm Node::HardBreak in Writer<'a, 's>::break_encoded",
+   "verdict": "EQUIVALENT",
+   "rationale": "Only headings and table cells are written on one line, and neither can hold a hard break when it was parsed."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2399:44: replace > with >= in Writer<'_, 's>::defs_by_item",
+   "verdict": "EQUIVALENT",
+   "rationale": "No block starts where a definition does."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2421:63: replace && with || in Writer<'_, 's>::defs_by_item",
+   "verdict": "EQUIVALENT",
+   "rationale": "The map is read for items only, and a definition that starts in an item ends in it."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2578:23: replace || with && in Writer<'_, 's>::angle_form",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2603:55: replace || with && in Writer<'_, 's>::bare_email",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2774:30: replace < with <= in Writer<'_, 's>::source_lines",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/pathological.rs copied_lines_go_bare_only_where_the_source_leaves_them_bare"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2774:30: replace < with == in Writer<'_, 's>::source_lines",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/pathological.rs copied_lines_go_bare_only_where_the_source_leaves_them_bare"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2774:30: replace < with > in Writer<'_, 's>::source_lines",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/pathological.rs copied_lines_go_bare_only_where_the_source_leaves_them_bare"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2794:32: replace match guard self.spare == 0 && !whole.trim().is_empty() with false in Writer<'_, 's>::emit_lines",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/pathological.rs copied_lines_go_bare_only_where_the_source_leaves_them_bare"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2794:51: delete ! in Writer<'_, 's>::emit_lines",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/pathological.rs copied_lines_go_bare_only_where_the_source_leaves_them_bare"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2935:53: replace != with == in encode_math",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:2952:40: replace || with && in encode_code_span",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/src/lib.rs a_code_span_is_padded_for_a_backtick_at_either_edge"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3085:48: replace + with * in escape_text",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3086:13: delete match arm Some('\\n' | '\\r') in escape_text",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3087:33: replace match guard eaten(index + 1) with false in escape_text",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3087:45: replace + with * in escape_text",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3263:30: replace && with || in core_autolink",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/tests/written.rs what_is_written_matches_the_record"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3419:49: replace match guard name == \"source\" with false in push_tokens",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/src/lib.rs blocks_match_only_when_their_values_do"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3419:49: replace match guard name == \"source\" with true in push_tokens",
+   "verdict": "EQUIVALENT",
+   "rationale": "The comparison would also pass over white space at the end of other strings, and the writer keeps that."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3419:54: replace == with != in push_tokens",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/src/lib.rs blocks_match_only_when_their_values_do"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3435:63: delete ! in push_tokens",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/src/lib.rs blocks_match_only_when_their_values_do"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:3443:12: delete ! in push_tokens",
+   "verdict": "KILLED",
+   "kill_test": "crates/zmark-writer/src/lib.rs blocks_match_only_when_their_values_do"
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:811:73: replace < with <= in Writer<'a, 's>::step_blocks",
+   "verdict": "EQUIVALENT",
+   "rationale": "No block starts where a definition does."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:82:22: replace < with <= in to_common_mark_with",
+   "verdict": "EQUIVALENT",
+   "rationale": "Setting a mode to the one it has changes nothing."
+  },
+  {
+   "id": "crates/zmark-writer/src/lib.rs:925:21: replace < with <= in Writer<'a, 's>::dashes",
+   "verdict": "EQUIVALENT",
+   "rationale": "Three bullets decide, and a fourth is counted only after three."
+  }
+ ]
+}

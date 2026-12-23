@@ -426,3 +426,19 @@ fn a_byte_count_from_a_trigger_never_ends_inside_a_character() {
         "<p>a <a href=\"/u\">\u{e9}@</a>x b</p>\n"
     );
 }
+
+/// A line a hook consumes whole leaves an empty line in the paragraph it
+/// is in: the definitions on either side of it are both read, each with
+/// its own span.
+#[test]
+fn definitions_around_a_line_a_hook_consumed_are_read() {
+    let source = "[a]: /u\n@\n@\n[b]: /v\n@\n[c]: /w\nd\n";
+    let options = options_with(Greedy { count: 3 });
+    let document = parse_with(source, &options);
+    let defs: Vec<&str> = document
+        .defs
+        .iter()
+        .map(|def| &source[def.span.start..def.span.end])
+        .collect();
+    assert_eq!(defs, ["[a]: /u", "[b]: /v", "[c]: /w"]);
+}
