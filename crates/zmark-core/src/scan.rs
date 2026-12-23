@@ -242,7 +242,7 @@ mod tests {
         // Every set size the word search and the byte loop take, each
         // searched byte alone in every lane of buffers around the word
         // size, among fillers next to the searched bytes.
-        let sets: [&[u8]; 6] = [b"", b"@", b"@~", b"@~]", b"@~]$", b"\xff\x00"];
+        let sets: [&[u8]; 7] = [b"", b"@", b"@~", b"@~]", b"@~]$", b"\xff\x00", b"\x00\x01"];
         for set in sets {
             for len in 0..20 {
                 for fill in [b'a', b'?', b'A', b'}', b'\x7f', 0x80, 0xfe] {

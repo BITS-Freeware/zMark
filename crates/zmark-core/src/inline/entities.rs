@@ -45,9 +45,6 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
             codepoint = codepoint
                 .saturating_mul(10)
                 .saturating_add(u32::from(bytes[i] - b'0'));
-            if codepoint >= 0x110_000 {
-                codepoint = 0x110_000;
-            }
             i += 1;
         }
         (i - 1, 7)
@@ -57,9 +54,6 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
             codepoint = codepoint
                 .saturating_mul(16)
                 .saturating_add(hex_value(bytes[i]));
-            if codepoint >= 0x110_000 {
-                codepoint = 0x110_000;
-            }
             i += 1;
         }
         (i - 2, 6)
@@ -68,13 +62,10 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
     };
     if (1..=max_digits).contains(&num_digits) && bytes.get(i) == Some(&b';') {
         // Zero, surrogates and out-of-range values become U+FFFD.
-        let cp =
-            if codepoint == 0 || (0xD800..0xE000).contains(&codepoint) || codepoint >= 0x110_000 {
-                0xFFFD
-            } else {
-                codepoint
-            };
-        let text = char::from_u32(cp).unwrap_or('\u{FFFD}').to_string();
+        let text = char::from_u32(codepoint)
+            .filter(|&c| c != '\0')
+            .unwrap_or(char::REPLACEMENT_CHARACTER)
+            .to_string();
         return Some((Cow::Owned(text), i + 1));
     }
     None

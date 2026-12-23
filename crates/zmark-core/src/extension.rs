@@ -1620,7 +1620,7 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// character's end.
     pub fn seek_content(&mut self, n: usize) {
         self.inner.cursor.skip_to_content();
-        self.inner.cursor.advance_bytes(n);
+        self.inner.cursor.bump_n(n);
     }
 }
 

@@ -552,7 +552,6 @@ pub(crate) struct Scratch {
     open: Vec<Frame<'static>>,
     last_line_blank: Vec<bool>,
     loose_items: Vec<bool>,
-    definition_tails: Vec<DefinitionTail>,
     text_maps: TextMaps,
     extension_frames: Vec<usize>,
     visited_paragraphs: Vec<NodeId>,
@@ -610,17 +609,19 @@ struct Parser<'a, 'ext> {
     defs: Vec<SpannedDef<'a>>,
     /// Whether each node's last processed line was blank, indexed by node.
     last_line_blank: Vec<bool>,
-    /// One past the deepest place on the open stack whose block may
-    /// hold a set last-line-blank flag; zero when no open block does.
-    blank_reach: usize,
+    /// The place on the open stack of the one block there that may hold
+    /// a set last-line-blank flag.
+    blank_open: Option<usize>,
     /// Items that hold two blocks with a blank line between them where one
     /// of them is a paragraph of definitions, which leaves no node behind;
     /// indexed by node (see `definitions_closed`).
     loose_items: Vec<bool>,
-    /// The open items whose last block was a paragraph of definitions,
-    /// followed until they gain a block or close (see
-    /// `track_definitions`).
-    definition_tails: Vec<DefinitionTail>,
+    /// The open item whose last block was a paragraph of definitions,
+    /// followed until it gains a block or closes (see
+    /// `track_definitions`). There is one at most: a second paragraph
+    /// of definitions closes in the same item, in a block that item
+    /// gained, or after it closed.
+    definition_tail: Option<DefinitionTail>,
     /// Whether the line being processed is a plain slice of the source.
     /// A line containing NUL bytes is rebuilt with U+FFFD replacements
     /// and is not, so its content must not be borrowed from the source.
@@ -647,10 +648,6 @@ struct Parser<'a, 'ext> {
     /// hooks see every line, so the blank-line shortcut in `walk` stops
     /// above the first of them.
     extension_frames: Vec<usize>,
-    /// Whether the current line took the blank-line shortcut in `walk`:
-    /// it was empty below a list that the previous line also reached
-    /// blank, so nothing below the list changed.
-    blank_repeat: bool,
     /// See `Options::reference_code_span_memo`; the differential tests'
     /// switch, off otherwise.
     pub(crate) reference_code_span_memo: bool,
@@ -777,7 +774,6 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// behavior for hooks that peel a prefix off a kept line.
     pub(crate) fn consume(&mut self, bytes: usize) {
         self.cursor.bump_n(bytes);
-        self.cursor.finish_char();
     }
 
     /// The full current line, from its first byte, without its line
@@ -844,10 +840,6 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// so the inline phase maps the nodes it parses from that text back
     /// to the source exactly.
     pub(crate) fn set_text_offsets(&mut self, node: NodeId, offsets: Vec<usize>) {
-        let Some(&src_start) = offsets.first() else {
-            return;
-        };
-        let src_end = offsets.last().map_or(src_start, |last| last + 1);
         // The map belongs to the text, so it is filed under the text
         // node and follows it wherever a hook moves it.
         let Some(&text) = self
@@ -861,15 +853,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             return;
         };
         let id = self.parser.text_maps.fresh();
-        self.parser.text_maps.get_mut(id).record(
-            offsets.len(),
-            LineAnchor {
-                buf_start: 0,
-                src_start,
-                src_end,
-                nul_map: Some(offsets.into()),
-            },
-        );
+        *self.parser.text_maps.get_mut(id) = TextMap::from_offsets(offsets);
         self.parser.text_maps.assign(text, id);
     }
 
@@ -967,8 +951,8 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             // and the unescaping moved its bytes. Each byte keeps
             // the source offset of the paragraph byte it came from,
             // so the inline phase maps its spans to the source.
-            let sources: Vec<usize> = offsets.iter().map(|&at| span_map.map_byte(at)).collect();
-            let pre_map = TextMap::from_offsets(&pre, &sources);
+            let sources = offsets.iter().map(|&at| span_map.map_byte(at));
+            let pre_map = TextMap::from_offsets(sources.collect());
             let text_span = pre_map.map_span(0, pre.len());
             let text_id = self
                 .parser
@@ -1131,9 +1115,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             link_defs: HashMap::new(),
             defs: crate::session::reuse(std::mem::take(&mut scratch.defs)),
             last_line_blank,
-            blank_reach: 0,
+            blank_open: None,
             loose_items: std::mem::take(&mut scratch.loose_items),
-            definition_tails: std::mem::take(&mut scratch.definition_tails),
+            definition_tail: None,
             line_is_src: true,
             nul_walk: std::cell::Cell::new((0, 0)),
             text_maps: std::mem::take(&mut scratch.text_maps),
@@ -1143,7 +1127,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             reference_code_span_memo: false,
             defer_inlines: false,
             extension_frames: std::mem::take(&mut scratch.extension_frames),
-            blank_repeat: false,
             visited_paragraphs: std::mem::take(&mut scratch.visited_paragraphs),
             problems: std::mem::take(&mut scratch.problems),
             line_consumed: false,
@@ -1302,8 +1285,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.last_line_blank = self.last_line_blank;
         self.loose_items.clear();
         scratch.loose_items = self.loose_items;
-        self.definition_tails.clear();
-        scratch.definition_tails = self.definition_tails;
         self.text_maps.reset();
         scratch.text_maps = self.text_maps;
         self.extension_frames.clear();
@@ -1326,7 +1307,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let mut cursor = Cursor::new(line);
         self.extension_opens = 0;
         self.thematic_dead.set((0, 0));
-        self.blank_repeat = false;
 
         if self.fenced_code_line(&mut cursor, line_offset, line_stop, next_line_start)
             || self.blank_top_line(&cursor)
@@ -1364,7 +1344,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     cursor.skip_to_content();
                     self.append_paragraph_rest(&cursor, line_offset, line_stop, next_line_start);
                     self.set_frame_end(line_stop);
-                    self.update_last_line_blank(self.open[depth - 1].id, Some(depth - 1), false);
                     return;
                 }
                 self.close_from(depth);
@@ -1394,13 +1373,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // reference's flag pass reads that residual position as blank, so
         // extension blocks that take whole lines count as ending blank.
         let blank = cursor.blank_from_here();
-        // The target is the deepest block or one just opened: search from
-        // the end, so a deep stack costs nothing here.
-        let on_stack = self.open.iter().rposition(|frame| frame.id == target);
-        self.update_last_line_blank(target, on_stack, blank);
-        if !self.definition_tails.is_empty() {
-            self.track_definitions(target, blank);
-        }
+        self.update_last_line_blank(target, blank);
+        self.track_definitions(blank);
     }
 
     /// Takes a blank line the short way when the document holds no open
@@ -1420,10 +1394,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         self.close_from(1);
         let id = self.open[0].id;
-        self.update_last_line_blank(id, Some(0), true);
-        if !self.definition_tails.is_empty() {
-            self.track_definitions(id, true);
-        }
+        self.update_last_line_blank(id, true);
+        self.track_definitions(true);
         true
     }
 
@@ -1463,10 +1435,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.append_code_rest(id, cursor, line_offset, line_stop, next_line_start);
         // As the general path ends a line: the block received it.
         let blank = cursor.blank_from_here();
-        self.update_last_line_blank(id, Some(1), blank);
-        if !self.definition_tails.is_empty() {
-            self.track_definitions(id, blank);
-        }
+        self.update_last_line_blank(id, blank);
+        self.track_definitions(blank);
         true
     }
 
@@ -1513,16 +1483,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             _ => return false,
         }
-        let at = self.open.len() - 1;
-        let target = self.open[at].id;
         // An open paragraph's own flag is never set, so only a flagged
         // ancestor leaves anything to clear.
-        if self.blank_reach != 0 {
-            self.update_last_line_blank(target, Some(at), false);
+        if self.blank_open.is_some() {
+            self.update_last_line_blank(self.open.last().unwrap().id, false);
         }
-        if !self.definition_tails.is_empty() {
-            self.track_definitions(target, false);
-        }
+        self.track_definitions(false);
         true
     }
 
@@ -1586,7 +1552,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     let repeat = *blank_line && cursor.at_end();
                     *blank_line = true;
                     if repeat && self.extension_frames.last().is_none_or(|&at| at < depth) {
-                        self.blank_repeat = true;
                         return WalkResult::Matched;
                     }
                 } else {
@@ -2119,7 +2084,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if para_open {
             let mut probe = cursor.clone();
             probe.bump_n(marker.width);
-            probe.skip_spaces();
             if probe.blank_from_here() || (marker.ordered && marker.start != 1) {
                 return None;
             }
@@ -2420,20 +2384,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         } else {
             Cow::Owned(String::from_utf8_lossy(content).into_owned())
         };
-        let text_len = text.len();
         let text_id = self.arena.alloc(Node::Text(text), text_span);
         if !self.line_is_src {
-            let anchor = LineAnchor {
-                buf_start: 0,
-                src_start: text_span.start,
-                src_end: text_span.end,
-                nul_map: Some(
-                    self.rebuilt_offsets(text_span.start, text_span.end)
-                        .collect(),
-                ),
-            };
+            let offsets = self.rebuilt_offsets(text_span.start, text_span.end);
+            let offsets = TextMap::from_offsets(offsets.collect());
             let map = self.text_maps.fresh();
-            self.text_maps.get_mut(map).record(text_len, anchor);
+            *self.text_maps.get_mut(map) = offsets;
             self.text_maps.assign(text_id, map);
         }
         self.arena.push_only_child(id, text_id);
@@ -2722,11 +2678,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let kind = *kind;
                 self.append_html_rest(id, cursor, line_offset);
                 self.set_frame_end(line_stop);
-                if kind <= 5 {
-                    let text = self.line_rest_bytes(cursor);
-                    if leaf::html_block_end(kind, leaf::trim_ascii(&text)) {
-                        self.close_last(Some(line_stop));
-                    }
+                if leaf::html_block_end(kind, &cursor.line()[cursor.pos()..]) {
+                    self.close_last(Some(line_stop));
                 }
                 Some(id)
             }
@@ -2807,12 +2760,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         } else {
             let piece = String::from_utf8_lossy(&cursor.rest()).into_owned();
             let src_start = self.source_at(line_offset, cursor.pos());
-            let anchor = LineAnchor {
-                buf_start: 0,
-                src_start,
-                src_end: next_line_start,
-                nul_map: Some(self.rebuilt_offsets(src_start, line_stop).collect()),
-            };
+            let offsets = self.rebuilt_offsets(src_start, line_stop).collect();
+            let anchor = LineAnchor::listed(offsets, next_line_start);
             Some((piece, anchor))
         };
         let Some(Frame {
@@ -2834,7 +2783,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 if text.push_source(source, from, to) && map.is_none() {
                     return from;
                 }
-                (to - from, LineAnchor::whole_line(0, from, next_line_start))
+                (to - from, LineAnchor::whole_line(from, next_line_start))
             }
             Some((piece, anchor)) => {
                 text.push_copied(&piece);
@@ -2875,11 +2824,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
     }
 
-    /// The cursor's remaining line as bytes, for byte-oriented checks.
-    fn line_rest_bytes(&self, cursor: &Cursor<'_>) -> Vec<u8> {
-        cursor.rest()
-    }
-
     /// The source offset of each byte the parser reads the source's
     /// `from..to` as, a stretch of one line: a NUL byte became the three
     /// bytes of U+FFFD, and each of them has the NUL's own offset.
@@ -2918,7 +2862,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let from = line_offset + cursor.pos();
         let slice = self.line_is_src && cursor.rest_is_slice();
         let rebuilt = (!slice).then(|| String::from_utf8_lossy(&cursor.rest()).into_owned());
-        let empty = cursor.rest_len() == 0 && cursor.partial_tab() == 0;
         for frame in self.open.iter_mut().rev() {
             if frame.id == id {
                 if let OpenKind::CodeBlock {
@@ -2938,7 +2881,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         } else {
                             line_stop
                         };
-                    } else if !empty {
+                    } else if cursor.rest_len() > 0 {
                         frame.end_offset = line_stop;
                     }
                     return;
@@ -2998,7 +2941,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// lines inside blocks that closed on the blank line. Block quotes,
     /// headings, thematic breaks, fenced code blocks and freshly opened
     /// empty list items are never counted as blank.
-    fn update_last_line_blank(&mut self, target: NodeId, on_stack: Option<usize>, blank: bool) {
+    ///
+    /// `target` is the deepest open block, or a block that this line
+    /// opened and closed again.
+    fn update_last_line_blank(&mut self, target: NodeId, blank: bool) {
+        let top = self.open.len() - 1;
+        let open = self.open[top].id == target;
         if blank {
             if let Some(&last) = self.arena.children(target).last() {
                 self.set_last_line_blank(last, true);
@@ -3009,45 +2957,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 Node::BlockQuote | Node::Heading(_) | Node::ThematicBreak => false,
                 Node::CodeBlock(data) => !data.fenced,
                 Node::HtmlBlock(data) => data.kind >= 6,
-                Node::Item(_) => {
-                    // An item just opened on a blank-content line does not
-                    // count as blank.
-                    let fresh = on_stack.is_some_and(|index| {
-                        self.open[index].start_line == self.line_number
-                            && matches!(self.open[index].kind, OpenKind::Item { .. })
-                            && self.arena.children(self.open[index].id).is_empty()
-                    });
-                    !fresh
-                }
+                // An item just opened on a blank-content line does not
+                // count as blank.
+                Node::Item(_) => !open || self.open[top].start_line != self.line_number,
                 _ => true,
             };
         self.set_last_line_blank(target, flag);
-        // How far up the stack a set flag now reaches because of this
-        // line: past the target, when it is open and was flagged.
-        let flagged = match on_stack {
-            Some(at) if flag => at + 1,
-            _ => 0,
-        };
-        if self.blank_repeat {
-            // The previous line cleared the same ancestors, and nothing
-            // has set their flags since.
-            self.blank_reach = self.blank_reach.max(flagged);
-            return;
+        // The node's ancestors are never blank. Each line leaves at most
+        // one flag set on the open stack, its target's, so there is one
+        // to clear at most.
+        if let Some(frame) = self.blank_open.and_then(|at| self.open.get(at)) {
+            if frame.id != target {
+                self.set_last_line_blank(frame.id, false);
+            }
         }
-        // The node's ancestors are never blank. Only an open block this
-        // function flagged can hold a set flag, and `blank_reach` is one
-        // past the deepest such block's place on the stack, so the
-        // clearing stops there: on most lines, before it starts.
-        let limit = on_stack.unwrap_or(self.open.len());
-        let reach = self.blank_reach.min(limit);
-        for at in 0..reach {
-            let id = self.open[at].id;
-            self.set_last_line_blank(id, false);
-        }
-        if limit >= self.blank_reach {
-            self.blank_reach = 0;
-        }
-        self.blank_reach = self.blank_reach.max(flagged);
+        self.blank_open = (flag && open).then_some(top);
     }
 
     /// Closes frames from `depth` to the end of the open stack, each at its
@@ -3276,8 +3200,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
         }
         let children = self.arena.children(item).len();
-        self.definition_tails.retain(|tail| tail.item != item);
-        self.definition_tails.push(DefinitionTail {
+        self.definition_tail = Some(DefinitionTail {
             depth,
             item,
             children,
@@ -3285,31 +3208,27 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         });
     }
 
-    /// Follows the items whose last block was a paragraph of definitions
-    /// (see `definitions_closed`) after a line: a blank line that lands in
-    /// the item is the gap, and a block the item gains after a gap makes
-    /// the list loose. A block without a gap, or the item closing, ends
-    /// the watch.
-    fn track_definitions(&mut self, target: NodeId, blank: bool) {
-        let mut index = 0;
-        while index < self.definition_tails.len() {
-            let tail = self.definition_tails[index];
-            let open = self
-                .open
-                .get(tail.depth)
-                .is_some_and(|frame| frame.id == tail.item);
-            let grew = open && self.arena.children(tail.item).len() > tail.children;
-            if grew && tail.blank {
-                self.mark_item_loose(tail.item);
-            }
-            if !open || grew {
-                self.definition_tails.swap_remove(index);
-                continue;
-            }
-            if blank && target == tail.item {
-                self.definition_tails[index].blank = true;
-            }
-            index += 1;
+    /// Follows the item whose last block was a paragraph of definitions
+    /// (see `definitions_closed`) after a line: a blank line is the gap,
+    /// and a block the item gains after a gap makes the list loose. A
+    /// block without a gap, or the item closing, ends the watch.
+    #[inline]
+    fn track_definitions(&mut self, blank: bool) {
+        let Some(tail) = &mut self.definition_tail else {
+            return;
+        };
+        let (item, gap) = (tail.item, tail.blank);
+        let open = self
+            .open
+            .get(tail.depth)
+            .is_some_and(|frame| frame.id == item);
+        let grew = self.arena.children(item).len() > tail.children;
+        tail.blank |= blank;
+        if !open || grew {
+            self.definition_tail = None;
+        }
+        if open && grew && gap {
+            self.mark_item_loose(item);
         }
     }
 

@@ -185,9 +185,7 @@ pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, usize, usize)> {
         return None;
     }
     match line.get(pos) {
-        None => {}
-        Some(b' ') | Some(b'\t') => {
-            pos += 1;
+        None | Some(b' ') | Some(b'\t') => {
             while matches!(line.get(pos), Some(b' ') | Some(b'\t')) {
                 pos += 1;
             }
@@ -205,12 +203,8 @@ pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, usize, usize)> {
     while hash_end > 0 && content[hash_end - 1] == b'#' {
         hash_end -= 1;
     }
-    if hash_end < end {
-        let preceded_by_space =
-            hash_end > 0 && (content[hash_end - 1] == b' ' || content[hash_end - 1] == b'\t');
-        if hash_end == 0 || preceded_by_space {
-            content = &content[..hash_end];
-        }
+    if hash_end == 0 || matches!(content[hash_end - 1], b' ' | b'\t') {
+        content = &content[..hash_end];
     }
     let mut len = content.len();
     while len > 0 && matches!(content[len - 1], b' ' | b'\t' | b'\x0B' | b'\x0C') {
@@ -237,10 +231,6 @@ pub(super) fn fence_start(c: &Cursor) -> Option<FenceStart> {
     }
     let info_bytes = &line[pos..];
     if first == b'`' && info_bytes.contains(&b'`') {
-        return None;
-    }
-    let trimmed = trim_ascii(info_bytes);
-    if first == b'`' && trimmed.contains(&b'`') {
         return None;
     }
     Some(FenceStart { ch: first, len })
@@ -400,9 +390,6 @@ fn starts_with_ignore_case(bytes: &[u8], prefix: &[u8]) -> bool {
 
 /// Whether `haystack` contains `needle`.
 fn contains_substring(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
@@ -414,20 +401,7 @@ pub(super) fn list_marker(c: &Cursor) -> Option<ListMarker> {
     let line = c.line();
     let pos = c.pos();
     let first = line.get(pos).copied()?;
-    if matches!(first, b'-' | b'+') {
-        // A bullet marker may not be followed by a digit, so that `-1.` is
-        // not a list item.
-        if line.get(pos + 1).is_some_and(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        return Some(ListMarker {
-            ordered: false,
-            char: first,
-            width: 1,
-            start: 0,
-        });
-    }
-    if first == b'*' {
+    if matches!(first, b'-' | b'+' | b'*') {
         return Some(ListMarker {
             ordered: false,
             char: first,
@@ -468,19 +442,6 @@ pub(super) fn marker_followed_by_space(c: &Cursor, width: usize) -> bool {
         Some(b' ') | Some(b'\t') | Some(b'\x0B') | Some(b'\x0C') | Some(b'\r') => true,
         Some(_) => false,
     }
-}
-
-/// Trims ASCII spaces and tabs from both ends.
-pub(super) fn trim_ascii(bytes: &[u8]) -> &[u8] {
-    let mut start = 0usize;
-    let mut end = bytes.len();
-    while start < end && (bytes[start] == b' ' || bytes[start] == b'\t') {
-        start += 1;
-    }
-    while end > start && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t') {
-        end -= 1;
-    }
-    &bytes[start..end]
 }
 
 /// One link reference definition found by [`scan_link_def`].
@@ -526,7 +487,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     let destination = &text[dest_start..dest_start + inner_len];
     i += dest_len;
     // After the destination, the reference algorithm's sequence is: spaces
-    // and tabs, at most one newline, spaces and tabs; then an optional
+    // and tabs, at most one newline, then an optional
     // title; then spaces and a line end. When the direct end check fails
     // but a title was scanned, the scan rewinds before the title and
     // requires the destination's own line to end. The title is then not
@@ -541,9 +502,6 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     if bytes.get(j) == Some(&b'\n') {
         j += 1;
         advanced = true;
-        while matches!(bytes.get(j), Some(b' ') | Some(b'\t')) {
-            j += 1;
-        }
     }
     let mut title: Option<&str> = None;
     if advanced {
@@ -592,17 +550,14 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     None
 }
 
-/// Skips the whitespace gap between definition parts: spaces and tabs, plus
-/// at most one newline with more spaces and tabs after it.
+/// Skips the whitespace gap between definition parts: spaces and tabs, then
+/// at most one newline. The next line has no whitespace in front.
 fn scan_ws_gap(bytes: &[u8], mut i: usize) -> usize {
     while matches!(bytes.get(i), Some(b' ') | Some(b'\t')) {
         i += 1;
     }
     if bytes.get(i) == Some(&b'\n') {
         i += 1;
-        while matches!(bytes.get(i), Some(b' ') | Some(b'\t')) {
-            i += 1;
-        }
     }
     i
 }

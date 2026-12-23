@@ -366,3 +366,77 @@ fn spans_cover_the_source() {
     assert_eq!(span.start, 0);
     assert_eq!(span.end, 4);
 }
+
+#[test]
+fn a_tab_sets_off_a_headings_closing_run() {
+    for source in ["# a #", "# a\t#", "# a \t##\t ", "#\ta\t#"] {
+        assert_eq!(html(source), "<h1>a</h1>", "{source:?}");
+    }
+    assert_eq!(html("# a#"), "<h1>a#</h1>");
+    assert_eq!(html("# #"), "<h1></h1>");
+    assert_eq!(html("#\t##"), "<h1></h1>");
+}
+
+/// The digit after the marker leaves no list, like any other character
+/// there.
+#[test]
+fn a_bullet_needs_a_space_after_it() {
+    for source in ["-1", "+1. a", "*1", "-a", "1.a"] {
+        assert_eq!(html(source), format!("<p>{source}</p>"));
+    }
+}
+
+/// A line of spaces inside an indented code block keeps what is past
+/// the block's own indentation, however deep the lists around it.
+#[test]
+fn a_blank_code_line_keeps_its_spaces_in_nested_lists() {
+    assert_eq!(
+        html("10. 10.     a\n              \n            b"),
+        "<ol start=\"10\">\n<li>\n<ol start=\"10\">\n<li>\n<pre><code>a\n  \nb\n</code></pre>\n</li>\n</ol>\n</li>\n</ol>"
+    );
+}
+
+/// Whether each list of `source` is tight, outermost first.
+fn tightness(source: &str) -> Vec<bool> {
+    let doc = parse_document(source);
+    let mut out = Vec::new();
+    let mut stack = vec![doc.root];
+    while let Some(id) = stack.pop() {
+        if let zmark_core::node::Node::List(list) = doc.arena.kind(id) {
+            out.push(list.tight);
+        }
+        stack.extend(doc.arena.children(id).iter().rev());
+    }
+    out
+}
+
+/// A paragraph of definitions leaves no node, and a blank line next to
+/// it still counts for its list, and for that list alone (decision
+/// 0071).
+#[test]
+fn blank_lines_around_definitions_loosen_the_right_list() {
+    // Between two items, the first one holding only definitions.
+    assert_eq!(tightness("- [a]: /u\n\n- b"), [false]);
+    assert_eq!(tightness("- [a]: /u\n- b"), [true]);
+    // After the list, not inside it.
+    assert_eq!(tightness("- x\n- [a]: /u\n\ny"), [true]);
+    assert_eq!(tightness("- x\n- [a]: /u\n\n\ny"), [true]);
+    // Between the definitions and the item's next block, however many.
+    for gap in ["\n\n", "\n\n\n", "\n\n\n\n"] {
+        assert_eq!(tightness(&format!("- [a]: /u{gap}  b")), [false], "{gap:?}");
+        assert_eq!(
+            tightness(&format!("- [a]: /u{gap}  [b]: /v")),
+            [false],
+            "{gap:?}"
+        );
+    }
+    // The next block comes first, and the blank line after it.
+    assert_eq!(tightness("- [a]: /u\n  # b\n\nc"), [true]);
+    assert_eq!(tightness("- [a]: /u\n  # b\n  c"), [true]);
+    // The blank line is inside the middle list's item, before the
+    // definitions that end it: the lists around and inside stay tight.
+    assert_eq!(
+        tightness("- - - b\n\n    [x]: /u\n- d"),
+        [true, false, true]
+    );
+}

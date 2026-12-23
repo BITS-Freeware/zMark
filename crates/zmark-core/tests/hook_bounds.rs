@@ -208,6 +208,36 @@ fn unmarked_containers_nest_up_to_a_limit() {
     );
 }
 
+/// A line that would open a box goes on with the paragraph of a quote
+/// it left when the box has no room, by either limit: the look at the
+/// line and the start that follows it answer alike.
+#[test]
+fn a_box_without_room_leaves_a_lazy_line_alone() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Boxes));
+    for (depth, room) in [(98, true), (99, true), (100, false)] {
+        let out = html(&(":::\n".repeat(depth) + "> a\n:::\n"), &options);
+        let inside = if room {
+            "<blockquote>\n<p>a</p>\n</blockquote>\n{}"
+        } else {
+            "<blockquote>\n<p>a\n:::</p>\n</blockquote>\n"
+        };
+        assert_eq!(
+            out,
+            format!("{}{inside}{}", "{".repeat(depth), "}".repeat(depth)),
+            "{depth} boxes"
+        );
+    }
+    // The quote is the third container down, and the limit is three: a
+    // box in its place fits, one more level does not.
+    let html_at = |limit: usize| {
+        let mut options = Options::new();
+        options.extension(Arc::new(Boxes)).max_nesting(limit);
+        html(":::\n:::\n> a\n:::\n", &options)
+    };
+    assert_eq!(html_at(3), "{{<blockquote>\n<p>a</p>\n</blockquote>\n{}}}");
+    assert_eq!(html_at(2), "{{<p>&gt; a\n:::</p>\n}}");
+}
 /// Many opening lines take time in proportion to their number.
 #[test]
 fn many_unmarked_containers_scale_linearly() {

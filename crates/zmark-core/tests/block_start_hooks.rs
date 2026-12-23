@@ -255,3 +255,44 @@ fn text_after_dissolved_definitions_has_its_own_place() {
     });
     assert_eq!(spans, [None, Some((0, 0)), Some((8, 11))]);
 }
+
+/// A leaf block in a list item is asked about every blank line, though
+/// the lists around it have nothing left to learn from the second.
+#[test]
+fn a_block_in_a_list_sees_every_blank_line() {
+    struct Counts(Arc<Mutex<Vec<String>>>);
+    impl Extension for Counts {
+        fn name(&self) -> &'static str {
+            "block"
+        }
+        fn kinds(&self) -> Vec<KindDecl> {
+            vec![KindDecl {
+                kind: "block".to_owned(),
+                container: true,
+                inline_text: false,
+                attrs: Vec::new(),
+            }]
+        }
+        fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+            if ctx.line() == b"%%" {
+                ctx.open_extension("block", Box::new(()));
+            }
+        }
+        fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+            let line = String::from_utf8_lossy(ctx.line()).into_owned();
+            self.0.lock().unwrap().push(line);
+            ContinueOutcome::Continue
+        }
+    }
+    for source in [
+        "- %%\n\n\n\n  a",
+        "- - %%\n\n\n\n    a",
+        "> 1. %%\n>\n>\n>\n>    a",
+    ] {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let mut options = Options::new();
+        options.extension(Arc::new(Counts(lines.clone())));
+        parse_with(source, &options);
+        assert_eq!(*lines.lock().unwrap(), ["", "", "", "a"], "{source:?}");
+    }
+}
