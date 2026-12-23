@@ -288,3 +288,20 @@ fn text_kept_in_front_of_a_table_maps_around_escaped_pipes() {
         ]
     );
 }
+
+/// A task item with nothing after its box still covers the box.
+#[test]
+fn an_empty_task_item_covers_its_box() {
+    let mut options = Options::new();
+    options.extension(zmark_ext::tasklist());
+    for source in ["- [ ] ", "1. [x]\t ", "-   [ ]  "] {
+        let document = parse_with(source, &options);
+        let list = document.arena.children(document.root)[0];
+        let item = document.arena.children(list)[0];
+        assert!(!document.arena.attrs(item).is_empty(), "{source:?}");
+        for id in [list, item] {
+            let span = document.arena.span(id);
+            assert_eq!((span.start, span.end), (0, source.len()), "{source:?}");
+        }
+    }
+}

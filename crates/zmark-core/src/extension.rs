@@ -1407,9 +1407,10 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
         self.inner.line()
     }
 
-    /// Whether the line is blank: only spaces and tabs remain.
+    /// Whether the line is blank: only spaces and tabs remain. The
+    /// parser asks no hook about such a line, so this is always false.
     pub fn line_blank(&self) -> bool {
-        self.inner.line_blank()
+        false
     }
 
     /// Whether the line's first non-space byte sits four or more

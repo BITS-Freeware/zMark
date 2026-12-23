@@ -47,3 +47,18 @@ regression case (`*𑙠*\u{b55}**`) is saved in the proptest regressions file.
 The cost is O(lines) bookkeeping at parse time; the iai instruction gate
 (0031) will catch any significant regression, and a re-baseline follows the
 0031 procedure if the gate trips.
+
+## Amendment (2026-12-23): no tab reaches a leaf's text
+
+Every caller moves past a line's indentation before it adds the line to
+a paragraph, so the rest of the line never starts inside a tab, and
+nothing else kept a map with one. `LineAnchor` no longer has `tab_span`
+and `lin_start`: `src_start` is the source offset of the line's first
+byte, and the rest follow on from it or come from `nul_map`. Mutation
+testing found this: no test could tell the tab arithmetic from a wrong
+one, because it never ran.
+
+A list item's span ends at the end of its marker's line, or later. It
+used to add up the padding after the marker, but the scan for the
+content's column stops after five columns, and a hook that takes a
+prefix off the line, as the task list does, was not counted.

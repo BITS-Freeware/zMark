@@ -310,6 +310,38 @@ fn list_item_padding_with_a_tab_stays_inside_the_source() {
     }
 }
 
+#[test]
+fn an_empty_item_covers_its_marker_and_all_its_padding() {
+    // The scan for the content's column stops after five columns, and
+    // the item's span used to stop there with it.
+    for item in [
+        "-",
+        "- ",
+        "-     ",
+        "-      ",
+        "-          ",
+        "1.\t\t\t",
+        "+ \t \t ",
+    ] {
+        for (src, at) in [
+            (item.to_owned(), 0),
+            (format!("{item}\n\nx"), 0),
+            (format!("> 1. {item}\r\nx"), 5),
+        ] {
+            let doc = parse_document(&src);
+            let empty = doc
+                .arena
+                .iter()
+                .find(|&id| {
+                    matches!(doc.arena.kind(id), Node::Item(_)) && doc.arena.children(id).is_empty()
+                })
+                .expect("the item is there, and empty");
+            let span = doc.arena.span(empty);
+            assert_eq!((span.start, span.end), (at, at + item.len()), "{src:?}");
+        }
+    }
+}
+
 /// Every node under `id`, with the source its span covers, depth first.
 fn covered<'a>(src: &'a str, doc: &Document<'_>, id: NodeId, out: &mut Vec<(String, &'a str)>) {
     for &child in doc.arena.children(id) {

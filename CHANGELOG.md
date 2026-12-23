@@ -482,6 +482,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- An empty list item's span covers all the spaces and tabs after its
+  marker, and a task list item's its box. It ended after five columns,
+  or before the box.
+- A block that a hook makes with `convert_paragraph`, keeping all of the
+  paragraph's text in front, starts at the hook's own line. Its span had
+  covered the paragraph in front of it too.
 - A carriage return alone ends a line for the CommonMark writer and for
   `zmark check`'s line numbers, as it does for the parser. The writer
   took text it copies from such a source from the wrong line, and wrote
