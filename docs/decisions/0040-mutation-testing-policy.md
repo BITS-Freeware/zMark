@@ -23,7 +23,7 @@ M8's gate calls for a mutation pass over the parser core with every survivor tri
 
 The runs before 1.0.0 cover every Rust crate, about 8,500 mutants, which one machine at two jobs would take days over. `.github/workflows/deep.yml` runs them in shards on GitHub's machines instead, which replaces the wrapper, the serialized runs, and the excludes by name:
 
-- Each shard is a machine of its own with two jobs, a 240-second limit, and a limit on memory: on a process's addresses, or, where the WebAssembly runtime reserves far more than it uses, on what a test process holds.
+- Each shard is a machine of its own with two jobs, a 240-second limit, and 12 GB of memory for all of the run's processes: past it the kernel stops the largest, the test that grew.
 - Tests that measure time are left out by name, so no catch depends on a clock.
 - A crate is judged by its own tests and those of the crates built on it.
 - Verdicts gain two kinds. REMOVED: the survivor showed code that no input reaches or that changes nothing, and the code is gone. FIXED: it showed a bug.

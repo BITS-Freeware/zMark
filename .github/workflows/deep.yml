@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
     inputs:
       groups:
-        description: Mutation groups to run, by name and separated by spaces; all when empty, none for "none"
+        description: Mutation groups to run, by name and separated by spaces, one part of one as "loader:4"; all when empty, none for "none"
         default: ""
       targets:
         description: Fuzz targets to run, separated by spaces; all when empty, none for "none"
@@ -37,8 +37,8 @@ jobs:
     steps:
       - id: plan
         env:
-          GROUPS_WANTED: ${{ inputs.groups || 'none' }}
-          TARGETS_WANTED: ${{ inputs.targets || 'edit_sequence' }}
+          GROUPS_WANTED: ${{ inputs.groups || 'loader:1 loader:4 core core-simd incremental writer' }}
+          TARGETS_WANTED: ${{ inputs.targets || 'none' }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json
@@ -71,17 +71,17 @@ jobs:
           if wanted == ["none"]:
               groups = []
           elif wanted:
-              assert set(wanted) <= {group[0] for group in groups}, wanted
-              groups = [group for group in groups if group[0] in wanted]
-          wanted = os.environ["TARGETS_WANTED"].split()
-          if wanted == ["none"]:
+              assert {name.split(":")[0] for name in wanted} <= {group[0] for group in groups}, wanted
+          fuzz = os.environ["TARGETS_WANTED"].split()
+          if fuzz == ["none"]:
               targets = []
-          elif wanted:
-              assert set(wanted) <= set(targets), wanted
-              targets = wanted
+          elif fuzz:
+              assert set(fuzz) <= set(targets), fuzz
+              targets = fuzz
           include = [
               {"group": g, "packages": p, "tests": t, "flags": f, "shard": s, "shards": n}
               for g, p, t, f, n in groups for s in range(n)
+              if not wanted or g in wanted or f"{g}:{s}" in wanted
           ]
           print("mutants=" + json.dumps({"include": include}))
           print("targets=" + json.dumps(targets))
@@ -114,27 +114,22 @@ jobs:
           FLAGS: ${{ matrix.flags }}
         run: |
           # A mutant can make a test allocate without bound (decision
-          # 0040), fast enough to take the runner down: no process gets
-          # more than 6 GB of addresses. The WebAssembly runtime reserves
-          # far more than it uses, so its tests are stopped by what they
-          # hold instead, as soon as that is seen.
-          guard=
-          case "${{ matrix.group }}" in
-            loader|ffi)
-              (while sleep 1; do
-                 ps -eo pid=,rss=,args= | awk '$2 > 3000000 && /\/debug\/deps\// {print $1}' | xargs -r kill -9
-               done) &
-              guard=$! ;;
-            *) ulimit -v 6000000 ;;
-          esac
+          # 0040), fast enough to take the runner down. All of the run's
+          # processes share 12 GB, and the kernel stops the largest one
+          # when they pass it: the test that grew.
+          bounded() {
+            sudo -E env "PATH=$PATH" "HOME=$HOME" \
+              systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" \
+              --property=MemoryMax=12G --property=MemorySwapMax=0 --property=OOMPolicy=continue \
+              "$@"
+          }
           set -f
           set -- --shard ${{ matrix.shard }}/${{ matrix.shards }} --jobs 2 --timeout 240 $FLAGS
           for p in $PACKAGES; do set -- "$@" --package "$p"; done
           for t in $TESTS; do set -- "$@" --test-package "$t"; done
           code=0
-          cargo mutants "$@" --output "$RUNNER_TEMP/out" --no-times --colors never \
+          bounded cargo mutants "$@" --output "$RUNNER_TEMP/out" --no-times --colors never \
             -- -- --skip scale_linearly --skip scales_linearly --skip costs_the_same || code=$?
-          if [ -n "$guard" ]; then kill "$guard" || true; fi
           cd "$RUNNER_TEMP/out/mutants.out"
           wc -l caught.txt missed.txt timeout.txt unviable.txt
           sed 's/^/SURVIVED /' missed.txt
