@@ -482,6 +482,17 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- An incremental update after whole blocks were deleted reparses nothing
+  after them. It had reparsed to the end of the document, or the whole
+  document when it held definitions and brackets.
+- The CommonMark writer's one pass, without its check, writes more
+  documents right: a thematic break right after its own bullet, a list
+  beside one copied from the source, a line break written as a
+  character reference beside emphasis, a bare link in a link's text,
+  and indented raw HTML in lists and quotes.
+- The delimiters of a loaded extension's span that may not cross lines,
+  when they turn back into text, have their own spans. They had an empty
+  one at the start of the document.
 - The mdast export takes time in proportion to the document. A list
   followed by lines of block quote marks was compared with every list
   and block around it: 2,000 nested lists before 2,000 such lines, 8 KB,

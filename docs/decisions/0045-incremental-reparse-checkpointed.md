@@ -290,3 +290,13 @@ Decision 0050 extends the fast path to documents parsed with
 block-local extensions and fixes two window bugs this design shipped
 with: a window that ended while a fence was still open, and a window
 that started after its first line's indentation.
+
+## Amendment (1.0.0)
+
+A window may be empty. When whole blocks are deleted, nothing is left
+to reparse between the prefix and the next block; the search for the
+window's end stopped there, and the update reparsed to the end of the
+document. It now tries only the next block's first line, which must
+still start a block. `windows.golden` records how many lines each
+update offers to a counting extension, so a window that grows at its
+end shows, as one that grows at its start already did.

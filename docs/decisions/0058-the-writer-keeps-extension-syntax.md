@@ -84,3 +84,21 @@ Two problems have no local answer.
 - A cargo-fuzz target, `round_trip`, checks the round trip and
   idempotence with every built-in, the GFM set or none, in the CI fuzz
   job and in the hour-long local runs.
+
+## Amendment (1.0.0)
+
+Before 1.0.0, the writer's one pass was run without its check over
+every kind of document `written.rs` generates, 600,000 of each, and
+its systematic mistakes were fixed. What the check is still for:
+
+- runs of emphasis and extension delimiters tangled in one another,
+  such as `*******b****a*`, about 5 in 1,000 documents made of nothing
+  else;
+- an emphasized bare link right after a letter;
+- indented raw HTML after a description, or after a list whose last
+  item is empty.
+
+The check copies the source of such a block, and over 20 million
+documents its text always read back the same. `written.golden` marks
+the texts one pass gets wrong with `WRONG`, so a change that adds one
+shows.
