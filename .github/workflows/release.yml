@@ -81,9 +81,12 @@ jobs:
           - name: linux-aarch64
             os: ubuntu-24.04-arm
             args: --zig --compatibility manylinux2014
-          # One universal2 wheel serves Apple silicon and Intel Macs.
+          # One universal2 wheel serves Apple silicon and Intel Macs. It is
+          # built on Intel, because GitHub often has no Apple silicon
+          # machine free and then cancels the job; CI's macOS job runs
+          # every test on Apple silicon.
           - name: macos-universal2
-            os: macos-latest
+            os: macos-26-intel
             args: --target universal2-apple-darwin
             targets: x86_64-apple-darwin aarch64-apple-darwin
           - name: windows-x86_64
@@ -181,8 +184,9 @@ jobs:
             os: ubuntu-latest
           - platform: linux-aarch64
             os: ubuntu-24.04-arm
+          # On Intel for the reason the macOS wheel is.
           - platform: macos-universal
-            os: macos-latest
+            os: macos-26-intel
           - platform: windows-x86_64
             os: windows-latest
     steps:
@@ -215,7 +219,8 @@ jobs:
 
   swift:
     name: Swift XCFramework
-    runs-on: macos-latest
+    # On Intel for the reason the macOS wheel is.
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Rust (stable)
