@@ -3,7 +3,6 @@
 //! temporary directory and runs the compiled binary against them, the
 //! way a user would.
 
-use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -360,24 +359,27 @@ fn ext_check_reports_a_spec_without_examples() {
 
 #[test]
 fn ext_check_prints_at_most_ten_failing_examples_in_full() {
-    let temp = TempDir::new("cap");
-    let mut examples = String::new();
-    for number in 0..12 {
-        let _ = std::write!(
-            &mut examples,
-            "{}",
-            example(&format!("word {number}"), "<p>incorrect</p>")
+    let checked = |count: usize| {
+        let temp = TempDir::new(&format!("cap-{count}"));
+        let mut examples = String::new();
+        for number in 0..count {
+            examples += &example(&format!("word {number}"), "<p>incorrect</p>");
+        }
+        let alpha = package(
+            temp.path(),
+            "alpha",
+            &highlight_manifest("alpha", ""),
+            &spec(&examples),
         );
-    }
-    let alpha = package(
-        temp.path(),
-        "alpha",
-        &highlight_manifest("alpha", ""),
-        &spec(&examples),
-    );
-    let output = run_cli(["ext", "check", alpha.to_str().unwrap()]);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = stderr_of(&output);
+        let output = run_cli(["ext", "check", alpha.to_str().unwrap()]);
+        assert_eq!(output.status.code(), Some(1));
+        stderr_of(&output)
+    };
+    let stderr = checked(10);
+    assert!(stderr.contains("passed 0 of 10"), "{stderr}");
+    assert!(stderr.contains("example 10"), "{stderr}");
+    assert!(!stderr.contains("more"), "{stderr}");
+    let stderr = checked(12);
     assert!(stderr.contains("passed 0 of 12"), "{stderr}");
     assert!(stderr.contains("... and 2 more"), "{stderr}");
     assert!(!stderr.contains("example 11"), "{stderr}");

@@ -85,7 +85,8 @@ mod tests {
     /// Compares works on a clock that only they move: what one takes in
     /// each of its rounds, in milliseconds.
     fn compared(first: impl Fn(usize) -> u64, second: impl Fn(usize) -> u64) -> Result<(), String> {
-        let now = Cell::new(Duration::ZERO);
+        // Not zero: only the time since the start counts.
+        let now = Cell::new(Duration::from_secs(20));
         let work = |takes: &dyn Fn(usize) -> u64, round: &mut usize| {
             *round += 1;
             now.set(now.get() + Duration::from_millis(takes(*round)));
@@ -114,6 +115,15 @@ mod tests {
         assert_eq!(compared(|_| 2, |_| 49), Ok(()));
         // Faster than the clock can tell.
         assert_eq!(compared(|_| 0, |_| 0), Ok(()));
+    }
+
+    /// Both are measured the same number of times, and no more than it
+    /// takes.
+    #[test]
+    fn each_work_runs_in_every_round() {
+        let (mut first, mut second) = (0, 0);
+        assert_linear("nothing", || first += 1, || second += 1);
+        assert_eq!((first, second), (FEWEST_ROUNDS, FEWEST_ROUNDS));
     }
 
     #[test]

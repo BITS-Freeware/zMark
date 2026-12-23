@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use zmark_core::extension::{Extension, Incremental, OptionDecl, OptionValue, SLOT_MARK};
 use zmark_ffi::safe::{
@@ -356,6 +356,37 @@ fn a_render_the_engine_runs_has_an_instance_of_its_own() {
     let html = || zmark_core::basic_html::render_with(&document, &options);
     assert_eq!(html(), "<hr />\n");
     assert_eq!(html(), "<own />\n");
+}
+
+/// A render inside a render's hook that fails leaves the outer one going.
+#[test]
+fn a_render_inside_a_render_fails_alone() {
+    static OPTIONS: OnceLock<zmark_core::extension::Options> = OnceLock::new();
+    let host = HostExtension::from_hooks(
+        "host".to_string(),
+        vec![],
+        vec![],
+        hooks(|built| {
+            built.render_kinds = vec!["thematic_break".to_string(), "block_quote".to_string()];
+            built.render_kind = Some(Box::new(|node, _, _: &[(String, String)]| {
+                if node.kind == "block_quote" {
+                    return Err("no".to_string());
+                }
+                let options = OPTIONS.get().expect("set before the first render");
+                let inner = zmark_core::parser::parse_with("> a\n", options);
+                Ok(Some(zmark_core::basic_html::render_with(&inner, options)))
+            }));
+        }),
+    )
+    .unwrap();
+    let mut options = zmark_core::extension::Options::new();
+    options.extension(Arc::new(host));
+    let options = OPTIONS.get_or_init(|| options);
+    let document = zmark_core::parser::parse_with("---\n\n---\n", options);
+    assert_eq!(
+        zmark_core::basic_html::render_with(&document, options),
+        "<blockquote>\n<p>a</p>\n</blockquote>\n".repeat(2)
+    );
 }
 
 /// A panic in a hook is a failure with the panic's message.
