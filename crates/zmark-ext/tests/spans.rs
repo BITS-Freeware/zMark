@@ -355,3 +355,53 @@ fn text_kept_in_front_of_a_table_ends_with_its_line() {
         .collect();
     assert_eq!(places, ["a  ", "| b |\n|---|"]);
 }
+
+/// The same over documents strung together from block starts and their
+/// content, where a block ends a container it is the last content of.
+#[test]
+fn every_block_span_encloses_its_children_in_generated_documents() {
+    const PIECES: [&str; 20] = [
+        "a",
+        " ",
+        "\n",
+        "\n",
+        "\n\n",
+        "> ",
+        "- ",
+        "1. ",
+        "# h",
+        "---",
+        "***",
+        "  ",
+        "    ",
+        "\t",
+        "# ",
+        "```",
+        ": x",
+        "[^1]: ",
+        "|a|\n|-|\n",
+        "[a]: b",
+    ];
+    // xorshift64, seeded so that a failure repeats.
+    let mut state = 0x1234_u64;
+    let mut below = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % limit
+    };
+    let plain = Options::new();
+    let mut every = Options::new();
+    for extension in zmark_ext::by_name("all").expect("the bundle exists") {
+        every.extension(extension);
+    }
+    for _ in 0..30_000 {
+        let count = 2 + below(9);
+        let source: String = (0..count).map(|_| PIECES[below(PIECES.len())]).collect();
+        for options in [&plain, &every] {
+            if let Err(violation) = check(&parse_with(&source, options), &source) {
+                panic!("{source:?}: {violation}");
+            }
+        }
+    }
+}
