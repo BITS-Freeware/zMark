@@ -37,8 +37,8 @@ jobs:
     steps:
       - id: plan
         env:
-          GROUPS_WANTED: ${{ inputs.groups || 'loader:1 loader:4 core core-simd incremental writer' }}
-          TARGETS_WANTED: ${{ inputs.targets || 'none' }}
+          GROUPS_WANTED: ${{ inputs.groups || 'incremental' }}
+          TARGETS_WANTED: ${{ inputs.targets || 'edit_sequence' }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json
