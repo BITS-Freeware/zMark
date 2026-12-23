@@ -35,7 +35,9 @@ trap 'rm -rf "$tmp"' EXIT
 slice_name() {
     case $1 in
     *-darwin) printf '%s\n' 'macos' ;;
-    *-apple-ios-sim) printf '%s\n' 'ios-sim' ;;
+    # Rust's x86_64-apple-ios is the simulator on an Intel Mac: no
+    # device has that architecture.
+    *-apple-ios-sim | x86_64-apple-ios) printf '%s\n' 'ios-sim' ;;
     *-apple-ios) printf '%s\n' 'ios' ;;
     *) printf '%s\n' 'unknown' ;;
     esac
@@ -80,12 +82,11 @@ for slice in $slices; do
         triples="$triples $triple"
     done
     # Slice directory: platform, then the architectures.
-    archlist=''
+    archs=''
     for triple in $triples; do
-        archlist="$archlist $(arch_of "$triple")"
+        archs="$archs $(arch_of "$triple")"
     done
-    archlist=$(printf '%s' "$archlist" | sed 's/^ //; s/ /_/g')
-    dir="$dirprefix-$archlist"
+    dir="$dirprefix-$(printf '%s' "$archs" | sed 's/^ //; s/ /_/g')"
     [ -n "$variant" ] && dir="$dir-$variant"
 
     mkdir -p "$dest/$dir/Headers"
@@ -115,7 +116,7 @@ EOF
     # PropertyListDecoder, and Foundation only reads XML or binary
     # plists (JSON plists are write-only).
     tab=$(printf '\t')
-    archtags=$(for a in $(printf '%s' "$archlist" | tr '_' ' '); do
+    archtags=$(for a in $archs; do
         printf '%s%s\n' "$tab$tab$tab$tab" "<string>$a</string>"
     done)
     {
@@ -129,7 +130,7 @@ EOF
         printf '%s\n' "$tab<string>$libname</string>"
         printf '%s\n' "$tab<key>SupportedArchitectures</key>"
         printf '%s\n' "$tab<array>"
-        printf '%s' "$archtags"
+        printf '%s\n' "$archtags"
         printf '%s\n' "$tab</array>"
         printf '%s\n' "$tab<key>SupportedPlatform</key>"
         printf '%s\n' "$tab<string>$platform</string>"
@@ -154,7 +155,7 @@ EOF
         printf '%s\n' "$tab$tab$tab<string>$libname</string>"
         printf '%s\n' "$tab$tab$tab<key>SupportedArchitectures</key>"
         printf '%s\n' "$tab$tab$tab<array>"
-        printf '%s' "$archtags"
+        printf '%s\n' "$archtags"
         printf '%s\n' "$tab$tab$tab</array>"
         printf '%s\n' "$tab$tab$tab<key>SupportedPlatform</key>"
         printf '%s\n' "$tab$tab$tab<string>$platform</string>"
