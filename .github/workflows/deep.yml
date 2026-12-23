@@ -1,0 +1,138 @@
+name: Deep checks
+
+# The checks too long for every push: mutation testing of every crate
+# (decision 0040's policy, split into shards) and an hour of fuzzing per
+# target. Started by hand before a release or after a change to the
+# engine; results go to TESTING.md. A mutation shard fails only when it
+# could not run: survivors are listed in its log and its artifact, and
+# get a verdict in docs/testing/.
+
+on:
+  push:
+    branches: [claude/project-thread-wo7j7t]
+    paths: [.github/workflows/deep.yml]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  DEEP_REF: 138432df40f1fac4af289be346deab624c5ab085
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    outputs:
+      mutants: ${{ steps.plan.outputs.mutants }}
+    steps:
+      - id: plan
+        run: |
+          python3 - >> "$GITHUB_OUTPUT" <<'EOF'
+          import json
+          # name, mutated package(s), packages whose tests judge, extra flags, shards
+          groups = [
+              ("core", "zmark-core", "zmark-core zmark-ext zmark-incremental zmark-json zmark-mdast zmark-writer", "", 24),
+              ("ext", "zmark-ext", "zmark-ext zmark-incremental zmark-mdast zmark-writer", "", 8),
+              ("incremental", "zmark-incremental", "zmark-incremental", "", 3),
+              ("writer", "zmark-writer", "zmark-writer", "", 5),
+              ("exports", "zmark-json zmark-mdast", "zmark-json zmark-mdast", "", 3),
+              ("simd", "zmark-simd", "zmark-simd", "--exclude **/aarch64.rs", 1),
+              ("loader", "zmark-ext-loader", "zmark-ext-loader", "--all-features", 8),
+              ("ffi", "zmark-ffi", "zmark-ffi", "", 4),
+          ]
+          include = [
+              {"group": g, "packages": p, "tests": t, "flags": f, "shard": s, "shards": n}
+              for g, p, t, f, n in groups for s in range(n)
+          ]
+          print("mutants=" + json.dumps({"include": include}))
+          EOF
+
+  mutants:
+    name: Mutants (${{ matrix.group }} ${{ matrix.shard }}/${{ matrix.shards }})
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      # Leaves room for the other workflows' jobs.
+      max-parallel: 14
+      matrix: ${{ fromJson(needs.plan.outputs.mutants) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.DEEP_REF }}
+      - name: Install Rust and cargo-mutants
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          cargo install --locked cargo-mutants@27.1.0
+      - name: Run
+        env:
+          # Smaller test binaries link faster; nothing reads the symbols.
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          PACKAGES: ${{ matrix.packages }}
+          TESTS: ${{ matrix.tests }}
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          # A mutant can make a test allocate without bound (decision
+          # 0040): stop any test process past 5 GB.
+          (while sleep 1; do
+             ps -eo pid=,rss=,args= | awk '$2 > 5000000 && /\/debug\/deps\// {print $1}' | xargs -r kill -9
+           done) &
+          guard=$!
+          set -f
+          set -- --shard ${{ matrix.shard }}/${{ matrix.shards }} --jobs 2 --timeout 240 $FLAGS
+          for p in $PACKAGES; do set -- "$@" --package "$p"; done
+          for t in $TESTS; do set -- "$@" --test-package "$t"; done
+          code=0
+          cargo mutants "$@" --output "$RUNNER_TEMP/out" --no-times --colors never \
+            -- -- --skip scale_linearly --skip scales_linearly --skip costs_the_same || code=$?
+          kill "$guard" || true
+          cd "$RUNNER_TEMP/out/mutants.out"
+          wc -l caught.txt missed.txt timeout.txt unviable.txt
+          sed 's/^/SURVIVED /' missed.txt
+          sed 's/^/TIMEOUT /' timeout.txt
+          # 2: some survived; 3: some timed out. Both are results.
+          case "$code" in 0|2|3) exit 0 ;; *) exit "$code" ;; esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mutants-${{ matrix.group }}-${{ matrix.shard }}
+          path: |
+            ${{ runner.temp }}/out/mutants.out/*.txt
+            ${{ runner.temp }}/out/mutants.out/outcomes.json
+
+  fuzz:
+    name: Fuzz an hour (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        target: [to_html, parse_document, parse_with_extension, parse_manifest,
+          load_component, round_trip, edit_sequence, exports, safe_preset,
+          load_package, host_boundary, simd_scan]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.DEEP_REF }}
+      - name: Install Rust nightly and cargo-fuzz
+        run: |
+          rustup toolchain install nightly --profile minimal --no-self-update
+          rustup default nightly
+          cargo install --locked cargo-fuzz@0.13.2
+      - name: Run (an hour on four cores)
+        working-directory: fuzz
+        run: |
+          mkdir -p corpus/${{ matrix.target }}
+          cp seeds/${{ matrix.target }}/* corpus/${{ matrix.target }}/
+          cargo fuzz run ${{ matrix.target }} --jobs 4 -- -max_total_time=3600 -max_len=4096 2>&1 | tail -n 300
+          exit "${PIPESTATUS[0]}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            fuzz/artifacts
