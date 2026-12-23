@@ -58,31 +58,46 @@ pub(crate) fn render_reusing(
     render_into(document, options, scratch, out, None);
 }
 
+/// What [`render_fused`] scans the leaves with.
+pub(crate) struct LeafScan<'a> {
+    /// What the document parsed with
+    /// ([`Options::begin_parse`](crate::extension::Options::begin_parse)),
+    /// whose inline hooks the scan calls.
+    pub(crate) parsing: &'a crate::extension::Options,
+    /// The parse's inline session, whose buffers the scan reuses.
+    pub(crate) inline: &'a mut crate::inline::InlineSession,
+    /// The parse's buffer for a leaf's joined lines.
+    pub(crate) join: &'a mut String,
+    /// The leaves left to scan, one bit per node id, when extensions had
+    /// the parse put the others in the tree; `None` scans every leaf
+    /// (decision 0089).
+    pub(crate) deferred: Option<&'a [u64]>,
+}
+
 /// Renders a document whose leaf blocks kept their text
 /// ([`parse_blocks_reusing`](crate::parser::parse_blocks_reusing)) like
 /// [`render_reusing`] renders the document a full parse makes: each
 /// leaf's inline content parses as the leaf renders, straight into the
-/// output, with `inline` and `join` the parse's own buffers (decision
-/// 0088).
-///
-/// `deferred` holds the leaves left to scan, one bit per node id, when
-/// extensions had the parse put the others in the tree; `None` scans
-/// every leaf (decision 0089).
+/// output (decision 0088).
 pub(crate) fn render_fused(
     document: &crate::parser::Document<'_>,
     options: &crate::extension::Options,
     scratch: &mut Scratch,
     out: &mut String,
-    inline: &mut crate::inline::InlineSession,
-    join: &mut String,
-    deferred: Option<&[u64]>,
+    leaves: LeafScan<'_>,
 ) {
+    let LeafScan {
+        parsing,
+        inline,
+        join,
+        deferred,
+    } = leaves;
     let fused = Fused {
         session: inline,
         join,
         link_defs: &document.link_defs,
-        extensions: (!options.is_empty()).then(|| options.extensions()),
-        dispatch: &options.prepared().dispatch,
+        extensions: (!parsing.is_empty()).then(|| parsing.extensions()),
+        dispatch: &parsing.prepared().dispatch,
         deferred,
     };
     render_into(document, options, scratch, out, Some(fused));
@@ -111,7 +126,7 @@ impl Fused<'_> {
 
 fn render_into<'a>(
     document: &'a crate::parser::Document<'_>,
-    options: &'a crate::extension::Options,
+    options: &crate::extension::Options,
     scratch: &mut Scratch,
     out: &mut String,
     fused: Option<Fused<'a>>,
@@ -122,6 +137,11 @@ fn render_into<'a>(
     // sizing the output once up front saves the copies of growing it.
     let source_len = document.arena.span(document.root).len();
     out.reserve(source_len + source_len / 4 + 64);
+    // The render's own instances of the extensions, held for as long as
+    // the render: another render of the same options, on another thread
+    // or inside one of this one's hooks, gets others (decision 0093).
+    let run = options.begin_render();
+    let options: &crate::extension::Options = &run;
     let prepared = options.prepared();
     let mut renderer = Renderer {
         arena: &document.arena,
@@ -148,9 +168,6 @@ fn render_into<'a>(
         linkers: &prepared.linkers,
         stand_in: None,
     };
-    for extension in options.extensions() {
-        extension.begin_render();
-    }
     let roots = document.arena.children(document.root);
     let stack = &mut scratch.stack;
     stack.clear();
@@ -323,7 +340,7 @@ pub(crate) struct Renderer<'a> {
     pub(crate) extensions: &'a [std::sync::Arc<dyn crate::extension::Extension>],
     /// The registered extensions that filter raw HTML output; empty
     /// when none do, which keeps raw literals on their verbatim path.
-    pub(crate) filters: &'a [std::sync::Arc<dyn crate::extension::Extension>],
+    pub(crate) filters: &'a [usize],
     /// The fenced-code highlighter, `None` by default: every fenced
     /// block then renders as plain escaped code.
     pub(crate) highlighter: Option<std::sync::Arc<dyn crate::extension::CodeHighlighter>>,
@@ -486,7 +503,7 @@ impl<'a> Renderer<'a> {
             let allowed = self
                 .filters
                 .iter()
-                .all(|extension| extension.html_filter(&bytes[at..]));
+                .all(|&index| self.extensions[index].html_filter(&bytes[at..]));
             self.out.push_str(if allowed { "<" } else { "&lt;" });
             start = at + 1;
         }

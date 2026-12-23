@@ -12,9 +12,11 @@ use std::sync::Arc;
 use zmark_core::Session;
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::{
-    AttrValue, CoreNode, Extension, InlineTriggerCtx, KindDecl, Name, Options, OverrideChildren,
-    RawHtml, StreamNode, TextLink,
+    AttrValue, BlockContinueCtx, BlockStartCtx, ContinueOutcome, CoreNode, ExtNode, Extension,
+    InlineTriggerCtx, KindDecl, Name, Options, OverrideChildren, RawHtml, RenderedChild,
+    StreamNode, TextLink,
 };
+use zmark_core::node::Node;
 use zmark_core::parser::parse_with;
 
 const CORE_SPEC: &str = include_str!("../../../spec/spec.txt");
@@ -530,5 +532,112 @@ proptest! {
         let mut session = Session::new();
         let html = session.to_html(&src, &options).expect("no limit set");
         prop_assert_eq!(html, tree_html(&src, &options));
+    }
+}
+
+/// A line `!kind text` is a block of that kind holding the text. All
+/// three kinds render their children between marks, each in a way that
+/// needs them in the tree: `buffered` through `render`, `hooked`
+/// through `render_kind`, and `literal` because it declares no inline
+/// content, so text right inside it renders nothing.
+struct Panels;
+
+const PANELS: [&str; 3] = ["buffered", "hooked", "literal"];
+
+impl Extension for Panels {
+    fn name(&self) -> &str {
+        "panels"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        PANELS
+            .map(|kind| KindDecl {
+                kind: kind.to_owned(),
+                container: false,
+                inline_text: kind != "literal",
+                attrs: Vec::new(),
+            })
+            .to_vec()
+    }
+
+    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        let line = String::from_utf8_lossy(ctx.line()).into_owned();
+        let Some((kind, text)) = line.strip_prefix('!').and_then(|rest| rest.split_once(' '))
+        else {
+            return;
+        };
+        let Some(kind) = PANELS.iter().find(|name| **name == kind) else {
+            return;
+        };
+        let panel = ctx.open_extension(*kind, Box::new(()));
+        let arena = ctx.arena();
+        let text = arena.alloc(Node::Text(text.to_owned().into()), arena.span(panel));
+        arena.push_child(panel, text);
+    }
+
+    fn try_continue(&self, _ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+        ContinueOutcome::Close
+    }
+
+    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
+        out.push_str(&format!("<{}>", node.kind.as_str()));
+        for child in children {
+            out.push_str(&child.html);
+        }
+        out.push_str("</>\n");
+    }
+
+    fn stream_kinds(&self) -> Vec<String> {
+        vec!["hooked".to_owned(), "literal".to_owned()]
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        out.push_str(&format!("<{}>", node.node().kind.as_str()));
+    }
+
+    fn render_close(&self, _node: StreamNode<'_>, out: &mut String) {
+        out.push_str("</>\n");
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["hooked".to_owned()]
+    }
+
+    fn render_kind(
+        &self,
+        _node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        out.push_str("<render_kind>");
+        while children.render_next(out) {
+            out.push('|');
+        }
+        out.push_str("</>\n");
+        true
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_block_whose_rendering_needs_its_children_takes_the_tree() {
+    let inputs = strings(&[
+        "!buffered one *two* `three`\n",
+        "!hooked one *two* `three`\n",
+        "!literal one *two* `three`\n",
+    ]);
+    let mut options = gfm();
+    options.extension(Arc::new(Panels));
+    assert_same(&inputs, &options);
+    let expected = [
+        "<buffered>one <em>two</em> <code>three</code></>\n",
+        "<render_kind>one |<em>two</em>| |<code>three</code>|</>\n",
+        "<literal></>\n",
+    ];
+    for (source, expected) in inputs.iter().zip(expected) {
+        assert_eq!(tree_html(source, &options), expected);
     }
 }

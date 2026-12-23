@@ -353,7 +353,9 @@ typedef struct zmark_option_value {
  * value of every option the vtable declares, in declaration order
  * (the default, or the value `zmark_options_set_option` set). The
  * values are borrowed for the call. Negative return rejects the
- * parse — the extension latches and declines.
+ * parse — the extension latches and declines. Another parse with the
+ * same extension may begin before this one ends, on another thread or
+ * from inside a hook: state behind `ctx` must keep them apart.
  */
 typedef int32_t (*zmark_hook_init)(void *ctx,
                                    const struct zmark_option_value *options,
@@ -678,8 +680,10 @@ typedef int32_t (*zmark_hook_render_kind)(void *ctx,
 
 /**
  * `begin-render`: called once at the start of every render, before
- * any node renders, so the host can reset what it collects during a
- * render. Returns `0`, or negative on failure.
+ * any node renders, so the host can start what it collects during a
+ * render. A render on another thread, or one a hook starts, may run
+ * before this one ends: what `ctx` collects is kept per render.
+ * Returns `0`, or negative on failure.
  */
 typedef int32_t (*zmark_hook_begin_render)(void *ctx);
 

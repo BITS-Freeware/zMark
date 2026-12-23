@@ -207,7 +207,6 @@ fn every_dangerous_scheme_is_suppressed_in_links_and_images() {
 // - :318:13 delete Node::Text arm: the catch-all `_ => {}` below it is
 //   behaviorally identical for Text (block-level text renders nothing);
 //   a run-6 catch was a timing flake, converged reruns miss it.
-//   (caught-once flake; see TESTING.md convergence notes)
 
 #[test]
 fn every_extension_listing_a_kind_is_offered_it_once() {

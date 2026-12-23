@@ -222,7 +222,21 @@ impl serde::Serialize for Json {
 
 #[cfg(test)]
 mod tests {
-    use super::Number;
+    use super::{Json, Number};
+
+    #[test]
+    fn a_value_reads_back_as_what_it_is() {
+        let object = Json::object([("b", Json::from("text")), ("a", vec![Json::Null].into())]);
+        let members = object.as_object().expect("an object");
+        let keys: Vec<&str> = members.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["a", "b"]);
+        assert_eq!(object.get("b").and_then(Json::as_str), Some("text"));
+        assert_eq!(object.get("a"), Some(&Json::Array(vec![Json::Null])));
+        assert_eq!(object.get("c"), None);
+        assert_eq!(object.as_str(), None);
+        let text = Json::from("text");
+        assert_eq!((text.as_object(), text.get("a")), (None, None));
+    }
 
     /// Each value has one representation, whichever type it came from.
     #[test]

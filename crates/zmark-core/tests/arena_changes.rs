@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use zmark_core::arena::{Arena, NodeId};
-use zmark_core::extension::AttrValue;
+use zmark_core::extension::{AttrValue, Name};
 use zmark_core::node::Node;
 use zmark_core::span::Span;
 
@@ -74,6 +74,38 @@ fn each_kind_of_net_change_is_reported_once_in_first_touch_order() {
 }
 
 #[test]
+fn every_changed_node_of_many_is_reported() {
+    let mut arena = Arena::new();
+    let nodes: Vec<NodeId> = (0..300)
+        .map(|_| arena.alloc(Node::Paragraph, Span::new(0, 1)))
+        .collect();
+    for apart in [1, 2, 63, 64, 65, 128] {
+        arena.track_changes();
+        let written: Vec<NodeId> = nodes.iter().copied().step_by(apart).collect();
+        for &node in &written {
+            arena.set_span(node, Span::new(apart, apart + 1));
+        }
+        assert_eq!(arena.take_changes(), written, "{apart} apart");
+    }
+}
+
+#[test]
+fn detaching_every_child_is_a_change() {
+    let (mut arena, root, [para, other], _) = tree();
+    arena.track_changes();
+    arena.clear_children(para);
+    assert_eq!(arena.take_changes(), [para]);
+    arena.track_changes();
+    assert_eq!(arena.take_children(other).len(), 2);
+    assert_eq!(arena.take_changes(), [other]);
+    arena.track_changes();
+    // The first write is what counts: these two are one change.
+    assert_eq!(arena.take_children(root), [para, other]);
+    arena.push_child(root, para);
+    assert_eq!(arena.take_changes(), [root]);
+}
+
+#[test]
 fn rebasing_converts_every_node_and_keeps_the_structure() {
     let (arena, root, paras, texts) = tree();
     let new_source = String::from("0123456789abcdefghijklmnop");
@@ -131,4 +163,37 @@ fn released_subtrees_hold_nothing_and_compacting_drops_them() {
     for &text in &texts {
         assert_eq!(arena.parent(text), Some(kids[0]));
     }
+}
+
+#[test]
+fn a_nodes_attributes_are_replaced_as_a_whole() {
+    let (mut arena, _, [para, other], _) = tree();
+    let list = |names: &[&'static str]| -> Vec<(Name, AttrValue)> {
+        let attr = |name: &&'static str| (Name::from_static(name), AttrValue::Bool(true));
+        names.iter().map(attr).collect()
+    };
+    arena.track_changes();
+    arena.set_attrs(para, list(&["b", "a"]));
+    assert_eq!(arena.attrs(para), list(&["b", "a"]));
+    arena.set_attrs(para, list(&["c"]));
+    assert_eq!(arena.attrs(para), list(&["c"]));
+    arena.set_attrs(other, list(&[]));
+    assert_eq!(arena.take_changes(), [para]);
+    arena.set_attrs(para, list(&[]));
+    assert!(arena.attrs(para).is_empty());
+}
+
+#[test]
+fn an_extension_owns_a_node_up_to_the_last_index() {
+    let (mut arena, _, [para, _], _) = tree();
+    let last = u32::MAX as usize - 2;
+    arena.set_extension(para, last);
+    assert_eq!(arena.extension_of(para), Some(last));
+}
+
+#[test]
+#[should_panic(expected = "cannot own a node")]
+fn an_extension_past_the_last_index_owns_nothing() {
+    let (mut arena, _, [para, _], _) = tree();
+    arena.set_extension(para, u32::MAX as usize - 1);
 }

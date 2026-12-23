@@ -46,9 +46,8 @@ pub fn to_mdast(src: &str, doc: &Document<'_>) -> Mdast {
         doc,
         deferred: RefCell::new(Vec::new()),
         slots: RefCell::new(0),
-        subtree_ends: RefCell::new(vec![None; doc.arena.len()]),
+        marks: RefCell::new(None),
         homes: RefCell::new(None),
-        child_bounds: RefCell::new(std::collections::HashMap::new()),
     };
     let mut children = cx.block_children(doc.root);
     // Build every deferred level. Building one can defer more, always
@@ -61,7 +60,7 @@ pub fn to_mdast(src: &str, doc: &Document<'_>) -> Mdast {
         };
         let content = match request {
             Request::Blocks(id) => cx.block_children(id),
-            Request::Inlines(id) => cx.inlines(id).nodes,
+            Request::Inlines(id) => cx.inlines(id),
         };
         if built.len() <= slot {
             built.resize_with(slot + 1, || None);
@@ -122,30 +121,23 @@ struct Cx<'a> {
     deferred: RefCell<Vec<(usize, Request)>>,
     /// The number of slots handed out.
     slots: RefCell<usize>,
-    /// [`Cx::subtree_end`] per node, once computed.
-    subtree_ends: RefCell<Vec<Option<Option<usize>>>>,
+    /// What [`Cx::list_end`] needs; computed on first use.
+    marks: RefCell<Option<QuoteMarks>>,
     /// Every link reference definition grouped by its home container,
     /// in document order; computed on first use.
     homes: RefCell<Option<std::collections::HashMap<NodeId, Vec<&'a SpannedDef<'a>>>>>,
-    /// Per container, its children's span starts and the running
-    /// maximum of its container children's span ends, for
-    /// [`Cx::def_home`]'s search; computed on first use.
-    child_bounds: RefCell<std::collections::HashMap<NodeId, ChildBounds>>,
 }
 
-/// A container's children's span starts, and for each child the
-/// greatest span end among the container children up to it.
-struct ChildBounds {
-    starts: Vec<usize>,
-    max_end: Vec<usize>,
-}
-
-/// The inline export of one leaf's children: the mdast nodes, plus the
-/// source offsets of the first and last exported character.
-struct Inlines {
-    nodes: Vec<Mdast>,
-    first: Option<usize>,
-    last: Option<usize>,
+/// Which lines hold only block quote marks, and which of them each list
+/// may take in.
+struct QuoteMarks {
+    /// Per line, the first line from it on that holds anything but
+    /// block quote marks and whitespace, or holds no mark.
+    run_end: Vec<usize>,
+    /// Per line, where its content ends.
+    content_end: Vec<usize>,
+    /// Per container, the last source offset a list there may end at.
+    limits: Vec<usize>,
 }
 
 impl<'a> Cx<'a> {
@@ -225,69 +217,50 @@ impl<'a> Cx<'a> {
     }
 
     /// The link reference definitions whose home is this container: the
-    /// deepest container chain that encloses the definition's span. When
-    /// several siblings' spans enclose one definition (list items' spans
-    /// reach into their successors), the first of those that starts last
-    /// wins. Every definition's home is found once, on the first call.
+    /// deepest one that encloses the definition's span. Every
+    /// definition's home is found once, on the first call.
     fn defs_homed_at(&self, id: NodeId) -> Vec<&'a SpannedDef<'a>> {
         let mut homes = self.homes.borrow_mut();
         let homes = homes.get_or_insert_with(|| {
             let mut grouped: std::collections::HashMap<NodeId, Vec<&'a SpannedDef<'a>>> =
                 std::collections::HashMap::new();
+            let mut home = self.doc.root;
             for def in &self.doc.defs {
-                grouped.entry(self.def_home(def)).or_default().push(def);
+                home = self.def_home(def, home);
+                grouped.entry(home).or_default().push(def);
             }
             grouped
         });
         homes.get(&id).cloned().unwrap_or_default()
     }
 
-    /// The container a definition belongs under, walking down from the
-    /// root through the containers whose spans enclose the definition.
-    /// At each level a binary search finds the last child starting at or
-    /// before the definition, and the walk back from it stops once no
-    /// earlier container child reaches the definition's end, so a wide
-    /// container costs a search, not a scan.
-    fn def_home(&self, def: &SpannedDef<'a>) -> NodeId {
+    /// The container a definition belongs under, walking down through the
+    /// containers whose spans enclose the definition. Blocks do not
+    /// overlap, so at each level only the last child that starts before
+    /// the definition can hold it. The walk starts at the closest
+    /// container around `near`, the home of the definition
+    /// before, that encloses this one: definitions come in the order of
+    /// the document, so a deep home is walked to once, not for each.
+    fn def_home(&self, def: &SpannedDef<'a>, near: NodeId) -> NodeId {
         let target = def.span;
-        let mut current = self.doc.root;
+        let mut current = near;
+        while let Some(parent) = self.doc.arena.parent(current) {
+            let span = self.span(current);
+            if span.start <= target.start && target.end <= span.end {
+                break;
+            }
+            current = parent;
+        }
         loop {
             let kids = self.doc.arena.children(current);
-            let mut bounds = self.child_bounds.borrow_mut();
-            let bounds = bounds.entry(current).or_insert_with(|| {
-                let mut max_end = Vec::with_capacity(kids.len());
-                let mut running = 0usize;
-                for &kid in kids {
-                    if Self::is_container(self.kind(kid)) {
-                        running = running.max(self.span(kid).end);
-                    }
-                    max_end.push(running);
+            let after = kids.partition_point(|&kid| self.span(kid).start <= target.start);
+            match after.checked_sub(1).map(|last| kids[last]) {
+                Some(kid)
+                    if Self::is_container(self.kind(kid)) && target.end <= self.span(kid).end =>
+                {
+                    current = kid;
                 }
-                ChildBounds {
-                    starts: kids.iter().map(|&kid| self.span(kid).start).collect(),
-                    max_end,
-                }
-            });
-            let mut best: Option<(NodeId, usize)> = None;
-            let mut index = bounds
-                .starts
-                .partition_point(|&start| start <= target.start);
-            while index > 0 && bounds.max_end[index - 1] >= target.end {
-                index -= 1;
-                let kid = kids[index];
-                if !Self::is_container(self.kind(kid)) {
-                    continue;
-                }
-                let span = self.span(kid);
-                // The first child with the greatest start wins: walking
-                // back, a child with the same start replaces the best.
-                if target.end <= span.end && best.is_none_or(|(_, start)| span.start >= start) {
-                    best = Some((kid, span.start));
-                }
-            }
-            match best {
-                Some((kid, _)) => current = kid,
-                None => return current,
+                _ => return current,
             }
         }
     }
@@ -334,7 +307,7 @@ impl<'a> Cx<'a> {
             Node::List(data) => data,
             _ => unreachable!("list kind checked"),
         };
-        let end = self.extend_list_end(id, span.end);
+        let end = self.list_end(id, span.end);
         Mdast::List(List {
             type_: "list",
             ordered: *ordered,
@@ -351,14 +324,9 @@ impl<'a> Cx<'a> {
     /// not spread the list; trailing blank lines after the last item do
     /// not either.
     fn list_spread(&self, id: NodeId) -> bool {
-        let kids = self.doc.arena.children(id);
-        for pair in kids.windows(2) {
-            let gap = Span::new(self.span(pair[0]).end, self.span(pair[1]).start);
-            if gap.start < gap.end && self.has_container_blank_line(gap) {
-                return true;
-            }
-        }
-        false
+        self.doc.arena.children(id).windows(2).any(|pair| {
+            self.has_container_blank_line(self.span(pair[0]).end, self.span(pair[1]).start)
+        })
     }
 
     /// A list item: `spread` from the blank lines between its children,
@@ -388,28 +356,6 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// The mdast end of a list item with no content: its marker plus the
-    /// single padding column the parse keeps, when the marker's line has
-    /// one.
-    fn empty_item_end(&self, span: Span) -> usize {
-        let line_end = self.line_content_end(span.start).min(span.end);
-        let mut i = span.start;
-        if matches!(self.bytes.get(i), Some(b'-') | Some(b'+') | Some(b'*')) {
-            i += 1;
-        } else {
-            while matches!(self.bytes.get(i), Some(b) if b.is_ascii_digit()) {
-                i += 1;
-            }
-            if matches!(self.bytes.get(i), Some(b'.') | Some(b')')) {
-                i += 1;
-            }
-        }
-        if matches!(self.bytes.get(i), Some(b' ') | Some(b'\t')) {
-            i += 1;
-        }
-        i.min(line_end).max(span.start)
-    }
-
     /// Whether a blank line separates any two of the item's children:
     /// the reference marks an item spread when a blank line falls between
     /// its own blocks, not when one separates it from its siblings. The
@@ -419,14 +365,9 @@ impl<'a> Cx<'a> {
     /// prefixes and whitespace (the `>`s of enclosing block quotes) is
     /// blank at the item's own level.
     fn item_spread(&self, id: NodeId) -> bool {
-        let mut prev_end: Option<usize> = None;
-        for (start, end) in self.ordered_extents(id) {
-            if self.spread_gap(prev_end, start) {
-                return true;
-            }
-            prev_end = Some(end);
-        }
-        false
+        self.ordered_extents(id)
+            .windows(2)
+            .any(|pair| self.has_container_blank_line(pair[0].1, pair[1].0))
     }
 
     /// The source extents of a container's mdast children in output
@@ -446,62 +387,47 @@ impl<'a> Cx<'a> {
                 out.push(homed[next]);
                 next += 1;
             }
-            let end = self.subtree_end(kid).unwrap_or_else(|| self.span(kid).end);
-            out.push((kid_start, end));
+            out.push((kid_start, self.span(kid).end));
         }
         out.extend_from_slice(&homed[next..]);
         out
     }
 
-    /// Whether the gap between two children's extents holds a blank line
-    /// at the container's own level.
-    fn spread_gap(&self, prev_end: Option<usize>, next_start: usize) -> bool {
-        match prev_end {
-            Some(prev_end) if prev_end < next_start => {
-                self.has_container_blank_line(Span::new(prev_end, next_start))
-            }
-            _ => false,
+    /// Whether a line that is blank at this container level, only
+    /// whitespace and container prefixes, lies whole between the end of
+    /// one block and the start of the next. The line the next block
+    /// starts on is not blank, whatever its bytes are.
+    fn has_container_blank_line(&self, from: usize, to: usize) -> bool {
+        let mut first = self.lines.line_containing(from);
+        if self.lines.line_start(first) != from {
+            first += 1;
         }
+        (first..self.lines.line_count())
+            .map(|line| {
+                let start = self.lines.line_start(line);
+                (start, self.line_content_end(start))
+            })
+            .take_while(|&(_, end)| end < to)
+            .any(|(start, end)| {
+                self.bytes[start..end]
+                    .iter()
+                    .all(|byte| is_blank_byte(*byte) || *byte == b'>')
+            })
     }
 
-    /// Whether a line that is blank at this container level — only
-    /// whitespace and container prefixes — starts within
-    /// `[span.start, span.end)`.
-    fn has_container_blank_line(&self, span: Span) -> bool {
-        let mut index = self.lines.line_containing(span.start);
-        if self.lines.line_start(index) != span.start {
-            index += 1;
-        }
-        while index < self.lines.line_count() && self.lines.line_start(index) < span.end {
-            let start = self.lines.line_start(index);
-            let end = self.line_content_end(start);
-            if self.bytes[start..end]
-                .iter()
-                .all(|byte| is_blank_byte(*byte) || *byte == b'>')
-            {
-                return true;
-            }
-            index += 1;
-        }
-        false
-    }
-
-    /// A paragraph: its merged inline children, spanning from the first
-    /// child to the end of its last line's content. The reference's
-    /// paragraph position covers exactly the text that survives
-    /// definition extraction, so it derives from the inline children, not
-    /// from the parse's own span.
+    /// A paragraph: its merged inline children, spanning the
+    /// paragraph's own span.
     fn paragraph(&self, id: NodeId) -> Mdast {
         let span = self.span(id);
-        let inl = self.inlines(id);
-        let mut start = inl.first.unwrap_or(span.start);
+        let children = self.inlines(id);
+        let mut start = span.start;
         // A task list item's first paragraph starts after its box when its
         // first child is text and at the box otherwise: the reference
         // takes the box out of a leading text node and moves the
         // paragraph's start with it, and leaves the start alone when
         // there is no text to take it from.
         if let Some(parent) = self.doc.arena.parent(id) {
-            if !matches!(inl.nodes.first(), Some(Mdast::Text(_)))
+            if !matches!(children.first(), Some(Mdast::Text(_)))
                 && self.doc.arena.children(parent).first() == Some(&id)
                 && self.doc.arena.extension_of(parent).is_some()
                 && self.doc.arena.attr(parent, "checked").is_some()
@@ -513,14 +439,10 @@ impl<'a> Cx<'a> {
                 }
             }
         }
-        let end = inl.last.map_or_else(
-            || self.line_content_end(span.start),
-            |last| self.line_content_end(last),
-        );
         Mdast::Paragraph(Paragraph {
             type_: "paragraph",
-            children: inl.nodes,
-            position: self.position(start, end),
+            children,
+            position: self.position(start, span.end),
         })
     }
 
@@ -529,7 +451,7 @@ impl<'a> Cx<'a> {
     /// the paragraph's content start through the underline's char end.
     fn heading(&self, id: NodeId, data: &HeadingData) -> Mdast {
         let span = self.span(id);
-        let inl = self.inlines(id);
+        let children = self.inlines(id);
         // The heading identifiers extension sets the heading's `id`.
         let ids = match self.doc.arena.extension_of(id) {
             Some(_) => match self.doc.arena.attr(id, "id") {
@@ -544,7 +466,7 @@ impl<'a> Cx<'a> {
         Mdast::Heading(crate::nodes::Heading {
             type_: "heading",
             depth: data.level,
-            children: inl.nodes,
+            children,
             data: ids,
             position: self.position(span.start, span.end),
         })
@@ -610,145 +532,87 @@ impl<'a> Cx<'a> {
     /// The definition's label as the source has it, between the brackets:
     /// to the first unescaped `]`, untrimmed.
     fn raw_def_label(&self, def: &SpannedDef<'a>) -> String {
-        let bytes = self.bytes;
-        let mut i = def.span.start + 1;
-        while i < def.span.end {
-            match bytes[i] {
-                b'\\' => i += 2,
-                b']' => return self.src[def.span.start + 1..i].to_string(),
-                _ => i += 1,
-            }
-        }
-        def.def.label.to_string()
+        let after = &self.src[def.span.start + 1..def.span.end];
+        let mut escaped = false;
+        let close = after.bytes().position(|byte| {
+            let closes = byte == b']' && !escaped;
+            escaped = byte == b'\\' && !escaped;
+            closes
+        });
+        close.map_or(&*def.def.label, |at| &after[..at]).to_string()
     }
 
-    /// The mdast end of one block child, for its container's position:
-    /// the child's own end, through the deepest splice. A container's
-    /// end is its last child's, so the walk goes down the chain of last
-    /// children and back up, remembering every answer: each node is
-    /// computed once however many ancestors ask, and without recursion.
-    fn subtree_end(&self, id: NodeId) -> Option<usize> {
-        if let Some(known) = self.subtree_ends.borrow()[id.index()] {
-            return known;
+    /// Where a list ends whose items end at `end`: lines after them that
+    /// hold nothing but the marks of the block quotes around the list
+    /// belong to it, as the reference has it. A line past the list's
+    /// limit is not one of those: its `>` opens the next block, or no
+    /// quote around the list reaches it. True blank lines never extend
+    /// a list.
+    fn list_end(&self, id: NodeId, end: usize) -> usize {
+        let line = self.lines.line_containing(end) + 1;
+        let mut marks = self.marks.borrow_mut();
+        let marks = marks.get_or_insert_with(|| self.quote_marks());
+        let run = marks.run_end.get(line).copied().unwrap_or(line);
+        if run == line {
+            return end;
         }
-        // Down the chain of last children to a node whose end does not
-        // depend on a child.
-        let mut chain = vec![id];
-        let mut below: Option<usize> = loop {
-            let current = *chain.last().expect("the chain holds the start");
-            if let Some(known) = self.subtree_ends.borrow()[current.index()] {
-                chain.pop();
-                break known;
+        // The run's lines whose content the limit covers.
+        let limit = marks.limits[id.index()];
+        let mut past = self.lines.line_containing(limit);
+        if marks.content_end[past] <= limit {
+            past += 1;
+        }
+        match run.min(past) {
+            to if to > line => marks.content_end[to - 1],
+            _ => end,
+        }
+    }
+
+    /// The lines [`Cx::list_end`] asks about, and each list's limit,
+    /// worked out once for the document.
+    fn quote_marks(&self) -> QuoteMarks {
+        let count = self.lines.line_count();
+        let mut run_end = vec![count; count];
+        let mut content_end = vec![0; count];
+        let mut next = count;
+        for line in (0..count).rev() {
+            let start = self.lines.line_start(line);
+            content_end[line] = self.line_content_end(start);
+            let bytes = &self.bytes[start..content_end[line]];
+            if !bytes.contains(&b'>')
+                || !bytes.iter().all(|byte| matches!(byte, b'>' | b' ' | b'\t'))
+            {
+                next = line;
             }
-            match self.kind(current) {
-                Node::List(_)
-                | Node::Document
-                | Node::BlockQuote
-                | Node::Item(_)
-                | Node::Extension(_) => match self.doc.arena.children(current).last() {
-                    Some(last) => chain.push(*last),
-                    None => {
-                        chain.pop();
-                        break match self.kind(current) {
-                            Node::Item(_) => Some(self.empty_item_end(self.span(current))),
-                            _ => None,
-                        };
-                    }
-                },
-                _ => {
-                    chain.pop();
-                    break self.leaf_end(current);
+            run_end[line] = next;
+        }
+        // Top down: a block's limit is its parent's, or the byte before
+        // the block after it. A block of the document has the document's,
+        // which claims no line; the blocks in it have its own end.
+        let mut limits = vec![0; self.doc.arena.len()];
+        let mut pending = vec![self.doc.root];
+        while let Some(id) = pending.pop() {
+            let kids = self.doc.arena.children(id);
+            for (index, &kid) in kids.iter().enumerate() {
+                if !Self::is_container(self.kind(kid)) {
+                    continue;
                 }
+                let mut limit = match id == self.doc.root {
+                    true => self.span(kid).end,
+                    false => limits[id.index()],
+                };
+                if let Some(&after) = kids.get(index + 1) {
+                    limit = limit.min(self.span(after).start.saturating_sub(1));
+                }
+                limits[kid.index()] = limit;
+                pending.push(kid);
             }
-        };
-        // The leaf or childless end is known; record it, then each
-        // container's from its last child's on the way back up.
-        let mut child = None;
-        if let Some(&top) = chain.last() {
-            child = self.doc.arena.children(top).last().copied();
         }
-        if let Some(child) = child {
-            self.subtree_ends.borrow_mut()[child.index()] = Some(below);
+        QuoteMarks {
+            run_end,
+            content_end,
+            limits,
         }
-        while let Some(current) = chain.pop() {
-            below = match self.kind(current) {
-                Node::List(_) => below.map(|end| self.extend_list_end(current, end)),
-                _ => below,
-            };
-            self.subtree_ends.borrow_mut()[current.index()] = Some(below);
-        }
-        below
-    }
-
-    /// The mdast end of a block that holds no block children.
-    fn leaf_end(&self, id: NodeId) -> Option<usize> {
-        match self.kind(id) {
-            Node::Paragraph => {
-                let span = self.span(id);
-                Some(match self.inline_last_offset(id) {
-                    Some(last) => self.line_content_end(last),
-                    None => self.line_content_end(span.start),
-                })
-            }
-            Node::Heading(data) => {
-                let span = self.span(id);
-                Some(if data.setext {
-                    self.trim_line_ending(span.end)
-                } else {
-                    self.line_content_end(span.start)
-                })
-            }
-            Node::CodeBlock(_) => Some(self.span(id).end),
-            Node::HtmlBlock(_) => Some(self.trim_line_ending(self.span(id).end)),
-            Node::ThematicBreak => Some(self.line_content_end(self.span(id).start)),
-            _ => None,
-        }
-    }
-
-    /// Trailing lines holding nothing but the list's enclosing block
-    /// quotes' markers, whose source line a proper ancestor's frame
-    /// claimed, stay inside the list's span: the ancestor's flow holds
-    /// them, so the list extends to each line's content end. True blank
-    /// lines never extend the list.
-    fn extend_list_end(&self, id: NodeId, mut end: usize) -> usize {
-        let mut index = self.lines.line_containing(end);
-        if self.lines.line_start(index) < end {
-            index += 1;
-        }
-        while index < self.lines.line_count() {
-            let start = self.lines.line_start(index);
-            let content_end = self.line_content_end(start);
-            let line = &self.bytes[start..content_end];
-            let marker_only = !line.is_empty()
-                && line.contains(&b'>')
-                && line.iter().all(|byte| matches!(byte, b'>' | b' ' | b'\t'));
-            if !marker_only {
-                break;
-            }
-            if !self.claimed_by_ancestor(id, content_end) {
-                break;
-            }
-            end = content_end;
-            index += 1;
-        }
-        end
-    }
-
-    /// Whether a proper ancestor's frame reaches `content_end`: the line
-    /// ending there sits inside an ancestor's flow, so a list below it
-    /// keeps the line. The document never claims a line.
-    fn claimed_by_ancestor(&self, id: NodeId, content_end: usize) -> bool {
-        let mut current = id;
-        while let Some(parent) = self.doc.arena.parent(current) {
-            if matches!(self.kind(parent), Node::Document) {
-                return false;
-            }
-            if self.span(parent).end >= content_end {
-                return true;
-            }
-            current = parent;
-        }
-        false
     }
 
     /// A node's inline children, with each unresolved footnote
@@ -768,43 +632,11 @@ impl<'a> Cx<'a> {
         out
     }
 
-    /// The source end of a leaf's last inline child, if any.
-    fn inline_last_offset(&self, id: NodeId) -> Option<usize> {
-        let mut last = None;
-        for &kid in self.inline_kids(id).iter() {
-            match self.kind(kid) {
-                Node::Text(_)
-                | Node::SoftBreak
-                | Node::HardBreak
-                | Node::CodeSpan(_)
-                | Node::InlineHtml(_)
-                | Node::Emphasis
-                | Node::Strong
-                | Node::Link(_) => {
-                    last = Some(self.span(kid).end);
-                }
-                Node::Extension(_) => {
-                    last = Some(self.span(kid).end);
-                }
-                _ => {}
-            }
-        }
-        last
-    }
-
     /// Exports one leaf's inline children: adjacent text and soft breaks
     /// merge into one `text` node, as the reference emits no soft-break
     /// node.
-    fn inlines(&self, id: NodeId) -> Inlines {
+    fn inlines(&self, id: NodeId) -> Vec<Mdast> {
         let mut nodes = Vec::new();
-        let mut first = None;
-        let mut last = None;
-        fn track(start: usize, end: usize, first: &mut Option<usize>, last: &mut Option<usize>) {
-            if first.is_none() {
-                *first = Some(start);
-            }
-            *last = Some(end);
-        }
         let kids = self.inline_kids(id);
         let mut i = 0usize;
         while i < kids.len() {
@@ -838,7 +670,6 @@ impl<'a> Cx<'a> {
                     if value.is_empty() {
                         continue;
                     }
-                    track(start, end, &mut first, &mut last);
                     nodes.push(Mdast::Text(Text {
                         type_: "text",
                         value,
@@ -847,7 +678,6 @@ impl<'a> Cx<'a> {
                 }
                 Node::HardBreak => {
                     let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::Break(Break {
                         type_: "break",
                         position: self.position(span.start, span.end),
@@ -856,7 +686,6 @@ impl<'a> Cx<'a> {
                 }
                 Node::CodeSpan(value) => {
                     let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::InlineCode(InlineCode {
                         type_: "inlineCode",
                         // The reference's value: the raw content with one
@@ -868,7 +697,6 @@ impl<'a> Cx<'a> {
                 }
                 Node::InlineHtml(value) => {
                     let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::Html(Html {
                         type_: "html",
                         value: value.to_string(),
@@ -878,7 +706,6 @@ impl<'a> Cx<'a> {
                 }
                 Node::Emphasis => {
                     let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::Emphasis(Emphasis {
                         type_: "emphasis",
                         children: self.deferred_inlines(kid),
@@ -888,7 +715,6 @@ impl<'a> Cx<'a> {
                 }
                 Node::Strong => {
                     let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
                     nodes.push(Mdast::Strong(Strong {
                         type_: "strong",
                         children: self.deferred_inlines(kid),
@@ -898,20 +724,18 @@ impl<'a> Cx<'a> {
                 }
                 Node::Link(data) => {
                     let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
                     nodes.push(self.link_node(kid, data, span));
                     i += 1;
                 }
                 Node::Extension(node) => {
-                    let span = self.span(kid);
-                    track(span.start, span.end, &mut first, &mut last);
+                    let _span = self.span(kid);
                     nodes.push(self.ext_inline(kid, node));
                     i += 1;
                 }
                 kind => unreachable!("unexpected inline kind {kind:?}"),
             }
         }
-        Inlines { nodes, first, last }
+        nodes
     }
 
     /// One link or image as mdast: reference forms become
@@ -991,7 +815,6 @@ impl<'a> Cx<'a> {
     fn line_ending_text(&self, at: usize) -> &'static str {
         match (self.bytes.get(at - 1), self.bytes.get(at.wrapping_sub(2))) {
             (Some(b'\n'), Some(b'\r')) => "\r\n",
-            (Some(b'\n'), _) => "\n",
             (Some(b'\r'), _) => "\r",
             _ => "\n",
         }
@@ -1005,15 +828,6 @@ impl<'a> Cx<'a> {
             i += 1;
         }
         i
-    }
-
-    /// Drops one line ending from `end`: both bytes of a `\r\n`.
-    fn trim_line_ending(&self, end: usize) -> usize {
-        let mut end = end;
-        while end > 0 && matches!(self.bytes[end - 1], b'\n' | b'\r') {
-            end -= 1;
-        }
-        end
     }
 }
 

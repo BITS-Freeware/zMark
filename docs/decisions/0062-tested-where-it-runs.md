@@ -98,3 +98,23 @@ first one on the simulator took 274 of its 300 seconds: the simulator
 booted as the tests began, and WebKit's first web content process sat
 unresponsive for about four minutes. check.sh now boots the simulator
 and waits for `simctl bootstatus` before it runs the tests.
+
+## Amendment (2026-12-23): waiting until the simulator is quiet
+
+The first WKWebView test still took 145 to 200 of its 300 seconds, and
+timed out now and then. A probe on the CI runner showed why.
+`simctl bootstatus` returns when the simulator can launch an app, 1 minute
+43 seconds after the start, but one that starts for the first time, as
+every one on a CI runner does, goes on with its first-start work: it
+renders every widget, indexes, and fills its caches. More than 250
+processes waited for the machine's three cores for the first four minutes,
+and about 40 after ten. WebKit's web content and network processes waited
+among them. On the same simulator once it was quiet, the test took one to
+two seconds.
+
+`scripts/ios-simulator.sh` now starts the simulator and, before the tests,
+waits until at most four processes wait for each core, or fifteen minutes.
+check.sh starts the simulator before it builds the XCFramework, so part of
+that work passes during the builds. (Starting it earlier, before the Rust
+tests, starved the tests that compare running times.) The test's limit stays at five minutes: it is there to catch
+a page that never answers.

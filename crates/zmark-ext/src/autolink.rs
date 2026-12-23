@@ -138,8 +138,9 @@ fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
 /// The reference's `autolink_delim`: trims the matched end. Balanced
 /// trailing parentheses stay; each unbalanced closer costs one
 /// character; the sentence punctuation `?!,.:*_'";` is cut; and a
-/// trailing `&name;` entity is cut whole. A `<` inside the match ends
-/// it there.
+/// trailing `&name;` entity is cut whole. The reference also ends the
+/// match at a `<` inside it, which no caller here lets one hold. At
+/// least the first byte stays: a `w`, the `:` of `://`, or an `@`.
 fn autolink_delim(data: &[u8], mut link_end: usize, in_extension_bracket: bool) -> usize {
     let mut closing = 0usize;
     let mut opening = 0usize;
@@ -147,10 +148,6 @@ fn autolink_delim(data: &[u8], mut link_end: usize, in_extension_bracket: bool) 
 
     for (i, byte) in data.iter().enumerate().take(link_end) {
         match byte {
-            b'<' => {
-                link_end = i;
-                break;
-            }
             b'(' => opening += 1,
             b')' => closing += 1,
             // Inside an extension's bracket, such as an inline note,
@@ -216,7 +213,7 @@ fn www_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     }
 
     let data = ctx.rest_of_line();
-    if data.len() < 4 || !data.starts_with(b"www.") {
+    if !data.starts_with(b"www.") {
         return;
     }
 
@@ -231,9 +228,6 @@ fn www_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     }
 
     link_end = autolink_delim(data, link_end, ctx.in_extension_bracket());
-    if link_end == 0 {
-        return;
-    }
 
     let url = format!("http://{}", String::from_utf8_lossy(&data[..link_end]));
     ctx.emit_link(0, link_end, url);
@@ -244,7 +238,7 @@ fn www_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
 /// (`url_match`).
 fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     let data = ctx.rest_of_line();
-    if data.len() < 4 || data[1] != b'/' || data[2] != b'/' {
+    if !data.starts_with(b"://") {
         return;
     }
 
@@ -280,9 +274,6 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     }
 
     link_end = autolink_delim(data, link_end, ctx.in_extension_bracket());
-    if link_end == 0 {
-        return;
-    }
 
     let mut full = Vec::with_capacity(rewind + link_end);
     full.extend_from_slice(rewound);
@@ -291,33 +282,13 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     ctx.emit_link(rewind, link_end, url);
 }
 
-/// Whether the text before an `@` spells `protocol` and ends exactly
-/// at the rewound run (`validate_protocol`). `window` is the candidate
-/// window's first byte, `at` the `@`'s index, and `rewind` the length
-/// of the run the rewind scan accepted before the colon.
-fn validate_protocol(
-    protocol: &[u8],
-    data: &[u8],
-    window: usize,
-    at: usize,
-    rewind: usize,
-) -> bool {
-    let len = protocol.len();
-    if len > at - rewind - window {
-        return false;
-    }
-
-    if data[at - rewind - len..at - rewind] != *protocol {
-        return false;
-    }
-
-    if len == at - rewind - window {
-        return true;
-    }
-
-    // The character before the protocol must not be alphanumeric.
-    let prev = data[at - rewind - len - 1];
-    !prev.is_ascii_alphanumeric()
+/// Whether `before`, the candidate's text up to the run the rewind
+/// scan accepted, ends in `protocol` with no letter or digit in front
+/// of it (`validate_protocol`).
+fn validate_protocol(protocol: &[u8], before: &[u8]) -> bool {
+    before
+        .strip_suffix(protocol)
+        .is_some_and(|rest| !rest.last().is_some_and(u8::is_ascii_alphanumeric))
 }
 
 /// Whether `bytes` holds an `@`, read eight bytes at a time: the pass
@@ -359,17 +330,10 @@ fn scan_emails(content: &[u8]) -> Vec<EmailSpan> {
     let mut start = 0usize;
     let mut offset = 0usize;
 
-    loop {
-        if offset >= total - start {
-            break;
-        }
-
-        let Some(at_offset) = content[start + offset..total]
-            .iter()
-            .position(|byte| *byte == b'@')
-        else {
-            break;
-        };
+    while let Some(at_offset) = content[start + offset..]
+        .iter()
+        .position(|byte| *byte == b'@')
+    {
         let mut max_rewind = at_offset;
 
         // The reference's `found_at` label: a second `@` inside a
@@ -393,12 +357,13 @@ fn scan_emails(content: &[u8]) -> Vec<EmailSpan> {
                     continue;
                 }
                 if byte == b':' {
-                    if validate_protocol(b"mailto:", content, window, at, rewind) {
+                    let before = &content[window..at - rewind];
+                    if validate_protocol(b"mailto:", before) {
                         auto_mailto = false;
                         rewind += 1;
                         continue;
                     }
-                    if validate_protocol(b"xmpp:", content, window, at, rewind) {
+                    if validate_protocol(b"xmpp:", before) {
                         auto_mailto = false;
                         is_xmpp = true;
                         rewind += 1;
@@ -449,17 +414,12 @@ fn scan_emails(content: &[u8]) -> Vec<EmailSpan> {
             }
 
             let last = content[at + link_end - 1];
-            if link_end < 2 || np == 0 || (!last.is_ascii_alphabetic() && last != b'.') {
+            if np == 0 || (!last.is_ascii_alphabetic() && last != b'.') {
                 offset += max_rewind + link_end;
                 break 'found_at;
             }
 
             let trimmed = autolink_delim(&content[at..], link_end, false);
-            if trimmed == 0 {
-                offset += max_rewind + 1;
-                break 'found_at;
-            }
-
             let begin = at - rewind;
             let end = at + trimmed;
             let mut url = String::new();
@@ -546,7 +506,7 @@ impl Autolink {
                 index += 1;
                 continue;
             }
-            let mut end = index + 1;
+            let mut end = index;
             while end < children.len() && is_text(ctx, children[end]) {
                 end += 1;
             }
@@ -622,7 +582,7 @@ impl Autolink {
             if stop - first > 1 {
                 let text = joined[offset..starts[stop]].to_owned();
                 ctx.arena.set_kind(run[first], Node::Text(Cow::Owned(text)));
-                for &other in &run[first + 1..stop] {
+                for &other in &run[first..stop] {
                     let span = ctx.arena.span(other);
                     ctx.arena.extend_span(run[first], span);
                 }
@@ -834,6 +794,28 @@ impl Extension for Autolink {
                 }
             }
             None => self.scan_tree(ctx, ctx.root),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::holds_at;
+
+    /// The word search agrees with a plain one wherever the `@` is, and
+    /// for the bytes whose bits are nearest to it.
+    #[test]
+    fn an_at_sign_is_found_in_any_lane() {
+        for near in [0x00, 0x3F, 0x41, 0x7F, 0xBF, 0xC0, 0xC1, 0xFF] {
+            for len in 0..20 {
+                let mut bytes = vec![near; len];
+                assert!(!holds_at(&bytes), "{len} of {near:#x}");
+                for at in 0..len {
+                    bytes[at] = b'@';
+                    assert!(holds_at(&bytes), "{len} of {near:#x}, `@` at {at}");
+                    bytes[at] = near;
+                }
+            }
         }
     }
 }

@@ -79,6 +79,10 @@
     "code-span-memo": {
       "label": "reference-bug",
       "reason": "After a run of backticks with no closer, cmark-gfm and cmark 0.31.2 overwrite their memo of the furthest run of each length while scanning for a later code span's closer, so every code span after the first one in that paragraph stays literal (```` ```a `c` `c` ```` forms only the first). The specification and commonmark.js form every span, and so does zMark (decision 0082)."
+    },
+    "destination-edges": {
+      "label": "reference-bug",
+      "reason": "A link destination in angle brackets with whitespace at either end (`[a](< b >)`). The destination is every character between the brackets, so the specification keeps it, and commonmark.js and micromark write it percent-encoded. cmark-gfm and cmark 0.31.2 trim it (decision 0096)."
     }
   },
   "cases": {
@@ -205,7 +209,6 @@
       "symbol-punct",
       "strong-in-strong"
     ],
-    "fuzz to_html 9f6eff496374": "vt-ff",
     "fuzz to_html a0b577baf742": [
       "symbol-punct",
       "vt-ff",
@@ -292,9 +295,7 @@
     "fuzz parse_document 460f51bc0d44": "symbol-punct",
     "fuzz parse_document 47fef41cc7cf": "vt-ff",
     "fuzz parse_document 49805a7406e5": "symbol-punct",
-    "fuzz parse_document 4a5c9f9d2e73": "vt-ff",
     "fuzz parse_document 528f35403f03": "vt-ff",
-    "fuzz parse_document 5436ea46647d": "vt-ff",
     "fuzz parse_document 5b03b5ce815e": [
       "symbol-punct",
       "vt-ff"
@@ -409,6 +410,10 @@
     "fuzz to_html 368678b03588": "code-span-memo",
     "fuzz to_html 94948b46f91b": "code-span-memo",
     "fuzz to_html d02584727d3b": "code-span-memo",
-    "fuzz parse_document be1d78830819": "code-span-memo"
+    "fuzz parse_document be1d78830819": "code-span-memo",
+    "fuzz to_html ab6ef8e99933": "destination-edges",
+    "fuzz parse_document 1ea2a4ffe0f3": "destination-edges",
+    "fuzz parse_document 3d628cdc97e9": "destination-edges",
+    "fuzz parse_document d64efa724cba": "destination-edges"
   }
 }

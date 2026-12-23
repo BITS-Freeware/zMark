@@ -734,38 +734,21 @@ enum SPDXToken {
 /// Split an SPDX expression into tokens; `Err` on a bad character.
 fn tokenize_spdx(expr: &str) -> Result<Vec<SPDXToken>, ()> {
     let mut tokens = Vec::new();
-    let chars: Vec<char> = expr.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_whitespace() {
-            i += 1;
-        } else if c == '(' {
-            tokens.push(SPDXToken::Open);
-            i += 1;
-        } else if c == ')' {
-            tokens.push(SPDXToken::Close);
-            i += 1;
-        } else if c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '+' {
-            let start = i;
-            while i < chars.len()
-                && (chars[i].is_ascii_alphanumeric()
-                    || chars[i] == '-'
-                    || chars[i] == '.'
-                    || chars[i] == '+')
-            {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            tokens.push(match word.as_str() {
-                "AND" => SPDXToken::And,
-                "OR" => SPDXToken::Or,
-                "WITH" => SPDXToken::With,
-                _ => SPDXToken::Ident(word),
-            });
-        } else {
-            return Err(());
-        }
+    let mut rest = expr.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let in_word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+');
+        let end = rest.find(|c| !in_word(c)).unwrap_or(rest.len());
+        let (token, after) = match (first, rest.split_at(end)) {
+            ('(', _) => (SPDXToken::Open, &rest[1..]),
+            (')', _) => (SPDXToken::Close, &rest[1..]),
+            (_, ("", _)) => return Err(()),
+            (_, ("AND", after)) => (SPDXToken::And, after),
+            (_, ("OR", after)) => (SPDXToken::Or, after),
+            (_, ("WITH", after)) => (SPDXToken::With, after),
+            (_, (word, after)) => (SPDXToken::Ident(word.to_owned()), after),
+        };
+        tokens.push(token);
+        rest = after.trim_start();
     }
     Ok(tokens)
 }
@@ -807,14 +790,11 @@ fn spdx_term(tokens: &[SPDXToken], pos: &mut usize) -> bool {
             }
         }
         Some(SPDXToken::Ident(_)) => {
-            *pos += 1;
-            if matches!(tokens.get(*pos), Some(SPDXToken::With)) {
-                *pos += 1;
-                if !matches!(tokens.get(*pos), Some(SPDXToken::Ident(_))) {
-                    return false;
-                }
-                *pos += 1;
-            }
+            *pos += match tokens.get(*pos + 1..) {
+                Some([SPDXToken::With, SPDXToken::Ident(_), ..]) => 3,
+                Some([SPDXToken::With, ..]) => return false,
+                _ => 1,
+            };
             true
         }
         _ => false,
@@ -839,25 +819,19 @@ fn check_template(
             ),
         ));
     }
-    let bytes = template.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            let Some(rel) = template[i + 1..].find('}') else {
-                // No closing brace: the rest is literal text.
-                break;
-            };
-            let name = &template[i + 1..i + 1 + rel];
-            if !is_allowed(name) {
-                return Err(err(
-                    Some(span),
-                    format!("{key}: unknown substitution \"{{{name}}}\"; allowed: {allowed_desc}"),
-                ));
-            }
-            i += rel + 2;
-        } else {
-            i += 1;
+    let mut rest = template;
+    while let Some((_, after)) = rest.split_once('{') {
+        let Some((name, after)) = after.split_once('}') else {
+            // No closing brace: the rest is literal text.
+            break;
+        };
+        if !is_allowed(name) {
+            return Err(err(
+                Some(span),
+                format!("{key}: unknown substitution \"{{{name}}}\"; allowed: {allowed_desc}"),
+            ));
         }
+        rest = after;
     }
     Ok(())
 }
@@ -1184,7 +1158,16 @@ fn check_tier(entries: usize, wasm: bool, host: bool) -> Result<(), LoadError> {
     }
 }
 
-/// The `[wasm]` section: a non-empty path and positive, in-range limits.
+/// Whether a path in a manifest names a file in the package, on every
+/// platform: a backslash and a colon separate on Windows alone, so a
+/// path with either would mean something else there.
+fn stays_inside(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| part != "..")
+}
+
+/// The `[wasm]` section: a path inside the package and positive, in-range limits.
 fn parse_wasm(wasm: Option<&Spanned<RawWasm>>) -> Result<Option<Wasm>, LoadError> {
     let Some(w) = wasm else {
         return Ok(None);
@@ -1201,6 +1184,12 @@ fn parse_wasm(wasm: Option<&Spanned<RawWasm>>) -> Result<Option<Wasm>, LoadError
         return Err(err(
             Some(path_v.span()),
             "wasm.path: must be a non-empty path to the component file",
+        ));
+    }
+    if !stays_inside(path) {
+        return Err(err(
+            Some(path_v.span()),
+            "wasm.path: must stay inside the package: relative, with `/` between its parts and no `..`",
         ));
     }
     let fuel = match &raw.fuel {

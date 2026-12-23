@@ -86,9 +86,9 @@ adjacent text cells.
   only. The built-ins that allow it keep the promise. A document
   rendered with any of the others, highlight and inline math among
   them, still goes through the tree.
-- The full WebAssembly module grows by 3,861 bytes raw and 1,685
-  gzipped, to 1,049,673 and 436,223, past decision 0029's 1 MiB raw
-  budget, which is amended to 1,088 KiB. The HTML module grows by 4,073
-  and 2,112, to 454,385 and 197,559, past its 192 KiB gzip budget, which
-  decision 0075 is amended to raise to 200 KiB. Two of the new
-  functions were rewritten smaller first, saving 831 bytes of code.
+- The full WebAssembly module grows by 3,975 bytes raw and 1,283
+  gzipped, to 1,051,528 and 439,778, past decision 0029's 1 MiB raw
+  budget, which is amended to 1,088 KiB. The HTML module grows by 4,178
+  and 2,288, to 448,621 and 194,928, inside its budget (decision 0075).
+  Two of the new functions were rewritten smaller first, saving 831
+  bytes of code.

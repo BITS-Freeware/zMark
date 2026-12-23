@@ -128,15 +128,15 @@ M20's module at 1,033,336 / 425,719 rebuilt beside it. The budgets
 stay as they are, with 39,431 raw and 19,567 gzipped bytes of
 headroom.
 
-The performance milestones after it (decisions 0083 to 0091) spent all
-but 2,764 bytes of that raw headroom. Rendering GFM's strikethrough and
-email addresses from the inline scan (decision 0092) then took the
-module to 1,049,673 raw / 436,223 gzipped, the same way, from 1,045,812
-/ 434,538: 1,097 bytes past the raw budget. The growth is the one-call
-path's text runs, the links the renderer writes over them, and the
-streamed nodes' hooks. The raw budget is amended to 1,088 KiB
-(1,114,112 bytes); the gzipped budget stays at 432 KiB, with 6,145
-bytes to spare.
+The performance milestones and the security review after it
+(decisions 0083 to 0096) spent all but 1,023 bytes of that raw
+headroom. Rendering GFM's strikethrough and email addresses from the
+inline scan (decision 0092) then took the module to 1,051,528 raw /
+439,778 gzipped, the same way, from 1,047,553 / 438,495: 2,952 bytes
+past the raw budget. The growth is the one-call path's text runs, the
+links the renderer writes over them, and the streamed nodes' hooks.
+The raw budget is amended to 1,088 KiB (1,114,112 bytes); the gzipped
+budget stays at 432 KiB, with 2,590 bytes to spare.
 
 ## Consequences
 

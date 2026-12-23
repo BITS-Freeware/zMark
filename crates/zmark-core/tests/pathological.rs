@@ -9,33 +9,11 @@ use std::time::{Duration, Instant};
 use zmark_core::basic_html::render;
 use zmark_core::parser::parse_document;
 
-/// Renders one input and returns how long it took.
-fn timed(src: &str) -> Duration {
-    let start = Instant::now();
-    let _ = render(&parse_document(src));
-    start.elapsed()
-}
-
-/// Asserts rendering scales linearly: time(10n) is at most a small
-/// factor above time(n), far below the ~100x a quadratic parser would
-/// show. Each size is measured five times and the minimum taken, so
-/// scheduler noise does not distort the ratio. The threshold has to
-/// survive contended shared runners, where a best-of measurement can
-/// still be inflated several-fold by a stolen timeslice: linear scaling
-/// measures at 3x or below even with such noise, a quadratic regression
-/// stays at 50x and above, so 25 sits far from both.
+/// Asserts rendering scales linearly from the first input to the second,
+/// ten times its size.
 fn assert_linear(name: &str, input_at_n: &str, input_at_10n: &str) {
-    let mut best_small = Duration::MAX;
-    let mut best_big = Duration::MAX;
-    for _ in 0..5 {
-        best_small = best_small.min(timed(input_at_n));
-        best_big = best_big.min(timed(input_at_10n));
-    }
-    let ratio = best_big.as_secs_f64() / best_small.as_secs_f64().max(1e-6);
-    assert!(
-        ratio < 25.0,
-        "{name} looks superlinear: {best_small:?} at n vs {best_big:?} at 10n (ratio {ratio:.1})"
-    );
+    let work = |input: &str| drop(render(&parse_document(input)));
+    zmark_testing::assert_linear(name, || work(input_at_n), || work(input_at_10n));
 }
 
 /// Runs one family at n and 10n and asserts both its output counts and
@@ -178,6 +156,19 @@ fn unclosed_inline_html_openers_scale_linearly() {
 /// document a budget of expanded bytes, its own size or 100,000 when it
 /// is smaller, and leaves a reference that would pass it as text.
 #[test]
+fn a_parse_reports_what_its_references_took() {
+    for (source, taken) in [
+        ("a\n", 0),
+        ("[a]: /u\n\nb\n", 0),
+        ("[a]: /u\n\n[a] [a][] [b][a]\n", 6),
+        ("[a]: /u 'tt'\n\n> [a]\n", 4),
+    ] {
+        let doc = parse_document(source);
+        assert_eq!(doc.reference_expansion, Some(taken), "{source:?}");
+    }
+}
+
+#[test]
 fn reference_expansion_is_bounded_by_the_document_size() {
     let destination = "u".repeat(1_024);
     let small = format!("[a]: /{destination}\n\n{}\n", "[a] ".repeat(16_000));
@@ -314,17 +305,9 @@ fn deep_indentation_costs_the_same_at_any_depth() {
     let shallow = input(10, 1_000_000);
     let deep = input(300, 1_000_000);
     assert_eq!(render(&parse_document(&deep)).matches("<li>").count(), 300);
-    let mut best_shallow = Duration::MAX;
-    let mut best_deep = Duration::MAX;
-    for _ in 0..5 {
-        best_shallow = best_shallow.min(timed(&shallow));
-        best_deep = best_deep.min(timed(&deep));
-    }
-    let ratio = best_deep.as_secs_f64() / best_shallow.as_secs_f64().max(1e-6);
-    assert!(
-        ratio < 3.0,
-        "deep indentation costs more with depth: {best_shallow:?} at depth 10 vs {best_deep:?} at depth 300 (ratio {ratio:.1})"
-    );
+    let work = |input: &str| drop(render(&parse_document(input)));
+    let (first, second) = (|| work(&shallow), || work(&deep));
+    zmark_testing::assert_takes_at_most(3.0, "300 levels against 10", first, second);
 }
 
 #[test]

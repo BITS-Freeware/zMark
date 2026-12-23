@@ -11,6 +11,7 @@ use zmark_core::arena::NodeId;
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::{Extension, Options};
 use zmark_core::node::Node;
+use zmark_core::normalize_code;
 use zmark_core::parser::parse_with;
 
 fn html_of(src: &str) -> String {
@@ -137,33 +138,46 @@ fn a_label_of_exactly_1000_bytes_is_a_reference() {
 }
 
 #[test]
-fn an_escaped_label_over_the_cap_falls_back() {
+fn an_escaped_label_over_the_cap_defines_nothing() {
     // kills: crates/zmark-core/src/inline/mod.rs:2409:20: replace += with *= in scan_link_label
     // kills: crates/zmark-core/src/inline/mod.rs:2412:24: replace += with *= in scan_link_label
     // kills: crates/zmark-core/src/inline/mod.rs:2412:24: replace += with -= in scan_link_label
     // Every byte of `\!`×501 (1002 bytes) is counted: the escape arm
     // and the punctuation arm each add one. With either arm's increment
-    // dead the label scans as under the cap, the full form wins, and
-    // the fallback shortcut that matches the definition never happens.
+    // dead the label scans as under the cap, and the text defines it.
     let label = "\\!".repeat(501);
+    let shown = "!".repeat(501);
     let src = format!("[t][{label}]\n\n[{label}]: /u\n");
     assert_eq!(
         html_of(&src),
-        format!("<p>[t]<a href=\"/u\">{}</a></p>\n", "!".repeat(501))
+        format!("<p>[t][{shown}]</p>\n<p>[{shown}]: /u</p>\n")
     );
 }
 
 #[test]
-fn a_plain_label_over_the_cap_falls_back() {
+fn a_plain_label_over_the_cap_defines_nothing() {
     // kills: crates/zmark-core/src/inline/mod.rs:2416:20: replace += with *= in scan_link_label
-    // A label of plain bytes over the cap counts on the default arm.
-    // With that increment dead the scan never grows, the over-cap label
-    // scans as valid, and the full form wins over the fallback.
+    // A label of plain bytes over the cap counts on the default arm. A
+    // definition's label has the reference label's cap: before decision
+    // 0096 it had none, so this text vanished as a definition.
     let label = "x".repeat(1001);
     let src = format!("[t][{label}]\n\n[{label}]: /u\n");
     assert_eq!(
         html_of(&src),
-        format!("<p>[t]<a href=\"/u\">{label}</a></p>\n")
+        format!("<p>[t][{label}]</p>\n<p>[{label}]: /u</p>\n")
+    );
+}
+
+#[test]
+fn a_reference_label_over_the_cap_falls_back_to_a_shortcut() {
+    // The cap counts the label as written, its whitespace included, so
+    // the full form fails; the brackets then match the definition as a
+    // shortcut, whose label has no cap of its own.
+    let padded = format!("{}a", " ".repeat(1000));
+    let src = format!("[t][{padded}]\n\n[a]: /u\n");
+    assert_eq!(
+        html_of(&src),
+        format!("<p>[t]<a href=\"/u\">{padded}</a></p>\n")
     );
 }
 
@@ -399,4 +413,49 @@ fn disabled_link_close_bracket_text_covers_one_byte() {
     let (slice, span) = span_of(src, &doc, last);
     assert_eq!(slice, " d]");
     assert_eq!(span, (9, 12));
+}
+
+#[test]
+fn a_run_of_1000_backticks_opens_a_code_span() {
+    // The longest run that is not literal text.
+    let ticks = "`".repeat(1000);
+    let src = format!("{ticks}x{ticks}\n");
+    assert_eq!(html_of(&src), "<p><code>x</code></p>\n");
+}
+
+#[test]
+fn parentheses_nest_32_deep_in_a_bare_destination() {
+    let nested = |depth: usize| format!("{}{}", "(".repeat(depth), ")".repeat(depth));
+    let inside = nested(32);
+    assert_eq!(
+        html_of(&format!("[a]({inside})\n")),
+        format!("<p><a href=\"{inside}\">a</a></p>\n")
+    );
+    let beyond = nested(33);
+    assert_eq!(
+        html_of(&format!("[a]({beyond})\n")),
+        format!("<p>[a]({beyond})</p>\n")
+    );
+}
+
+#[test]
+fn code_content_reads_every_line_ending_as_one_space() {
+    for line_end in ["\n", "\r", "\r\n"] {
+        let content = format!("{line_end}a{line_end}{line_end}b{line_end}");
+        assert_eq!(normalize_code(&content), "a  b", "{line_end:?}");
+        assert_eq!(normalize_code(line_end), " ", "{line_end:?}");
+    }
+}
+
+#[test]
+fn an_image_marker_that_marks_nothing_is_text() {
+    let src = "a![b";
+    let doc = parse_with(src, &Options::new());
+    assert_eq!(only_text(src, &doc), (src.to_owned(), (0, 4)));
+}
+
+#[test]
+fn a_paragraph_of_whitespace_alone_holds_no_text() {
+    let doc = parse_with("\u{b}", &Options::new());
+    assert!(doc.arena.children(paragraph(&doc)).is_empty());
 }

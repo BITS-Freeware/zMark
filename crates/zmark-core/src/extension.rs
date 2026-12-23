@@ -15,6 +15,7 @@
 //! what makes a declarative definition and a sandboxed WebAssembly
 //! extension interchangeable.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use crate::arena::{Arena, NodeId};
@@ -767,11 +768,53 @@ pub trait Extension: Send + Sync {
         let _ = ctx;
     }
 
+    /// An instance of this extension for one parse, for an extension
+    /// whose parse hooks keep state of their own: a sandboxed
+    /// component's memory, say. `None`, the default, has every parse
+    /// call the registered extension itself, which is right when the
+    /// parse hooks keep no state outside their blocks and the tree.
+    ///
+    /// One [`Options`] may parse on several threads at once, and a
+    /// render hook may parse another document while its own renders,
+    /// so state kept in the registered extension would be shared by
+    /// documents that have nothing to do with each other (decision
+    /// 0093). The instance belongs to its parse alone: every parse hook
+    /// of that parse, from [`begin_parse`](Self::begin_parse) on, is
+    /// called on it, by one thread at a time, and it is dropped when
+    /// the parse is done.
+    ///
+    /// The instance must declare what the registered extension declares
+    /// (its name, kinds, triggers, options, and so on): the
+    /// declarations are read once, from the registered one.
+    fn parse_instance(&self) -> Option<Arc<dyn Extension>> {
+        None
+    }
+
+    /// An instance of this extension for one render, for an extension
+    /// whose render hooks keep state of their own (a counter, output
+    /// collected for the end of the document) or read its options.
+    /// `None`, the default, has every render call the registered
+    /// extension itself. The instance is to one render what a
+    /// [`parse_instance`](Self::parse_instance) is to one parse: every
+    /// render hook, from [`begin_render`](Self::begin_render) to the
+    /// last [`fill_slot`](Self::fill_slot), is called on it (decision
+    /// 0093).
+    ///
+    /// `values` holds the options as
+    /// [`begin_parse_with`](Self::begin_parse_with) gets them, from the
+    /// [`Options`] the render was given; it is empty for an extension
+    /// that declares none.
+    fn render_instance(&self, values: &[(String, OptionValue)]) -> Option<Arc<dyn Extension>> {
+        let _ = values;
+        None
+    }
+
     /// Runs when a parse of a document with this extension registered
     /// begins, before the first line is processed, once per parse in
-    /// registration order. The place to set up per-parse state — a
-    /// sandboxed component's instance, say — so hooks never see state
-    /// left over from a previous document.
+    /// registration order. Per-parse state belongs in a
+    /// [`parse_instance`](Self::parse_instance), which this is then
+    /// called on; on the registered extension, which parses may share,
+    /// it can only note that a parse began.
     fn begin_parse(&self) {}
 
     /// The options this extension declares, in declaration order. A
@@ -815,7 +858,12 @@ pub trait Extension: Send + Sync {
     /// records it here; the parse then continues with this extension
     /// declining every later decision, and the host reads the error
     /// back after the parse. Reading takes the error: the next call
-    /// returns `None` until a new one is latched.
+    /// returns `None` until a new one is latched. An extension that
+    /// answers with instances
+    /// ([`parse_instance`](Self::parse_instance) and
+    /// [`render_instance`](Self::render_instance)) keeps the first
+    /// error of the instances made from it here, and a failed instance
+    /// stops only its own parse or render.
     fn take_error(&self) -> Option<String> {
         None
     }
@@ -848,9 +896,10 @@ pub trait Extension: Send + Sync {
     }
 
     /// Runs once at the start of each HTML render, before the first
-    /// node is rendered. Hooks reset their per-render state here, so
-    /// extensions that count or wrap output start clean even though
-    /// the extension object itself is shared across renders.
+    /// node is rendered. State that a render keeps belongs in a
+    /// [`render_instance`](Self::render_instance), which this is then
+    /// called on: renders on several threads, or one inside another's
+    /// hook, share the registered extension.
     fn begin_render(&self) {}
 
     /// Runs once at the end of each HTML render, after the last node.
@@ -1420,9 +1469,10 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
         self.inner.line()
     }
 
-    /// Whether the line is blank: only spaces and tabs remain.
+    /// Whether the line is blank: only spaces and tabs remain. The
+    /// parser asks no hook about such a line, so this is always false.
     pub fn line_blank(&self) -> bool {
-        self.inner.line_blank()
+        false
     }
 
     /// Whether the line's first non-space byte sits four or more
@@ -1561,7 +1611,8 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// The source span of the byte range `[start, end)` of the open
     /// paragraph's [`paragraph_text`](Self::paragraph_text), mapped
     /// through the paragraph's line anchors (container prefixes and
-    /// line joins included), or `None` when no paragraph is open.
+    /// line joins included), or `None` when no paragraph is open. A
+    /// range past the text's end stops there.
     #[must_use]
     pub fn paragraph_span(&self, start: usize, end: usize) -> Option<crate::span::Span> {
         self.inner.paragraph_span(start, end)
@@ -1583,7 +1634,13 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// whole prefix trimmed, as the reference implementations prepare
     /// a table's pre-header text), and the state box travels with the
     /// new frame. Consumes the rest of the line. Returns the new
-    /// block's node.
+    /// block's node. A `pre_len` inside a UTF-8 character runs on to the
+    /// character's end, and one past the text's end counts as zero.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no paragraph is open:
+    /// [`paragraph_text`](Self::paragraph_text) is `None` then.
     pub fn convert_paragraph(
         &mut self,
         kind: impl Into<Name>,
@@ -1595,7 +1652,8 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
 
     /// Opens an extension block of the running extension inside the
     /// container the hook was called with, interrupting an open
-    /// paragraph if one is open. Consumes the rest of the line.
+    /// paragraph if one is open. The block's span starts at the line's
+    /// first byte past its indentation. Consumes the rest of the line.
     pub fn open_extension(
         &mut self,
         kind: impl Into<Name>,
@@ -1625,7 +1683,7 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// character's end.
     pub fn seek_content(&mut self, n: usize) {
         self.inner.cursor.skip_to_content();
-        self.inner.cursor.advance_bytes(n);
+        self.inner.cursor.bump_n(n);
     }
 }
 
@@ -1774,6 +1832,15 @@ pub struct Options {
 pub trait CodeHighlighter: Send + Sync {
     /// Highlights `code` as `language`, or declines with `None`.
     fn highlight(&self, code: &str, language: &str) -> Option<String>;
+
+    /// A highlighter that shares this one's hook but latches its own
+    /// errors, for one host call: a host whose calls run on several
+    /// threads then reads back each call's own error. `None`, the
+    /// default, has every call share this highlighter, which is right
+    /// for one that latches none (decision 0093).
+    fn instance(&self) -> Option<Arc<dyn CodeHighlighter>> {
+        None
+    }
 
     /// The error a failed highlight latched, taken (cleared) by the
     /// call. A highlighter supplied by a host language can fail — a
@@ -1990,23 +2057,85 @@ impl Options {
             .map_or(decl.default, |(_, _, value)| value.clone())
     }
 
-    /// Signals the start of a parse to every registered extension, in
-    /// registration order: [`Extension::begin_parse_with`] with the
-    /// option values for an extension that declares options,
-    /// [`Extension::begin_parse`] otherwise. Every parse entry point
-    /// calls this once before the first line.
+    /// The options one parse runs with, and the signal that it starts:
+    /// each registered extension's
+    /// [`parse_instance`](Extension::parse_instance) in its place where
+    /// it has one, then, in registration order,
+    /// [`Extension::begin_parse_with`] with the option values for an
+    /// extension that declares options and [`Extension::begin_parse`]
+    /// otherwise. Every parse entry point calls this once before the
+    /// first line and hands the result to everything the parse does.
+    /// Not part of the stable API (decision 0069).
     #[doc(hidden)]
-    pub fn begin_parse(&self) {
+    #[must_use]
+    pub fn begin_parse(&self) -> Cow<'_, Options> {
         if self.extensions.is_empty() {
-            return;
+            return Cow::Borrowed(self);
         }
+        let run = self.with_instances(|extension, _| extension.parse_instance());
         let prepared = self.prepared();
-        for (ext, values) in self.extensions.iter().zip(&prepared.option_values) {
+        for (extension, values) in run.extensions.iter().zip(&prepared.option_values) {
             match values {
-                None => ext.begin_parse(),
-                Some(values) => ext.begin_parse_with(values),
+                None => extension.begin_parse(),
+                Some(values) => extension.begin_parse_with(values),
             }
         }
+        run
+    }
+
+    /// The options one render runs with, and the signal that it starts:
+    /// each registered extension's
+    /// [`render_instance`](Extension::render_instance) in its place
+    /// where it has one, then [`Extension::begin_render`] on each, in
+    /// registration order.
+    pub(crate) fn begin_render(&self) -> Cow<'_, Options> {
+        if self.extensions.is_empty() {
+            return Cow::Borrowed(self);
+        }
+        let run = self.with_instances(|extension, values| extension.render_instance(values));
+        for extension in &run.extensions {
+            extension.begin_render();
+        }
+        run
+    }
+
+    /// The options for one host call, which may parse and render more
+    /// than once: an error any of it latches is on the extensions and
+    /// the highlighter of these options alone, so calls on several
+    /// threads each read back their own. Not part of the stable API
+    /// (decision 0069).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn for_call(&self) -> Cow<'_, Options> {
+        let mut run = self.with_instances(|extension, _| extension.parse_instance());
+        if let Some(highlighter) = self.highlighter.as_ref().and_then(|own| own.instance()) {
+            run.to_mut().highlighter = Some(highlighter);
+        }
+        run
+    }
+
+    /// These options with `instance`'s answer in the place of each
+    /// extension it has one for; borrowed when it has none. `instance`
+    /// gets the extension and its option values.
+    fn with_instances(
+        &self,
+        instance: impl Fn(&dyn Extension, &[(String, OptionValue)]) -> Option<Arc<dyn Extension>>,
+    ) -> Cow<'_, Options> {
+        let mut run = Cow::Borrowed(self);
+        if self.extensions.is_empty() {
+            return run;
+        }
+        // Read before any copy is made, so the copies share it: the
+        // instances declare what the registered extensions do.
+        let prepared = self.prepared();
+        for (index, extension) in self.extensions.iter().enumerate() {
+            let values = prepared.option_values[index].as_deref().unwrap_or(&[]);
+            if let Some(own) = instance(extension.as_ref(), values) {
+                debug_assert_eq!(own.name(), extension.name(), "an instance keeps its name");
+                run.to_mut().extensions[index] = own;
+            }
+        }
+        run
     }
 
     /// The option values `extension`'s `begin_parse_with` receives, or

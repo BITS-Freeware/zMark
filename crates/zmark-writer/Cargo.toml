@@ -17,6 +17,7 @@ workspace = true
 zmark-core.workspace = true
 
 [dev-dependencies]
+zmark-testing = { path = "../zmark-testing" }
 zmark-spec-harness = { path = "../zmark-spec-harness" }
 zmark-ext = { path = "../zmark-ext" }
 zmark-ext-loader = { path = "../zmark-ext-loader" }

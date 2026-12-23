@@ -164,8 +164,12 @@ fn highlighting_off_renders_plain_code() {
 #[test]
 fn highlighting_on_wraps_tokens_in_class_spans() {
     let mut options = Options::new();
-    options.enable_builtin("gfm").expect("gfm is a valid name");
-    options.enable_highlighting();
+    // The call answers with the same options, for the next one.
+    options
+        .enable_highlighting()
+        .enable_builtin("gfm")
+        .expect("gfm is a valid name");
+    assert!(options_len(&options) > 1);
     let document = OwnedDocument::parse("```rust\nlet x = 1;\n```\n", Some(&options))
         .expect("parse cannot fail");
     let html = document.render_html().expect("render cannot fail");
@@ -436,6 +440,9 @@ fn an_in_place_update_matches_a_copying_one() {
     let updated = copying.update(new_source).unwrap();
     let spans = document.update_in_place(new_source).unwrap();
     assert_eq!(spans, updated.spans);
+    let pairs: Vec<(usize, usize)> = spans.iter().map(|span| (span.start, span.end)).collect();
+    assert_eq!(updated.spans(), pairs);
+    assert!(pairs.iter().any(|(start, end)| end - start > 1));
     assert_eq!(document.source(), new_source);
     assert_eq!(
         document.render_html().unwrap(),
@@ -518,4 +525,15 @@ fn the_one_shot_path_shares_its_options_between_threads() {
     for thread in threads {
         thread.join().expect("no thread panicked");
     }
+}
+
+/// What an error and the options say of themselves when printed.
+#[test]
+fn errors_and_options_print_what_they_hold() {
+    let mut options = Options::new();
+    let refused = options.enable_package("not a manifest", "").unwrap_err();
+    assert_ne!(refused.message, "");
+    assert_eq!(refused.to_string(), refused.message);
+    let printed = format!("{options:?}");
+    assert!(printed.contains("session: SessionSlot"), "{printed}");
 }

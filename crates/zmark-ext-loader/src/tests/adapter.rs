@@ -114,19 +114,20 @@ fn render_with_fixture(src: &str, fuel: Option<u64>, memory_pages: Option<u32>) 
 #[test]
 fn plain_document_parses() {
     // A document with no extension trigger parses normally.
-    let options = fixture_options(None, None);
-    let document = parse_with("plain\n", &options);
-    let _ = document.problems.len();
+    assert_eq!(render_with_fixture("plain\n", None, None), "<p>plain</p>\n");
 }
 
 #[test]
 fn block_hooks_flow_through_the_adapter() {
-    // The `$$: note` line opens a note block (the decision takes the
-    // rest of the line as its first paragraph); the block runs until a
-    // blank line; the render hook wraps the children in `<b>`.
-    let options = fixture_options(None, None);
-    let document = parse_with("$$: note\n", &options);
-    let _ = document.problems.len();
+    // The `$$: note` line opens a note block, whose decision takes none
+    // of the line. The line is then the block's to start blocks on, and
+    // starts another, until the engine's bound on one line; the last
+    // holds it as a paragraph. The block runs until a blank line, and
+    // the render hook wraps the children in `<b>`.
+    let html = render_with_fixture("$$: note\n", None, None);
+    let (open, rest) = html.split_once("<p>").expect("a paragraph");
+    assert_eq!(open, "<b>".repeat(16));
+    assert_eq!(rest, format!("$$: note</p>\n{}", "</b>".repeat(16)));
 }
 
 #[test]
@@ -379,4 +380,317 @@ fn manifest_helpers_agree_with_the_loader_shape() {
         "a tier-2 manifest declares its kinds"
     );
     assert_eq!(manifest.extension.name, "sample");
+}
+
+/// A document whose `BURN` line exhausts a small fuel budget at the
+/// lazy continuation gate, and what follows it.
+const BURNING: &str = "> before\nBURN\n\n$$: note\nalpha\n";
+
+/// A failed parse ends with its document: the next one starts afresh,
+/// whether or not the host took the error, which waits for it.
+#[test]
+fn a_failure_ends_with_its_own_document() {
+    let options = fixture_options(Some(100_000), None);
+    let healthy = parse_with("$$: note\nalpha\n", &options);
+    let expected = basic_html::render_with(&healthy, &options);
+    assert!(expected.contains("<b>"), "{expected}");
+
+    let burned = parse_with(BURNING, &options);
+    assert!(!basic_html::render_with(&burned, &options).contains("<b>"));
+    assert_eq!(
+        basic_html::render_with(&healthy, &options),
+        expected,
+        "a document parsed before the failure still renders"
+    );
+    let next = parse_with("$$: note\nalpha\n", &options);
+    assert_eq!(basic_html::render_with(&next, &options), expected);
+
+    let extension = options.extensions()[0].clone();
+    let error = extension.take_error().expect("the failure is kept");
+    assert!(error.contains("fuel exhausted"), "{error}");
+    assert!(extension.take_error().is_none());
+}
+
+/// Documents parsed at the same time each have a component instance of
+/// their own: one that fails, again and again, takes nothing from the
+/// others.
+#[test]
+fn documents_on_several_threads_keep_their_instances_apart() {
+    let options = fixture_options(Some(100_000), None);
+    std::thread::scope(|scope| {
+        for tag in ["alice", "bob"] {
+            let options = &options;
+            scope.spawn(move || {
+                let source = format!("$$: note\n{tag} foo\n\nsay [hello] %{tag}%\n");
+                let alone = fixture_options(Some(100_000), None);
+                let expected = basic_html::render_with(&parse_with(&source, &alone), &alone);
+                assert!(expected.contains("<b>") && expected.contains("<em>"));
+                for _ in 0..40 {
+                    let document = parse_with(&source, options);
+                    assert_eq!(basic_html::render_with(&document, options), expected);
+                }
+            });
+            scope.spawn(move || {
+                for _ in 0..40 {
+                    let document = parse_with(BURNING, options);
+                    assert!(!basic_html::render_with(&document, options).contains("<b>"));
+                }
+            });
+        }
+    });
+}
+
+/// A document rendered inside another's render hook runs on instances
+/// of its own, so its failure is not the outer document's.
+#[test]
+fn a_nested_document_fails_alone() {
+    use std::sync::OnceLock;
+    use zmark_core::extension::{CoreNode, Extension, OverrideChildren};
+
+    struct Embed(Arc<OnceLock<Options>>);
+    impl Extension for Embed {
+        fn name(&self) -> &str {
+            "embed"
+        }
+        fn render_kinds(&self) -> Vec<String> {
+            vec!["thematic_break".to_owned()]
+        }
+        fn render_kind(
+            &self,
+            _node: &CoreNode<'_>,
+            _children: &mut OverrideChildren<'_, '_>,
+            out: &mut String,
+        ) -> bool {
+            let options = self.0.get().expect("set before the render");
+            let document = parse_with(BURNING, options);
+            out.push_str(&basic_html::render_with(&document, options));
+            true
+        }
+    }
+
+    let own = Arc::new(OnceLock::new());
+    let mut options = fixture_options(Some(100_000), None);
+    options.extension(Arc::new(Embed(Arc::clone(&own))));
+    assert!(own.set(options.clone()).is_ok());
+    let document = parse_with("$$: note\nfirst\n\n---\n\n$$: note\nsecond\n", &options);
+    let html = basic_html::render_with(&document, &options);
+    for (text, count) in [("first</p>\n</b>", 1), ("second</p>\n</b>", 1)] {
+        assert_eq!(html.matches(text).count(), count, "{text} in {html}");
+    }
+}
+
+/// The same for a document parsed inside another's parse hook.
+#[test]
+fn a_document_parsed_inside_a_parse_fails_alone() {
+    use std::sync::OnceLock;
+    use zmark_core::extension::{BlockStartCtx, Extension};
+
+    struct Embed(Arc<OnceLock<Options>>);
+    impl Extension for Embed {
+        fn name(&self) -> &str {
+            "embed"
+        }
+        fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+            if ctx.line() == b"embed" {
+                let options = self.0.get().expect("set before the parse");
+                let html = basic_html::render_with(&parse_with(BURNING, options), options);
+                assert!(!html.contains("<b>"), "{html}");
+            }
+        }
+    }
+
+    let own = Arc::new(OnceLock::new());
+    let mut options = fixture_options(Some(100_000), None);
+    options.extension(Arc::new(Embed(Arc::clone(&own))));
+    assert!(own.set(options.clone()).is_ok());
+    let document = parse_with("$$: note\nfirst\n\nembed\n\n$$: note\nsecond\n", &options);
+    let html = basic_html::render_with(&document, &options);
+    for text in ["first</p>\n</b>", "second</p>\n</b>"] {
+        assert_eq!(html.matches(text).count(), 1, "{text} in {html}");
+    }
+}
+
+/// A trigger byte far into a long line still reaches the component,
+/// which sees the line around it.
+#[test]
+fn a_trigger_far_into_a_long_line_pairs() {
+    let before = "é ".repeat(5_000);
+    let html = render_with_fixture(&format!("{before}a %b% c {before}\n"), None, None);
+    assert!(html.contains("a <em>b</em> c"));
+}
+
+/// A long line of trigger bytes hands the component a bounded stretch
+/// of itself for each, not the whole line (decision 0094).
+#[test]
+fn a_line_of_triggers_takes_linear_time() {
+    let work = |source: &str| drop(render_with_fixture(source, None, None));
+    let (small, big) = ("a %".repeat(3_000), "a %".repeat(30_000));
+    zmark_testing::assert_linear("triggers", || work(&small), || work(&big));
+}
+
+/// The component of `fixtures/scripted.wat`, whose hooks give every
+/// answer the world allows, chosen by the first byte of a line; its
+/// head lists them.
+fn scripted_extension() -> WasmExtension {
+    let component = wat::parse_str(include_str!("../../tests/fixtures/scripted.wat"))
+        .expect("the component is valid text");
+    let sandbox =
+        SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+    let mut manifest = fixture_manifest();
+    manifest.kinds[0].kind = "box".to_owned();
+    manifest.kinds[0].attrs = vec!["in".to_owned()];
+    manifest.kinds[1].attrs = vec!["of".to_owned()];
+    WasmExtension::new(manifest, sandbox)
+}
+
+/// Renders `src` with the scripted component, which must not fail.
+fn scripted(src: &str) -> String {
+    let mut options = Options::new();
+    options.extension(Arc::new(scripted_extension()));
+    let html = basic_html::render_with(&parse_with(src, &options), &options);
+    assert_eq!(options.extensions()[0].take_error(), None, "{src:?}");
+    html
+}
+
+#[test]
+fn each_block_start_takes_what_it_names_of_the_line() {
+    // The whole line, two columns of it, and none of it.
+    assert_eq!(scripted("Wab\nin\n"), "<box in=none><p>in</p>\n</box>");
+    assert_eq!(scripted("Cab\nin\n"), "<box in=none><p>b\nin</p>\n</box>");
+    assert_eq!(scripted("Rab\nin\n"), "<box in=none><p>Rab\nin</p>\n</box>");
+    assert_eq!(scripted("ab\nin\n"), "<p>ab\nin</p>\n");
+}
+
+#[test]
+fn a_block_start_is_told_what_it_would_open_in() {
+    // Inside a paragraph, inside a block of the extension's, and inside
+    // a plain container.
+    assert_eq!(
+        scripted("para\nW\nin\n"),
+        "<p>para</p>\n<box in=paragraph><p>in</p>\n</box>"
+    );
+    assert_eq!(
+        scripted("W\nW\nin\n"),
+        "<box in=none><box in=box><p>in</p>\n</box></box>"
+    );
+    assert_eq!(
+        scripted("> W\n> in\n"),
+        "<blockquote>\n<box in=none><p>in</p>\n</box>\n</blockquote>\n"
+    );
+}
+
+#[test]
+fn each_continue_decision_does_what_it_names_to_the_line() {
+    // Keeping the whole line leaves nothing of it to the block, and
+    // keeping two columns leaves the rest.
+    assert_eq!(
+        scripted("W\none\nKeep\ntwo\n2 three\n"),
+        "<box in=none><p>one</p>\n<p>two\nthree</p>\n</box>"
+    );
+    // Closing takes the line with it, or leaves it to what follows.
+    assert_eq!(
+        scripted("W\none\nEnd\nafter\n"),
+        "<box in=none><p>one</p>\n</box>\n<p>after</p>\n"
+    );
+    assert_eq!(
+        scripted("W\n# one\n.\nafter\n"),
+        "<box in=none><h1>one</h1>\n</box>\n<p>.\nafter</p>\n"
+    );
+    assert_eq!(
+        scripted("W\none\n\nafter\n"),
+        "<box in=none><p>one</p>\n</box>\n<p>after</p>\n"
+    );
+    // A line is indented from four columns on.
+    assert_eq!(
+        scripted("W\none\n   two\n    three\nafter\n"),
+        "<box in=none><p>one\ntwo</p>\n</box>\n<p>after</p>\n"
+    );
+}
+
+#[test]
+fn a_block_that_closes_as_html_is_that_html() {
+    // One line of it, whether or not the component ended the line.
+    for open in ["H", "Hn"] {
+        assert_eq!(
+            scripted(&format!("{open}\none\n\n---\n")),
+            "<hr class=\"closed\" />\n<hr />\n",
+            "{open}"
+        );
+    }
+    assert_eq!(
+        scripted("H\none\n\nW\ntwo\n"),
+        "<hr class=\"closed\" />\n<box in=none><p>two</p>\n</box>"
+    );
+}
+
+#[test]
+fn each_inline_decision_does_what_it_names() {
+    // A delimiter pairs; literal, a node, and no answer leave the byte.
+    assert_eq!(scripted("a %b% c\n"), "<p>a <em>b</em> c</p>\n");
+    for text in ["a %lb% c", "a %nb% c", "a %xb% c"] {
+        assert_eq!(scripted(&format!("{text}\n")), format!("<p>{text}</p>\n"));
+    }
+    // A node claims the group, with its attributes; the others leave it.
+    assert_eq!(
+        scripted("a [note] b\n"),
+        "<p>a <badge of=note>note</badge> b</p>\n"
+    );
+    for text in ["a [literal] b", "a [other] b"] {
+        assert_eq!(scripted(&format!("{text}\n")), format!("<p>{text}</p>\n"));
+    }
+}
+
+/// The stretch of a long line that a trigger hook sees ends at whole
+/// characters: the component answers with what it saw as a kind, which
+/// the error quotes.
+#[test]
+fn a_trigger_sees_whole_characters_around_it() {
+    for (before, after) in [("é", "é"), ("€", "€"), ("𝄞", "𝄞"), ("a", "b")] {
+        for shift in ["", "a", "ab", "abc"] {
+            let source = format!(
+                "{}{shift}%k{shift}{}",
+                before.repeat(5_000),
+                after.repeat(5_000)
+            );
+            let mut options = Options::new();
+            options.extension(Arc::new(scripted_extension()));
+            let _ = parse_with(&source, &options);
+            let error = options.extensions()[0].take_error().expect("no such kind");
+            let seen = error
+                .split_once("the undeclared kind `")
+                .and_then(|(_, rest)| rest.strip_suffix('`'))
+                .expect("the error quotes the kind");
+            let (left, right) = seen.split_once('%').expect("the trigger");
+            assert!(source.contains(seen));
+            // As much as fits in 4,096 bytes, short of a cut character.
+            assert!((4_093..=4_096).contains(&left.len()), "{}", left.len());
+            assert!((4_092..=4_095).contains(&right.len()), "{}", right.len());
+        }
+    }
+}
+
+#[test]
+fn the_adapter_answers_with_the_manifests_declarations() {
+    use zmark_core::extension::{Extension, Incremental};
+
+    let mut manifest = fixture_manifest();
+    manifest.options.insert(
+        "tone".to_owned(),
+        crate::types::OptionDecl {
+            ty: crate::types::OptionType::String,
+            default: crate::types::OptionValue::String("calm".to_owned()),
+            description: "how it reads".to_owned(),
+        },
+    );
+    manifest.wasm.as_mut().expect("a component").incremental = Incremental::BlockLocal;
+    let sandbox = SandboxExtension::from_bytes(MINIMAL, None, None).expect("loads");
+    let extension = WasmExtension::new(manifest, sandbox);
+    assert_eq!(extension.name(), "sample");
+    assert_eq!(extension.incremental(), Incremental::BlockLocal);
+    let declared: Vec<String> = extension
+        .option_decls()
+        .into_iter()
+        .map(|decl| decl.name)
+        .collect();
+    assert_eq!(declared, ["tone"]);
 }

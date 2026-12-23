@@ -283,3 +283,156 @@ fn definitions_in_list_items_stay_in_place() {
         assert_eq!(to_common_mark(&doc2), once, "idempotence for {source:?}");
     }
 }
+
+/// Each source with the text it is written as, which must read back the
+/// same.
+fn written_as(cases: &[(&str, &str)]) {
+    for (source, expected) in cases {
+        let text = written(source);
+        assert_eq!(&text, expected, "written from {source:?}");
+        assert_eq!(
+            render(&parse_document(&text)),
+            render(&parse_document(source)),
+            "{source:?} reads back differently from {text:?}"
+        );
+    }
+}
+
+/// Only the first item of a list stands on the line of the markers
+/// around the list.
+#[test]
+fn a_list_that_starts_an_item_keeps_its_items() {
+    written_as(&[
+        ("- - a\n  - b\n", "- - a\n  - b\n"),
+        ("- 1. a\n  2. b\n- c\n", "- 1. a\n  2. b\n- c\n"),
+        ("> - a\n> - b\n", "> - a\n> - b\n"),
+    ]);
+}
+
+/// Digits of any length a list number can have, however the source
+/// spells them, stay text.
+#[test]
+fn text_that_looks_like_a_list_number_is_escaped() {
+    written_as(&[
+        ("1986\\. A year\n", "1986\\. A year\n"),
+        ("12&#41; b\n", "12\\) b\n"),
+        ("1&#50;&#46; b\n", "12\\. b\n"),
+        ("123456789\\.\n", "123456789\\.\n"),
+        ("1234567890. b\n", "1234567890. b\n"),
+        ("3.14 is pi\n", "3.14 is pi\n"),
+    ]);
+}
+
+/// Bullets with nothing after them are not a thematic break.
+#[test]
+fn nested_empty_lists_are_not_a_rule() {
+    written_as(&[
+        ("- - *\n", "- - + \n"),
+        ("- - - - *\n", "- - + - - \n"),
+        ("> - - *\n", "> - - + \n"),
+        ("- - * - - *\n", "- - + - - + \n"),
+        ("1. - - *\n", "1. - - + \n"),
+        ("- - 1.\n", "- - 1. \n"),
+    ]);
+}
+
+/// Raw HTML left open at the end of a container takes no blank line and
+/// no definition written after it.
+#[test]
+fn open_raw_html_takes_nothing_written_after_it() {
+    written_as(&[
+        ("1. <!--\n> a\n", "1. <!--\n> a\n"),
+        ("> <!--\n\n> a\n", "> <!--\n\n> a\n"),
+        ("[b]: v\n\n<!-- [b]\n", "[b]: v\n\n<!-- [b]\n"),
+        ("a\n\n[b]: v\n\n- <!--\n", "a\n\n- <!--\n[b]: v\n"),
+        ("- <!-- a -->\n- b\n", "- <!-- a -->\n- b\n"),
+    ]);
+}
+
+/// A tag inside a paragraph stays inside it, wherever its line starts.
+#[test]
+fn a_tag_in_a_paragraph_opens_no_html_block() {
+    written_as(&[
+        ("<b>\\\na\n", "<b>\\\na\n"),
+        ("[b]: v\n<b>\n", "[b]: v\n<b>\n"),
+        ("[b]: v\n    <div>\n", "[b]: v\n    <div>\n"),
+        ("a\\\n    <div>\n", "a  \n    <div>\n"),
+        ("a <b\n    > c\n", "a <b\n    > c\n"),
+        ("a <b\nc> d\n===\n", "a <b\nc> d\n===\n"),
+    ]);
+}
+
+/// The indentation of raw HTML is part of it, and neither adds to a list
+/// marker's nor makes the text part of the list before it.
+#[test]
+fn indented_raw_html_keeps_its_place() {
+    written_as(&[
+        ("-\n    <div>\n", "-\n    <div>\n"),
+        ("-   a\n\n  <div>\n", "-   a\n\n  <div>\n"),
+        // A list or a quote before the marker does not keep the text on
+        // its line, and three markers alone are not a rule.
+        ("- > a\n  -\n     <div>\n", "- > a\n  -\n     <div>\n"),
+        ("+ * +\n         <div>\n", "- - +\n         <div>\n"),
+        ("1.\n     </pre>\n  <pre>\n", "1.\n     </pre>\n\n  <pre>\n"),
+        (">   <div>\n", ">   <div>\n"),
+        // A tab reaches as far as it did.
+        (">> \t<div>\n", ">  > \t<div>\n"),
+        ("   >   \t<div>\n", "   >   \t<div>\n"),
+    ]);
+}
+
+/// Emphasis can open before a hard break only in its backslash form.
+#[test]
+fn emphasis_that_starts_with_a_hard_break_opens() {
+    written_as(&[("*\\\na*\n", "*\\\na*\n")]);
+}
+
+/// A rule differs from the bullet right before it, whatever stands
+/// before that one.
+#[test]
+fn a_rule_does_not_run_into_its_bullet() {
+    written_as(&[
+        ("* - ***\n", "- - ***\n"),
+        ("-\n\n+\n\n* + ---\n", "- \n\n+ \n\n* - ***\n"),
+        ("- > ***\n", "- > ---\n"),
+    ]);
+}
+
+/// A line break that is written as a reference is punctuation to the
+/// delimiters beside it, and in an image's text it is a space.
+#[test]
+fn a_break_written_as_a_reference_keeps_what_it_was() {
+    written_as(&[
+        ("a\n*\n*\n===\n", "# a&#10;\\*&#10;\\*\n"),
+        ("*a*\n(*b*)\n===\n", "# *a*&#10;(*b*)\n"),
+        ("![a\nb](/u)\n===\n", "# ![a&#32;b](/u)\n"),
+        ("![a\n<b>](/u)\n", "![a&#32;<b>](/u)\n"),
+        ("(*&#32;\n*)\n", "(\\*&#32;\n\\*)\n"),
+    ]);
+}
+
+/// A link inside a link can only be an autolink.
+#[test]
+fn an_autolink_in_a_link_stays_one() {
+    written_as(&[
+        ("[<x@y.zz>](/u)\n", "[<x@y.zz>](/u)\n"),
+        ("[*<https://a.b>*](/u)\n", "[*<https://a.b>*](/u)\n"),
+        (
+            "[![<https://a.b>](/v)](/u)\n",
+            "[![<https://a.b>](/v)](/u)\n",
+        ),
+        ("<https://a.b>\n", "[https://a.b](https://a.b)\n"),
+    ]);
+}
+
+/// Emphasis that opens inside a word would close the emphasis around it
+/// if both used the same character.
+#[test]
+fn emphasis_inside_a_word_differs_from_the_emphasis_around_it() {
+    written_as(&[
+        ("_a*b*_\n", "_a*b*_\n"),
+        ("__a*b*__\n", "__a*b*__\n"),
+        ("*a *b**\n", "*a _b_*\n"),
+        ("_a[c*b*](/u)_\n", "*a[c*b*](/u)*\n"),
+    ]);
+}

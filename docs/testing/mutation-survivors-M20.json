@@ -1,5 +1,5 @@
 {
- "run": "M20, 2026-12-06: basic_html.rs, every zmark-ext source file and zmark-incremental's lib.rs, under decision 0040's policy. Per-file counts are in TESTING.md.",
+ "run": "M20, 2026-12-06: basic_html.rs, every zmark-ext source file and zmark-incremental's lib.rs, under decision 0040's policy. Per-file counts are in docs/testing/results.md.",
  "verdicts": {
   "KILLED": "A test written after the run catches it; kill_test names the test, and a targeted run confirmed it.",
   "FIXED": "The survivor pointed at a bug; the code it mutated changed, and kill_test names the regression test.",

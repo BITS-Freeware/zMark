@@ -36,7 +36,7 @@ use zmark_core::node::Node;
 pub fn footnotes() -> Arc<dyn Extension> {
     Arc::new(Footnotes {
         state: Mutex::new(RenderState::default()),
-        id_prefix: Mutex::new(String::new()),
+        id_prefix: String::new(),
     })
 }
 
@@ -62,21 +62,22 @@ struct DefEntry {
 /// The start of a broken reference's problem message.
 const BROKEN: &str = "no footnote definition for footnote reference ";
 
+/// The registered extension, and the instance of it each render works
+/// with: the parse hooks keep no state of their own, the render hooks
+/// keep all of theirs in the instance (decision 0093).
 struct Footnotes {
-    /// Per-render counters, behind a lock because the trait requires
-    /// `Sync` while a render is single-threaded. `begin_render`
-    /// resets them.
+    /// What this render has collected, behind a lock because the trait
+    /// requires `Sync`; only the render's own thread takes it.
     state: Mutex<RenderState>,
-    /// The `id_prefix` option's value for the latest parse, put in
-    /// front of every footnote and backref `id` and their hrefs.
-    id_prefix: Mutex<String>,
+    /// The `id_prefix` option's value for this render, put in front of
+    /// every footnote and backref `id` and their hrefs.
+    id_prefix: String,
 }
 
 /// The name of the option that prefixes footnote ids.
 pub const ID_PREFIX: &str = "id_prefix";
 
-/// Per-render state, shared because the extension object outlives
-/// any single render. `begin_render` resets it.
+/// What one render counts and collects.
 #[derive(Default)]
 struct RenderState {
     /// How many definitions the render has entered (the reference's
@@ -431,8 +432,11 @@ impl Extension for Footnotes {
         }]
     }
 
-    fn begin_parse_with(&self, values: &[(String, zmark_core::extension::OptionValue)]) {
-        let prefix = values
+    fn render_instance(
+        &self,
+        values: &[(String, zmark_core::extension::OptionValue)],
+    ) -> Option<Arc<dyn Extension>> {
+        let id_prefix = values
             .iter()
             .find_map(|(name, value)| match value {
                 zmark_core::extension::OptionValue::String(text) if name == ID_PREFIX => {
@@ -441,11 +445,10 @@ impl Extension for Footnotes {
                 _ => None,
             })
             .unwrap_or_default();
-        *self.id_prefix.lock().unwrap() = prefix;
-    }
-
-    fn begin_render(&self) {
-        *self.render_state().lock().unwrap() = RenderState::default();
+        Some(Arc::new(Footnotes {
+            state: Mutex::new(RenderState::default()),
+            id_prefix,
+        }))
     }
 
     fn render(
@@ -471,8 +474,7 @@ impl Extension for Footnotes {
                         .map(|child| (child.core_kind, child.html.clone()))
                         .collect(),
                 };
-                let state = self.render_state();
-                let mut state = state.lock().unwrap();
+                let mut state = self.state.lock().unwrap();
                 if attr_bool(node, "nested") {
                     state.nested.push(Some(item));
                     out.push_str(&placeholder(state.nested.len() - 1));
@@ -515,13 +517,13 @@ impl Extension for Footnotes {
                     Some(AttrValue::Int(n)) => *n,
                     _ => 1,
                 };
-                let prefix = self.prefix();
+                let prefix = &self.id_prefix;
                 let mut ref_id = format!("{prefix}fnref-{name}");
                 if ref_num > 1 {
                     ref_id = format!("{ref_id}-{ref_num}");
                 }
                 out.push_str("<sup class=\"footnote-ref\"><a href=\"#");
-                out.push_str(&escape_href(&prefix));
+                out.push_str(&escape_href(prefix));
                 out.push_str("fn-");
                 out.push_str(&escape_href(name));
                 out.push_str("\" id=\"");
@@ -535,8 +537,7 @@ impl Extension for Footnotes {
     }
 
     fn document_suffix(&self, out: &mut String) {
-        let state = self.render_state();
-        let mut state = state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
         let mut deferred = std::mem::take(&mut state.deferred);
         deferred.sort_by_key(|(ix, _)| *ix);
         for (_, item) in deferred {
@@ -549,15 +550,6 @@ impl Extension for Footnotes {
 }
 
 impl Footnotes {
-    fn render_state(&self) -> &Mutex<RenderState> {
-        &self.state
-    }
-
-    /// The `id_prefix` option's value for the latest parse.
-    fn prefix(&self) -> String {
-        self.id_prefix.lock().unwrap().clone()
-    }
-
     /// Writes one definition's list item the way the reference's
     /// renderer walks it: entering a definition opens the section
     /// before the first one and numbers it, its blocks follow (each on
@@ -595,7 +587,7 @@ impl Footnotes {
                     }
                     state.ix += 1;
                     out.push_str("<li id=\"");
-                    out.push_str(&escape_href(&self.prefix()));
+                    out.push_str(&escape_href(&self.id_prefix));
                     out.push_str("fn-");
                     out.push_str(&escape_href(&item.name));
                     out.push_str("\">");
@@ -691,7 +683,7 @@ impl Footnotes {
                 String::new()
             };
             out.push_str("<a href=\"#");
-            out.push_str(&escape_href(&self.prefix()));
+            out.push_str(&escape_href(&self.id_prefix));
             out.push_str("fnref-");
             out.push_str(&escape_href(name));
             out.push_str(&extra);
@@ -949,4 +941,59 @@ fn normalize_preserve(label: &str) -> String {
 
 fn normalize_fold(label: &str) -> String {
     caseless::default_case_fold_str(&normalize_preserve(label))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{payload_set, set_literal};
+    use zmark_core::arena::{Arena, NodeId};
+    use zmark_core::extension::{AttrValue, ExtNode, Name};
+    use zmark_core::node::Node;
+    use zmark_core::span::Span;
+
+    fn reference(arena: &mut Arena<'static>) -> NodeId {
+        let kind = Name::from_static("footnote_reference");
+        let attrs = Vec::new();
+        let node = Node::Extension(Box::new(ExtNode { kind, attrs }));
+        arena.alloc(node, Span::new(0, 4))
+    }
+
+    #[test]
+    fn a_payload_value_replaces_a_different_one() {
+        let mut arena = Arena::new();
+        let id = reference(&mut arena);
+        for value in [1, 2, 2] {
+            payload_set(&mut arena, id, "index", AttrValue::Int(value));
+            let Node::Extension(node) = arena.kind(id) else {
+                panic!("the reference is an extension node");
+            };
+            let expected = [(Name::from_static("index"), AttrValue::Int(value))];
+            assert_eq!(node.attrs, expected);
+        }
+    }
+
+    /// Whatever a pass between two runs made of a broken reference's
+    /// text, the next run writes the text back; the text it wrote
+    /// itself stays the same node.
+    #[test]
+    fn a_broken_reference_gets_its_own_text_back() {
+        let mut arena = Arena::new();
+        let id = reference(&mut arena);
+        set_literal(&mut arena, id, Some("a"));
+        let own = arena.children(id).to_vec();
+        for other in ["[^b]", "[^ab", "x^a]", "[^]", "[^aa]", ""] {
+            arena.set_kind(arena.children(id)[0], Node::Text(other.into()));
+            set_literal(&mut arena, id, Some("a"));
+            let &[kid] = arena.children(id) else {
+                panic!("the reference holds its text alone");
+            };
+            assert!(matches!(arena.kind(kid), Node::Text(text) if text == "[^a]"));
+            assert_ne!(own, [kid], "{other:?}");
+        }
+        let kid = arena.children(id).to_vec();
+        set_literal(&mut arena, id, Some("a"));
+        assert_eq!(arena.children(id), kid);
+        set_literal(&mut arena, id, None);
+        assert!(arena.children(id).is_empty());
+    }
 }

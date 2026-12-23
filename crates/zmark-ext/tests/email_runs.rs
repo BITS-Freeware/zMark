@@ -232,3 +232,93 @@ fn an_address_right_after_a_group_keeps_its_own_span() {
         ]
     );
 }
+
+#[test]
+fn a_node_that_starts_where_an_address_ends_is_not_part_of_it() {
+    // The escape keeps the merged address from being the source byte
+    // for byte, so a quote merged with it would lose its own place.
+    let smart = options(vec![zmark_ext::autolink(), zmark_ext::smart_typography()]);
+    assert_eq!(
+        paragraph_shape("a\\_x@b.cd\" e\n", &smart),
+        [
+            "text \"\" 0-0",
+            "link mailto:a_x@b.cd 0-9",
+            "text \"\u{201d}\" 9-10",
+            "text \" e\" 10-12",
+        ]
+    );
+}
+
+#[test]
+fn an_address_that_starts_where_a_group_ends_is_its_own_group() {
+    // Neither address's nodes are the source byte for byte: each is
+    // placed by its own nodes' ends.
+    let gfm = options(zmark_ext::by_name("gfm").expect("the GFM set"));
+    assert_eq!(
+        paragraph_shape("a@b.cd\0 \\_x\\_y@z.zz\n", &gfm)[3],
+        "link mailto:_x_y@z.zz 8-19"
+    );
+}
+
+#[test]
+fn text_between_two_changes_has_the_whole_nodes_place() {
+    let gfm = options(zmark_ext::by_name("gfm").expect("the GFM set"));
+    assert_eq!(
+        paragraph_shape("\0a@b.cd\0xyz\n", &gfm),
+        [
+            "text \"\u{fffd}\" 0-11",
+            "link mailto:a@b.cd 0-11",
+            "text \"\u{fffd}xyz\" 0-11",
+        ]
+    );
+}
+
+/// Puts a space between two addresses that share a letter in the
+/// source, so the text's front and back both match more of the source
+/// than it holds.
+struct Respace;
+
+impl Extension for Respace {
+    fn name(&self) -> &str {
+        "respace"
+    }
+
+    fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+        let texts: Vec<_> = ctx
+            .arena
+            .iter()
+            .filter(|&id| matches!(ctx.arena.kind(id), Node::Text(_)))
+            .collect();
+        for id in texts {
+            ctx.arena.set_kind(id, Node::Text("a@b.cc c@d.ee".into()));
+        }
+    }
+}
+
+#[test]
+fn a_piece_the_source_has_no_room_for_has_the_whole_nodes_place() {
+    let options = options(vec![std::sync::Arc::new(Respace), zmark_ext::autolink()]);
+    assert_eq!(
+        paragraph_shape("a@b.cc@d.ee\n", &options),
+        [
+            "text \"\" 0-0",
+            "link mailto:a@b.cc 0-6",
+            "text \" \" 0-11",
+            "link mailto:c@d.ee 5-11",
+        ]
+    );
+}
+
+#[test]
+fn two_addresses_in_a_later_node_keep_the_text_between_them() {
+    let gfm = options(zmark_ext::by_name("gfm").expect("the GFM set"));
+    assert_eq!(
+        paragraph_shape("&quot;a@b.cd c@d.ee\n", &gfm),
+        [
+            "text \"\\\"\" 0-6",
+            "link mailto:a@b.cd 6-12",
+            "text \" \" 12-13",
+            "link mailto:c@d.ee 13-19",
+        ]
+    );
+}

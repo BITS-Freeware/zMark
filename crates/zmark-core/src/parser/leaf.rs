@@ -4,6 +4,7 @@
 //! running time is predictable.
 
 use super::cursor::Cursor;
+use crate::inline::{scan_link_label, scan_link_title, scan_link_url};
 
 /// The block-level HTML tag names that start an HTML block of kind 6.
 const BLOCK_TAGS: [&str; 62] = [
@@ -184,9 +185,7 @@ pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, usize, usize)> {
         return None;
     }
     match line.get(pos) {
-        None => {}
-        Some(b' ') | Some(b'\t') => {
-            pos += 1;
+        None | Some(b' ') | Some(b'\t') => {
             while matches!(line.get(pos), Some(b' ') | Some(b'\t')) {
                 pos += 1;
             }
@@ -204,12 +203,8 @@ pub(super) fn atx_heading(c: &Cursor) -> Option<(u8, usize, usize)> {
     while hash_end > 0 && content[hash_end - 1] == b'#' {
         hash_end -= 1;
     }
-    if hash_end < end {
-        let preceded_by_space =
-            hash_end > 0 && (content[hash_end - 1] == b' ' || content[hash_end - 1] == b'\t');
-        if hash_end == 0 || preceded_by_space {
-            content = &content[..hash_end];
-        }
+    if hash_end == 0 || matches!(content[hash_end - 1], b' ' | b'\t') {
+        content = &content[..hash_end];
     }
     let mut len = content.len();
     while len > 0 && matches!(content[len - 1], b' ' | b'\t' | b'\x0B' | b'\x0C') {
@@ -236,10 +231,6 @@ pub(super) fn fence_start(c: &Cursor) -> Option<FenceStart> {
     }
     let info_bytes = &line[pos..];
     if first == b'`' && info_bytes.contains(&b'`') {
-        return None;
-    }
-    let trimmed = trim_ascii(info_bytes);
-    if first == b'`' && trimmed.contains(&b'`') {
         return None;
     }
     Some(FenceStart { ch: first, len })
@@ -399,9 +390,6 @@ fn starts_with_ignore_case(bytes: &[u8], prefix: &[u8]) -> bool {
 
 /// Whether `haystack` contains `needle`.
 fn contains_substring(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.is_empty() || haystack.len() < needle.len() {
-        return false;
-    }
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
@@ -413,20 +401,7 @@ pub(super) fn list_marker(c: &Cursor) -> Option<ListMarker> {
     let line = c.line();
     let pos = c.pos();
     let first = line.get(pos).copied()?;
-    if matches!(first, b'-' | b'+') {
-        // A bullet marker may not be followed by a digit, so that `-1.` is
-        // not a list item.
-        if line.get(pos + 1).is_some_and(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        return Some(ListMarker {
-            ordered: false,
-            char: first,
-            width: 1,
-            start: 0,
-        });
-    }
-    if first == b'*' {
+    if matches!(first, b'-' | b'+' | b'*') {
         return Some(ListMarker {
             ordered: false,
             char: first,
@@ -469,19 +444,6 @@ pub(super) fn marker_followed_by_space(c: &Cursor, width: usize) -> bool {
     }
 }
 
-/// Trims ASCII spaces and tabs from both ends.
-pub(super) fn trim_ascii(bytes: &[u8]) -> &[u8] {
-    let mut start = 0usize;
-    let mut end = bytes.len();
-    while start < end && (bytes[start] == b' ' || bytes[start] == b'\t') {
-        start += 1;
-    }
-    while end > start && (bytes[end - 1] == b' ' || bytes[end - 1] == b'\t') {
-        end -= 1;
-    }
-    &bytes[start..end]
-}
-
 /// One link reference definition found by [`scan_link_def`].
 pub(super) struct ScannedDef<'t> {
     /// The label between the brackets.
@@ -506,51 +468,26 @@ pub(super) struct ScannedDef<'t> {
 /// appear and the parts may be separated by at most one newline.
 pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     let bytes = text.as_bytes();
-    if bytes.first() != Some(&b'[') {
+    // The label, by the scanner a reference's own label goes through:
+    // trimmed, and not empty.
+    let (label, mut i) = scan_link_label(text, 0)?;
+    if label.is_empty() {
         return None;
     }
-    // The label: to the first unescaped `]`, with no unescaped `[` inside.
-    let mut i = 1usize;
-    let mut label_end = None;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += escape_step(bytes, i),
-            b'[' => return None,
-            b']' => {
-                label_end = Some(i);
-                break;
-            }
-            _ => i += 1,
-        }
-    }
-    let label_end = label_end?;
-    if label_end == 1 {
-        // The label may not be empty.
-        return None;
-    }
-    // The label is trimmed; a label that trims to nothing is invalid.
-    let mut ls = 1usize;
-    let mut le = label_end;
-    while ls < le && bytes[ls].is_ascii_whitespace() {
-        ls += 1;
-    }
-    while le > ls && bytes[le - 1].is_ascii_whitespace() {
-        le -= 1;
-    }
-    if le == ls {
-        return None;
-    }
-    let label = &text[ls..le];
-    let mut i = label_end + 1;
     if bytes.get(i) != Some(&b':') {
         return None;
     }
     i += 1;
     i = scan_ws_gap(bytes, i);
-    let (destination, dest_len) = scan_destination(&text[i..])?;
+    let (dest_len, dest_start, inner_len) = scan_link_url(bytes, i)?;
+    if dest_len == 0 {
+        // Only an inline link can leave the destination out.
+        return None;
+    }
+    let destination = &text[dest_start..dest_start + inner_len];
     i += dest_len;
     // After the destination, the reference algorithm's sequence is: spaces
-    // and tabs, at most one newline, spaces and tabs; then an optional
+    // and tabs, at most one newline, then an optional
     // title; then spaces and a line end. When the direct end check fails
     // but a title was scanned, the scan rewinds before the title and
     // requires the destination's own line to end. The title is then not
@@ -565,15 +502,12 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     if bytes.get(j) == Some(&b'\n') {
         j += 1;
         advanced = true;
-        while matches!(bytes.get(j), Some(b' ') | Some(b'\t')) {
-            j += 1;
-        }
     }
-    let mut title: Option<(&str, usize)> = None;
+    let mut title: Option<&str> = None;
     if advanced {
-        match scan_title(&text[j..]) {
-            Some((found, len)) => {
-                title = Some((found, len));
+        match scan_link_title(bytes, j) {
+            Some(len) => {
+                title = Some(&text[j..j + len]);
                 j += len;
             }
             // A failed title scan rewinds to right after the destination.
@@ -595,7 +529,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
         return Some(ScannedDef {
             label,
             destination,
-            title: title.map(|(found, _)| found),
+            title,
             titled: true,
             consumed,
         });
@@ -616,115 +550,14 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     None
 }
 
-/// Skips the whitespace gap between definition parts: spaces and tabs, plus
-/// at most one newline with more spaces and tabs after it.
+/// Skips the whitespace gap between definition parts: spaces and tabs, then
+/// at most one newline. The next line has no whitespace in front.
 fn scan_ws_gap(bytes: &[u8], mut i: usize) -> usize {
     while matches!(bytes.get(i), Some(b' ') | Some(b'\t')) {
         i += 1;
     }
     if bytes.get(i) == Some(&b'\n') {
         i += 1;
-        while matches!(bytes.get(i), Some(b' ') | Some(b'\t')) {
-            i += 1;
-        }
     }
     i
-}
-
-/// Scans a link destination: an angle-bracket form or a bare form. Returns
-/// the unescaped destination and its byte length.
-fn scan_destination(text: &str) -> Option<(&str, usize)> {
-    let bytes = text.as_bytes();
-    if bytes.first() == Some(&b'<') {
-        let mut i = 1usize;
-        while i < bytes.len() {
-            match bytes[i] {
-                b'\\' => i += escape_step(bytes, i),
-                // `<` and `>` are ASCII, so both ends sit on boundaries.
-                b'>' => return Some((&text[1..i], i + 1)),
-                b'<' | b'\n' => return None,
-                _ => i += 1,
-            }
-        }
-        return None;
-    }
-    let mut i = 0usize;
-    let mut depth = 0usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += escape_step(bytes, i),
-            b'(' => {
-                depth += 1;
-                i += 1;
-            }
-            b')' => {
-                if depth == 0 {
-                    break;
-                }
-                depth -= 1;
-                i += 1;
-            }
-            b' ' | b'\t' | b'\x0B' | b'\x0C' | b'\n' | b'\r' => break,
-            _ => i += 1,
-        }
-    }
-    if i == 0 || depth != 0 {
-        return None;
-    }
-    // The scan stops at an ASCII byte or the end, a boundary either way.
-    Some((&text[..i], i))
-}
-
-/// Scans a link title in double quotes, single quotes or parentheses.
-/// Returns the unescaped title and its byte length.
-fn scan_title(text: &str) -> Option<(&str, usize)> {
-    let bytes = text.as_bytes();
-    let close = match bytes.first()? {
-        b'"' => b'"',
-        b'\'' => b'\'',
-        b'(' => b')',
-        _ => return None,
-    };
-    let mut i = 1usize;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'\\' => i += escape_step(bytes, i),
-            b if b == close => {
-                // The quoted span is returned whole, outer quotes
-                // included: the caller strips exactly one pair, so
-                // title content that itself starts and ends with the
-                // same quote character is preserved.
-                return Some((&text[..=i], i + 1));
-            }
-            _ => i += 1,
-        }
-    }
-    None
-}
-
-/// How far to skip at a backslash: two bytes for an escaped ASCII
-/// punctuation character, one byte otherwise.
-fn escape_step(bytes: &[u8], at: usize) -> usize {
-    if bytes.get(at + 1).is_some_and(|b| b.is_ascii_punctuation()) {
-        2
-    } else {
-        1
-    }
-}
-
-/// Resolves backslash escapes: `\x` for ASCII punctuation `x` becomes `x`,
-/// and any other backslash stays.
-pub(super) fn unescape(raw: &[u8]) -> String {
-    let mut out: Vec<u8> = Vec::with_capacity(raw.len());
-    let mut i = 0usize;
-    while i < raw.len() {
-        if raw[i] == b'\\' && raw.get(i + 1).is_some_and(|b| b.is_ascii_punctuation()) {
-            out.push(raw[i + 1]);
-            i += 2;
-        } else {
-            out.push(raw[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
 }

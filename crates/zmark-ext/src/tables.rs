@@ -840,7 +840,20 @@ fn cell_tag(node: &ExtNode) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_trim_space, scan_cell_end, scan_row, scan_row_end};
+    use super::{is_head, is_trim_space, scan_cell_end, scan_row, scan_row_end};
+    use zmark_core::extension::{AttrValue, ExtNode, Name};
+
+    #[test]
+    fn a_head_attribute_of_true_marks_the_header() {
+        let head = |name, value: &str| {
+            let kind = Name::from_static("table_row");
+            let attrs = vec![(Name::from_static(name), AttrValue::Str(value.to_owned()))];
+            is_head(&ExtNode { kind, attrs })
+        };
+        assert!(head("head", "true"));
+        assert!(!head("head", "false"));
+        assert!(!head("align", "true"));
+    }
 
     /// One cell as the plain scanner reports it: text, offsets, start
     /// and end.

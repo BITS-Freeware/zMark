@@ -40,8 +40,9 @@ pub(crate) struct Prepared {
     /// For each core kind, by [`Node::kind_index`](crate::node::Node::kind_index),
     /// its place in `kind_hooks` when an extension renders it.
     pub(crate) core_hooks: [Option<u32>; KIND_NAMES.len()],
-    /// The extensions that filter raw HTML output.
-    pub(crate) filters: Vec<Arc<dyn Extension>>,
+    /// The extensions that filter raw HTML output, in registration
+    /// order.
+    pub(crate) filters: Vec<usize>,
     /// For each extension, the option values its `begin_parse_with`
     /// receives, or `None` for one that declares no options and gets
     /// `begin_parse`.
@@ -117,10 +118,8 @@ impl Prepared {
             kind_hooks,
             kinds,
             core_hooks,
-            filters: extensions
-                .iter()
-                .filter(|extension| extension.filters_html())
-                .cloned()
+            filters: (0..extensions.len())
+                .filter(|&index| extensions[index].filters_html())
                 .collect(),
             option_values: extensions
                 .iter()
@@ -338,4 +337,32 @@ fn listed_kinds(
         }
     }
     hooks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::TreeBytes;
+
+    /// The search for a tree byte, by vectors or without, finds it
+    /// wherever it stands in a text of any length, and finds nothing
+    /// where there is none.
+    #[test]
+    fn a_tree_byte_is_found_wherever_it_stands() {
+        for bytes in [&b"@"[..], b"@~", b"@~:_%"] {
+            let tree_bytes = TreeBytes::new(bytes.to_vec());
+            for len in 0..70 {
+                let mut text = vec![b'a'; len];
+                assert!(!tree_bytes.held_in(&text), "{len}");
+                assert!(!TreeBytes::NONE.held_in(&text), "{len}");
+                for at in 0..len {
+                    for &byte in bytes {
+                        text[at] = byte;
+                        assert!(tree_bytes.held_in(&text), "{byte} at {at} of {len}");
+                    }
+                    assert!(!TreeBytes::NONE.held_in(&text), "{at} of {len}");
+                    text[at] = b'a';
+                }
+            }
+        }
+    }
 }

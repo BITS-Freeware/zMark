@@ -126,3 +126,12 @@ fn padding_scales_with_the_input() {
     let (small, big) = (padded(300), padded(3_000));
     assert!(big <= 10 * small, "{small} padded cells at n, {big} at 10n");
 }
+
+#[test]
+fn a_row_may_follow_padding_right_at_the_limit() {
+    // 1,025 columns pad 1,024 cells a row, so 512 rows pad the limit's
+    // 524,288 cells exactly: one more row joins, and passes it.
+    let source = wide_with(1_025, 600, &"x".repeat(60));
+    let html = render_with(&parse_with(&source, &gfm()), &gfm());
+    assert_eq!(html.matches("<tr>").count(), 1 + 513);
+}

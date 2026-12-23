@@ -121,46 +121,33 @@ pub fn highlight(code: &str, language: &str) -> Option<String> {
         while pos < line.len() {
             // Apply every op at or before the current position; the
             // token then runs to the next op offset or the line end.
-            while next_op < ops.len() && ops[next_op].0 <= pos {
-                apply_op(&mut stack, &ops[next_op].1);
+            while let Some((_, op)) = ops.get(next_op).filter(|(at, _)| *at <= pos) {
+                apply_op(&mut stack, op);
                 next_op += 1;
             }
-            let end = if next_op < ops.len() && ops[next_op].0 > pos {
-                ops[next_op].0.min(line.len())
-            } else {
-                line.len()
-            };
-            if end > pos {
-                let text = &line[pos..end];
-                let class = stack
-                    .as_slice()
-                    .last()
-                    .map(|s| class_for_scope(*s))
-                    .unwrap_or_else(|| "source".to_string());
-                if open_class.as_deref() != Some(class.as_str()) {
-                    if open_class.take().is_some() {
-                        out.push_str("</span>");
-                    }
-                    out.push_str("<span class=\"");
-                    out.push_str(&class);
-                    out.push_str("\">");
-                    open_class = Some(class);
+            let end = ops
+                .get(next_op)
+                .map_or(line.len(), |(at, _)| line.len().min(*at));
+            let class = stack
+                .as_slice()
+                .last()
+                .map(|s| class_for_scope(*s))
+                .unwrap_or_else(|| "source".to_string());
+            if open_class.as_deref() != Some(class.as_str()) {
+                if open_class.take().is_some() {
+                    out.push_str("</span>");
                 }
-                out.push_str(&escape_html(text));
-                pos = end;
-            } else {
-                // Ops beyond the line end cannot advance the slice; emit
-                // the remaining bytes verbatim (escaped) to guarantee
-                // termination and completeness.
-                out.push_str(&escape_html(&line[pos..]));
-                break;
+                out.push_str("<span class=\"");
+                out.push_str(&class);
+                out.push_str("\">");
+                open_class = Some(class);
             }
+            out.push_str(&escape_html(&line[pos..end]));
+            pos = end;
         }
-        // Consume any remaining ops inside this line's byte range so the
-        // stack state carries correctly across lines.
-        while next_op < ops.len() && ops[next_op].0 <= line.len() {
-            apply_op(&mut stack, &ops[next_op].1);
-            next_op += 1;
+        // The ops at the line's end carry over to the next line.
+        for (_, op) in &ops[next_op..] {
+            apply_op(&mut stack, op);
         }
     }
     if open_class.take().is_some() {

@@ -360,15 +360,17 @@ the same way:
 | decision 0081     | 1,006,193 | 418,188 |
 | decisions 0077–0080 | 1,015,514 | 421,817 |
 | decision 0091     | 1,045,812 | 434,538 |
-| decision 0092     | 1,049,673 | 436,223 |
+| decisions 0093–0096 | 1,047,553 | 438,495 |
+| decision 0092     | 1,051,528 | 439,778 |
 | budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
 | decision 0081     |   418,863 | 181,708 |
 | decisions 0077–0080 |   426,995 | 185,064 |
 | decision 0091     |   450,312 | 195,447 |
-| decision 0092     |   454,385 | 197,559 |
-| its budget        |   475,136 | 204,800 |
+| decisions 0093–0096 |   444,443 | 192,640 |
+| decision 0092     |   448,621 | 194,928 |
+| its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in
 `pkg/html/` (decision 0075): Markdown to HTML with every built-in extension, the options and
@@ -380,9 +382,10 @@ short ways for common lines and nodes (decision 0077) cost 14 KiB raw
 in the full module and 9 KiB in the HTML module. The performance
 milestones after it, through the one-call path's cells that own
 nothing (decision 0091), cost 30 KiB raw in the full module and 23 KiB
-in the HTML module, and rendering GFM from the inline scan (decision
-0092) 4 KiB more in each, which took both modules past a budget; both
-budgets were amended then.
+in the HTML module. The security review (decisions 0093 to 0096) added
+2 KiB to the full module and took 6 KiB from the HTML module, and
+rendering GFM from the inline scan (decision 0092) 4 KiB more in each,
+which took the full module past its raw budget, amended then.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

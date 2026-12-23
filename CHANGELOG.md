@@ -16,6 +16,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   text outside a link, so one-call HTML renders the leaves holding its
   text marks straight from the inline scan. The autolink extension
   declares it for email addresses.
+- `Extension::parse_instance`, `Extension::render_instance`, and
+  `CodeHighlighter::instance` (decision 0093): an extension that keeps
+  something from one hook to the next answers with an instance for one
+  parse or one render, so documents handled at the same time, or one
+  inside another's hook, stay apart. The built-in footnotes, component
+  extensions, and host extensions do.
+- `Arena::set_attrs` sets an extension node's attributes in place.
+- A budget for a component extension's calls over one parse or render
+  (decision 0095), beside the limits on each call.
 - `Extension::inline_from_scan` (decision 0089): an extension declares
   that it needs no leaf block's inline nodes beyond the leaves its text
   marks and node-making trigger bytes point to. With such extensions,
@@ -231,8 +240,7 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   and the battery's 120 timed READMEs about 3% faster. An extension
   that declares `inline_from_scan` now also promises that its inline
   trigger makes nodes of its own kinds only. The full WebAssembly
-  module's raw budget rises to 1,088 KiB (decision 0029) and the HTML
-  module's to 464 KiB raw and 200 KiB gzipped (decision 0075).
+  module's raw budget rises to 1,088 KiB (decision 0029).
 - Inline cells own nothing (decision 0091): a cell's text is a slice
   of the leaf's text or a range of one string the parser keeps for
   decoded and replaced text, and an extension's node waits beside the
@@ -491,6 +499,91 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- An incremental update after whole blocks were deleted reparses nothing
+  after them. It had reparsed to the end of the document, or the whole
+  document when it held definitions and brackets.
+- An incremental update in a document's first block reparses that block.
+  It had reparsed the whole document.
+- The CommonMark writer's one pass, without its check, writes more
+  documents right: a thematic break right after its own bullet, a list
+  beside one copied from the source, a line break written as a
+  character reference beside emphasis, a bare link in a link's text,
+  and indented raw HTML in lists and quotes.
+- A loaded extension's attribute list reads each value's character
+  references once. It had read them twice, so `&amp;lt;` became `<`, and
+  a quotation mark written as `&quot;` had ended the value.
+- The CommonMark writer writes a raw tag behind a task box as it is. It
+  had put a link reference definition in front of it.
+- The delimiters of a loaded extension's span that may not cross lines,
+  when they turn back into text, have their own spans. They had an empty
+  one at the start of the document.
+- The mdast export takes time in proportion to the document. A list
+  followed by lines of block quote marks was compared with every list
+  and block around it: 2,000 nested lists before 2,000 such lines, 8 KB,
+  took 20 seconds. Many lists on one long line, and definitions deep in
+  nested quotes, cost the square of their number.
+- A paragraph or setext heading that follows link reference definitions
+  in the same lines starts at its own text. Its span had covered the
+  definitions, so the mdast export could put one after the paragraph,
+  and the CommonMark writer moved an item's definitions out of the item.
+- A soft break's span covers a whole `\r\n`, and a paragraph that a table
+  cuts short ends with its last line, trailing spaces included.
+- In the mdast export, a list ends before a block quote that follows it
+  with no text of its own, and an item is `spread` for a blank line
+  between its blocks, not for a bare `>` that opens the next one.
+- An empty list item's span covers all the spaces and tabs after its
+  marker, and a task list item's its box. It ended after five columns,
+  or before the box.
+- The span of a block that an extension opens, such as a footnote
+  definition or a description, starts at the block's first byte. It had
+  started at the start of the line, before the indentation and the
+  markers of the quotes and lists around the block.
+- The CommonMark writer writes a footnote reference that names no
+  footnote as it is, `[^x]`. It had escaped the brackets, found that the
+  text no longer read back as a reference, and copied the whole
+  top-level block from the source instead of normalizing it.
+- A block that a hook makes with `convert_paragraph`, keeping all of the
+  paragraph's text in front, starts at the hook's own line. Its span had
+  covered the paragraph in front of it too.
+- A carriage return alone ends a line for the CommonMark writer and for
+  `zmark check`'s line numbers, as it does for the parser. The writer
+  took text it copies from such a source from the wrong line, and wrote
+  one more copy of a definition each time a document went through it.
+  What it writes no longer depends on the source's line ends, except in
+  front matter, which it copies as it is.
+- Links, autolinks, raw HTML and definitions follow the specification
+  where they did not (decision 0096). `<a@b->` is no email autolink; a
+  definition's title in parentheses holds no unescaped parenthesis, and
+  its label has the 1,000-byte limit of a reference's label; `--->`,
+  `??>` and `]]]>` close a comment, an instruction and a CDATA section;
+  a destination in angle brackets keeps the spaces at its ends; and in
+  a destination, a title or an info string, `\&amp;` is `&amp;` and
+  `&#92;*` is `\*`. The last three copied cmark 0.31.2.
+- **One set of options serves several threads and nested renders.**
+  Footnotes of one document could appear in another when both rendered
+  with one `Options` at the same time, and in a document rendered inside
+  a hook; a component extension's or host extension's state and errors
+  crossed the same way (decision 0093).
+- An extension that misuses the hook contexts can no longer make the
+  parser panic: `unput` stops at a delimiter run or bracket that may
+  still match, `scan_run` after the trigger was consumed gives an empty
+  run, and counts stay on character boundaries (decision 0094).
+- A block hook that consumes bytes counts a character of several bytes
+  as one column, as one that consumes columns always did.
+- A NUL in a prefix an extension consumed no longer shifts the spans of
+  what follows it on the line.
+- The CommonMark writer keeps the nesting of a list that starts a list
+  item, and round-trips more shapes: an empty item before a list,
+  a lone tag that would start an HTML block, a definition before a
+  paragraph continuation, a heading that needs more than one line, and
+  numbers and dashes that would start a list or a break.
+- `zmark render`, `check`, and `format` refuse packages that declare a
+  conflict with each other or with an enabled built-in, as `ext check`
+  did, and every command refuses two extensions that declare the same
+  node kind.
+- The package loader holds `spec.md` to the format's 4 MiB.
+- A document that is rendered again and again lists a hook that fails
+  each time once in its problems.
 - After a session had parsed about 16.7 million leaf blocks, a code
   span that followed an unclosed backtick run in the same block stayed
   literal text: the backtick memo's entries keep the low 24 bits of a
@@ -623,6 +716,16 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Security
 
+- Inputs that took quadratic time no longer do: many lines in many
+  extension containers, nested brackets under a bracket hook, long lines
+  of a host's or component's trigger bytes, highlight and strikethrough
+  runs side by side, and attribute lists. The CommonMark writer's output
+  for nested containers with lazy lines grows with the source, not with
+  its square (decision 0094).
+- A component extension's memory limit covers all its memories and
+  tables together and what a call returns, and a parse or a render has a
+  budget over all its calls (decision 0095).
+- A package's `[wasm] path` must stay inside the package.
 - One long link reference definition and many short references no
   longer write an output quadratic in the input (16 MiB of HTML from
   a small document, under `Options::safe()` too): reference expansion

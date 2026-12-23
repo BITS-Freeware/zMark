@@ -3,12 +3,11 @@
 //! end to end through parse and render.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::Options;
 use zmark_core::parser::parse_with;
-use zmark_ext_loader::decl_inline::InlineTier;
+use zmark_ext_loader::compile::compile;
 use zmark_ext_loader::types::{self, Behavior, KindEntry, Manifest};
 
 const MARK: &str = "<mark>{children}</mark>";
@@ -111,10 +110,10 @@ fn wiki(kind_name: &str, prefix: &str, suffix: &str, html: &str) -> Behavior {
     })
 }
 
-/// Parses and renders `source` with one `InlineTier` over `manifest`.
+/// Parses and renders `source` with the extension `manifest` compiles to.
 fn render(manifest: &Manifest, source: &str) -> String {
     let mut options = Options::new();
-    options.extension(Arc::new(InlineTier::from_manifest(manifest)));
+    options.extension(compile(manifest.clone()));
     let document = parse_with(source, &options);
     render_with(&document, &options)
 }
@@ -503,5 +502,111 @@ fn template_unknown_slot_stays_literal() {
     assert_eq!(
         render(&manifest, "==x=="),
         "<p><mark>x{unknown}</mark></p>\n"
+    );
+}
+
+/// Spans that crossed a line unwrap at every depth, in place, while the
+/// ones between them that did not keep their markup.
+#[test]
+fn single_line_spans_unwrap_inside_each_other() {
+    let manifest = manifest(
+        vec![kind("mark"), kind("del")],
+        vec![
+            span_lines("mark", "==", "==", MARK, false),
+            span_lines("del", "~~", "~~", DEL, false),
+        ],
+    );
+    assert_eq!(
+        render(&manifest, "x ==a ~~b\nc~~ ~~d~~== *~~e\nf~~* ==g=="),
+        "<p>x ==a ~~b\nc~~ <del>d</del>== <em>~~e\nf~~</em> <mark>g</mark></p>\n"
+    );
+}
+
+/// Many spans that crossed a line, side by side or nested, unwrap in
+/// time proportional to their number (decision 0094).
+#[test]
+fn many_crossing_spans_unwrap_in_linear_time() {
+    let manifest = manifest(
+        vec![kind("mark"), kind("del")],
+        vec![
+            span_lines("mark", "==", "==", MARK, false),
+            span_lines("del", "~~", "~~", DEL, false),
+        ],
+    );
+    let work = |source: &str| drop(render(&manifest, source));
+    let wide = |n: usize| "==a\nb== ".repeat(n);
+    let deep = |n: usize| format!("{}\n{}", "==a ~~b ".repeat(n / 2), " b~~ a==".repeat(n / 2));
+    for (name, small, big) in [
+        ("side by side", wide(1_000), wide(10_000)),
+        ("nested", deep(1_000), deep(10_000)),
+    ] {
+        zmark_testing::assert_linear(name, || work(&small), || work(&big));
+    }
+}
+
+/// The math rule, over the delimiter runs the engine lets open or close:
+/// no digit stands on either side of an opener.
+#[test]
+fn math_guards_look_at_the_characters_beside_the_run() {
+    let manifest = manifest(vec![kind("math")], vec![math_span("math", "$", "$", MATH)]);
+    let cases = [
+        ("$x$", "<p><span>x</span></p>\n"),
+        ("a\u{3000}$é$", "<p>a\u{3000}<span>é</span></p>\n"),
+        ("$\u{3000}é$", "<p>$\u{3000}é$</p>\n"),
+        ("$é\u{3000}$", "<p>$é\u{3000}$</p>\n"),
+        ("1$x$", "<p>1$x$</p>\n"),
+        ("1 $x$", "<p>1 <span>x</span></p>\n"),
+        ("$x$1", "<p><span>x</span>1</p>\n"),
+        ("$1$", "<p>$1$</p>\n"),
+        ("$x1$", "<p><span>x1</span></p>\n"),
+    ];
+    for (source, html) in cases {
+        assert_eq!(render(&manifest, source), html, "{source:?}");
+    }
+}
+
+/// The delimiters of a span that may not cross lines become text where
+/// they stood.
+#[test]
+fn delimiters_turned_back_into_text_keep_their_place() {
+    let manifest = manifest(
+        vec![kind("mark")],
+        vec![span_lines("mark", "==", "==", MARK, false)],
+    );
+    let mut options = Options::new();
+    options.extension(compile(manifest));
+    let document = parse_with("a ==b\nc== d ==e==", &options);
+    assert_eq!(
+        zmark_core::debug::print(&document.arena, document.root),
+        "Document [0, 17]
+  Paragraph [0, 17]
+    Text(\"a \") [0, 2]
+    Text(\"==\") [2, 4]
+    Text(\"b\") [4, 5]
+    SoftBreak [5, 6]
+    Text(\"c\") [6, 7]
+    Text(\"==\") [7, 9]
+    Text(\" d \") [9, 12]
+    Extension(mark) [12, 17]
+      Text(\"e\") [14, 15]
+"
+    );
+}
+
+/// A name or an attribute is escaped as the core escapes text.
+#[test]
+fn a_wiki_label_is_escaped() {
+    let manifest = manifest(
+        vec![kind("wiki")],
+        vec![wiki(
+            "wiki",
+            "[[",
+            "]]",
+            "<a href=\"{target}\">{children}</a>",
+        )],
+    );
+    assert_eq!(
+        render(&manifest, "[[t|a<b>&\"c\"]]"),
+        "<p><a href=\"t\">a&lt;b&gt;&amp;&quot;c&quot;</a></p>\n"
     );
 }

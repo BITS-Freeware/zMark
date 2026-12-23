@@ -288,3 +288,120 @@ fn text_kept_in_front_of_a_table_maps_around_escaped_pipes() {
         ]
     );
 }
+
+/// A task item with nothing after its box still covers the box.
+#[test]
+fn an_empty_task_item_covers_its_box() {
+    let mut options = Options::new();
+    options.extension(zmark_ext::tasklist());
+    for source in ["- [ ] ", "1. [x]\t ", "-   [ ]  "] {
+        let document = parse_with(source, &options);
+        let list = document.arena.children(document.root)[0];
+        let item = document.arena.children(list)[0];
+        assert!(!document.arena.attrs(item).is_empty(), "{source:?}");
+        for id in [list, item] {
+            let span = document.arena.span(id);
+            assert_eq!((span.start, span.end), (0, source.len()), "{source:?}");
+        }
+    }
+}
+
+/// An extension's block starts at its own first byte, as every other
+/// block does: past its indentation, and past the prefixes of the
+/// containers it is in.
+#[test]
+fn an_extension_block_starts_at_its_first_byte() {
+    let mut options = Options::new();
+    for extension in [zmark_ext::footnotes(), zmark_ext::deflists()] {
+        options.extension(extension);
+    }
+    for (source, kind, at) in [
+        ("  [^a]: x", "footnote_definition", 2),
+        ("> [^a]: x", "footnote_definition", 2),
+        ("- > [^a]: x", "footnote_definition", 4),
+        ("term\n : x", "description_details", 6),
+        ("> term\n>  : x", "description_details", 10),
+    ] {
+        let document = parse_with(source, &options);
+        let block = document
+            .arena
+            .iter()
+            .find(
+                |&id| matches!(document.arena.kind(id), Node::Extension(ext) if ext.kind == *kind),
+            )
+            .expect("the block is there");
+        assert_eq!(document.arena.span(block).start, at, "{source:?}");
+    }
+}
+
+#[test]
+fn text_kept_in_front_of_a_table_ends_with_its_line() {
+    // Trailing spaces belong to the paragraph, as they do to one that no
+    // table cut short.
+    let source = "a  \n| b |\n|---|\n";
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("tables").expect("a built-in name") {
+        options.extension(extension);
+    }
+    let doc = parse_with(source, &options);
+    let places: Vec<&str> = doc
+        .arena
+        .children(doc.root)
+        .iter()
+        .map(|&id| {
+            let span = doc.arena.span(id);
+            &source[span.start..span.end]
+        })
+        .collect();
+    assert_eq!(places, ["a  ", "| b |\n|---|"]);
+}
+
+/// The same over documents strung together from block starts and their
+/// content, where a block ends a container it is the last content of.
+#[test]
+fn every_block_span_encloses_its_children_in_generated_documents() {
+    const PIECES: [&str; 20] = [
+        "a",
+        " ",
+        "\n",
+        "\n",
+        "\n\n",
+        "> ",
+        "- ",
+        "1. ",
+        "# h",
+        "---",
+        "***",
+        "  ",
+        "    ",
+        "\t",
+        "# ",
+        "```",
+        ": x",
+        "[^1]: ",
+        "|a|\n|-|\n",
+        "[a]: b",
+    ];
+    // xorshift64, seeded so that a failure repeats.
+    let mut state = 0x1234_u64;
+    let mut below = |limit: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 11) as usize % limit
+    };
+    let plain = Options::new();
+    let mut every = Options::new();
+    for extension in zmark_ext::by_name("all").expect("the bundle exists") {
+        every.extension(extension);
+    }
+    for _ in 0..30_000 {
+        let count = 2 + below(9);
+        let source: String = (0..count).map(|_| PIECES[below(PIECES.len())]).collect();
+        for options in [&plain, &every] {
+            if let Err(violation) = check(&parse_with(&source, options), &source) {
+                panic!("{source:?}: {violation}");
+            }
+        }
+    }
+}

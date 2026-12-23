@@ -1,9 +1,8 @@
 //! Mapping a leaf block's text buffer back to source offsets.
 //!
 //! A leaf block's inline text is a buffer: per-line content joined with
-//! newlines, built after each line's block prefixes were consumed, with
-//! partially consumed tabs turned into spaces and NUL bytes replaced by
-//! U+FFFD. The inline phase gives its nodes spans in the source by
+//! newlines, built after each line's block prefixes and indentation were
+//! consumed, with NUL bytes replaced by U+FFFD. The inline phase gives its nodes spans in the source by
 //! mapping buffer ranges back through a [`SpanMap`].
 //!
 //! Most buffers are a stretch of the source as it stands: a paragraph
@@ -24,25 +23,16 @@ use crate::span::Span;
 /// Buffer bytes `buf_start .. buf_start + line_len` map to source bytes
 /// starting at `src_start` and ending at `src_end` (the offset one past
 /// the line's ending, so the join byte maps to the ending's last byte).
-/// Within the line the mapping is linear, except that the first
-/// `tab_span` buffer bytes all stand for the tab byte at `src_start` —
-/// the synthesized spaces of a partially consumed tab — and that a NUL
-/// replacement gives each U+FFFD byte its NUL's own source offset, which
-/// `nul_map` lists per buffer byte.
+/// Within the line the mapping is linear, except that a NUL replacement
+/// gives each U+FFFD byte its NUL's own source offset, which `nul_map`
+/// lists per buffer byte.
 #[derive(Debug, Clone)]
 pub(crate) struct LineAnchor {
     /// The buffer offset of the line's first byte, joins included on the
     /// left, its own content excluded from `src_end`.
     pub(crate) buf_start: usize,
-    /// The source offset the tab's synthesized spaces map to: the tab
-    /// byte when the line has a partially consumed tab, else the line's
-    /// first mapped byte.
+    /// The source offset of the line's first byte.
     pub(crate) src_start: usize,
-    /// The source offset the line's first non-tab buffer byte maps to.
-    pub(crate) lin_start: usize,
-    /// How many buffer bytes are synthesized spaces of a partially
-    /// consumed tab, all mapping to `src_start`.
-    pub(crate) tab_span: u16,
     /// The source offset just past the line's ending.
     pub(crate) src_end: usize,
     /// Per-buffer-byte source offsets when the line was rebuilt with NUL
@@ -52,15 +42,24 @@ pub(crate) struct LineAnchor {
 
 impl LineAnchor {
     /// An anchor for a line whose buffer bytes are a plain slice of the
-    /// source from `src_start` to `src_end`.
-    pub(crate) fn whole_line(buf_start: usize, src_start: usize, src_end: usize) -> Self {
+    /// source from `src_start` to `src_end`. Recording it places it in
+    /// the buffer.
+    pub(crate) fn whole_line(src_start: usize, src_end: usize) -> Self {
         LineAnchor {
-            buf_start,
+            buf_start: 0,
             src_start,
-            lin_start: src_start,
-            tab_span: 0,
             src_end,
             nul_map: None,
+        }
+    }
+
+    /// An anchor for a line that lists its bytes' source offsets, up to
+    /// the end of its ending at `src_end`.
+    pub(crate) fn listed(offsets: Box<[usize]>, src_end: usize) -> Self {
+        LineAnchor {
+            src_start: offsets.first().copied().unwrap_or_default(),
+            nul_map: Some(offsets),
+            ..LineAnchor::whole_line(0, src_end)
         }
     }
 }
@@ -70,47 +69,15 @@ impl LineAnchor {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextMap {
     anchors: Vec<LineAnchor>,
-    /// The buffer length the anchors cover, joins included.
-    next: usize,
 }
 
 impl TextMap {
-    /// The map of a buffer that names each of its bytes' source offset:
-    /// `sources[i]` is where `text`'s byte `i` came from. Text the parser
-    /// rebuilt from a block's text (trimmed, unescaped) maps this way.
-    /// Each line keeps its bytes' offsets; a joining newline maps to its
-    /// own.
-    pub(crate) fn from_offsets(text: &str, sources: &[usize]) -> TextMap {
-        debug_assert_eq!(text.len(), sources.len());
+    /// The map of a buffer that lists its bytes' source offsets, newlines
+    /// included: `offsets[i]` is where byte `i` came from.
+    pub(crate) fn from_offsets(offsets: Vec<usize>) -> TextMap {
+        let past = offsets.last().map_or(1, |last| last + 1);
         let mut map = TextMap::default();
-        let mut line_start = 0usize;
-        for line in text.split('\n') {
-            let line_end = line_start + line.len();
-            // The byte past the line: its join, or for the last line the
-            // offset just past the last byte.
-            let past = match sources.get(line_end) {
-                Some(&join) => join + 1,
-                None => sources[..line_end].last().map_or(0, |&last| last + 1),
-            };
-            let first = sources
-                .get(line_start)
-                .copied()
-                .unwrap_or(past.saturating_sub(1));
-            let anchor = LineAnchor {
-                buf_start: 0,
-                src_start: first,
-                lin_start: first,
-                tab_span: 0,
-                src_end: past,
-                nul_map: Some(sources[line_start..line_end].into()),
-            };
-            if line_start == 0 {
-                map.record(line.len(), anchor);
-            } else {
-                map.record_after_join(line.len(), anchor);
-            }
-            line_start = line_end + 1;
-        }
+        map.record(0, LineAnchor::listed(offsets.into(), past));
         map
     }
 
@@ -118,64 +85,42 @@ impl TextMap {
     /// next buffer that uses it.
     pub(crate) fn clear(&mut self) {
         self.anchors.clear();
-        self.next = 0;
     }
 
     /// Records the lines of `text`, a buffer that is the source's
     /// stretch starting at `base`: what a paragraph gathered before the
-    /// first line that did not follow on. Every line but the last ends
-    /// with the buffer's own `\n`; the last one's ending is read from
-    /// the source.
+    /// first line that did not follow on. A line's ending is read from
+    /// the source, since the last one's is not in the buffer.
     pub(crate) fn record_stretch(&mut self, text: &str, base: usize, source: &str) {
         debug_assert!(self.anchors.is_empty());
-        let bytes = text.as_bytes();
         let mut line_start = 0usize;
-        loop {
-            let line_end = crate::scan::find_any(bytes, line_start, *b"\n");
-            let src_end = if line_end < bytes.len() {
-                base + line_end + 1
-            } else {
-                let at = base + line_end;
-                let source = source.as_bytes();
-                at + match source.get(at) {
-                    Some(b'\r') => 1 + usize::from(source.get(at + 1) == Some(&b'\n')),
-                    Some(b'\n') => 1,
-                    _ => 0,
-                }
+        for line in text.split('\n') {
+            let start = base + line_start;
+            let end = start + line.len();
+            let ending = match source.as_bytes()[end..] {
+                [b'\r', b'\n', ..] => 2,
+                [b'\r' | b'\n', ..] => 1,
+                _ => 0,
             };
-            let anchor = LineAnchor::whole_line(0, base + line_start, src_end);
-            if line_start == 0 {
-                self.record(line_end - line_start, anchor);
-            } else {
-                self.record_after_join(line_end - line_start, anchor);
-            }
-            if line_end == bytes.len() {
-                break;
-            }
-            line_start = line_end + 1;
+            self.record(line_start, LineAnchor::whole_line(start, end + ending));
+            line_start += line.len() + 1;
         }
     }
 
-    /// Records one appended line of `text_len` buffer bytes at the
-    /// buffer's end.
-    pub(crate) fn record(&mut self, text_len: usize, anchor: LineAnchor) {
+    /// Records the line whose first byte is the buffer's at `buf_start`,
+    /// after the lines before it and the newlines that join them.
+    pub(crate) fn record(&mut self, buf_start: usize, anchor: LineAnchor) {
         self.anchors.push(LineAnchor {
-            buf_start: self.next,
+            buf_start,
             ..anchor
         });
-        self.next += text_len;
-    }
-
-    /// Records one appended line of `text_len` buffer bytes after the
-    /// joining newline: the join shifts the line's buffer start by one.
-    pub(crate) fn record_after_join(&mut self, text_len: usize, anchor: LineAnchor) {
-        self.next += 1;
-        self.record(text_len, anchor);
     }
 
     /// The source span of the buffer range `[start, end)`: the source
     /// offset of the range's first byte through the offset past its last
-    /// byte.
+    /// byte. Kept out of line, so that the case of a buffer that is one
+    /// stretch of the source stays small where it is inlined.
+    #[inline(never)]
     pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
         if end <= start {
             return Span::empty(self.byte_before(start));
@@ -209,62 +154,14 @@ impl TextMap {
         self.map_byte(o - 1) + 1
     }
 
-    /// Drops the buffer's first `consumed` bytes: consumed leading
-    /// reference definitions. Anchors inside the consumed region go away;
-    /// an anchor straddling the cut is rebased to the buffer start.
+    /// Drops the buffer's first `consumed` bytes, the leading reference
+    /// definitions, and the lines that held them. A definition runs to
+    /// the end of a line, so the cut falls between two lines.
     pub(crate) fn shift(&mut self, consumed: usize) {
-        if consumed == 0 || consumed >= self.next {
-            if consumed >= self.next {
-                self.anchors.clear();
-                self.next = 0;
-            }
-            return;
-        }
-        // Line lengths before the cut, since rebasing an anchor must not
-        // disturb the neighbour positions the lengths read from.
-        let lens: Vec<usize> = (0..self.anchors.len())
-            .map(|index| self.line_len_at(index))
-            .collect();
-        let mut index = 0usize;
-        self.anchors.retain_mut(|anchor| {
-            let line_len = lens[index];
-            index += 1;
-            if anchor.buf_start >= consumed {
-                anchor.buf_start -= consumed;
-                true
-            } else if anchor.buf_start + line_len > consumed {
-                // The cut falls inside this line: keep the tail.
-                let cut = consumed - anchor.buf_start;
-                if cut <= usize::from(anchor.tab_span) {
-                    anchor.tab_span -= cut as u16;
-                } else {
-                    let past_tab = cut - usize::from(anchor.tab_span);
-                    anchor.src_start = anchor.lin_start + past_tab;
-                    anchor.lin_start = anchor.src_start;
-                    anchor.tab_span = 0;
-                }
-                if let Some(nul_map) = &mut anchor.nul_map {
-                    *nul_map = nul_map[cut..].into();
-                    if let Some(&first) = nul_map.first() {
-                        anchor.src_start = first;
-                    }
-                }
-                anchor.buf_start = 0;
-                true
-            } else {
-                false
-            }
-        });
-        self.next -= consumed;
-    }
-
-    /// The line's buffer length, joins excluded, for the anchor at
-    /// `index`: the next anchor's start minus this one's, minus the join
-    /// byte; the last line runs to the buffer's end.
-    fn line_len_at(&self, index: usize) -> usize {
-        match self.anchors.get(index + 1) {
-            Some(next) => next.buf_start - self.anchors[index].buf_start - 1,
-            None => self.next - self.anchors[index].buf_start,
+        debug_assert!(self.anchors.iter().any(|line| line.buf_start == consumed));
+        self.anchors.retain(|line| line.buf_start >= consumed);
+        for line in &mut self.anchors {
+            line.buf_start -= consumed;
         }
     }
 
@@ -289,21 +186,17 @@ impl TextMap {
     /// `index` holds (see [`line_of`](Self::line_of)).
     fn map_on(&self, index: usize, o: usize) -> usize {
         let anchor = &self.anchors[index];
-        let within = o - anchor.buf_start;
-        let line_len = self.line_len_at(index);
-        if within >= line_len {
+        let joins = |next: &LineAnchor| next.buf_start == o + 1;
+        if self.anchors.get(index + 1).is_some_and(joins) {
             // The newline joining this line to the next: the ending's
             // last byte.
             return anchor.src_end - 1;
         }
+        let within = o - anchor.buf_start;
         if let Some(nul_map) = &anchor.nul_map {
             return nul_map.get(within).copied().unwrap_or(anchor.src_start);
         }
-        if within < usize::from(anchor.tab_span) {
-            anchor.src_start
-        } else {
-            anchor.lin_start + within - usize::from(anchor.tab_span)
-        }
+        anchor.src_start + within
     }
 
     /// The source offset of the buffer's first byte.
@@ -332,29 +225,22 @@ impl SpanMap<'_> {
     pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
         match *self {
             SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
-            _ => self.map_span_mapped(start, end),
+            SpanMap::Anchors(map) => map.map_span(start, end),
+            SpanMap::Parts(_) => self.map_span_over_parts(start, end),
         }
     }
 
-    /// [`map_span`](Self::map_span) for a buffer that is not one
-    /// stretch of the source, kept out of line so the stretch's case
-    /// stays small where it is inlined.
-    #[inline(never)]
-    fn map_span_mapped(&self, start: usize, end: usize) -> Span {
-        match *self {
-            SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
-            SpanMap::Anchors(map) => map.map_span(start, end),
-            SpanMap::Parts(_) => {
-                if end <= start {
-                    let at = match start {
-                        0 => self.map_byte(0),
-                        _ => self.map_byte(start - 1) + 1,
-                    };
-                    return Span::empty(at);
-                }
-                Span::new(self.map_byte(start), self.map_byte(end - 1) + 1)
-            }
-        }
+    /// [`map_span`](Self::map_span) for several buffers joined, which
+    /// only a leaf a hook built has. A hook can join them in any order,
+    /// so a range over two may end before the place it starts at: it
+    /// gets an empty span there.
+    #[cold]
+    fn map_span_over_parts(&self, start: usize, end: usize) -> Span {
+        let first = self.map_byte(start);
+        let past = end
+            .checked_sub(1)
+            .map_or(first, |last| self.map_byte(last) + 1);
+        Span::new(first, past.max(first))
     }
 
     /// The source offset of the buffer byte at `o`.
@@ -363,12 +249,11 @@ impl SpanMap<'_> {
             SpanMap::Linear(base) => base + o,
             SpanMap::Anchors(map) => map.map_byte(o),
             SpanMap::Parts(parts) => {
-                let index = match parts.partition_point(|part| part.0 <= o) {
-                    0 => return o,
-                    i => i - 1,
-                };
-                let (start, map) = parts[index];
-                map.map_byte(o - start)
+                let up_to = parts.partition_point(|part| part.0 <= o);
+                match parts[..up_to].last() {
+                    Some((start, map)) => map.map_byte(o - start),
+                    None => o,
+                }
             }
         }
     }
@@ -455,8 +340,8 @@ mod tests {
     #[test]
     fn setext_span_after_consumed_defs() {
         let mut map = TextMap::default();
-        map.record(7, LineAnchor::whole_line(0, 0, 8));
-        map.record_after_join(4, LineAnchor::whole_line(0, 8, 13));
+        map.record(0, LineAnchor::whole_line(0, 8));
+        map.record(8, LineAnchor::whole_line(8, 13));
         assert_eq!(map.map_span(8, 12), Span::new(8, 12));
     }
 }

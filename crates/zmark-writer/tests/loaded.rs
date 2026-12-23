@@ -5,10 +5,10 @@
 //! write the same a second time.
 
 use zmark_core::basic_html::render_with;
-use zmark_core::extension::Options;
+use zmark_core::extension::{Extension, Options, TreeCtx};
 use zmark_core::parser::parse_with;
 use zmark_spec_harness::parse as parse_spec;
-use zmark_writer::to_common_mark_with;
+use zmark_writer::{to_common_mark_unverified, to_common_mark_with};
 
 /// Each behavior package: its manifest and its spec file.
 const PACKAGES: &[(&str, &str, &str)] = &[
@@ -90,5 +90,41 @@ fn a_loaded_span_is_copied_inside_normalized_text() {
     assert_eq!(
         to_common_mark_with(&document, source, &options),
         "# Title\n\nSome ==marked== *text*.\n"
+    );
+}
+
+/// Claims each list that starts with `*` for itself.
+struct Stars;
+
+impl Extension for Stars {
+    fn name(&self) -> &str {
+        "stars"
+    }
+
+    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+        let own = ctx.options.extensions().iter();
+        let own = own
+            .map(|extension| extension.name())
+            .position(|name| name == "stars");
+        for list in ctx.arena.children(ctx.root).to_vec() {
+            if ctx.source[ctx.arena.span(list).start..].starts_with('*') {
+                ctx.arena
+                    .set_extension(list, own.expect("this runs for it"));
+            }
+        }
+    }
+}
+
+/// A list an extension claims is copied, so the list after it takes a
+/// marker that differs from the one in the source.
+#[test]
+fn the_list_after_a_claimed_one_differs_from_its_source() {
+    let mut options = Options::new();
+    options.extension(std::sync::Arc::new(Stars));
+    let source = "* a\n\n+ b\n";
+    let document = parse_with(source, &options);
+    assert_eq!(
+        to_common_mark_unverified(&document, source, &options),
+        "* a\n\n- b\n"
     );
 }
