@@ -78,3 +78,12 @@ the 51 package cases are skipped by name and counted. The browser,
 Deno and WebKit runs stay on the full module, which shares all of the
 HTML module's code. `scripts/pack-npm.sh` imports both entry points
 from the installed tarball and runs each one's contract.
+
+## Amendment (2026-12-23): the bounds before 1.0.0
+
+The extensions' instances and the bounds on what hooks and delimiter runs
+repeat (decisions 0093 and 0094) took the HTML module to 455,406 raw /
+197,777 gzipped, from 450,312 / 195,447: 1,169 bytes past the gzip budget.
+A page that renders untrusted text needs them more than any other
+adopter. The budget is 464 KiB raw (475,136 bytes) and 200 KiB gzipped
+(204,800 bytes).

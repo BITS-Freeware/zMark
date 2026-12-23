@@ -128,6 +128,16 @@ M20's module at 1,033,336 / 425,719 rebuilt beside it. The budgets
 stay as they are, with 39,431 raw and 19,567 gzipped bytes of
 headroom.
 
+The fixes of the review before 1.0.0 (decisions 0093 and 0094) took the
+module to 1,067,915 raw / 445,787 gzipped, from 1,045,812 / 434,538. A
+third of the raw growth and half of the gzipped is the `CommonMark`
+writer's: the prefix allowance, and the cases that keep a document's
+meaning when it is written back. The rest is the extensions' instances,
+the bounds on what hooks repeat, and the one-pass attribute lists. All of
+it corrects output or bounds work on hostile input, so none can go. The
+budget is amended to 1,088 KiB raw (1,114,112 bytes) and 448 KiB gzipped
+(458,752 bytes).
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed
