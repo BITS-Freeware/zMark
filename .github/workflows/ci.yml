@@ -27,6 +27,11 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
           rustup default stable
+      - name: Start the iOS simulator (macOS)
+        # Its first start keeps every core busy for about ten minutes, which
+        # pass while the tools below install (scripts/ios-simulator.sh).
+        if: runner.os == 'macOS'
+        run: sh scripts/ios-simulator.sh boot
       - name: Install the cmark reference binary (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmark
