@@ -542,3 +542,53 @@ fn an_escaped_pipe_maps_to_the_pipe() {
         ]
     );
 }
+
+/// The digit rules that keep prices from opening inline math do not
+/// apply to display math.
+#[test]
+fn display_math_may_touch_a_digit() {
+    let mut options = Options::new();
+    options.extension(zmark_ext::math());
+    for (source, display) in [("$$1+1$$", "1+1"), ("5$$x$$", "x")] {
+        let html = render_with(&parse_with(source, &options), &options);
+        assert!(html.contains("display") && html.contains(display), "{html}");
+    }
+}
+
+/// Emphasis looks through a highlight's equals signs at the character
+/// past them, as it looks through strikethrough's tildes, and takes no
+/// equals sign as text when the extension is off.
+#[test]
+fn emphasis_looks_through_a_highlight() {
+    let mut options = Options::new();
+    options.extension(zmark_ext::highlight());
+    let source = "a*==b==*c";
+    assert_eq!(
+        render_with(&parse_with(source, &options), &options),
+        "<p>a<em><mark>b</mark></em>c</p>\n"
+    );
+    let plain = Options::new();
+    assert_eq!(
+        render_with(&parse_with(source, &plain), &plain),
+        "<p>a*==b==*c</p>\n"
+    );
+}
+
+/// An ordered marker is digits and one more character, then a space.
+#[test]
+fn a_task_box_needs_a_whole_ordered_marker_before_it() {
+    use zmark_ext::tasklist::scan_tasklist;
+    for (line, found) in [
+        ("1. [x] a", true),
+        ("12) [ ] a", true),
+        ("1  [x] a", true),
+        ("1 [x] a", false),
+        ("12 [x] a", true),
+        (". [x] a", false),
+        ("1.[x] a", false),
+        ("1.", false),
+        ("1", false),
+    ] {
+        assert_eq!(scan_tasklist(line.as_bytes()), found, "{line:?}");
+    }
+}

@@ -3,17 +3,12 @@
 //! the core parser and renderer.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use zmark_core::arena::NodeId;
 use zmark_core::basic_html::render_with;
-use zmark_core::extension::{
-    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, Options, RenderedChild, TreeCtx,
-};
+use zmark_core::extension::{AttrValue, Options};
 use zmark_core::parser::{Document, parse_with};
-use zmark_ext_loader::decl_block::{BlockTier, PostTier};
-use zmark_ext_loader::decl_inline::InlineTier;
+use zmark_ext_loader::compile::compile;
 use zmark_ext_loader::types::{
     AttributeList, Behavior, BlockContainer, Extension as ManifestExtension, InlineSpan, KindEntry,
     Manifest, Replace,
@@ -23,111 +18,6 @@ use zmark_ext_loader::types::{
 const NOTE: &str = "note_container";
 const WARN: &str = "warn_container";
 const QUOTE: &str = "quote_container";
-
-/// A manifest compiled under test: the inline tier, the block tier and
-/// the post-process tier forwarded from one [`Extension`], the way the
-/// host's compiler composes the three.
-struct Compiled {
-    /// The extension's name.
-    name: String,
-    /// The manifest's kinds, as declarations.
-    kinds: Vec<KindDecl>,
-    /// The inline tier.
-    inline: InlineTier,
-    /// The block tier.
-    block: BlockTier,
-    /// The post-process tier.
-    post: PostTier,
-    /// The kinds the block tier renders.
-    block_kinds: Vec<String>,
-}
-
-impl Compiled {
-    /// Compiles a manifest.
-    fn new(manifest: &Manifest) -> Self {
-        let block = BlockTier::from_manifest(manifest);
-        let block_kinds: Vec<String> = manifest
-            .behavior
-            .iter()
-            .filter_map(|behavior| match behavior {
-                Behavior::BlockContainer(entry) => Some(entry.kind.clone()),
-                _ => None,
-            })
-            .collect();
-        Self {
-            name: manifest.extension.name.clone(),
-            kinds: manifest
-                .kinds
-                .iter()
-                .map(|entry| KindDecl {
-                    kind: entry.kind.clone(),
-                    container: entry.container,
-                    inline_text: entry.inline_text,
-                    attrs: entry.attrs.clone(),
-                })
-                .collect(),
-            inline: InlineTier::from_manifest(manifest),
-            block_kinds,
-            block,
-            post: PostTier::from_manifest(manifest),
-        }
-    }
-}
-
-impl Extension for Compiled {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn kinds(&self) -> Vec<KindDecl> {
-        self.kinds.clone()
-    }
-
-    fn inline_triggers(&self) -> &[u8] {
-        self.inline.inline_triggers()
-    }
-
-    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
-        self.inline.inline_trigger(ctx);
-    }
-
-    fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
-        self.inline.inline_bracket(ctx);
-    }
-
-    fn contains_blocks(&self) -> bool {
-        self.block.contains_blocks()
-    }
-
-    fn block_start_looks(&self, ctx: &LookCtx<'_, '_>) -> bool {
-        self.block.block_start_looks(ctx)
-    }
-
-    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
-        self.block.try_start(ctx);
-    }
-
-    fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
-        self.block.try_continue(ctx)
-    }
-
-    fn close(&self, state: &mut dyn std::any::Any, ctx: &mut CloseCtx<'_, '_>) {
-        self.block.close(state, ctx);
-    }
-
-    fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        if self.block_kinds.iter().any(|kind| node.kind == *kind) {
-            self.block.render(node, children, out);
-        } else {
-            self.inline.render(node, children, out);
-        }
-    }
-
-    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
-        self.inline.post_process(ctx);
-        self.post.post_process(ctx);
-    }
-}
 
 /// One declared kind.
 fn kind(name: &str, container: bool, inline_text: bool) -> KindEntry {
@@ -231,7 +121,7 @@ fn manifest(behavior: Vec<Behavior>) -> Manifest {
 /// Parses and renders `src` under the manifest.
 fn html(src: &str, manifest: &Manifest) -> String {
     let mut options = Options::new();
-    options.extension(Arc::new(Compiled::new(manifest)));
+    options.extension(compile(manifest.clone()));
     let document = parse_with(src, &options);
     render_with(&document, &options)
 }
@@ -239,14 +129,14 @@ fn html(src: &str, manifest: &Manifest) -> String {
 /// Parses `src` under the manifest, for tree-level assertions.
 fn parsed<'a>(src: &'a str, manifest: &Manifest) -> Document<'a> {
     let mut options = Options::new();
-    options.extension(Arc::new(Compiled::new(manifest)));
+    options.extension(compile(manifest.clone()));
     parse_with(src, &options)
 }
 
 /// Renders a document already parsed under `manifest`.
 fn rendered(document: &Document<'_>, manifest: &Manifest) -> String {
     let mut options = Options::new();
-    options.extension(Arc::new(Compiled::new(manifest)));
+    options.extension(compile(manifest.clone()));
     render_with(document, &options)
 }
 
@@ -407,6 +297,17 @@ fn info_string_is_rendered() {
         out,
         "<blockquote class=\"quote\"><span class=\"info\">See <em>this</em></span><p>body</p>\n</blockquote>"
     );
+}
+
+#[test]
+fn spaces_and_tabs_may_surround_the_name_and_the_info() {
+    let expected = html("+++quote See `this`\nbody\n+++\n", &block_manifest());
+    for open in ["+++ quote", "+++\t quote", "+++  \tquote"] {
+        for info in [" See `this`", "\t See `this` \t", " \tSee `this`\t "] {
+            let source = format!("{open}{info}\nbody\n+++\n");
+            assert_eq!(html(&source, &block_manifest()), expected, "{source:?}");
+        }
+    }
 }
 
 #[test]

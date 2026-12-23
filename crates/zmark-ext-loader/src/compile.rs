@@ -35,11 +35,10 @@ pub fn compile(manifest: Manifest) -> Arc<dyn Extension> {
     let inline_kinds = manifest
         .behavior
         .iter()
-        .filter(|entry| matches!(entry, Behavior::InlineSpan(_) | Behavior::WikiLink(_)))
-        .map(|entry| match entry {
-            Behavior::InlineSpan(entry) => entry.kind.clone(),
-            Behavior::WikiLink(entry) => entry.kind.clone(),
-            _ => unreachable!("filtered above"),
+        .filter_map(|entry| match entry {
+            Behavior::InlineSpan(entry) => Some(entry.kind.clone()),
+            Behavior::WikiLink(entry) => Some(entry.kind.clone()),
+            _ => None,
         })
         .collect();
     let block_kinds = manifest
@@ -191,19 +190,13 @@ impl Extension for Compiled {
     }
 
     fn html_filter(&self, literal: &[u8]) -> bool {
-        // `literal` starts at the `<`. The denied tag is the name right
-        // after it (or after `</`), compared case-insensitively; a name
-        // that merely starts like a denied tag is not denied.
-        let body = &literal[1..];
-        let body = match body.first() {
-            Some(&b'/') => &body[1..],
-            _ => body,
-        };
-        let name = tag_name(body);
+        // The denied tag is compared case-insensitively with the whole
+        // name: one that merely starts like it is not denied.
+        let name = tag_name(literal);
         !self
             .denied_tags
             .iter()
-            .any(|deny| name.eq_ignore_ascii_case(deny))
+            .any(|deny| name.eq_ignore_ascii_case(deny.as_bytes()))
     }
 
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
@@ -215,17 +208,14 @@ impl Extension for Compiled {
     }
 }
 
-/// Reads a tag name from the bytes after `<`: an optional `/` then the
-/// alphanumeric run, lowercased. A name that merely starts like a denied
-/// tag scans as a longer name and does not match.
-fn tag_name(body: &[u8]) -> String {
-    let start = usize::from(body.first() == Some(&b'/'));
-    let mut end = start;
-    while end < body.len()
-        && (body[end].is_ascii_alphanumeric()
-            || (end > start && (body[end] == b'-' || body[end] == b'_')))
-    {
-        end += 1;
-    }
-    String::from_utf8_lossy(&body[start..end]).to_ascii_lowercase()
+/// The name of the tag `literal` starts with: the letters, digits,
+/// hyphens and underscores after its `<` or `</`.
+fn tag_name(literal: &[u8]) -> &[u8] {
+    let rest = literal.strip_prefix(b"<").unwrap_or(literal);
+    let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+    let len = rest
+        .iter()
+        .take_while(|&&byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+        .count();
+    &rest[..len]
 }

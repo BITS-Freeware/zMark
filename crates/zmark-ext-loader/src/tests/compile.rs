@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use zmark_core::basic_html::render_with;
-use zmark_core::extension::Options;
+use zmark_core::extension::{Incremental, Options};
 use zmark_core::parser::parse_with;
 use zmark_ext_loader::types::{self, Behavior, KindEntry, Manifest};
 
@@ -222,4 +222,76 @@ fn package_load_accepts_a_valid_package() {
     let package = zmark_ext_loader::package::load(&dir).unwrap();
     assert_eq!(package.extension().name(), "demo");
     assert_eq!(package.manifest().kinds.len(), 1);
+}
+
+#[test]
+fn a_composed_extension_declares_what_its_behavior_needs() {
+    let compile = |behavior| {
+        zmark_ext_loader::compile::compile(manifest(vec![kind("hl", &["color"])], behavior))
+    };
+    let replace = Behavior::Replace(types::Replace {
+        from: "(c)".to_owned(),
+        to: "©".to_owned(),
+        once: false,
+    });
+    let list = Behavior::AttributeList(types::AttributeList {
+        kind: "hl".to_owned(),
+        prefix: "{:".to_owned(),
+        suffix: "}".to_owned(),
+    });
+    for (behavior, class) in [
+        (vec![], Incremental::BlockLocal),
+        (vec![replace.clone()], Incremental::BlockLocalPass),
+        (vec![replace, list], Incremental::FullParse),
+    ] {
+        assert_eq!(compile(behavior).incremental(), class);
+    }
+}
+
+#[test]
+fn emphasis_looks_through_a_composed_span() {
+    let spans = |multiline| {
+        let Behavior::InlineSpan(mut entry) = span() else {
+            unreachable!("span() is an inline span");
+        };
+        entry.multiline = multiline;
+        vec![Behavior::InlineSpan(entry)]
+    };
+    assert_eq!(
+        render("a*==b==*c\n", spans(true)),
+        "<p>a<em><mark>b</mark></em>c</p>\n"
+    );
+}
+
+#[test]
+fn a_denied_tag_is_compared_by_its_whole_name() {
+    let filter = |deny: &str| {
+        let deny = vec![deny.to_owned()];
+        let behavior = vec![Behavior::HtmlFilter(types::HtmlFilter { deny })];
+        zmark_ext_loader::compile::compile(manifest(Vec::new(), behavior))
+    };
+    let (script, embed) = (filter("script"), filter("X-Embed"));
+    for (literal, script_allowed, embed_allowed) in [
+        ("<script>", false, true),
+        ("</SCRIPT>", false, true),
+        ("<script", false, true),
+        ("<script-x>", true, true),
+        ("<script_x>", true, true),
+        ("<scripts>", true, true),
+        ("<x-embed src=a>", true, false),
+        ("</x-embed>", true, false),
+        ("<x>", true, true),
+        ("<!-- script -->", true, true),
+    ] {
+        assert_eq!(
+            script.html_filter(literal.as_bytes()),
+            script_allowed,
+            "{literal}"
+        );
+        assert_eq!(
+            embed.html_filter(literal.as_bytes()),
+            embed_allowed,
+            "{literal}"
+        );
+    }
 }

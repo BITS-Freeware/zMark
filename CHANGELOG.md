@@ -485,6 +485,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 - An empty list item's span covers all the spaces and tabs after its
   marker, and a task list item's its box. It ended after five columns,
   or before the box.
+- The span of a block that an extension opens, such as a footnote
+  definition or a description, starts at the block's first byte. It had
+  started at the start of the line, before the indentation and the
+  markers of the quotes and lists around the block.
+- The CommonMark writer writes a footnote reference that names no
+  footnote as it is, `[^x]`. It had escaped the brackets, found that the
+  text no longer read back as a reference, and copied the whole
+  top-level block from the source instead of normalizing it.
 - A block that a hook makes with `convert_paragraph`, keeping all of the
   paragraph's text in front, starts at the hook's own line. Its span had
   covered the paragraph in front of it too.

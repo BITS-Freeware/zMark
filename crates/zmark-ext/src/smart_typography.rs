@@ -199,7 +199,7 @@ impl Extension for SmartTypography {
 
 #[cfg(test)]
 mod tests {
-    use super::dashes;
+    use super::{dashes, is_replacement};
 
     #[test]
     fn hyphen_runs_split_as_the_reference_splits_them() {
@@ -216,6 +216,16 @@ mod tests {
         ];
         for (count, expected) in cases {
             assert_eq!(dashes(count), expected, "{count} hyphens");
+        }
+    }
+
+    #[test]
+    fn a_replacement_holds_replaced_characters_alone() {
+        for text in ["\u{2013}", "\u{2019}", "\u{201c}\u{2026}"] {
+            assert!(is_replacement(text), "{text:?}");
+        }
+        for text in ["", "a", "\u{2013}a", "a\u{2013}", "--"] {
+            assert!(!is_replacement(text), "{text:?}");
         }
     }
 }

@@ -305,3 +305,31 @@ fn an_empty_task_item_covers_its_box() {
         }
     }
 }
+
+/// An extension's block starts at its own first byte, as every other
+/// block does: past its indentation, and past the prefixes of the
+/// containers it is in.
+#[test]
+fn an_extension_block_starts_at_its_first_byte() {
+    let mut options = Options::new();
+    for extension in [zmark_ext::footnotes(), zmark_ext::deflists()] {
+        options.extension(extension);
+    }
+    for (source, kind, at) in [
+        ("  [^a]: x", "footnote_definition", 2),
+        ("> [^a]: x", "footnote_definition", 2),
+        ("- > [^a]: x", "footnote_definition", 4),
+        ("term\n : x", "description_details", 6),
+        ("> term\n>  : x", "description_details", 10),
+    ] {
+        let document = parse_with(source, &options);
+        let block = document
+            .arena
+            .iter()
+            .find(
+                |&id| matches!(document.arena.kind(id), Node::Extension(ext) if ext.kind == *kind),
+            )
+            .expect("the block is there");
+        assert_eq!(document.arena.span(block).start, at, "{source:?}");
+    }
+}

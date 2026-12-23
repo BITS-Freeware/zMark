@@ -3,12 +3,11 @@
 //! end to end through parse and render.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::Options;
 use zmark_core::parser::parse_with;
-use zmark_ext_loader::decl_inline::InlineTier;
+use zmark_ext_loader::compile::compile;
 use zmark_ext_loader::types::{self, Behavior, KindEntry, Manifest};
 
 const MARK: &str = "<mark>{children}</mark>";
@@ -111,10 +110,10 @@ fn wiki(kind_name: &str, prefix: &str, suffix: &str, html: &str) -> Behavior {
     })
 }
 
-/// Parses and renders `source` with one `InlineTier` over `manifest`.
+/// Parses and renders `source` with the extension `manifest` compiles to.
 fn render(manifest: &Manifest, source: &str) -> String {
     let mut options = Options::new();
-    options.extension(Arc::new(InlineTier::from_manifest(manifest)));
+    options.extension(compile(manifest.clone()));
     let document = parse_with(source, &options);
     render_with(&document, &options)
 }

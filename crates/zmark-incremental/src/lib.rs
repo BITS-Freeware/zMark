@@ -447,18 +447,16 @@ impl Editor {
         // byte-identical in both sources: the diff trimmed the common
         // prefix, and any block starting before the region ends at or
         // before it. The comment is a claim, not a mechanism: verify
-        // it before slicing, and take the full parse otherwise.
+        // it below, and take the full parse otherwise.
         let block_start = checkpoint.blocks[first].span.start;
-        if old_source.len() < block_start {
-            return None;
-        }
         // A block's span starts at its first non-space byte; the
         // window starts at that line's start, so the fragment sees the
         // line's indentation as a full parse does. Anything other than
         // spaces and tabs before the block on its line takes the full
         // parse.
-        // An extension's span is not trusted to fall on a character
-        // boundary: one that does not takes the full parse.
+        // An extension's span is not trusted to fall inside the source
+        // or on a character boundary: one that does not takes the full
+        // parse.
         let line_begin = old_source
             .get(..block_start)?
             .rfind(['\n', '\r'])
@@ -474,10 +472,7 @@ impl Editor {
         // character, and only once the bytes before it match is it a
         // boundary there too.
         let prefix_end = line_begin;
-        if old_source.len() < prefix_end
-            || new_source.len() < prefix_end
-            || old_source.as_bytes()[..prefix_end] != new_source.as_bytes()[..prefix_end]
-        {
+        if new_source.as_bytes().get(..prefix_end) != Some(&old_source.as_bytes()[..prefix_end]) {
             return None;
         }
         // Guard: a front matter prologue is decided by the whole
@@ -507,7 +502,7 @@ impl Editor {
         // and only then does the fragment start at a line start. Any
         // other leading bytes (a block span starting inside its first
         // line, say) take the full parse.
-        if first == 0 && prefix_end > 0 && !blank_prefix(&old_source[..prefix_end]) {
+        if first == 0 && !blank_prefix(&old_source[..prefix_end]) {
             return None;
         }
         // Guard: every previous definition lies in the prefix, so no
@@ -548,11 +543,10 @@ impl Editor {
             if candidate_new > new_source.len() || candidate_new <= prefix_end {
                 break;
             }
-            // Index 0 has no block before it, and its boundary (the
-            // document start) has no blank line before it either, so
-            // the checks below would reject it — skip it explicitly to
-            // avoid the underflow.
-            if index == 0 || checkpoint.blocks[index - 1].tail_continues {
+            // The first block has no block before it, and no blank line
+            // between the document's start and it to close one.
+            let before = index.checked_sub(1).map(|at| &checkpoint.blocks[at]);
+            if before.is_none_or(|block| block.tail_continues) {
                 continue;
             }
             // A boundary inside a character (an extension's span can

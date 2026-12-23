@@ -308,6 +308,28 @@ fn respelled(input: &str) -> Option<String> {
     (out != input).then_some(out)
 }
 
+/// Whether a link reference definition of `input` stands in a list item.
+fn defines_in_an_item(input: &str) -> bool {
+    let document = zmark_core::parser::parse_document(input);
+    let arena = &document.arena;
+    arena.iter().any(|id| {
+        let item = arena.span(id);
+        matches!(arena.kind(id), zmark_core::node::Node::Item(_))
+            && document
+                .defs
+                .iter()
+                .any(|def| item.start <= def.span.start && def.span.end <= item.end)
+    })
+}
+
+/// `html` without paragraph tags and the line endings around them, so a
+/// loose list and a tight one with the same items read alike.
+fn without_looseness(html: &str) -> String {
+    html.replace("<p>", "")
+        .replace("</p>", "")
+        .replace('\n', "")
+}
+
 /// Whether zMark's output for `input` is right where it differs from
 /// the reference's in one of the known, explained ways:
 ///
@@ -347,6 +369,11 @@ fn respelled(input: &str) -> Option<String> {
 ///   its closer's characters, or an escaped `&` stands before a
 ///   reference's name (decision 0096). The two must agree, or differ in
 ///   an explained way, once that text is [`respelled`].
+/// - A list item holds a link reference definition. It is a block of
+///   the item, so a blank line beside it makes the list loose, as the
+///   specification and commonmark.js have it; cmark removes it before
+///   it looks (decision 0071). The two must agree once the paragraph
+///   tags that tell a loose list from a tight one are taken out of both.
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
     if let Some(respelled) = respelled(input) {
         let (ours, theirs) = (ours_html(&respelled), reference_html(&respelled));
@@ -372,6 +399,9 @@ fn explained(input: &str, ours: &str, theirs: &str) -> bool {
             &options,
         );
         return safe == reference_safe_html(input);
+    }
+    if defines_in_an_item(input) && without_looseness(ours) == without_looseness(theirs) {
+        return true;
     }
     let lazy_whitespace = input.lines().any(|line| line.starts_with([' ', '\t']));
     if lazy_whitespace
@@ -555,4 +585,21 @@ fn differential_over_fuzz_corpus() {
             path.display()
         );
     }
+}
+
+/// A definition in a list item explains a loose list where cmark has a
+/// tight one, and nothing else.
+#[test]
+fn a_definition_in_an_item_explains_looseness_alone() {
+    let input = "- a\n- b\n\n  [r]: /u\n";
+    let ours = ours_html(input);
+    assert_eq!(
+        ours,
+        "<ul>\n<li>\n<p>a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n"
+    );
+    let tight = "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n";
+    assert!(explained(input, &ours, tight));
+    assert!(!explained(input, &ours, &tight.replace('b', "c")));
+    let bare = "- a\n- b\n\n[r]: /u\n";
+    assert!(!explained(bare, &ours_html(bare), &ours));
 }

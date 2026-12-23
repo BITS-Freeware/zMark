@@ -942,3 +942,58 @@ fn normalize_preserve(label: &str) -> String {
 fn normalize_fold(label: &str) -> String {
     caseless::default_case_fold_str(&normalize_preserve(label))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{payload_set, set_literal};
+    use zmark_core::arena::{Arena, NodeId};
+    use zmark_core::extension::{AttrValue, ExtNode, Name};
+    use zmark_core::node::Node;
+    use zmark_core::span::Span;
+
+    fn reference(arena: &mut Arena<'static>) -> NodeId {
+        let kind = Name::from_static("footnote_reference");
+        let attrs = Vec::new();
+        let node = Node::Extension(Box::new(ExtNode { kind, attrs }));
+        arena.alloc(node, Span::new(0, 4))
+    }
+
+    #[test]
+    fn a_payload_value_replaces_a_different_one() {
+        let mut arena = Arena::new();
+        let id = reference(&mut arena);
+        for value in [1, 2, 2] {
+            payload_set(&mut arena, id, "index", AttrValue::Int(value));
+            let Node::Extension(node) = arena.kind(id) else {
+                panic!("the reference is an extension node");
+            };
+            let expected = [(Name::from_static("index"), AttrValue::Int(value))];
+            assert_eq!(node.attrs, expected);
+        }
+    }
+
+    /// Whatever a pass between two runs made of a broken reference's
+    /// text, the next run writes the text back; the text it wrote
+    /// itself stays the same node.
+    #[test]
+    fn a_broken_reference_gets_its_own_text_back() {
+        let mut arena = Arena::new();
+        let id = reference(&mut arena);
+        set_literal(&mut arena, id, Some("a"));
+        let own = arena.children(id).to_vec();
+        for other in ["[^b]", "[^ab", "x^a]", "[^]", "[^aa]", ""] {
+            arena.set_kind(arena.children(id)[0], Node::Text(other.into()));
+            set_literal(&mut arena, id, Some("a"));
+            let &[kid] = arena.children(id) else {
+                panic!("the reference holds its text alone");
+            };
+            assert!(matches!(arena.kind(kid), Node::Text(text) if text == "[^a]"));
+            assert_ne!(own, [kid], "{other:?}");
+        }
+        let kid = arena.children(id).to_vec();
+        set_literal(&mut arena, id, Some("a"));
+        assert_eq!(arena.children(id), kid);
+        set_literal(&mut arena, id, None);
+        assert!(arena.children(id).is_empty());
+    }
+}

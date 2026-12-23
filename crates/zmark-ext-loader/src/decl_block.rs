@@ -178,7 +178,7 @@ impl BlockTier {
         let rule = &self.containers[index];
         // A blank line continues the container; the parser's blank-line
         // handling takes the line from here.
-        if ctx.line().is_empty() || ctx.pure_blank() {
+        if ctx.line().is_empty() {
             return ContinueOutcome::Continue;
         }
         // Four or more columns of indent is content, never a fence.

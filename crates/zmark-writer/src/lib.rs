@@ -317,10 +317,8 @@ struct Chain {
 }
 
 impl Chain {
-    /// A run of one node of `width`.
-    fn of(_width: u8) -> Chain {
-        Chain { rest_two: true }
-    }
+    /// A run of one node.
+    const ONE: Chain = Chain { rest_two: true };
 
     /// The run with a node of `width` nested inside its innermost one.
     fn then(self, width: u8) -> Chain {
@@ -1551,10 +1549,7 @@ impl<'a, 's> Writer<'a, 's> {
                 Some(Builtin::Strikethrough) => pair('~', '~'),
                 Some(Builtin::Mark) => pair('=', '='),
                 Some(Builtin::MathInline | Builtin::MathDisplay) => pair('$', '$'),
-                Some(Builtin::WikiLink) => pair('[', ']'),
-                Some(Builtin::FootnoteReference) if self.inline_syntax(ext).is_some() => {
-                    pair('[', ']')
-                }
+                Some(Builtin::WikiLink | Builtin::FootnoteReference) => pair('[', ']'),
                 Some(_) => through(),
                 None if self.verbatim_ok(id, ext) => Ok(pick(&self.verbatim_text(id))),
                 None => through(),
@@ -1861,42 +1856,32 @@ impl<'a, 's> Writer<'a, 's> {
                         if widths.canonical() {
                             ('*', widths)
                         } else if opener_ok && closer_ok {
-                            ('_', Chain::of(width))
+                            ('_', Chain::ONE)
                         } else {
                             ('*', widths)
                         }
                     }
-                    _ => ('*', Chain::of(width)),
+                    _ => ('*', Chain::ONE),
                 };
-                // If this node merged with its parent's opener run, its
-                // first emphasis child extends the run further. When
-                // that child could not switch markers itself (its
-                // closer would sit before a letter), switch this node
-                // instead so the runs separate here.
-                if ch == '*' {
-                    let child_width = match kids.first().map(|&first| arena.kind(first)) {
-                        Some(Node::Emphasis) => Some(1u8),
-                        Some(Node::Strong) => Some(2u8),
-                        _ => None,
+                // If this node merged with its parent's opener run, a first
+                // child that is emphasis extends the run further, and
+                // never canonically: only strong may follow. When that
+                // child could not switch markers itself (its closer would
+                // sit before a letter), switch this node instead so the
+                // runs separate here.
+                let first_kid = kids.first().map(|&first| arena.kind(first));
+                if ch == '*' && matches!(first_kid, Some(Node::Emphasis)) {
+                    // The child's closer is followed by the next sibling's
+                    // first character, or by this node's own closer when
+                    // it is the last child.
+                    let child_next = kids.get(1).and_then(|&sibling| self.edge(sibling, true));
+                    let child_viable = match child_next {
+                        Some(c) => class_of(c) != Class::Other,
+                        None => closer_ok,
                     };
-                    if let Some(child_width) = child_width {
-                        if !chain.then(child_width).canonical() {
-                            // The child's closer is followed by the next
-                            // sibling's first character, or by this
-                            // node's own closer when it is the last
-                            // child.
-                            let child_next =
-                                kids.get(1).and_then(|&sibling| self.edge(sibling, true));
-                            let child_viable = match child_next {
-                                Some(c) => class_of(c) != Class::Other,
-                                None => closer_ok,
-                            };
-                            let self_viable = opener_ok && closer_ok && prev != Class::Other;
-                            if !child_viable && self_viable {
-                                ch = '_';
-                                chain = Chain::of(width);
-                            }
-                        }
+                    if !child_viable && opener_ok && closer_ok {
+                        ch = '_';
+                        chain = Chain::ONE;
                     }
                 }
                 // Closer side: the same check for the run closing here.
@@ -1912,7 +1897,7 @@ impl<'a, 's> Writer<'a, 's> {
                             chain = widths;
                         } else if t.after.is_none_or(|c| class_of(c) != Class::Other) && opener_ok {
                             ch = if ch == '*' { '_' } else { '*' };
-                            chain = Chain::of(width);
+                            chain = Chain::ONE;
                         } else {
                             chain = widths;
                         }
@@ -1926,7 +1911,7 @@ impl<'a, 's> Writer<'a, 's> {
                 // to the underscore.
                 if ch == '*' && opener_ok && closer_ok && self.descendant_opener_after_content(id) {
                     ch = '_';
-                    chain = Chain::of(width);
+                    chain = Chain::ONE;
                 }
                 // Adjacent siblings must not run their delimiters
                 // together: `*a**b*` re-parses as one mangled
@@ -1946,14 +1931,14 @@ impl<'a, 's> Writer<'a, 's> {
                                 after_next.is_none_or(|c| class_of(c) != Class::Other);
                             if !next_viable {
                                 ch = '_';
-                                chain = Chain::of(width);
+                                chain = Chain::ONE;
                             }
                         }
                     }
                 }
                 if frame.prev_close == Some(ch) && closer_ok {
                     ch = if ch == '*' { '_' } else { '*' };
-                    chain = Chain::of(width);
+                    chain = Chain::ONE;
                 }
                 for _ in 0..width {
                     out.push(ch);
@@ -2324,10 +2309,6 @@ impl<'s> Writer<'_, 's> {
     /// definition once for each level it is nested.
     fn defs_by_item(&self) -> HashMap<NodeId, Vec<usize>> {
         let arena = self.arena;
-        let end_of = |id: NodeId| {
-            let span = arena.span(id);
-            span.end.max(span.start + 1)
-        };
         let mut by_item: HashMap<NodeId, Vec<usize>> = HashMap::new();
         // The blocks still to pass, the next one last.
         let mut ahead: Vec<NodeId> = arena.children(self.root).iter().rev().copied().collect();
@@ -2350,7 +2331,10 @@ impl<'s> Writer<'_, 's> {
                     ahead.extend(arena.children(block).iter().rev());
                 }
             }
-            while open.last().is_some_and(|&top| end_of(top) <= def.start) {
+            while open
+                .last()
+                .is_some_and(|&top| arena.span(top).end <= def.start)
+            {
                 open.pop();
             }
             if let Some(&block) = open.last() {
@@ -2369,8 +2353,7 @@ impl<'s> Writer<'_, 's> {
     }
 
     /// The text of a built-in inline node written whole, without
-    /// inline children: a wiki link, or a footnote reference that
-    /// resolved to a definition.
+    /// inline children: a wiki link or a footnote reference.
     fn inline_syntax(&self, ext: &ExtNode) -> Option<String> {
         match self.syntax.builtin(&ext.kind)? {
             Builtin::WikiLink => {
@@ -2380,7 +2363,7 @@ impl<'s> Writer<'_, 's> {
                     _ => Some(format!("[[{target}]]")),
                 }
             }
-            Builtin::FootnoteReference if str_attr(ext, "name").is_some() => {
+            Builtin::FootnoteReference => {
                 let label = str_attr(ext, "label").unwrap_or_default();
                 Some(format!("[^{label}]"))
             }
@@ -3456,7 +3439,7 @@ mod tests {
                     .collect();
                 let chain = widths[1..]
                     .iter()
-                    .fold(Chain::of(widths[0]), |chain, &width| chain.then(width));
+                    .fold(Chain::ONE, |chain, &width| chain.then(width));
                 let total = widths.iter().map(|&width| usize::from(width)).sum();
                 assert_eq!(
                     chain.canonical(),

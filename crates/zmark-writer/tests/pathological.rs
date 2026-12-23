@@ -240,6 +240,37 @@ fn lines_left_bare_do_not_multiply_the_prefixes() {
     }
 }
 
+/// The allowance is 64 KiB and eight bytes for each of the source's.
+/// Within it every line has its containers' prefix; past it the lines
+/// that can do without go bare.
+#[test]
+fn lines_go_bare_past_the_allowance_and_not_before() {
+    let quotes = "> ".repeat(100);
+    // The source has 200 + 2n bytes, and the prefixes 200n.
+    let source = |lines: usize| format!("{quotes}{}", "a\n".repeat(lines));
+    let write = |source: &str| to_common_mark(&parse_document(source));
+    assert_eq!(write(&source(350)), format!("{quotes}a\n").repeat(350));
+    let written = write(&source(400));
+    let bare = written.lines().position(|line| line == "a");
+    assert!(bare.is_some_and(|at| (350..400).contains(&at)), "{bare:?}");
+}
+
+/// Past the allowance the first of the definitions before a description
+/// keeps its prefix, which puts it in its containers, and the ones after
+/// it go bare.
+#[test]
+fn definitions_before_a_description_go_bare_after_the_first() {
+    let all = options("all");
+    let quotes = "> ".repeat(100);
+    let source = format!(
+        "{quotes}{}{quotes}***\n{quotes}[a]: /u\n{quotes}[b]: /v\n{quotes}: c\n",
+        "a\n".repeat(400)
+    );
+    round_trips("definitions before a description", &source, &all);
+    let written = to_common_mark_unverified(&parse_with(&source, &all), &source, &all);
+    assert!(written.contains(&format!("\n{quotes}[a]: /u\n[b]: /v\n{quotes}: c\n")));
+}
+
 /// And the time stays in proportion too.
 #[test]
 fn lines_left_bare_are_written_in_linear_time() {

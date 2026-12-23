@@ -995,31 +995,9 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         kind: crate::extension::Name,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
-        self.parser.close_until_can_contain();
-        let parent = self.parser.open.last().unwrap().id;
-        let id = self.parser.arena.alloc(
-            Node::Extension(Box::new(crate::extension::ExtNode {
-                kind,
-                attrs: Vec::new(),
-            })),
-            Span::empty(self.line_offset),
-        );
-        self.parser.arena.push_child(parent, id);
-        self.parser.extension_frames.push(self.parser.open.len());
-        self.parser.open.push(Frame {
-            id,
-            kind: OpenKind::Extension {
-                index: self.extension,
-                state: Some(state),
-            },
-            start_line: self.parser.line_number,
-            start_offset: self.line_offset,
-            end_offset: self.line_stop,
-        });
+        let id = self.open_extension_keep_rest(kind, state);
         self.parser.line_consumed = true;
         self.cursor.bump_all();
-        self.fired = true;
-        self.fired_node = Some(id);
         id
     }
 
@@ -1036,13 +1014,16 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
         self.parser.close_until_can_contain();
+        // The block starts at its own first byte, not at the prefixes of
+        // the containers it is in.
+        let start = self.line_start_offset();
         let parent = self.parser.open.last().unwrap().id;
         let id = self.parser.arena.alloc(
             Node::Extension(Box::new(crate::extension::ExtNode {
                 kind,
                 attrs: Vec::new(),
             })),
-            Span::empty(self.line_offset),
+            Span::empty(start),
         );
         self.parser.arena.push_child(parent, id);
         self.parser.extension_frames.push(self.parser.open.len());
@@ -1053,7 +1034,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
                 state: Some(state),
             },
             start_line: self.parser.line_number,
-            start_offset: self.line_offset,
+            start_offset: start,
             end_offset: self.line_stop,
         });
         self.fired = true;

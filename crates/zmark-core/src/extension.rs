@@ -1590,7 +1590,8 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
 
     /// Opens an extension block of the running extension inside the
     /// container the hook was called with, interrupting an open
-    /// paragraph if one is open. Consumes the rest of the line.
+    /// paragraph if one is open. The block's span starts at the line's
+    /// first byte past its indentation. Consumes the rest of the line.
     pub fn open_extension(
         &mut self,
         kind: impl Into<Name>,
