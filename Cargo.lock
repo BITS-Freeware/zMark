@@ -3639,6 +3639,7 @@ dependencies = [
  "serde_json",
  "zmark-core",
  "zmark-ext",
+ "zmark-testing",
 ]
 
 [[package]]

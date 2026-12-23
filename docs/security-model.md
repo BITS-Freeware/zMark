@@ -348,7 +348,10 @@ writer of their own that is tested against `serde_json` byte for byte
 re-reads; it carries no execution semantics of its own, and its
 escaping is verified by the 652-example round-trip and idempotence
 gates. No exporter executes anything, reads anything, or touches the
-network.
+network. Each takes time in proportion to the document
+(`crates/zmark-mdast/tests/scaling.rs`, and the writer's
+`pathological.rs`): the mdast export once cost the cube of a list's depth
+for lines of quote marks after it, found while mutation testing.
 
 ### The CLI (`zmark-cli`)
 

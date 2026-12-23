@@ -34,25 +34,26 @@ pub fn assert_linear(name: &str, small: impl FnMut(), big: impl FnMut()) {
 ///
 /// Panics when `second` still takes `most` times as long after a minute.
 pub fn assert_takes_at_most(most: f64, name: &str, first: impl FnMut(), second: impl FnMut()) {
-    if let Err(measured) = compare(most, PATIENCE, first, second) {
+    let start = Instant::now();
+    if let Err(measured) = compare(most, || start.elapsed(), first, second) {
         panic!("{name}: {measured}, where less than {most} was expected");
     }
 }
 
-/// What [`assert_takes_at_most`] checks, with the time it may take. The
-/// error says what was measured.
+/// What [`assert_takes_at_most`] checks, by a clock that says how much
+/// time has passed. The error says what was measured.
 fn compare(
     most: f64,
-    patience: Duration,
+    clock: impl Fn() -> Duration,
     mut first: impl FnMut(),
     mut second: impl FnMut(),
 ) -> Result<(), String> {
-    fn time(work: &mut impl FnMut()) -> Duration {
-        let start = Instant::now();
+    let time = |work: &mut dyn FnMut()| {
+        let start = clock();
         work();
-        start.elapsed()
-    }
-    let started = Instant::now();
+        clock() - start
+    };
+    let started = clock();
     let (mut best_first, mut best_second) = (Duration::MAX, Duration::MAX);
     let mut rounds = 0;
     loop {
@@ -66,7 +67,7 @@ fn compare(
         if ratio < most {
             return Ok(());
         }
-        if started.elapsed() >= patience {
+        if clock() - started >= PATIENCE {
             return Err(format!(
                 "{best_first:?} and {best_second:?}, {ratio:.1} times as long, \
                  in the best of {rounds} rounds"
@@ -77,30 +78,51 @@ fn compare(
 
 #[cfg(test)]
 mod tests {
-    use std::thread::sleep;
+    use std::cell::Cell;
 
     use super::*;
 
-    /// Work that takes `millis`, and `delay` more in its first `slow` runs.
-    fn work(millis: u64, delay: u64, slow: usize) -> impl FnMut() {
-        let mut runs = 0;
-        move || {
-            runs += 1;
-            let extra = if runs <= slow { delay } else { 0 };
-            sleep(Duration::from_millis(millis + extra));
-        }
+    /// Compares works on a clock that only they move: what one takes in
+    /// each of its rounds, in milliseconds.
+    fn compared(first: impl Fn(usize) -> u64, second: impl Fn(usize) -> u64) -> Result<(), String> {
+        let now = Cell::new(Duration::ZERO);
+        let work = |takes: &dyn Fn(usize) -> u64, round: &mut usize| {
+            *round += 1;
+            now.set(now.get() + Duration::from_millis(takes(*round)));
+        };
+        let (mut rounds, mut more_rounds) = (0, 0);
+        compare(
+            25.0,
+            || now.get(),
+            || work(&first, &mut rounds),
+            || work(&second, &mut more_rounds),
+        )
     }
 
     #[test]
     fn slow_work_fails_however_often_it_is_measured() {
-        let patience = Duration::from_millis(400);
-        let measured = compare(25.0, patience, work(1, 0, 0), work(60, 0, 0));
-        assert!(measured.is_err());
+        let measured = compared(|_| 1, |_| 60).expect_err("60 times as long");
+        assert_eq!(
+            measured,
+            "1ms and 60ms, 60.0 times as long, in the best of 984 rounds"
+        );
+        assert!(compared(|_| 2, |_| 50).is_err());
+    }
+
+    #[test]
+    fn fast_work_passes() {
+        assert_eq!(compared(|_| 2, |_| 49), Ok(()));
+        // Faster than the clock can tell.
+        assert_eq!(compared(|_| 0, |_| 0), Ok(()));
     }
 
     #[test]
     fn a_busy_spell_does_not_fail_fast_work() {
-        let slow_start = work(2, 200, FEWEST_ROUNDS + 2);
-        assert_eq!(compare(25.0, PATIENCE, work(2, 0, 0), slow_start), Ok(()));
+        let busy_at_first = |round| if round <= 40 { 500 } else { 20 };
+        assert_eq!(compared(|_| 2, busy_at_first), Ok(()));
+        assert_eq!(
+            compared(|round| busy_at_first(round) / 10, busy_at_first),
+            Ok(())
+        );
     }
 }

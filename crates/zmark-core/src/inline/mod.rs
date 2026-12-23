@@ -1196,7 +1196,13 @@ fn attach_pool<'a, 'i>(
             cell.kind
         };
         let list = frame.parent;
-        let span = span_map.map_span(start, end);
+        let mut span = span_map.map_span(start, end);
+        // The leaf's text joins its lines with a `\n` whatever ended
+        // them, and that byte maps to the ending's last: a break that is
+        // the whole of a `\r\n` starts at the `\r`.
+        if matches!(kind, Kind::SoftBreak) && source.as_bytes()[..span.start].ends_with(b"\r") {
+            span.start -= 1;
+        }
         let node = node_from_kind(kind, links, owned, exts, span, source, input, &span_map);
         let id = match spare.take() {
             Some(id) => {

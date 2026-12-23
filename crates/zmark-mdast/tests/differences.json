@@ -63,9 +63,14 @@
     "task-definition": {
       "label": "extension",
       "reason": "After the task box, cmark-gfm parses the rest of the item as a link reference definition; remark keeps it as text. zMark follows cmark-gfm."
+    },
+    "heading-after-definitions": {
+      "label": "reference-quirk",
+      "reason": "A setext heading after link reference definitions in the same lines: remark's heading starts at the first definition and overlaps it, though its paragraph in the same place starts at its own text. zMark's heading starts at its own text too."
     }
   },
   "cases": {
+    "215": "heading-after-definitions",
     "ext-autolink-8": "autolink-schemes",
     "ext-autolink-20": "autolink-schemes",
     "ext-autolink-26": "autolink-transform",
@@ -97,6 +102,7 @@
     "ext-math-9": "math-rules",
     "ext-math-10": "math-display",
     "ext-math-11": "math-block",
+    "ext-math-14": "math-rules",
     "ext-tables-3": "table-escaped-pipe",
     "ext-tables-7": "table-extra-cells",
     "ext-tasklist-24": "task-spaces",

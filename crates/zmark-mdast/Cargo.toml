@@ -29,3 +29,4 @@ serde = ["dep:serde"]
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 serde_json = { version = "1.0.157", features = ["raw_value"] }
 zmark-ext = { path = "../zmark-ext" }
+zmark-testing = { path = "../zmark-testing" }

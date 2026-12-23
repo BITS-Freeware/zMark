@@ -378,8 +378,8 @@ fn a_paragraph_that_is_one_stretch_of_the_source_maps_by_its_start() {
     // text as it stands, and every inline span is the text offset past
     // the paragraph's first byte. A `\r\n` ending makes the text a copy
     // from there on, mapped line by line, and the spans are the same:
-    // an emphasis across it covers the whole ending, and the soft
-    // break is the ending's last byte.
+    // an emphasis across it covers the whole ending, and so does the
+    // soft break.
     let src = "intro\n\nalpha *beta\r\ngamma* `d`\nlast [e](f)\n";
     let doc = parse_document(src);
     let para = doc.arena.children(doc.root)[1];
@@ -391,7 +391,7 @@ fn a_paragraph_that_is_one_stretch_of_the_source_maps_by_its_start() {
             pair("text \"alpha \"", "alpha "),
             pair("emphasis", "*beta\r\ngamma*"),
             pair("text \"beta\"", "beta"),
-            pair("soft", "\n"),
+            pair("soft", "\r\n"),
             pair("text \"gamma\"", "gamma"),
             pair("text \" \"", " "),
             pair("code", "`d`"),
@@ -453,6 +453,59 @@ fn text_after_consumed_definitions_keeps_its_place() {
                 pair("text \"and more\"", "and more"),
             ],
             "{src:?}"
+        );
+    }
+}
+
+#[test]
+fn a_soft_break_covers_its_whole_line_ending() {
+    // Beside a node that is not text, in a heading, behind a quote's
+    // marks, and next to a NUL: the break is the ending as written.
+    for ending in ["\n", "\r", "\r\n"] {
+        for source in [
+            format!("`a`{ending}*b*"),
+            format!("a{ending}b{ending}==="),
+            format!("> a{ending}> b"),
+            format!("- a{ending}  b"),
+            format!("a\0{ending}\0b"),
+        ] {
+            let doc = parse_document(&source);
+            let mut nodes = Vec::new();
+            covered(&source, &doc, first_leaf(&doc, doc.root), &mut nodes);
+            let breaks: Vec<_> = nodes.iter().filter(|node| node.0 == "soft").collect();
+            assert_eq!(breaks, [&pair("soft", ending)], "{source:?}");
+        }
+    }
+}
+
+#[test]
+fn a_block_after_consumed_definitions_starts_at_its_own_text() {
+    // The definitions have places of their own, and no block covers
+    // them: not the paragraph their lines began, not a setext heading,
+    // and not a paragraph that starts where an underline would be.
+    for (source, block) in [
+        ("[a]: /u\nb\nc\n", "b\nc"),
+        ("[a]: /u\n[b]: /v\n  c\n", "c"),
+        ("[a]: /u\r\nb\r\n===\r\n", "b\r\n==="),
+        ("[a]: /u\n===\nb\n", "===\nb"),
+        ("[a]: /u\n-\n", "-"),
+        ("> [a]: /u\n> b\n> ---\n", "b\n> ---"),
+        ("- [a]: /u\n  \0b\n", "\0b"),
+        ("- [a]: /u\n  =\0\n", "=\0"),
+    ] {
+        let doc = parse_document(source);
+        let mut id = doc.root;
+        while matches!(
+            doc.arena.kind(id),
+            Node::Document | Node::BlockQuote | Node::List(_) | Node::Item(_)
+        ) {
+            id = doc.arena.children(id)[0];
+        }
+        let span = doc.arena.span(id);
+        assert_eq!(&source[span.start..span.end], block, "{source:?}");
+        assert!(
+            doc.defs.iter().all(|def| def.span.end <= span.start),
+            "{source:?}"
         );
     }
 }

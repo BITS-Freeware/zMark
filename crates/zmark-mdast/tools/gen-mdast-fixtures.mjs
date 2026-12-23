@@ -12,6 +12,8 @@
 // tests/fixtures/probe-<name>.json for the files under tools/probes/, and
 // tests/fixtures/ext-<extension>-<n>.json for extension examples, which
 // name the zMark built-in to enable in an `extension` field.
+// It also writes the reference's outline of each generated document in
+// tests/generated.jsonl.
 // The fixtures are checked in; this script is dev-only and node_modules
 // is never committed.
 
@@ -171,4 +173,37 @@ for (const [extension, [syntax, handlers]] of Object.entries(EXTENSIONS)) {
   });
 }
 
-console.log(`wrote ${count} fixtures to ${outDir}`);
+// Generated documents: strings of Markdown pieces on which zMark and the
+// reference agreed when they were picked, weighted toward definitions,
+// block quote marks around lists, and `\\r\\n` beside inline nodes. The file
+// holds each source with its tree's outline; the sources stay, and the
+// outlines are written again.
+const generatedPath = join(crateRoot, 'tests', 'generated.jsonl');
+
+/** A node as its type, its fields in order of name, its source offsets,
+ * and its children. The line and column of a point are what the other
+ * fixtures check. */
+function outline(node) {
+  const fields = Object.keys(node)
+    .filter((key) => !['type', 'children', 'position'].includes(key))
+    .filter((key) => node[key] !== null && node[key] !== undefined)
+    .sort()
+    .map((key) => ` ${key}=${JSON.stringify(node[key])}`)
+    .join('');
+  const { start, end } = node.position;
+  const children = node.children?.map(outline).join(' ') ?? '';
+  return `${node.type}${fields} ${start.offset}-${end.offset}(${children})`;
+}
+
+const generated = readFileSync(generatedPath, 'utf8')
+  .split('\n')
+  .filter(Boolean)
+  .map((line) => {
+    const [source] = JSON.parse(line);
+    return JSON.stringify([source, outline(fromMarkdown(source))]) + '\n';
+  });
+writeFileSync(generatedPath, generated.join(''));
+
+console.log(
+  `wrote ${count} fixtures to ${outDir} and ${generated.length} outlines to ${generatedPath}`,
+);

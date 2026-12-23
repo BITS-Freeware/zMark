@@ -62,3 +62,19 @@ A list item's span ends at the end of its marker's line, or later. It
 used to add up the padding after the marker, but the scan for the
 content's column stops after five columns, and a hook that takes a
 prefix off the line, as the task list does, was not counted.
+
+## Amendment (2026-12-23): blocks do not overlap
+
+A paragraph or setext heading whose first lines are link reference
+definitions starts at what is left of its text. It used to start at the
+first definition, so its span covered nodes that are not in it: the mdast
+export put a second definition after the paragraph, and the writer moved
+an item's definitions out of the item. remark's paragraphs start at their
+text too; its headings do not, which `differences.json` records.
+
+A soft break covers its whole line ending, `\r\n` included, and a
+paragraph a table cuts short ends at its last line's end, trailing spaces
+included, as every other paragraph does.
+
+With exact spans in the tree, the mdast export reads them. It used to work
+the ends of blocks out again from the last inline node, line by line.

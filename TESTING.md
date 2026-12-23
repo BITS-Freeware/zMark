@@ -604,7 +604,7 @@ cargo test -p zmark-mdast
 The fixtures under `tests/fixtures/` cover every CommonMark 0.31.2
 spec example plus boundary probes (667 files), and the examples of the
 tables, strikethrough, autolink, task list, footnotes, front matter
-and math spec files (392 `ext-*` files, decision 0055). Their expected
+and math spec files (393 `ext-*` files, decision 0055). Their expected
 trees were generated from `mdast-util-from-markdown@2.1.0`, with
 remark's matching micromark and mdast extensions for the `ext-*`
 files, by the checked-in generator:
@@ -614,7 +614,8 @@ cd crates/zmark-mdast/tools && npm ci && node gen-mdast-fixtures.mjs
 ```
 
 The generator runs the reference over the spec examples and over the
-probe inputs in `tools/probes/`, writing one JSON file per case; the
+probe inputs in `tools/probes/`, writing one JSON file per case, and
+writes the outlines in `tests/generated.jsonl` again; the
 reference version is pinned in `tools/package.json` and bumped
 together with the fixtures. A legitimate, understood difference must
 be recorded in `tests/differences.json` with a reason — the test
@@ -622,8 +623,18 @@ asserts both directions (a differing fixture must be listed there, and
 every listed fixture must actually differ), so the list can neither
 hide drift nor survive drift that is gone. Each listed case names a
 group with a label and a reason, in the micromark differential's
-format. Every CommonMark fixture matches byte for byte; 49 of the
-extension fixtures are listed, none labeled `zmark-bug`.
+format. Every CommonMark fixture but one matches byte for byte (a setext heading
+after definitions, decision 0036); 50 of the extension fixtures are
+listed, none labeled `zmark-bug`.
+
+`tests/generated.jsonl` holds 1,600 documents strung together from pieces
+of Markdown, each with an outline of remark's tree: every node with its
+fields and its source offsets. The generator writes the outlines again
+from the sources. They were picked from 97,000 generated documents, on
+95,000 of which zMark and remark agreed. The shortest of the rest were
+read one by one; there zMark agrees with cmark or the difference is a
+quirk of remark's, such as an empty item inside an item after other text,
+delimiter runs of three, and where an unclosed fence in a quote ends.
 
 ### The micromark differential
 

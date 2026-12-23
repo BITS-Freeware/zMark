@@ -482,6 +482,20 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- The mdast export takes time in proportion to the document. A list
+  followed by lines of block quote marks was compared with every list
+  and block around it: 2,000 nested lists before 2,000 such lines, 8 KB,
+  took 20 seconds. Many lists on one long line, and definitions deep in
+  nested quotes, cost the square of their number.
+- A paragraph or setext heading that follows link reference definitions
+  in the same lines starts at its own text. Its span had covered the
+  definitions, so the mdast export could put one after the paragraph,
+  and the CommonMark writer moved an item's definitions out of the item.
+- A soft break's span covers a whole `\r\n`, and a paragraph that a table
+  cuts short ends with its last line, trailing spaces included.
+- In the mdast export, a list ends before a block quote that follows it
+  with no text of its own, and an item is `spread` for a blank line
+  between its blocks, not for a bare `>` that opens the next one.
 - An empty list item's span covers all the spaces and tabs after its
   marker, and a task list item's its box. It ended after five columns,
   or before the box.

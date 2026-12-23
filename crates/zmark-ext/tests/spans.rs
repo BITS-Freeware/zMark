@@ -333,3 +333,25 @@ fn an_extension_block_starts_at_its_first_byte() {
         assert_eq!(document.arena.span(block).start, at, "{source:?}");
     }
 }
+
+#[test]
+fn text_kept_in_front_of_a_table_ends_with_its_line() {
+    // Trailing spaces belong to the paragraph, as they do to one that no
+    // table cut short.
+    let source = "a  \n| b |\n|---|\n";
+    let mut options = Options::new();
+    for extension in zmark_ext::by_name("tables").expect("a built-in name") {
+        options.extension(extension);
+    }
+    let doc = parse_with(source, &options);
+    let places: Vec<&str> = doc
+        .arena
+        .children(doc.root)
+        .iter()
+        .map(|&id| {
+            let span = doc.arena.span(id);
+            &source[span.start..span.end]
+        })
+        .collect();
+    assert_eq!(places, ["a  ", "| b |\n|---|"]);
+}

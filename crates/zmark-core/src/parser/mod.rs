@@ -942,7 +942,8 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         let (pre, offsets) = unescape_pipes_trim(&text[..pre_len]);
         if !pre.is_empty() {
             let parent = self.parser.open.last().unwrap().id;
-            let pre_end = text[..pre_len].trim_end().len();
+            let kept = &text[..pre_len];
+            let pre_end = kept.strip_suffix('\n').unwrap_or(kept).len();
             let pre_id = self
                 .parser
                 .arena
@@ -2589,6 +2590,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             None => Span::new(base + consumed, base + consumed + remainder.len()),
         };
+        if consumed > 0 {
+            if let Some(frame) = self.open.last_mut() {
+                frame.start_offset = text_span.start;
+            }
+        }
         let text_id = self.arena.alloc(Node::Text(remainder), text_span);
         if let (Some(map_id), Some(map)) = (map_id, map) {
             *self.text_maps.get_mut(map_id) = map;
@@ -2702,19 +2708,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             start_offset: line_offset,
             end_offset: line_stop,
         });
-        // The paragraph's span starts at its own first byte: its
-        // content, mapped exactly (tabs and NUL replacements included),
-        // not at the line's container prefixes.
-        let content_start =
-            self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
-        self.open.last_mut().unwrap().start_offset = content_start;
+        self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
         id
     }
 
     /// Appends the cursor's remaining line to the text of the deepest
     /// open block, a paragraph, after a joining newline when the text
-    /// has a line already. Returns the source offset of the line's
-    /// first byte.
+    /// has a line already.
     ///
     /// While each line follows on from the one before in the source,
     /// the text stays a stretch of the source and nothing else is
@@ -2728,7 +2728,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         line_offset: usize,
         line_stop: usize,
         next_line_start: usize,
-    ) -> usize {
+    ) {
         let source = self.src;
         let from = line_offset + cursor.pos();
         // The caller moved past the line's indentation, so no tab is
@@ -2747,6 +2747,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         };
         let Some(Frame {
             kind: OpenKind::Paragraph { text, map },
+            start_offset,
             ..
         }) = self.open.last_mut()
         else {
@@ -2757,12 +2758,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let joined = before > 0;
         if joined {
             text.push_join(source);
+        } else {
+            // The paragraph's span starts at its own first byte, not at
+            // the line's container prefixes. A paragraph whose lines so
+            // far were definitions, taken out before a setext underline,
+            // starts here too.
+            *start_offset = match &rebuilt {
+                None => from,
+                Some((_, anchor)) => anchor.src_start,
+            };
         }
         let (len, anchor) = match rebuilt {
             None => {
                 let to = from + cursor.rest_len();
                 if text.push_source(source, from, to) && map.is_none() {
-                    return from;
+                    return;
                 }
                 (to - from, LineAnchor::whole_line(from, next_line_start))
             }
@@ -2784,14 +2794,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 id
             }
         };
-        let content_start = anchor.src_start;
         let lines = self.text_maps.get_mut(id);
         if joined {
             lines.record_after_join(len, anchor);
         } else {
             lines.record(len, anchor);
         }
-        content_start
     }
 
     /// How the open block `frame`'s text maps back to the source.
@@ -3025,6 +3033,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         None => Span::new(base + consumed, base + text.len()),
                     };
                     gathered::drop_front(&mut text, consumed);
+                    // Without the definitions, the paragraph starts at
+                    // its own text.
+                    if consumed > 0 {
+                        frame.start_offset = text_span.start;
+                    }
                     let text_id = self.arena.alloc(Node::Text(text), text_span);
                     if let Some(id) = map_id {
                         self.text_maps.assign(text_id, id);
