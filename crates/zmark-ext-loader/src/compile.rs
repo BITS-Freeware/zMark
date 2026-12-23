@@ -120,7 +120,7 @@ pub fn incremental_class(manifest: &Manifest) -> Incremental {
 
 impl Extension for Compiled {
     fn name(&self) -> &str {
-        &self.manifest.extension.name
+        self.inline.name()
     }
 
     fn option_decls(&self) -> Vec<OptionDecl> {
@@ -132,16 +132,7 @@ impl Extension for Compiled {
     }
 
     fn kinds(&self) -> Vec<KindDecl> {
-        self.manifest
-            .kinds
-            .iter()
-            .map(|entry| KindDecl {
-                kind: entry.kind.clone(),
-                container: entry.container,
-                inline_text: entry.inline_text,
-                attrs: entry.attrs.clone(),
-            })
-            .collect()
+        self.inline.kinds()
     }
 
     fn inline_triggers(&self) -> &[u8] {

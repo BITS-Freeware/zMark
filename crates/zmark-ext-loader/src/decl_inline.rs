@@ -25,7 +25,6 @@ use zmark_core::extension::{
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
-use zmark_core::unicode::is_space;
 
 use crate::types::{Behavior, Manifest};
 
@@ -80,7 +79,7 @@ struct WikiRule {
 pub struct InlineTier {
     /// The extension's name, taken from the manifest.
     name: String,
-    /// The node kinds the tier declares, in manifest declaration order.
+    /// The manifest's node kinds, in declaration order.
     kinds: Vec<KindDecl>,
     /// The compiled span entries, in declaration order.
     spans: Vec<SpanRule>,
@@ -100,9 +99,8 @@ impl InlineTier {
     ///
     /// A span entry whose `open` is empty contributes no trigger byte
     /// and can never fire; the manifest validator rejects empty
-    /// delimiters first. A span or wiki entry whose kind the manifest's
-    /// `[[kinds]]` table omits still renders — the tier synthesizes an
-    /// inline-text declaration for it.
+    /// delimiters first, and an entry whose kind the `[[kinds]]` table
+    /// omits.
     #[must_use]
     pub fn from_manifest(manifest: &Manifest) -> Self {
         let spans: Vec<SpanRule> = manifest
@@ -146,57 +144,21 @@ impl InlineTier {
         }
         Self {
             name: manifest.extension.name.clone(),
-            kinds: declared_kinds(manifest, &spans, &wikis),
+            kinds: manifest
+                .kinds
+                .iter()
+                .map(|entry| KindDecl {
+                    kind: entry.kind.clone(),
+                    container: entry.container,
+                    inline_text: entry.inline_text,
+                    attrs: entry.attrs.clone(),
+                })
+                .collect(),
             spans,
             wikis,
             triggers,
         }
     }
-}
-
-/// The kinds the tier's entries use, in manifest declaration order.
-///
-/// Kinds the manifest declares keep their entry as-is (the tier only
-/// declares the ones its entries actually use); kinds the `[[kinds]]`
-/// table omits get a synthesized inline-text declaration so their span
-/// children render inline.
-fn declared_kinds(manifest: &Manifest, spans: &[SpanRule], wikis: &[WikiRule]) -> Vec<KindDecl> {
-    let used = |kind: &str| {
-        spans.iter().any(|span| span.kind == kind) || wikis.iter().any(|wiki| wiki.kind == kind)
-    };
-    let mut kinds: Vec<KindDecl> = Vec::new();
-    for entry in &manifest.kinds {
-        if !used(&entry.kind) || kinds.iter().any(|decl| decl.kind == entry.kind) {
-            continue;
-        }
-        kinds.push(KindDecl {
-            kind: entry.kind.clone(),
-            container: entry.container,
-            inline_text: entry.inline_text,
-            attrs: entry.attrs.clone(),
-        });
-    }
-    for span in spans {
-        if !kinds.iter().any(|decl| decl.kind == span.kind) {
-            kinds.push(KindDecl {
-                kind: span.kind.to_string(),
-                container: false,
-                inline_text: true,
-                attrs: Vec::new(),
-            });
-        }
-    }
-    for wiki in wikis {
-        if !kinds.iter().any(|decl| decl.kind == wiki.kind) {
-            kinds.push(KindDecl {
-                kind: wiki.kind.to_string(),
-                container: false,
-                inline_text: true,
-                attrs: Vec::new(),
-            });
-        }
-    }
-    kinds
 }
 
 impl Extension for InlineTier {
@@ -231,16 +193,9 @@ impl Extension for InlineTier {
             if run.length < span.open_len {
                 continue;
             }
-            let mut can_open = run.can_open && span.can_open;
-            let mut can_close = run.can_close && span.can_close;
-            if span.math {
-                if can_open {
-                    can_open = math_open_allowed(ctx, run.length);
-                }
-                if can_close {
-                    can_close = math_close_allowed(ctx, run.length);
-                }
-            }
+            let can_open =
+                run.can_open && span.can_open && (!span.math || math_open_allowed(ctx, run.length));
+            let can_close = run.can_close && span.can_close;
             if can_open || can_close {
                 // The stack cell carries the refined flags, not the raw
                 // flanking verdicts: the math guards narrow them, and a
@@ -344,7 +299,7 @@ impl Extension for InlineTier {
                         // the group carried rides in the `children`
                         // attribute, escaped like inline text.
                         return Some(match attr_value(node, "children") {
-                            Some(value) => escape_html(&value),
+                            Some(value) => zmark_core::basic_html::escape_html(&value),
                             None => children
                                 .iter()
                                 .map(|child| child.html.as_str())
@@ -359,66 +314,14 @@ impl Extension for InlineTier {
     }
 }
 
-/// The inline math rule for an opening delimiter: the character right
-/// after the run must exist and be neither whitespace nor a digit, and
-/// the character right before the run must not be a digit — `$ x$`,
-/// `$5$` and `5$x$` stay literal. That is the border form of the rule
-/// that math content has no leading space and never follows a digit.
+/// The inline math rule for an opening delimiter: no digit stands right
+/// after the run or right before it, so `$5$` and `5$x$` stay literal.
+/// That the content starts and ends without whitespace is the flanking
+/// rule every delimiter follows.
 fn math_open_allowed(ctx: &InlineTriggerCtx<'_, '_, '_, '_>, run_len: usize) -> bool {
-    let after = ctx.rest_of_line();
-    if border_is_space(after) {
-        return false;
-    }
-    if after.first().is_some_and(|byte| byte.is_ascii_digit()) {
-        return false;
-    }
-    let before = ctx.line_prefix();
-    match before.len().checked_sub(run_len + 1) {
-        Some(at) => !before[at].is_ascii_digit(),
-        None => true,
-    }
-}
-
-/// The inline math rule for a closing delimiter: the character right
-/// before the run must exist and not be whitespace — `$x $` stays
-/// literal. The line end counts as whitespace; a run at a line's start
-/// cannot close anyway because the flanking walk sees the newline
-/// stand-in there.
-fn math_close_allowed(ctx: &InlineTriggerCtx<'_, '_, '_, '_>, run_len: usize) -> bool {
-    let before = ctx.line_prefix();
-    match before.len().checked_sub(run_len + 1) {
-        Some(at) => !border_is_space(&before[at..]),
-        None => false,
-    }
-}
-
-/// Whether the character at the start of `bytes` is whitespace, or
-/// there is no character because the line ends: both border guards
-/// treat the line end as whitespace.
-fn border_is_space(bytes: &[u8]) -> bool {
-    let Some(&first) = bytes.first() else {
-        return true;
-    };
-    if first.is_ascii_whitespace() {
-        return true;
-    }
-    if first >= 0x80 {
-        return decoded_char(bytes).is_some_and(is_space);
-    }
-    false
-}
-
-/// The character at the start of `bytes`, decoded as UTF-8 so
-/// multi-byte characters test whole, mirroring the flanking walk.
-fn decoded_char(bytes: &[u8]) -> Option<char> {
-    let len = match bytes.first()? {
-        first if *first < 0x80 => 1,
-        first if first & 0xE0 == 0xC0 => 2,
-        first if first & 0xF0 == 0xE0 => 3,
-        first if first & 0xF8 == 0xF0 => 4,
-        _ => return None,
-    };
-    std::str::from_utf8(bytes.get(..len)?).ok()?.chars().next()
+    let digit = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_digit);
+    // The prefix ends with the run itself.
+    !digit(ctx.rest_of_line().first()) && !digit(ctx.line_prefix().iter().rev().nth(run_len))
 }
 
 /// Replaces each multiline-off span whose content crossed a soft break
@@ -473,11 +376,17 @@ fn unwrap_violations(arena: &mut Arena<'_>, root: NodeId, spans: &[SpanRule]) {
                 rebuilt.push(id);
                 continue;
             };
-            let delimiter = |arena: &mut Arena<'_>, text: &str| {
-                arena.alloc(Node::Text(text.to_owned().into()), Span::empty(0))
+            let Span { start, end, .. } = arena.span(id);
+            let delimiter = |arena: &mut Arena<'_>, text: &str, start: usize| {
+                let span = Span::new(start, start + text.len());
+                arena.alloc(Node::Text(text.to_owned().into()), span)
             };
-            rebuilt.push(delimiter(arena, &span.open));
-            work.push(delimiter(arena, &span.close));
+            rebuilt.push(delimiter(arena, &span.open, start));
+            work.push(delimiter(
+                arena,
+                &span.close,
+                end.saturating_sub(span.close.len()),
+            ));
             work.extend(arena.take_children(id).into_iter().rev());
         }
         arena.set_children(parent, rebuilt);
@@ -495,7 +404,7 @@ fn attr_substitution(declared: Option<&KindDecl>, node: &ExtNode, name: &str) ->
     }
     Some(
         attr_value(node, name)
-            .map(|value| escape_html(&value))
+            .map(|value| zmark_core::basic_html::escape_html(&value))
             .unwrap_or_default(),
     )
 }
@@ -524,22 +433,6 @@ fn encode_target(target: &str) -> String {
     zmark_core::basic_html::escape_href(target)
         .replace('#', "%23")
         .replace('?', "%3F")
-}
-
-/// Escapes text for HTML output the way the core's renderer does:
-/// `&`, `<`, `>` and `"` become entities; `'` and `/` stay raw.
-fn escape_html(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '&' => out.push_str("&amp;"),
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '"' => out.push_str("&quot;"),
-            _ => out.push(character),
-        }
-    }
-    out
 }
 
 /// Writes `template` to `out`, replacing each `{name}` the resolver

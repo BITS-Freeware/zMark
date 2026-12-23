@@ -310,6 +310,19 @@ fn spaces_and_tabs_may_surround_the_name_and_the_info() {
     }
 }
 
+/// A fence after a quote's paragraph starts a container, not a lazy
+/// line of the paragraph.
+#[test]
+fn a_fence_ends_the_paragraph_of_a_quote_before_it() {
+    let document = parsed("> a\n+++quote b\nc\n+++\n", &block_manifest());
+    let id = find_extension(&document, QUOTE).expect("the container opens");
+    assert_eq!(document.arena.parent(id), Some(document.root));
+    assert_eq!(
+        attr(&document, id, "info"),
+        Some("<span class=\"info\">b</span>")
+    );
+}
+
 #[test]
 fn info_without_template_is_ignored() {
     let out = html(":::note custom info\nhi\n:::\n", &block_manifest());

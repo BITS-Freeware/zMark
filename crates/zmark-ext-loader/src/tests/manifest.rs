@@ -1112,6 +1112,13 @@ fn html_filter_rules() {
         &(header() + "[[html_filter]]\ndeny = [\"3bad\", \"ok-tag\", \"-x\"]\n\n"),
         "deny[0]",
     );
+    let deny = |tag: &str| header() + &format!("[[html_filter]]\ndeny = [\"{tag}\"]\n\n");
+    for tag in ["a", "H1", "my-tag"] {
+        assert!(parse(&deny(tag)).is_ok(), "{tag}");
+    }
+    for tag in ["", "1a", "-a", "a_b", "a b", "\u{e9}"] {
+        assert_rejected(&deny(tag), "deny[0]");
+    }
     assert_rejected(&(header() + "[[html_filter]]\n\n"), "deny: missing");
     let tags: Vec<String> = (0..65).map(|i| format!("\"t{i}\"")).collect();
     assert_rejected(
