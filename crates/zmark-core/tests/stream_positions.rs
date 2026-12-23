@@ -6,7 +6,8 @@ use std::sync::Arc;
 
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::{
-    Extension, InlineTriggerCtx, KindDecl, Name, Options, RenderedChild, StreamNode,
+    BlockContinueCtx, BlockStartCtx, ContinueOutcome, Extension, InlineTriggerCtx, KindDecl,
+    LookCtx, Name, Options, RenderedChild, StreamNode,
 };
 use zmark_core::parser::parse_with;
 use zmark_core::to_html;
@@ -91,5 +92,83 @@ fn a_streamed_node_knows_its_place() {
         let html = render_with(&parse_with(source, &options), &options);
         assert_eq!(html, expected, "{source}");
         assert_eq!(to_html(source, &options).unwrap(), expected, "{source}");
+    }
+}
+
+/// `:::` holds blocks and streams, and `;;;` holds blocks and does not.
+/// The streamed one opens with as many bytes as it is told.
+struct Boxes(usize);
+
+impl Extension for Boxes {
+    fn name(&self) -> &str {
+        "boxes"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        let kind = |kind: &str| KindDecl {
+            kind: kind.to_owned(),
+            container: true,
+            inline_text: false,
+            attrs: Vec::new(),
+        };
+        vec![kind("streamed"), kind("whole")]
+    }
+
+    fn contains_blocks(&self) -> bool {
+        true
+    }
+
+    fn block_start_looks(&self, ctx: &LookCtx<'_, '_>) -> bool {
+        ctx.line.starts_with(b":::") || ctx.line.starts_with(b";;;")
+    }
+
+    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        if ctx.line().starts_with(b":::") {
+            ctx.open_extension("streamed", Box::new(()));
+        } else if ctx.line().starts_with(b";;;") {
+            ctx.open_extension("whole", Box::new(()));
+        }
+    }
+
+    fn try_continue(&self, _: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+        ContinueOutcome::Continue
+    }
+
+    fn stream_kinds(&self) -> Vec<String> {
+        vec!["streamed".to_owned()]
+    }
+
+    fn render(
+        &self,
+        _: &zmark_core::extension::ExtNode,
+        children: &[RenderedChild<'_>],
+        out: &mut String,
+    ) {
+        for child in children {
+            out.push_str(&child.html);
+        }
+    }
+
+    fn render_open(&self, _: StreamNode<'_>, out: &mut String) {
+        out.push_str(&"(".repeat(self.0));
+    }
+}
+
+/// A streamed node's child begins without a line break of its own, by
+/// the length the output has there. A child that renders apart, in a
+/// buffer of its own, can reach the same length, and breaks its lines
+/// as ever.
+#[test]
+fn a_buffer_of_its_own_breaks_its_lines_whatever_its_length() {
+    for opening in 0..60 {
+        let mut options = Options::new();
+        options.extension(Arc::new(Boxes(opening)));
+        let source = ":::\n;;;\n> - a\n>\n>   b\n";
+        let inside = "<blockquote>\n<ul>\n<li>\n<p>a</p>\n<p>b</p>\n</li>\n</ul>\n</blockquote>\n";
+        assert_eq!(
+            render_with(&parse_with(source, &options), &options),
+            format!("{}{inside}", "(".repeat(opening)),
+            "an opening of {opening} bytes"
+        );
     }
 }

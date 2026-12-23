@@ -74,6 +74,22 @@ fn each_kind_of_net_change_is_reported_once_in_first_touch_order() {
 }
 
 #[test]
+fn every_changed_node_of_many_is_reported() {
+    let mut arena = Arena::new();
+    let nodes: Vec<NodeId> = (0..300)
+        .map(|_| arena.alloc(Node::Paragraph, Span::new(0, 1)))
+        .collect();
+    for apart in [1, 2, 63, 64, 65, 128] {
+        arena.track_changes();
+        let written: Vec<NodeId> = nodes.iter().copied().step_by(apart).collect();
+        for &node in &written {
+            arena.set_span(node, Span::new(apart, apart + 1));
+        }
+        assert_eq!(arena.take_changes(), written, "{apart} apart");
+    }
+}
+
+#[test]
 fn detaching_every_child_is_a_change() {
     let (mut arena, root, [para, other], _) = tree();
     arena.track_changes();

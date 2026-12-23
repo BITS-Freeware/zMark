@@ -1046,7 +1046,7 @@ mod tests {
         assert_eq!(arena.parent(only), Some(parent));
         // A second child still fits: the list moves to where it has room.
         let more = text(&mut arena, "b");
-        arena.push_child(parent, more);
+        arena.push_only_child(parent, more);
         assert_eq!(arena.children(parent), [only, more]);
     }
 
