@@ -261,7 +261,8 @@ Semantics, exactly:
   exactly a list — attaches to the preceding sibling block: any
   core block or extension node. It sets the node's attributes by
   merging: `#id` sets `id`, `.class` appends to `class`,
-  `key=value` sets `key` (value is an entity-decoded string), `key`
+  `key=value` sets `key` (value is an entity-decoded string, in which a
+  quotation mark written as a reference does not end the value), `key`
   alone sets `key=""`. A list that parses is consumed; one that does
   not (bad syntax, unknown key shape) stays literal text.
 - The `kind` is the kind whose renderer receives the attributes when

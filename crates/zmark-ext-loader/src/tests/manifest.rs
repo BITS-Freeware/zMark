@@ -860,6 +860,17 @@ fn rejects_unknown_template_substitutions() {
         + &kind_decl_extra("k", "attrs = [\"color\"]")
         + &inline_span("k", "==", "==", "<m class=\"{color}\">{children}</m>");
     assert!(parse(&src).is_ok());
+    // Each substitution is checked, also right after another.
+    for html in [
+        "{children}{bogus}",
+        "{children}}{bogus}",
+        "{children}{{children}",
+    ] {
+        assert_rejected(
+            &(header() + &kind_decl("k") + &inline_span("k", "==", "==", html)),
+            "unknown substitution",
+        );
+    }
     // An empty substitution is unknown, and an unterminated brace is
     // literal text.
     assert_rejected(
@@ -1201,6 +1212,8 @@ fn license_expressions() {
         "MIT",
         "MIT OR Apache-2.0",
         "(MIT OR Apache-2.0) AND LGPL-2.1+",
+        "GPL-2.0+ WITH Classpath-exception-2.0",
+        "(GPL-2.0 WITH a OR MIT)AND\t0BSD WITH b",
         "LicenseRef-Proprietary",
     ] {
         assert!(
@@ -1217,6 +1230,15 @@ fn license_expressions() {
         "MIT)",
         "MIT XOR Apache",
         "MIT AND (Apache-2.0",
+        "MIT WITH",
+        "MIT WITH (a)",
+        "MIT WITH AND a",
+        "MIT WITH a b",
+        "MIT WITH a WITH b",
+        "WITH a",
+        "MIT_X",
+        "MIT/X",
+        "\u{e9}",
     ] {
         assert_rejected(&src_with_license(license), "SPDX");
     }

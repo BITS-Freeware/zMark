@@ -453,6 +453,7 @@ fn attribute_list_attaches_to_preceding_paragraph() {
     let manifest = attr_manifest();
     let document = parsed("hello\n\n{: #intro .note k=v}\n", &manifest);
     let id = document.arena.children(document.root)[0];
+    assert_eq!(document.arena.attrs(id).len(), 3);
     assert_eq!(attr(&document, id, "id"), Some("intro"));
     assert_eq!(attr(&document, id, "class"), Some("note"));
     assert_eq!(attr(&document, id, "k"), Some("v"));
@@ -489,6 +490,36 @@ fn bare_key_and_quoted_value() {
     assert_eq!(attr(&document, id, "draft"), Some(""));
 }
 
+/// The inline parse has decoded a value's character references, once,
+/// as anywhere in a text; a quotation mark written as one does not end
+/// the value it is in.
+#[test]
+fn references_in_a_value_are_decoded_once() {
+    let manifest = attr_manifest();
+    for (written, value) in [
+        ("\"a &amp; b\"", "a & b"),
+        ("\"a &amp;amp; b\"", "a &amp; b"),
+        ("\"&amp;lt;&amp;#65;\"", "&lt;&#65;"),
+        ("\"\\&amp;\"", "&amp;"),
+        ("\"&#x2F;&#65;&copy;\"", "/A\u{a9}"),
+        ("\"a &quot;b&#34; &#x22;c\"", "a \"b\" \"c"),
+        ("&quot;a&quot;", "\"a\""),
+        ("&;&#;&#x;", "&;&#;&#x;"),
+    ] {
+        let list = format!("{{: k={written} .c}}");
+        let source = format!("hello\n\n{list}\n");
+        let document = parsed(&source, &manifest);
+        let block = document.arena.children(document.root)[0];
+        assert_eq!(attr(&document, block, "k"), Some(value), "{list}");
+        assert_eq!(attr(&document, block, "class"), Some("c"), "{list}");
+        let source = format!("a ==b=={list} d\n");
+        let document = parsed(&source, &manifest);
+        let span = find_extension(&document, "hl").expect("the span opens");
+        assert_eq!(attr(&document, span, "k"), Some(value), "{list}");
+        assert_eq!(attr(&document, span, "class"), Some("c"), "{list}");
+    }
+}
+
 #[test]
 fn over_the_entry_cap_stays_text() {
     let items: Vec<String> = (0..33)
@@ -516,11 +547,38 @@ fn attribute_list_attaches_to_container_node() {
         rendered(&document, &manifest),
         "<div class=\"note\"><p>x</p>\n</div>"
     );
+    // The attributes the node already has stay.
+    let manifest = manifest_of_quote_and_lists();
+    let document = parsed("+++quote a\nx\n+++\n\n{: .big}\n", &manifest);
+    let id = find_extension(&document, QUOTE).expect("the container opens");
+    assert!(attr(&document, id, "info").is_some());
+    assert_eq!(attr(&document, id, "class"), Some("big"));
+}
+
+/// A container with an info line, and attribute lists.
+fn manifest_of_quote_and_lists() -> Manifest {
+    let quote = container(QUOTE, "+++", "quote", "<i>{children}</i>", true);
+    manifest(vec![
+        Behavior::BlockContainer(quote),
+        Behavior::AttributeList(attr_list()),
+    ])
 }
 
 #[test]
 fn attribute_list_attaches_to_inline_span() {
     let manifest = attr_manifest();
+    // The text the list took whole leaves no node behind.
+    let alone = parsed("==b=={:.c}\nd\n", &manifest);
+    assert_eq!(
+        zmark_core::debug::print(&alone.arena, alone.root),
+        "Document [0, 13]
+  Paragraph [0, 12]
+    Extension(hl) [0, 5]
+      Text(\"b\") [2, 3]
+    SoftBreak [10, 11]
+    Text(\"d\") [11, 12]
+"
+    );
     let document = parsed("a ==b=={:.c} d\n", &manifest);
     let id = find_extension(&document, "hl").expect("the span opens");
     assert_eq!(attr(&document, id, "class"), Some("c"));

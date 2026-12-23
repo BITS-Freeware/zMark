@@ -401,10 +401,16 @@ impl PostTier {
         }
         if !self.attr_lists.is_empty() {
             for parent in walk_all(ctx.arena, ctx.root) {
-                attach_block_attr_lists(ctx.arena, parent, &self.attr_lists);
+                attach_block_attr_lists(ctx.arena, ctx.source, parent, &self.attr_lists);
             }
             for parent in walk_all(ctx.arena, ctx.root) {
-                attach_inline_attr_lists(ctx.arena, parent, &self.span_kinds, &self.attr_lists);
+                attach_inline_attr_lists(
+                    ctx.arena,
+                    ctx.source,
+                    parent,
+                    &self.span_kinds,
+                    &self.attr_lists,
+                );
             }
         }
     }
@@ -417,7 +423,7 @@ enum AttrItem {
     Id(String),
     /// `.name` appends to the `class`.
     Class(String),
-    /// `key=value` sets `key` to the value, entity-decoded.
+    /// `key=value` sets `key` to the value.
     Pair(String, String),
     /// A bare `key` sets `key` to the empty string.
     Flag(String),
@@ -480,7 +486,12 @@ enum FinalLine {
 /// entity's `&`, for one), so one node is not one line — walking back
 /// until the last soft break. A paragraph whose trailing inline
 /// content is not plain text cannot carry a list this way.
-fn final_line(arena: &Arena<'_>, paragraph: NodeId, rules: &[AttributeList]) -> FinalLine {
+fn final_line(
+    arena: &Arena<'_>,
+    source: &str,
+    paragraph: NodeId,
+    rules: &[AttributeList],
+) -> FinalLine {
     let children = arena.children(paragraph);
     let mut trailing = 0usize;
     let mut softbreak = false;
@@ -494,7 +505,7 @@ fn final_line(arena: &Arena<'_>, paragraph: NodeId, rules: &[AttributeList]) -> 
             _ => return FinalLine::Plain,
         }
     }
-    let line = joined_text(arena, &children[children.len() - trailing..]);
+    let line = joined_text(arena, source, &children[children.len() - trailing..]);
     match parse_whole_list(rules, &line) {
         None => FinalLine::Plain,
         Some(items) if softbreak => FinalLine::Tail(items, trailing),
@@ -502,11 +513,26 @@ fn final_line(arena: &Arena<'_>, paragraph: NodeId, rules: &[AttributeList]) -> 
     }
 }
 
-/// The text of the text nodes `nodes`, joined.
-fn joined_text(arena: &Arena<'_>, nodes: &[NodeId]) -> String {
+/// Stands for a quotation mark that a character reference gave, which is
+/// part of a value and does not end it. No text holds a NUL: the parser
+/// replaces each with U+FFFD.
+const QUOTE_BY_REFERENCE: char = '\0';
+
+/// The text of the text nodes `nodes`, joined, with
+/// [`QUOTE_BY_REFERENCE`] for a quotation mark written as a reference.
+/// The inline parse has decoded the references, and gives each a node of
+/// its own.
+fn joined_text(arena: &Arena<'_>, source: &str, nodes: &[NodeId]) -> String {
     let mut joined = String::new();
-    for node in nodes {
-        if let Node::Text(text) = arena.kind(*node) {
+    for &node in nodes {
+        let Node::Text(text) = arena.kind(node) else {
+            continue;
+        };
+        let span = arena.span(node);
+        let written = source.get(span.start..span.end);
+        if text == "\"" && written.is_some_and(|written| written.starts_with('&')) {
+            joined.push(QUOTE_BY_REFERENCE);
+        } else {
             joined.push_str(text);
         }
     }
@@ -528,7 +554,12 @@ fn joined_text(arena: &Arena<'_>, nodes: &[NodeId]) -> String {
 /// One pass over the children: the items a block collects are merged
 /// once, and the child list is set once, so many lists in one container
 /// cost their own length and no more (decision 0094).
-fn attach_block_attr_lists(arena: &mut Arena<'_>, parent: NodeId, rules: &[AttributeList]) {
+fn attach_block_attr_lists(
+    arena: &mut Arena<'_>,
+    source: &str,
+    parent: NodeId,
+    rules: &[AttributeList],
+) {
     let children = arena.children(parent).to_vec();
     if !children
         .iter()
@@ -541,7 +572,7 @@ fn attach_block_attr_lists(arena: &mut Arena<'_>, parent: NodeId, rules: &[Attri
     let mut items: Vec<AttrItem> = Vec::new();
     for child in children {
         let line = match arena.kind(child) {
-            Node::Paragraph => final_line(arena, child, rules),
+            Node::Paragraph => final_line(arena, source, child, rules),
             _ => FinalLine::Plain,
         };
         let own = match line {
@@ -584,6 +615,7 @@ fn attach_block_attr_lists(arena: &mut Arena<'_>, parent: NodeId, rules: &[Attri
 /// channel the declared kind names for extension targets.
 fn attach_inline_attr_lists(
     arena: &mut Arena<'_>,
+    source: &str,
     parent: NodeId,
     span_kinds: &[String],
     rules: &[AttributeList],
@@ -611,7 +643,7 @@ fn attach_inline_attr_lists(
             .iter()
             .take_while(|next| matches!(arena.kind(**next), Node::Text(_)))
             .count();
-        let joined = joined_text(arena, &children[at..at + run]);
+        let joined = joined_text(arena, source, &children[at..at + run]);
         let Some((items, rest)) = parse_prefixed_list(rules, &joined) else {
             continue;
         };
@@ -715,7 +747,10 @@ fn parse_one_item<'t>(rest: &'t str, suffix: &str) -> Option<(AttrItem, &'t str)
             match rest.strip_prefix('=') {
                 Some(after) => {
                     let (value, rest) = parse_value(after, suffix)?;
-                    Some((AttrItem::Pair(key, decode_entities(&value)), rest))
+                    Some((
+                        AttrItem::Pair(key, value.replace(QUOTE_BY_REFERENCE, "\"")),
+                        rest,
+                    ))
                 }
                 None => Some((AttrItem::Flag(key), rest)),
             }
@@ -752,88 +787,6 @@ fn ident_len(bytes: &[u8]) -> usize {
             )
         })
         .count()
-}
-
-/// Decodes the character references an attribute value may carry: the
-/// four named forms the renderer escapes and the numeric forms.
-/// Anything else stays as written.
-fn decode_entities(value: &str) -> String {
-    if !value.contains('&') {
-        return value.to_owned();
-    }
-    let mut out = String::with_capacity(value.len());
-    let mut rest = value;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let decoded = decode_one_entity(rest);
-        match decoded {
-            Decoded::Named(text, len) => {
-                out.push_str(text);
-                rest = &rest[len..];
-            }
-            Decoded::Character(character, len) => {
-                out.push(character);
-                rest = &rest[len..];
-            }
-            Decoded::None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
-}
-
-/// One entity-decoding outcome at the start of `rest`.
-enum Decoded {
-    /// A named form's replacement text and its source length.
-    Named(&'static str, usize),
-    /// A numeric form's character and its source length.
-    Character(char, usize),
-    /// Not an entity; the `&` stays literal.
-    None,
-}
-
-/// Decodes one entity at the start of `rest`.
-fn decode_one_entity(rest: &str) -> Decoded {
-    for (text, literal) in [
-        ("&", "&amp;"),
-        ("<", "&lt;"),
-        (">", "&gt;"),
-        ("\"", "&quot;"),
-    ] {
-        if rest.starts_with(literal) {
-            return Decoded::Named(text, literal.len());
-        }
-    }
-    let bytes = rest.as_bytes();
-    if !rest.starts_with("&#") {
-        return Decoded::None;
-    }
-    let (radix, digits_at) = if bytes
-        .get(2)
-        .is_some_and(|byte| *byte == b'x' || *byte == b'X')
-    {
-        (16, 3)
-    } else {
-        (10, 2)
-    };
-    let mut end = digits_at;
-    while end < bytes.len() && bytes[end].is_ascii_digit() {
-        end += 1;
-    }
-    if end == digits_at || bytes.get(end) != Some(&b';') {
-        return Decoded::None;
-    }
-    match u32::from_str_radix(&rest[digits_at..end], radix)
-        .ok()
-        .and_then(char::from_u32)
-    {
-        Some(character) => Decoded::Character(character, end + 1),
-        None => Decoded::None,
-    }
 }
 
 /// Merges parsed attribute items into `target`'s attributes.
