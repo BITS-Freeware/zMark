@@ -482,6 +482,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- A carriage return alone ends a line for the CommonMark writer and for
+  `zmark check`'s line numbers, as it does for the parser. The writer
+  took text it copies from such a source from the wrong line, and wrote
+  one more copy of a definition each time a document went through it.
+  What it writes no longer depends on the source's line ends, except in
+  front matter, which it copies as it is.
 - Links, autolinks, raw HTML and definitions follow the specification
   where they did not (decision 0096). `<a@b->` is no email autolink; a
   definition's title in parentheses holds no unescaped parenthesis, and

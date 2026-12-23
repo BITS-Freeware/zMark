@@ -229,17 +229,30 @@ fn write(
     writer.out
 }
 
-/// The byte offset where each line of `source` starts.
+/// The byte offset where each line of `source` starts. A line ends at a
+/// line feed, a carriage return, or the two together, as the parser has
+/// it.
 fn line_starts(source: &str) -> Vec<usize> {
-    let mut starts = vec![0];
-    starts.extend(
-        source
-            .bytes()
-            .enumerate()
-            .filter(|&(_, b)| b == b'\n')
-            .map(|(at, _)| at + 1),
-    );
+    let bytes = source.as_bytes();
+    let ends = |at: usize| match bytes[at] {
+        b'\n' => true,
+        b'\r' => bytes.get(at + 1) != Some(&b'\n'),
+        _ => false,
+    };
+    let after = (0..bytes.len()).filter(|&at| ends(at)).map(|at| at + 1);
+    std::iter::once(0).chain(after).collect()
+}
+
+/// The lines of `text`, a piece of the source, without their ends. Text
+/// that ends in a line end has an empty last line.
+fn split_lines(text: &str) -> Vec<&str> {
+    let starts = line_starts(text);
+    let ends = starts.iter().skip(1).copied().chain([text.len()]);
     starts
+        .iter()
+        .zip(ends)
+        .map(|(&start, end)| text[start..end].trim_end_matches(['\n', '\r']))
+        .collect()
 }
 
 /// Whether sibling blocks inside a container are separated by blank lines.
@@ -2606,6 +2619,13 @@ impl<'s> Writer<'_, 's> {
         let Some(source) = self.source else {
             return;
         };
+        if let Node::Extension(ext) = self.arena.kind(id) {
+            if self.syntax.builtin(&ext.kind) == Some(Builtin::FrontMatter) {
+                // Which line ends the prologue depends on how its lines
+                // end, so it keeps them.
+                return self.front_matter(ext);
+            }
+        }
         let span = self.arena.span(id);
         // A span from an extension is not trusted to lie inside the
         // source or on character boundaries.
@@ -2628,8 +2648,10 @@ impl<'s> Writer<'_, 's> {
             self.def_written[index] = true;
         }
         let text = source[start..end].trim_end_matches(['\n', '\r']);
-        self.out.push_str(text);
-        self.out.push('\n');
+        for line in split_lines(text) {
+            self.out.push_str(line);
+            self.out.push('\n');
+        }
     }
 
     /// Whether an extension node is copied from the source: it belongs to
@@ -2701,7 +2723,7 @@ impl<'s> Writer<'_, 's> {
         };
         let column = start - self.line_start_of(start);
         let mut lines: Vec<SourceLine<'s>> = Vec::new();
-        for (index, line) in text.split('\n').enumerate() {
+        for (index, line) in split_lines(text).into_iter().enumerate() {
             if index == 0 {
                 lines.push(SourceLine {
                     text: line,

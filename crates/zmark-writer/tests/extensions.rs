@@ -169,6 +169,9 @@ fn every_spec_round_trips_with_no_extension() {
 /// every built-in's syntax, so the generated documents put the
 /// extensions next to each other and next to the core constructs.
 const TOKENS: &[&str] = &[
+    "\r",
+    "\r\n",
+    "\u{b}",
     "a",
     "b c",
     " ",
@@ -336,6 +339,13 @@ fn found_cases_round_trip() {
         (&["all"], "~ ]])  $$y$$$$y$$$$y$$| a | b |"),
         // An email address that starts with `_` inside a mark.
         (&["all"], "---=    ==_a@b.co==m=="),
+        // A carriage return ends no line of front matter.
+        (
+            &["front_matter", "tables"],
+            "---\n...=$x$=\r---\n---\n!]---]][[",
+        ),
+        // The definition is outside the paragraph that is copied.
+        (&[], "- a\r\r  [b]: u\r\r\u{b}\r"),
         // A bare link at the edge of emphasis.
         (&["gfm"], "_http://x.y/z_<"),
         // A bare link before a hard break.
@@ -369,7 +379,12 @@ fn fuzz_seeds_round_trip() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
     let mut failures = Vec::new();
     let mut total = 0;
-    for target in ["to_html", "parse_document", "parse_with_extension"] {
+    for target in [
+        "to_html",
+        "parse_document",
+        "parse_with_extension",
+        "round_trip",
+    ] {
         let mut paths: Vec<_> = std::fs::read_dir(root.join(target))
             .expect("the seed directory exists")
             .map(|entry| entry.expect("a seed entry").path())
@@ -406,4 +421,61 @@ fn a_multi_line_definition_label_is_written_on_one_line() {
         let written = to_common_mark_with(&document, source, &options);
         assert!(written.contains("[a b]: /u\n"), "{written}");
     }
+}
+
+/// A line of the source ends at a carriage return as it does at a line
+/// feed, also where the writer copies lines: what it writes does not
+/// depend on which one the source uses.
+#[test]
+fn the_sources_line_ends_do_not_show_in_what_is_written() {
+    let mut sources: Vec<String> = SPECS
+        .iter()
+        .flat_map(|(_, _, spec)| parse_spec(spec).expect("spec parses"))
+        .map(|example| example.markdown)
+        .collect();
+    // The definition is written once, however often the text is written
+    // back: the paragraph below it, of a vertical tab, is copied.
+    sources.push("- a\n\n  [b]: u\n\n\u{b}\n".to_owned());
+    // A block no rule writes is copied without its quote's marks.
+    sources.push("> $$y$$$$y$$$$y$$\n> b\n".to_owned());
+    let mut rng = Rng(0x0d0a_0d0a_0d0a_0d0a);
+    for _ in 0..3000 {
+        let count = (rng.next() % 16) as usize + 1;
+        sources.push(
+            (0..count)
+                .map(|_| TOKENS[(rng.next() as usize) % TOKENS.len()])
+                .filter(|token| !token.contains('\r'))
+                .collect(),
+        );
+    }
+    let mut failures = Vec::new();
+    for set in [vec![], vec!["gfm"], vec!["all"]] {
+        let options = options(&set);
+        for source in &sources {
+            for write in [to_common_mark_with, to_common_mark_unverified] {
+                let written = |source: &str| write(&parse_with(source, &options), source, &options);
+                let expected = written(source);
+                // Front matter is copied as it is.
+                let text = source.trim_start_matches('\u{feff}');
+                if set == ["all"] && text.starts_with("---\n") {
+                    continue;
+                }
+                for line_end in ["\r", "\r\n"] {
+                    let source = source.replace('\n', line_end);
+                    let written = written(&source);
+                    if written != expected {
+                        failures.push(format!(
+                            "with {set:?}: {source:?}\n  {written:?}\n  {expected:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} differ, first:\n{}",
+        failures.len(),
+        failures[..failures.len().min(12)].join("\n")
+    );
 }
