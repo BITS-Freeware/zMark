@@ -479,6 +479,37 @@ fn a_nested_document_fails_alone() {
     }
 }
 
+/// The same for a document parsed inside another's parse hook.
+#[test]
+fn a_document_parsed_inside_a_parse_fails_alone() {
+    use std::sync::OnceLock;
+    use zmark_core::extension::{BlockStartCtx, Extension};
+
+    struct Embed(Arc<OnceLock<Options>>);
+    impl Extension for Embed {
+        fn name(&self) -> &str {
+            "embed"
+        }
+        fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+            if ctx.line() == b"embed" {
+                let options = self.0.get().expect("set before the parse");
+                let html = basic_html::render_with(&parse_with(BURNING, options), options);
+                assert!(!html.contains("<b>"), "{html}");
+            }
+        }
+    }
+
+    let own = Arc::new(OnceLock::new());
+    let mut options = fixture_options(Some(100_000), None);
+    options.extension(Arc::new(Embed(Arc::clone(&own))));
+    assert!(own.set(options.clone()).is_ok());
+    let document = parse_with("$$: note\nfirst\n\nembed\n\n$$: note\nsecond\n", &options);
+    let html = basic_html::render_with(&document, &options);
+    for text in ["first</p>\n</b>", "second</p>\n</b>"] {
+        assert_eq!(html.matches(text).count(), 1, "{text} in {html}");
+    }
+}
+
 /// A trigger byte far into a long line still reaches the component,
 /// which sees the line around it.
 #[test]

@@ -17,9 +17,6 @@ on:
       targets:
         description: Fuzz targets to run, separated by spaces; all when empty, none for "none"
         default: ""
-  push:
-    branches: [claude/project-thread-wo7j7t]
-    paths: [.github/workflows/deep.yml]
 
 permissions:
   contents: read
@@ -37,8 +34,8 @@ jobs:
     steps:
       - id: plan
         env:
-          GROUPS_WANTED: ${{ inputs.groups || 'incremental' }}
-          TARGETS_WANTED: ${{ inputs.targets || 'edit_sequence' }}
+          GROUPS_WANTED: ${{ inputs.groups }}
+          TARGETS_WANTED: ${{ inputs.targets }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json

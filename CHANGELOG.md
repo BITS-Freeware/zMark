@@ -492,6 +492,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   beside one copied from the source, a line break written as a
   character reference beside emphasis, a bare link in a link's text,
   and indented raw HTML in lists and quotes.
+- A loaded extension's attribute list reads each value's character
+  references once. It had read them twice, so `&amp;lt;` became `<`, and
+  a quotation mark written as `&quot;` had ended the value.
+- The CommonMark writer writes a raw tag behind a task box as it is. It
+  had put a link reference definition in front of it.
 - The delimiters of a loaded extension's span that may not cross lines,
   when they turn back into text, have their own spans. They had an empty
   one at the start of the document.

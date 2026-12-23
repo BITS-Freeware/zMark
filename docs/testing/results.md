@@ -7,6 +7,26 @@ of the day of the run.
 
 ## Mutation Testing
 
+### 2026-12-23: every crate, before 1.0.0
+
+The Deep checks workflow ran every Rust crate's mutants three times, each run after the changes the one before led to:
+
+| Run | Crates | Mutants tried | Missed |
+| --- | --- | --- | --- |
+| First | all | 8,448 | 1,234 |
+| Second | all | 9,766 | 802 |
+| Third | those changed since: core, writer, incremental, and part of the loader | 6,425 | 424 |
+
+The second run tries more because the core's three searched files also ran with the `simd` feature, and mutants of code that differs only there are in both counts. In the third run, 5,489 were caught, 267 did not compile, 238 ran past the time limit, and 7 past the limit on memory; a mutant missed with one set of features and caught with another counts as missed here.
+
+After the third run the misses were settled one at a time. 390 mutants the runs missed are still in the code, and each has its verdict in `docs/testing/mutation-survivors-1.0.0.json`: 339 are equivalent, 49 are killed by tests written since, one only takes more time, and one runs without end. That file replaces the killable ones of 0.1.0 and M20. The other misses are caught by tests written between the runs, or went with the code they were in: branches, state, and helpers that decided nothing.
+
+What the misses led to, beyond tests:
+
+- **Bugs.** A loaded extension's attribute values had their character references decoded twice, and a quotation mark written as one ended its value. The mdast export cost the cube of a nested list's depth before lines of quote marks. Empty list items, converted paragraphs, and blocks opened behind a prefix started at the wrong byte. The writer and `check` did not end a line at a lone carriage return.
+- **Methods that found the most.** Writing a rule down a second time, straight from the specification, and comparing the two on every short text over a small alphabet; and comparing two ways of asking the same question, such as a quoted document against the same document unquoted.
+- **A test that passed by luck.** Documents parsed on several threads caught a shared component instance only when the threads happened to meet. A document parsed inside another's parse hook now shows it every time.
+
 ### 2026-12-06: the renderer, `zmark-ext`, and `zmark-incremental` (M20)
 
 M20 extended the runs to `basic_html.rs` (again, after the adopter
@@ -125,6 +145,29 @@ the same tree — timing catches do not count as kills (decision 0040).
 absorbed by struct-update syntax that re-supplies the field.
 
 ## Hour-Long Fuzzing
+
+### 2026-12-23: before 1.0.0
+
+An hour for each target on four cores, with the inputs tried:
+
+| Target | Inputs |
+| --- | --- |
+| `simd_scan` | 224.0 million |
+| `parse_manifest` | 126.0 million |
+| `load_component` | 23.3 million |
+| `load_package` | 13.2 million |
+| `safe_preset` | 11.4 million |
+| `parse_with_extension` | 7.8 million |
+| `parse_document` | 3.5 million |
+| `round_trip` | 2.9 million |
+| `edit_sequence` | 1.9 million |
+| `exports` | 1.6 million |
+| `host_boundary` | 1.2 million |
+| `to_html` | 0.9 million |
+
+The final hour of each found nothing. On the way, `round_trip` and `edit_sequence` each stopped on an input: a document the writer did not write back the same, and an update that did not match a full parse. Both are fixed, have regression tests, and ran their hour again, as `edit_sequence` did once more after the update's last change.
+
+### Earlier runs
 
 - M20 (2026-12-06), the five new targets, one hour each with
   `-max_len=4096`, each finishing with no crash, hang, slow input or
