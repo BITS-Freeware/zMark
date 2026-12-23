@@ -15,11 +15,12 @@
 mod syntax;
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{AttrValue, ExtNode, Options};
-use zmark_core::node::{CodeBlockData, ListData, Node, SpannedDef};
-use zmark_core::parser::Document;
+use zmark_core::node::{CodeBlockData, HtmlBlockData, ListData, Node, SpannedDef};
+use zmark_core::parser::{Document, parse_document};
 use zmark_core::unicode::{is_punct_or_symbol, is_space};
 
 use syntax::{Builtin, Enclosing, Escapes, Syntax};
@@ -171,8 +172,10 @@ fn write(
     let escapes = syntax.escapes();
     let mut defs_by_start: Vec<usize> = (0..document.defs.len()).collect();
     defs_by_start.sort_by_key(|&at| document.defs[at].span.start);
+    let written_from = source.map_or(document.arena.span(document.root).end, str::len);
     let mut writer = Writer {
         arena: &document.arena,
+        root: document.root,
         out: String::new(),
         source,
         line_starts: source.map(line_starts).unwrap_or_default(),
@@ -186,8 +189,14 @@ fn write(
         segments: vec![Segment {
             parent: 0,
             text: String::new(),
+            len: 0,
+            solid: 0,
         }],
         chain: Vec::new(),
+        spare: SPARE + SPARE_PER_BYTE * written_from,
+        item_defs: None,
+        tail: Tail::Closed,
+        last_top: 0,
         memo: RefCell::new(Memo::new(document.arena.len())),
     };
     writer.run(document.root, modes);
@@ -195,11 +204,26 @@ fn write(
         .filter(|&index| !writer.def_written[index])
         .collect();
     if !rest.is_empty() {
-        if !writer.out.is_empty() {
+        // Raw HTML still open at the document's own level takes every
+        // line after it: the definitions go before it.
+        let after = match document.arena.children(document.root).last() {
+            Some(&last)
+                if writer.leaves_html_open(ROOT)
+                    && matches!(document.arena.kind(last), Node::HtmlBlock(_)) =>
+            {
+                writer.out.split_off(writer.last_top)
+            }
+            _ => String::new(),
+        };
+        if !writer.out.is_empty() && after.is_empty() && !writer.leaves_html_open(ROOT) {
             writer.out.push('\n');
         }
         for index in rest {
-            writer.write_def(&document.defs[index], ROOT);
+            writer.write_def(&document.defs[index], ROOT, false);
+        }
+        if !after.is_empty() {
+            writer.out.push('\n');
+            writer.out.push_str(&after);
         }
     }
     writer.out
@@ -334,11 +358,41 @@ struct Prefix(usize);
 /// The empty prefix of a top-level block.
 const ROOT: Prefix = Prefix(0);
 
+/// How many bytes of line prefixes a document is written with before the
+/// lines that can do without theirs lose them: this many for each byte
+/// of the source, and [`SPARE`] more.
+///
+/// A line that stands in its containers in the source has their markers
+/// there, and its written prefix is at most a few times as long. Only a
+/// line the source left bare can cost more than it brought: a lazy
+/// continuation line, or a blank line in a list. Many of those under many
+/// containers would write a text as long as the product of the two, so
+/// past this allowance they are written as bare as they came (decision
+/// 0094).
+const SPARE_PER_BYTE: usize = 8;
+
+/// See [`SPARE_PER_BYTE`].
+const SPARE: usize = 64 * 1024;
+
 /// One level's part of a [`Prefix`].
 struct Segment {
     /// The enclosing level's segment; the root is its own parent.
     parent: usize,
     text: String,
+    /// The length of the whole prefix, the enclosing levels' included.
+    len: usize,
+    /// The innermost segment, this one or an enclosing one, that is not
+    /// all spaces: what a blank line's prefix needs to reach.
+    solid: usize,
+}
+
+/// One line of an extension node copied from the source.
+struct SourceLine<'s> {
+    /// The line without the container prefix it carried.
+    text: &'s str,
+    /// The whole line, when it carried less than its block's prefix: a
+    /// lazy continuation line.
+    lazy: Option<&'s str>,
 }
 
 /// What the writer learns about inline nodes as it asks, kept so that
@@ -353,6 +407,9 @@ struct Memo {
     ends_line: Vec<Option<bool>>,
     /// The answer of [`Writer::descendant_opener_after_content`].
     opener: Vec<Option<bool>>,
+    /// The answers of [`Writer::starts_empty`], for the few lists asked
+    /// about.
+    starts_empty: HashMap<NodeId, bool>,
 }
 
 impl Memo {
@@ -362,6 +419,7 @@ impl Memo {
             last: vec![None; nodes],
             ends_line: vec![None; nodes],
             opener: vec![None; nodes],
+            starts_empty: HashMap::new(),
         }
     }
 }
@@ -396,7 +454,8 @@ impl Frame {
             top: false,
             index: 0,
             written: 0,
-            defs,
+            defs: defs.into_iter(),
+            prev_def: false,
             prev_para: false,
             prev_marker: None,
         })
@@ -418,7 +477,9 @@ struct Siblings {
     written: usize,
     /// The definitions still to write among the blocks, by index into
     /// the document's definitions, in source order (a list item's own).
-    defs: Vec<usize>,
+    defs: std::vec::IntoIter<usize>,
+    /// The last thing written is a definition.
+    prev_def: bool,
     /// The previous block is a paragraph.
     prev_para: bool,
     /// The marker of the previous block, when it is a list.
@@ -432,6 +493,9 @@ struct Items {
     start: u64,
     tight: bool,
     marker: char,
+    /// Write the items' text four columns in: what follows the list is
+    /// indented itself, and must not read as part of the last item.
+    wide: bool,
     lp: Prefix,
     flp: Prefix,
     /// The next item to write.
@@ -523,7 +587,9 @@ struct Inlines {
     cx: Context,
     line_start: bool,
     line_empty: bool,
-    pending: bool,
+    /// How many digits the line starts with, while it holds nothing
+    /// else and they could still number a list item.
+    digits: u8,
     prev_close: Option<char>,
     prev_was_delim: bool,
     /// The node being written.
@@ -534,6 +600,15 @@ struct Inlines {
 }
 
 impl Inlines {
+    /// Whether `out`, the block's text so far, is one raw HTML tag: a
+    /// first line that ended here would open an HTML block.
+    fn lone_tag(&self, arena: &Arena<'_>, out: &str) -> bool {
+        let before = self.index.checked_sub(1).and_then(|at| self.ids.get(at));
+        before.is_some_and(
+            |&id| matches!(arena.kind(id), Node::InlineHtml(tag) if out == tag.as_ref()),
+        )
+    }
+
     /// The character before node `index`, classified.
     fn prev(&self, index: usize) -> Class {
         self.before[index].map_or(self.cx.prev0, class_of)
@@ -545,8 +620,23 @@ impl Inlines {
     }
 }
 
+/// What the last line written leaves open for the next one to continue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tail {
+    /// Nothing that matters.
+    Closed,
+    /// A paragraph.
+    Paragraph,
+    /// An HTML block whose end condition no line met: a blank line would
+    /// be one more line of its text, unless it ends a container the block
+    /// is in. Its prefix tells.
+    OpenHtml(Prefix),
+}
+
 struct Writer<'a, 's> {
     arena: &'a Arena<'a>,
+    /// The document's root node.
+    root: NodeId,
     out: String,
     /// The text the document was parsed from, when the caller gave it:
     /// the source of verbatim copies.
@@ -575,6 +665,16 @@ struct Writer<'a, 's> {
     segments: Vec<Segment>,
     /// Scratch space for walking a prefix's segments.
     chain: Vec<usize>,
+    /// How many more bytes of prefixes every line gets (see
+    /// [`SPARE_PER_BYTE`]).
+    spare: usize,
+    /// The definitions that stand directly in each list item, found when
+    /// the first item asks.
+    item_defs: Option<HashMap<NodeId, Vec<usize>>>,
+    /// What the last line written leaves open.
+    tail: Tail,
+    /// Where the last top-level block starts in the output.
+    last_top: usize,
     memo: RefCell<Memo>,
 }
 
@@ -590,7 +690,8 @@ impl<'a, 's> Writer<'a, 's> {
             top: true,
             index: 0,
             written: 0,
-            defs: Vec::new(),
+            defs: Vec::new().into_iter(),
+            prev_def: false,
             prev_para: false,
             prev_marker: None,
         })];
@@ -616,11 +717,19 @@ impl<'a, 's> Writer<'a, 's> {
         if text.is_empty() {
             return prefix;
         }
+        let at = self.segments.len();
+        let enclosing = &self.segments[prefix.0];
         self.segments.push(Segment {
             parent: prefix.0,
             text: text.to_owned(),
+            len: enclosing.len + text.len(),
+            solid: if text.trim_end().is_empty() {
+                enclosing.solid
+            } else {
+                at
+            },
         });
-        Prefix(self.segments.len() - 1)
+        Prefix(at)
     }
 
     /// Fills `self.chain` with the segments of `prefix`, innermost first.
@@ -635,9 +744,33 @@ impl<'a, 's> Writer<'a, 's> {
 
     /// Writes `prefix`.
     fn push_prefix(&mut self, prefix: Prefix) {
+        self.spare = self.spare.saturating_sub(self.segments[prefix.0].len);
         self.walk(prefix);
         for &at in self.chain.iter().rev() {
             self.out.push_str(&self.segments[at].text);
+        }
+    }
+
+    /// Writes `prefix` before `line`, a line of a leaf block's literal
+    /// text. Past the allowance a blank line gets no spaces that nothing
+    /// follows: a list item holds a blank line at any indentation.
+    fn push_literal_prefix(&mut self, prefix: Prefix, line: &str) {
+        if self.spare > 0 || !line.trim_end_matches('\r').is_empty() {
+            self.push_prefix(prefix);
+            return;
+        }
+        self.push_prefix(Prefix(self.segments[prefix.0].solid));
+        while self.out.ends_with(' ') {
+            self.out.pop();
+        }
+    }
+
+    /// Writes `prefix` before `line`, a paragraph's second or later line.
+    /// Past the allowance the line goes without, as a lazy continuation
+    /// line, unless it would open a block of its own there.
+    fn push_continuation_prefix(&mut self, prefix: Prefix, line: &str) {
+        if self.spare > 0 || !continues_lazily(line) {
+            self.push_prefix(prefix);
         }
     }
 
@@ -658,11 +791,14 @@ impl<'a, 's> Writer<'a, 's> {
         let arena = self.arena;
         let ids = arena.children(frame.parent);
         let next = ids.get(frame.index).copied();
-        if let Some(&def) = frame.defs.first() {
+        if let Some(&def) = frame.defs.as_slice().first() {
             let before = next.is_none_or(|id| self.defs[def].span.start < arena.span(id).start);
             if before {
-                frame.defs.remove(0);
-                if frame.written > 0 && frame.sep == Sep::Blank {
+                frame.defs.next();
+                // Past the allowance a definition right after another
+                // continues its paragraph, as it can in the source.
+                let bare = frame.prev_def && self.spare == 0;
+                if frame.written > 0 && frame.sep == Sep::Blank && !bare {
                     self.separator(frame.lp);
                 }
                 let first = if frame.written == 0 {
@@ -671,10 +807,11 @@ impl<'a, 's> Writer<'a, 's> {
                     frame.lp
                 };
                 frame.written += 1;
+                frame.prev_def = true;
                 frame.prev_para = false;
                 frame.prev_marker = None;
                 self.def_written[def] = true;
-                self.write_def(&self.defs[def], first);
+                self.write_def(&self.defs[def], first, bare);
                 return Step::Next;
             }
         }
@@ -704,21 +841,30 @@ impl<'a, 's> Writer<'a, 's> {
         } else {
             None
         };
-        frame.index += 1;
-        frame.prev_para = matches!(arena.kind(id), Node::Paragraph);
-        frame.prev_marker = self.list_marker(id, adjacency, mode == Some(Mode::Copy));
-        match mode {
-            Some(Mode::Copy) => {
-                self.escapes.trigger = Trigger::Edges;
-                self.copy_block(id);
-                Step::Next
-            }
-            Some(Mode::Write(trigger)) => {
-                self.escapes.trigger = trigger;
-                self.block(id, frame.lp, first, after_para, frame.prev_marker)
-            }
-            None => self.block(id, frame.lp, first, after_para, frame.prev_marker),
+        if frame.top {
+            self.last_top = self.out.len();
         }
+        frame.index += 1;
+        frame.prev_def = false;
+        frame.prev_para = matches!(arena.kind(id), Node::Paragraph);
+        frame.prev_marker = self.list_marker(id, adjacency, mode == Some(Mode::Copy), first);
+        if mode == Some(Mode::Copy) {
+            self.escapes.trigger = Trigger::Edges;
+            self.copy_block(id);
+            self.tail = self.copied_tail(id);
+            return Step::Next;
+        }
+        if let Some(Mode::Write(trigger)) = mode {
+            self.escapes.trigger = trigger;
+        }
+        let mut step = self.block(id, frame.lp, first, after_para, frame.prev_marker);
+        if let Step::Enter(Frame::List(items)) = &mut step {
+            items.wide = ids.get(index + 1).is_some_and(|&next| {
+                matches!(arena.kind(next), Node::HtmlBlock(data)
+                    if data.literal.starts_with([' ', '\t']))
+            });
+        }
+        step
     }
 
     /// The marker a list block is written with: chosen to differ from
@@ -730,6 +876,7 @@ impl<'a, 's> Writer<'a, 's> {
         id: NodeId,
         adjacency: Option<(bool, char)>,
         copied: bool,
+        first: Prefix,
     ) -> Option<(bool, char)> {
         let Node::List(data) = self.arena.kind(id) else {
             return None;
@@ -746,10 +893,51 @@ impl<'a, 's> Writer<'a, 's> {
             match adjacency {
                 Some((false, '-')) => '+',
                 Some((false, '+')) => '*',
+                // Three bullets with nothing after them are a rule.
+                _ if self.dashes(first) == 2 && self.starts_empty(id) => '+',
                 _ => '-',
             }
         };
         Some((data.ordered, marker))
+    }
+
+    /// How many `-` bullets end `prefix`, up to three: with nothing after
+    /// them, three on one line are a thematic break.
+    fn dashes(&self, prefix: Prefix) -> usize {
+        let mut at = prefix.0;
+        let mut count = 0;
+        while count < 3 && self.segments[at].text.trim_end() == "-" {
+            count += 1;
+            at = self.segments[at].parent;
+        }
+        count
+    }
+
+    /// Whether the first line of the bullet list `list` is markers only.
+    /// The answer holds for every list that starts on that line, so each
+    /// learns it and a deep one is walked once.
+    fn starts_empty(&self, list: NodeId) -> bool {
+        if let Some(&known) = self.memo.borrow().starts_empty.get(&list) {
+            return known;
+        }
+        let arena = self.arena;
+        let mut lists = vec![list];
+        let mut last = list;
+        let answer = loop {
+            let item = arena.children(last).first();
+            let Some(&inner) = item.and_then(|&item| arena.children(item).first()) else {
+                break true;
+            };
+            if !matches!(arena.kind(inner), Node::List(data) if !data.ordered) {
+                break false;
+            }
+            lists.push(inner);
+            last = inner;
+        };
+        let mut memo = self.memo.borrow_mut();
+        memo.starts_empty
+            .extend(lists.into_iter().map(|list| (list, answer)));
+        answer
     }
 
     /// The marker a list starts with in the source.
@@ -763,8 +951,14 @@ impl<'a, 's> Writer<'a, 's> {
         }
     }
 
-    /// Writes one blank separator line at the container's own level.
+    /// Writes one blank separator line at the container's own level,
+    /// unless raw HTML the last container left open would take it: only
+    /// the end of its container ends that, and the next line is it.
     fn separator(&mut self, lp: Prefix) {
+        if self.leaves_html_open(lp) {
+            return;
+        }
+        self.tail = Tail::Closed;
         self.push_prefix(lp);
         self.out.push('\n');
     }
@@ -807,11 +1001,12 @@ impl<'a, 's> Writer<'a, 's> {
             }
             Node::List(data) => return Step::Enter(Self::list(id, data, lp, flp, marker)),
             Node::Heading(data) => {
-                if self.heading_has_hard_break(id) {
+                if self.heading_needs_lines(id) {
                     // A hard break renders as <br />, which cannot be
-                    // encoded inside a single ATX line; a setext underline
-                    // can cover several paragraph lines, so keep that
-                    // shape.
+                    // encoded inside a single ATX line, and a line break
+                    // in a tag cannot be encoded at all; a setext
+                    // underline can cover several paragraph lines, so
+                    // keep that shape.
                     let body = self.inline_body(id, false);
                     self.emit_multiline(&body, lp, flp);
                     self.push_prefix(lp);
@@ -840,8 +1035,25 @@ impl<'a, 's> Writer<'a, 's> {
                 self.out.push('\n');
             }
             Node::Paragraph => {
-                let body = self.inline_body(id, false);
-                self.emit_multiline(&body, lp, flp);
+                let mut body = self.inline_body(id, false);
+                let first_line = body.split('\n').next().unwrap_or_default().to_owned();
+                let mut first = flp;
+                if first_line.starts_with('<') && !continues_lazily(&first_line) {
+                    // A tag alone on a paragraph's first line can only
+                    // come after a definition that the paragraph's text
+                    // began with; without one it opens an HTML block.
+                    if let Some(at) = self.definition_before(id) {
+                        self.def_written[at] = true;
+                        self.write_def(&self.defs[at], flp, false);
+                        first = lp;
+                        if interrupts_a_paragraph(&first_line) {
+                            body.insert_str(0, "    ");
+                        }
+                    }
+                }
+                self.emit_multiline(&body, lp, first);
+                self.tail = Tail::Paragraph;
+                return Step::Next;
             }
             Node::CodeBlock(data) => self.code_block(data, lp, flp),
             Node::HtmlBlock(data) => {
@@ -851,11 +1063,34 @@ impl<'a, 's> Writer<'a, 's> {
                 } else {
                     &lines[..]
                 };
+                let mut first = flp;
+                let indented = body
+                    .first()
+                    .is_some_and(|line| line.starts_with([' ', '\t']));
+                if indented && flp != lp && self.tail != Tail::Paragraph && self.dashes(flp) < 3 {
+                    // After a list marker the text's own indentation
+                    // would count as the marker's: the marker stands
+                    // alone and the text starts on the next line. A
+                    // marker with nothing after it cannot follow a
+                    // paragraph.
+                    self.push_prefix(flp);
+                    while self.out.ends_with(' ') {
+                        self.out.pop();
+                    }
+                    self.out.push('\n');
+                    first = lp;
+                }
                 for (index, line) in body.iter().enumerate() {
-                    self.push_prefix(if index == 0 { flp } else { lp });
+                    self.push_literal_prefix(if index == 0 { first } else { lp }, line);
                     self.out.push_str(line);
                     self.out.push('\n');
                 }
+                self.tail = if html_left_open(data) {
+                    Tail::OpenHtml(lp)
+                } else {
+                    Tail::Closed
+                };
+                return Step::Next;
             }
             Node::Extension(ext) => match self.syntax.builtin(&ext.kind) {
                 Some(Builtin::FrontMatter) => self.front_matter(ext),
@@ -892,6 +1127,7 @@ impl<'a, 's> Writer<'a, 's> {
                 self.emit_multiline(&body, lp, flp);
             }
         }
+        self.tail = Tail::Closed;
         Step::Next
     }
 
@@ -926,13 +1162,39 @@ impl<'a, 's> Writer<'a, 's> {
             &lines[..]
         };
         for line in body {
-            self.push_prefix(lp);
+            self.push_literal_prefix(lp, line);
             self.out.push_str(line);
             self.out.push('\n');
         }
         self.push_prefix(lp);
         self.out.push_str(&fence);
         self.out.push('\n');
+    }
+
+    /// What the last line of `block`, copied from the source, leaves
+    /// open.
+    fn copied_tail(&self, block: NodeId) -> Tail {
+        let mut last = block;
+        while let Some(child) = self.arena.last_child(last) {
+            if matches!(self.arena.kind(last), Node::BlockQuote) {
+                return Tail::Closed;
+            }
+            last = child;
+        }
+        match self.arena.kind(last) {
+            Node::HtmlBlock(data) if html_left_open(data) => Tail::OpenHtml(ROOT),
+            _ => Tail::Closed,
+        }
+    }
+
+    /// Whether raw HTML left open would take a blank line written with
+    /// the prefix `lp`: a blank line ends a block quote it has no marker
+    /// for, but not a list item.
+    fn leaves_html_open(&self, lp: Prefix) -> bool {
+        match self.tail {
+            Tail::OpenHtml(html) => self.segments[html.0].solid == self.segments[lp.0].solid,
+            _ => false,
+        }
     }
 
     /// Opens one list, preserving tightness and `start`, with the
@@ -955,6 +1217,7 @@ impl<'a, 's> Writer<'a, 's> {
             start: data.start,
             tight: data.tight,
             marker,
+            wide: false,
             lp,
             flp,
             index: 0,
@@ -972,27 +1235,39 @@ impl<'a, 's> Writer<'a, 's> {
         if index > 0 && !frame.tight {
             self.separator(frame.lp);
         }
+        if index > 0 && self.tail == Tail::Paragraph {
+            // The paragraph is in the item before, which this one ends.
+            self.tail = Tail::Closed;
+        }
         let mut marker = if frame.ordered {
             format!("{}{} ", frame.start + index as u64, frame.marker)
         } else {
             format!("{} ", frame.marker)
         };
+        while frame.wide && marker.len() < 4 {
+            marker.push(' ');
+        }
         let pad = " ".repeat(marker.len());
         let item_lp = self.extend(frame.lp, &pad);
+        // Only the first item stands on the line of the markers around
+        // the list.
+        let line = if index == 0 { frame.flp } else { frame.lp };
         if let Some(checked) = self.task_box(item) {
             // The task list claims the item and its `[ ]` or `[x]`:
             // the box follows the marker on the item's first line.
             marker.push_str(if checked { "[x] " } else { "[ ] " });
         } else if self.claimed_by_other(item) {
-            let item_flp = self.extend(frame.flp, &marker);
+            let item_flp = self.extend(line, &marker);
             let lines = self.verbatim_item_lines(item);
             self.emit_lines(&lines, item_lp, item_flp);
+            self.tail = Tail::Closed;
             return Step::Next;
         }
-        let item_flp = self.extend(frame.flp, &marker);
+        let item_flp = self.extend(line, &marker);
         let defs = self.item_defs(item);
         if arena.children(item).is_empty() && defs.is_empty() {
             // An empty item is still an item: emit the bare marker.
+            self.tail = Tail::Closed;
             self.push_prefix(item_flp);
             self.out.push('\n');
             return Step::Next;
@@ -1003,12 +1278,28 @@ impl<'a, 's> Writer<'a, 's> {
         Step::Enter(Frame::item_blocks(item, item_lp, item_flp, sep, defs))
     }
 
-    /// Writes one link reference definition, after `prefix`.
-    fn write_def(&mut self, def: &SpannedDef<'_>, prefix: Prefix) {
-        self.push_prefix(prefix);
+    /// Writes one link reference definition, after `prefix` unless
+    /// `bare`.
+    fn write_def(&mut self, def: &SpannedDef<'_>, prefix: Prefix, bare: bool) {
+        self.tail = Tail::Closed;
+        if !bare {
+            self.push_prefix(prefix);
+        }
         let mut line = String::new();
         push_def(&mut line, def, self.syntax.has("footnotes"));
         self.out.push_str(&line);
+    }
+
+    /// A definition to write right before the paragraph `id`: the one
+    /// that stood there, or any other, whose repetition changes nothing.
+    fn definition_before(&self, id: NodeId) -> Option<usize> {
+        let end = self.arena.span(id).end;
+        let after = self
+            .defs_by_start
+            .partition_point(|&at| self.defs[at].span.start < end);
+        self.defs_by_start[after.saturating_sub(1)..]
+            .first()
+            .copied()
     }
 
     /// Renders a leaf block's inline content into a prefix-free string.
@@ -1025,19 +1316,25 @@ impl<'a, 's> Writer<'a, 's> {
     /// prefixes.
     fn emit_multiline(&mut self, body: &str, lp: Prefix, flp: Prefix) {
         for (index, line) in body.split('\n').enumerate() {
-            self.push_prefix(if index == 0 { flp } else { lp });
+            if index == 0 {
+                self.push_prefix(flp);
+            } else {
+                self.push_continuation_prefix(lp, line);
+            }
             self.out.push_str(line);
             self.out.push('\n');
         }
     }
 
-    /// Whether a hard break node sits anywhere inside a heading's content.
-    fn heading_has_hard_break(&self, id: NodeId) -> bool {
+    /// Whether a heading's content cannot stand on one line: a hard break
+    /// or a raw HTML tag written over several lines sits in it.
+    fn heading_needs_lines(&self, id: NodeId) -> bool {
         let mut stack = vec![id];
         while let Some(node) = stack.pop() {
             for &kid in self.arena.children(node) {
                 match self.arena.kind(kid) {
                     Node::HardBreak => return true,
+                    Node::InlineHtml(tag) if tag.contains('\n') => return true,
                     Node::Emphasis | Node::Strong | Node::Link(_) | Node::Extension(_) => {
                         stack.push(kid);
                     }
@@ -1246,7 +1543,7 @@ impl<'a, 's> Writer<'a, 's> {
                     pair('[', ']')
                 }
                 Some(_) => through(),
-                None if self.verbatim_ok(id, ext) => Ok(pick(&self.verbatim_lines(id).join("\n"))),
+                None if self.verbatim_ok(id, ext) => Ok(pick(&self.verbatim_text(id))),
                 None => through(),
             },
             _ => Ok(None),
@@ -1313,7 +1610,7 @@ impl<'a, 's> Writer<'a, 's> {
             after,
             line_start: cx.at_start,
             line_empty: cx.at_start,
-            pending: false,
+            digits: 0,
             prev_close: None,
             prev_was_delim: cx.prev_delim,
             index: 0,
@@ -1460,22 +1757,41 @@ impl<'a, 's> Writer<'a, 's> {
                     frame.prev_was_delim,
                     &mut frame.line_start,
                     &mut frame.line_empty,
-                    &mut frame.pending,
+                    &mut frame.digits,
                     out,
                 );
             }
             Node::CodeSpan(content) => out.push_str(&encode_code_span(content)),
-            Node::InlineHtml(value) => out.push_str(value),
+            Node::InlineHtml(value) => {
+                // At the start of a later line a tag such as `<div>`
+                // would interrupt the paragraph; four columns in, it
+                // cannot, and a paragraph drops its lines' indentation.
+                if out.ends_with('\n') && interrupts_a_paragraph(value) {
+                    out.push_str("    ");
+                }
+                for (at, line) in value.split('\n').enumerate() {
+                    if at > 0 {
+                        out.push('\n');
+                        // A tag's later line can start with what opens a
+                        // block only when it is indented that far.
+                        if line.starts_with(|c: char| !c.is_alphabetic()) {
+                            out.push_str("    ");
+                        }
+                    }
+                    out.push_str(line);
+                }
+            }
             Node::SoftBreak => {
                 let next_is_html = frame
                     .ids
                     .get(index + 1)
                     .is_some_and(|&n| matches!(arena.kind(n), Node::InlineHtml(_)));
-                if single_line || frame.line_empty || next_is_html {
+                if single_line || frame.line_empty || next_is_html || frame.lone_tag(arena, out) {
                     // A leading break would leave an empty first line
                     // that the parser drops, and a break before inline
-                    // HTML would let the tag start an HTML block; an
-                    // encoded newline keeps the rendered character.
+                    // HTML, or after a first line that is one tag, would
+                    // let the tag start an HTML block; an encoded newline
+                    // keeps the rendered character.
                     out.push_str("&#10;");
                     frame.line_start = false;
                     frame.line_empty = false;
@@ -1492,9 +1808,15 @@ impl<'a, 's> Writer<'a, 's> {
                     out.push_str("&#10;");
                     frame.line_start = false;
                     frame.line_empty = false;
-                } else if frame.line_empty {
-                    // `  ` alone would be a blank line; the backslash
-                    // form still makes a hard break there.
+                } else if frame.line_empty
+                    || frame.lone_tag(arena, out)
+                    || (index == 0 && close.is_some())
+                {
+                    // `  ` alone would be a blank line, after a first
+                    // line that is one tag it would let the tag start an
+                    // HTML block, and right after a delimiter it would
+                    // keep it from opening; the backslash form still
+                    // makes a hard break there.
                     out.push_str("\\\n");
                     frame.line_start = true;
                     frame.line_empty = true;
@@ -1734,7 +2056,7 @@ impl<'a, 's> Writer<'a, 's> {
                 } else if let Some(text) = self.inline_syntax(ext) {
                     out.push_str(&text);
                 } else if self.verbatim_ok(id, ext) {
-                    out.push_str(&self.verbatim_lines(id).join("\n"));
+                    out.push_str(&self.verbatim_text(id));
                 } else if !kids.is_empty() {
                     frame.open = Some(Closing::Transparent);
                     return Some(self.open_inlines(
@@ -1837,6 +2159,7 @@ impl<'s> Writer<'_, 's> {
             self.out.push_str("[^");
             self.out.push_str(label);
             self.out.push_str("]:\n");
+            self.tail = Tail::Closed;
             return Step::Next;
         }
         let inner_lp = self.extend(lp, "    ");
@@ -1876,6 +2199,7 @@ impl<'s> Writer<'_, 's> {
                     frame.first = lp;
                     let body = self.inline_body(part, false);
                     self.emit_multiline(&body, lp, first);
+                    self.tail = Tail::Paragraph;
                 }
                 "description_details" | "description_details_loose" => {
                     frame.first = lp;
@@ -1887,6 +2211,7 @@ impl<'s> Writer<'_, 's> {
                         // space after it even with nothing following.
                         self.push_prefix(first);
                         self.out.push_str(": \n");
+                        self.tail = Tail::Closed;
                     } else {
                         let inner_lp = self.extend(lp, "  ");
                         let inner_flp = self.extend(first, ": ");
@@ -1932,10 +2257,11 @@ impl<'s> Writer<'_, 's> {
             self.separator(frame.lp);
         }
         frame.first = if index == 0 { frame.flp } else { frame.lp };
-        for at in gap {
+        for (index, at) in gap.into_iter().enumerate() {
             self.def_written[at] = true;
             let def = &self.defs[at];
-            self.write_def(def, frame.first);
+            let bare = index > 0 && self.spare == 0;
+            self.write_def(def, frame.first, bare);
             frame.first = frame.lp;
         }
     }
@@ -1962,20 +2288,65 @@ impl<'s> Writer<'_, 's> {
     /// its children's. A definition counts as a block when deciding
     /// whether a list is loose (decision 0071), so these are written in
     /// the item, where they stand, and not at the document's end.
-    fn item_defs(&self, item: NodeId) -> Vec<usize> {
-        let span = self.arena.span(item);
-        let kids = self.arena.children(item);
-        let mut defs = self.defs_within(span.start, span.end);
-        defs.retain(|&at| {
-            let def = self.defs[at].span;
-            !self.def_written[at]
-                && !kids.iter().any(|&kid| {
-                    let block = self.arena.span(kid);
-                    block.start <= def.start && def.start < block.end.max(block.start + 1)
-                })
-        });
-        defs.sort_by_key(|&at| self.defs[at].span.start);
+    fn item_defs(&mut self, item: NodeId) -> Vec<usize> {
+        if self.defs.is_empty() {
+            return Vec::new();
+        }
+        if self.item_defs.is_none() {
+            self.item_defs = Some(self.defs_by_item());
+        }
+        let mut defs = self
+            .item_defs
+            .as_mut()
+            .and_then(|by_item| by_item.remove(&item))
+            .unwrap_or_default();
+        defs.retain(|&at| !self.def_written[at]);
         defs
+    }
+
+    /// The definitions that stand directly in each list item, in source
+    /// order. One walk over the blocks beside the definitions, both in
+    /// source order, with the blocks open at the current definition on a
+    /// stack; asking each item for its own would look at every
+    /// definition once for each level it is nested.
+    fn defs_by_item(&self) -> HashMap<NodeId, Vec<usize>> {
+        let arena = self.arena;
+        let end_of = |id: NodeId| {
+            let span = arena.span(id);
+            span.end.max(span.start + 1)
+        };
+        let mut by_item: HashMap<NodeId, Vec<usize>> = HashMap::new();
+        // The blocks still to pass, the next one last.
+        let mut ahead: Vec<NodeId> = arena.children(self.root).iter().rev().copied().collect();
+        let mut open: Vec<NodeId> = Vec::new();
+        for &at in &self.defs_by_start {
+            let def = self.defs[at].span;
+            while let Some(&block) = ahead.last() {
+                if arena.span(block).start > def.start {
+                    break;
+                }
+                ahead.pop();
+                while open
+                    .last()
+                    .is_some_and(|&top| Some(top) != arena.parent(block))
+                {
+                    open.pop();
+                }
+                open.push(block);
+                if !matches!(arena.kind(block), Node::Paragraph | Node::Heading(_)) {
+                    ahead.extend(arena.children(block).iter().rev());
+                }
+            }
+            while open.last().is_some_and(|&top| end_of(top) <= def.start) {
+                open.pop();
+            }
+            if let Some(&block) = open.last() {
+                if matches!(arena.kind(block), Node::Item(_)) && def.end <= arena.span(block).end {
+                    by_item.entry(block).or_default().push(at);
+                }
+            }
+        }
+        by_item
     }
 
     /// The start of the source line holding byte `at`.
@@ -2280,14 +2651,25 @@ impl<'s> Writer<'_, 's> {
     /// many bytes as the span's first line started into its line, while
     /// they are spaces, tabs or block quote markers. The writer's own
     /// prefixes replace them.
-    fn verbatim_lines(&self, id: NodeId) -> Vec<String> {
+    fn verbatim_lines(&self, id: NodeId) -> Vec<SourceLine<'s>> {
         let span = self.arena.span(id);
         self.source_lines(span.start, span.end)
     }
 
+    /// The [`verbatim_lines`](Writer::verbatim_lines) of an inline node,
+    /// as one text.
+    fn verbatim_text(&self, id: NodeId) -> String {
+        let lines: Vec<&str> = self
+            .verbatim_lines(id)
+            .iter()
+            .map(|line| line.text)
+            .collect();
+        lines.join("\n")
+    }
+
     /// The source lines of a list item an extension claimed, from just
     /// after its list marker: the writer writes its own marker.
-    fn verbatim_item_lines(&self, item: NodeId) -> Vec<String> {
+    fn verbatim_item_lines(&self, item: NodeId) -> Vec<SourceLine<'s>> {
         let span = self.arena.span(item);
         let Some(source) = self.source else {
             return Vec::new();
@@ -2310,7 +2692,7 @@ impl<'s> Writer<'_, 's> {
 
     /// The lines of `source[start..end]`, prefixes stripped as
     /// [`Writer::verbatim_lines`] describes.
-    fn source_lines(&self, start: usize, end: usize) -> Vec<String> {
+    fn source_lines(&self, start: usize, end: usize) -> Vec<SourceLine<'s>> {
         let Some(source) = self.source else {
             return Vec::new();
         };
@@ -2318,10 +2700,13 @@ impl<'s> Writer<'_, 's> {
             return Vec::new();
         };
         let column = start - self.line_start_of(start);
-        let mut lines: Vec<String> = Vec::new();
+        let mut lines: Vec<SourceLine<'s>> = Vec::new();
         for (index, line) in text.split('\n').enumerate() {
             if index == 0 {
-                lines.push(line.to_owned());
+                lines.push(SourceLine {
+                    text: line,
+                    lazy: None,
+                });
                 continue;
             }
             let strip = line
@@ -2329,27 +2714,81 @@ impl<'s> Writer<'_, 's> {
                 .take(column)
                 .take_while(|b| matches!(b, b' ' | b'\t' | b'>'))
                 .count();
-            lines.push(line[strip..].to_owned());
+            lines.push(SourceLine {
+                text: &line[strip..],
+                lazy: (strip < column).then_some(line),
+            });
         }
-        if lines.len() > 1 && lines.last().is_some_and(String::is_empty) {
+        if lines.len() > 1 && lines.last().is_some_and(|line| line.text.is_empty()) {
             lines.pop();
         }
         lines
     }
 
     /// Emits lines under the container's prefixes, `flp` on the first.
-    fn emit_lines(&mut self, lines: &[String], lp: Prefix, flp: Prefix) {
+    /// Past the allowance a lazy line is written as it stands in the
+    /// source.
+    fn emit_lines(&mut self, lines: &[SourceLine<'_>], lp: Prefix, flp: Prefix) {
         if lines.is_empty() {
             self.push_prefix(flp);
             self.out.push('\n');
             return;
         }
         for (index, line) in lines.iter().enumerate() {
-            self.push_prefix(if index == 0 { flp } else { lp });
-            self.out.push_str(line);
+            match line.lazy {
+                Some(whole) if self.spare == 0 && !whole.trim().is_empty() => {
+                    self.out.push_str(whole);
+                }
+                _ => {
+                    self.push_literal_prefix(if index == 0 { flp } else { lp }, line.text);
+                    self.out.push_str(line.text);
+                }
+            }
             self.out.push('\n');
         }
     }
+}
+
+/// Whether no line of the HTML block met its kind's end condition, so
+/// that it ends only with its container.
+fn html_left_open(data: &HtmlBlockData<'_>) -> bool {
+    let has = |end: &str| data.literal.contains(end);
+    match data.kind {
+        1 => {
+            let text = data.literal.to_ascii_lowercase();
+            !["</script>", "</pre>", "</style>", "</textarea>"]
+                .iter()
+                .any(|end| text.contains(end))
+        }
+        2 => !has("-->"),
+        3 => !has("?>"),
+        4 => !has(">"),
+        5 => !has("]]>"),
+        // A blank line ends the other kinds.
+        _ => false,
+    }
+}
+
+/// Whether the raw HTML `tag` opens an HTML block even right after a
+/// paragraph's line.
+fn interrupts_a_paragraph(tag: &str) -> bool {
+    let alone = parse_document(tag);
+    alone.arena.children(alone.root).first().is_some_and(
+        |&block| matches!(alone.arena.kind(block), Node::HtmlBlock(data) if data.kind != 7),
+    )
+}
+
+/// Whether `line`, standing under fewer containers than the paragraph
+/// before it, continues that paragraph. It does unless it opens a block
+/// of its own, and a line that opens one there opens it at a document's
+/// start too.
+fn continues_lazily(line: &str) -> bool {
+    let alone = parse_document(line);
+    alone
+        .arena
+        .children(alone.root)
+        .iter()
+        .all(|&block| matches!(alone.arena.kind(block), Node::Paragraph))
 }
 
 /// A string attribute of an extension node.
@@ -2571,7 +3010,7 @@ fn escape_text(
     prev_after_delim: bool,
     at_start: &mut bool,
     line_empty: &mut bool,
-    pending: &mut bool,
+    digits: &mut u8,
     out: &mut String,
 ) {
     let chars: Vec<char> = value.chars().collect();
@@ -2593,20 +3032,30 @@ fn escape_text(
         let next2: Option<char> = chars.get(index + 2).copied();
         let next_class = next.map_or(Class::Edge, class_of);
         let rest_ws = last_solid.is_none_or(|at| at <= index);
-        let mut skip = 1usize;
-        if *pending {
-            // A previous text node ended with a line-start digit; this
-            // node's first character is the marker punctuation that must
-            // not complete a list marker.
-            *pending = false;
-            *at_start = false;
-            *line_empty = false;
-            out.push('\\');
-            out.push(c);
-            prev = class_of(c);
-            prev_is_delim = c == '*' || c == '_';
-            index += skip;
-            continue;
+        let skip = 1usize;
+        if *at_start {
+            *digits = 0;
+        }
+        if *digits > 0 {
+            // The line holds nothing but digits so far: a period or a
+            // parenthesis after them would complete a list marker, so it
+            // is escaped. The digits may stand in earlier text nodes.
+            if c.is_ascii_digit() && *digits < MARKER_DIGITS {
+                *digits += 1;
+                out.push(c);
+                prev = class_of(c);
+                index += skip;
+                continue;
+            }
+            *digits = 0;
+            if matches!(c, '.' | ')') && matches!(chars.get(index + 1), None | Some(' ' | '\t')) {
+                out.push('\\');
+                out.push(c);
+                prev = class_of(c);
+                prev_is_delim = false;
+                index += skip;
+                continue;
+            }
         }
         if c == ' ' || c == '\t' {
             // A space the parser would not keep verbatim must travel as a
@@ -2650,32 +3099,8 @@ fn escape_text(
             index += skip;
             continue;
         }
-        if *at_start
-            && c.is_ascii_digit()
-            && matches!(next, Some('.') | Some(')'))
-            && next2.is_none_or(|n| n == ' ' || n == '\t')
-        {
-            // A leading `1.` style marker would re-open an ordered list;
-            // escaping the punctuation breaks the marker match. When the
-            // punctuation lives in the next text node, only flag it.
-            *at_start = false;
-            *line_empty = false;
-            if index + 1 < chars.len() {
-                let marker = next.unwrap_or_default();
-                out.push(c);
-                out.push('\\');
-                out.push(marker);
-                prev = class_of(marker);
-                prev_is_delim = false;
-                skip = 2usize;
-            } else {
-                out.push(c);
-                *pending = true;
-                prev = class_of(c);
-                prev_is_delim = false;
-            }
-            index += skip;
-            continue;
+        if *at_start && c.is_ascii_digit() {
+            *digits = 1;
         }
         *at_start = false;
         *line_empty = false;
@@ -2765,6 +3190,9 @@ fn escape_text(
         index += skip;
     }
 }
+
+/// The most digits a list item's number can have.
+const MARKER_DIGITS: u8 = 9;
 
 /// Whether a `-` or `.` sits in a run of its own kind that smart
 /// typography would turn into a dash or an ellipsis: next to another of

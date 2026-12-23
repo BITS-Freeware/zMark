@@ -171,3 +171,118 @@ fn writing_scales_linearly() {
         assert_linear(name, &build(N), &build(10 * N), &all);
     }
 }
+
+/// Lines the source leaves bare under many containers: as many of the
+/// one as of the other. Written with every container's prefix, each
+/// text would be as long as the product of the two.
+fn bare_lines(n: usize) -> Vec<(&'static str, String)> {
+    let quotes = "> ".repeat(n);
+    let bullets = "- ".repeat(n);
+    let notes: String = (0..n).map(|at| format!("[^{at}]: ")).collect();
+    let definitions: String = (0..n).map(|at| format!("[l{at}]: u\n")).collect();
+    vec![
+        (
+            "lazy lines in quotes",
+            format!("{quotes}{}", "a\n".repeat(n)),
+        ),
+        (
+            "lazy lines in lists",
+            format!("{bullets}{}", "a\n".repeat(n)),
+        ),
+        (
+            "lazy lines in both",
+            format!("{}{}", "- > ".repeat(n / 2), "*a* b\\\n".repeat(n) + "c\n"),
+        ),
+        (
+            "lazy lines of what opens a block elsewhere",
+            format!(
+                "{bullets}{}",
+                "&#50;. a\n12&#41; b\n&#35; c\n&#45;\n<b\nc>\n<b> d\n".repeat(n / 8)
+            ),
+        ),
+        (
+            "lazy lines under a setext underline",
+            format!("{quotes}{}{quotes}===\n", "a  \n".repeat(n)),
+        ),
+        (
+            "blank lines of a code block in lists",
+            format!("{bullets}```\n{}", "\n".repeat(n)),
+        ),
+        (
+            "blank lines of raw HTML in lists",
+            format!("{bullets}<pre>\n{}", "\n".repeat(n)),
+        ),
+        (
+            "blank lines of code in quoted lists",
+            format!("{}```\n{}", "> - ".repeat(n / 2), "> \n".repeat(n)),
+        ),
+        (
+            "definitions in lists",
+            format!("{bullets}{definitions}\n[l1]"),
+        ),
+        (
+            "lazy lines in footnotes",
+            format!("x[^0]\n\n{notes}{}", "a\n".repeat(n)),
+        ),
+        (
+            "lazy lines of a described term",
+            format!("{quotes}{}{quotes}: d\n", "a\n".repeat(n)),
+        ),
+    ]
+}
+
+/// Past an allowance, a line that can stand without its containers'
+/// prefix does: the text stays in proportion to its source and still
+/// reads back the same (decision 0094).
+#[test]
+fn lines_left_bare_do_not_multiply_the_prefixes() {
+    let all = options("all");
+    for (name, source) in bare_lines(4_000) {
+        round_trips(name, &source, &all);
+        let document = parse_with(&source, &all);
+        for written in [
+            to_common_mark(&parse_document(&source)),
+            to_common_mark_unverified(&document, &source, &all),
+            to_common_mark_with(&document, &source, &all),
+        ] {
+            assert!(
+                written.len() < 10 * source.len() + 128 * 1024,
+                "{name}: {} bytes written from {}",
+                written.len(),
+                source.len()
+            );
+        }
+    }
+}
+
+/// And the time stays in proportion too.
+#[test]
+fn lines_left_bare_are_written_in_linear_time() {
+    let all = options("all");
+    for ((name, small), (_, big)) in bare_lines(N).iter().zip(&bare_lines(10 * N)) {
+        assert_linear(name, small, big, &all);
+    }
+}
+
+/// Definitions among the blocks of one item, and definitions under many
+/// items, are each looked at a fixed number of times.
+#[test]
+fn definitions_in_items_scale_linearly() {
+    let all = options("all");
+    let families: [(&str, Build); 2] = [
+        ("definitions between an item's blocks", |n| {
+            let pairs: String = (0..n)
+                .map(|at| format!("\n  [l{at}]: u\n\n  b\n"))
+                .collect();
+            format!("- a\n{pairs}")
+        }),
+        ("definitions under nested items", |n| {
+            let definitions: String = (0..n).map(|at| format!("[l{at}]: u\n")).collect();
+            format!("{}{definitions}", "- ".repeat(n))
+        }),
+    ];
+    for (name, build) in families {
+        round_trips(name, &build(300), &all);
+        assert_linear(name, &build(N), &build(10 * N), &all);
+    }
+}
