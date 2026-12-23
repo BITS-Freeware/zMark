@@ -233,6 +233,9 @@ jobs:
       # manifest's layout. On the release pull request, this run's zip
       # is the one the GitHub release attaches (RELEASING.md).
       - name: Build and test the XCFramework
+        # It takes about ten minutes. A step that hangs is stopped here,
+        # with its log kept, and not after GitHub's six hours without it.
+        timeout-minutes: 30
         run: sh scripts/swift-xcframework.sh dist
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

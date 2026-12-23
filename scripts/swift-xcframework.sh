@@ -73,8 +73,10 @@ EOF
 (
     cd "$work/app"
     for arch in arm64 x86_64; do
+        echo "building the app for $arch"
         swift build --configuration release --arch "$arch"
     done
+    echo 'running the app'
     swift run --configuration release App
 )
 cd "$root"
