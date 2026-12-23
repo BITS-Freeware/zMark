@@ -532,7 +532,7 @@ fn the_one_shot_path_shares_its_options_between_threads() {
 fn errors_and_options_print_what_they_hold() {
     let mut options = Options::new();
     let refused = options.enable_package("not a manifest", "").unwrap_err();
-    assert!(!refused.message.is_empty());
+    assert_ne!(refused.message, "");
     assert_eq!(refused.to_string(), refused.message);
     let printed = format!("{options:?}");
     assert!(printed.contains("session: SessionSlot"), "{printed}");
