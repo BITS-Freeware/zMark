@@ -499,6 +499,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   parser panic: `unput` stops at a delimiter run or bracket that may
   still match, `scan_run` after the trigger was consumed gives an empty
   run, and counts stay on character boundaries (decision 0094).
+- A block hook that consumes bytes counts a character of several bytes
+  as one column, as one that consumes columns always did.
 - A NUL in a prefix an extension consumed no longer shifts the spans of
   what follows it on the line.
 - The CommonMark writer keeps the nesting of a list that starts a list

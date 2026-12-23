@@ -74,6 +74,22 @@ fn each_kind_of_net_change_is_reported_once_in_first_touch_order() {
 }
 
 #[test]
+fn detaching_every_child_is_a_change() {
+    let (mut arena, root, [para, other], _) = tree();
+    arena.track_changes();
+    arena.clear_children(para);
+    assert_eq!(arena.take_changes(), [para]);
+    arena.track_changes();
+    assert_eq!(arena.take_children(other).len(), 2);
+    assert_eq!(arena.take_changes(), [other]);
+    arena.track_changes();
+    // The first write is what counts: these two are one change.
+    assert_eq!(arena.take_children(root), [para, other]);
+    arena.push_child(root, para);
+    assert_eq!(arena.take_changes(), [root]);
+}
+
+#[test]
 fn rebasing_converts_every_node_and_keeps_the_structure() {
     let (arena, root, paras, texts) = tree();
     let new_source = String::from("0123456789abcdefghijklmnop");

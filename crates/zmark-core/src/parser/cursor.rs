@@ -192,8 +192,10 @@ impl<'t> Cursor<'t> {
                 self.pos += 1;
                 self.partial_tab = 0;
             } else {
+                // A character is one column here too: its first byte
+                // counts, and the bytes that continue it do not.
+                self.col += usize::from(self.line[self.pos] & 0xC0 != 0x80);
                 self.pos += 1;
-                self.col += 1;
             }
         }
         self.finish_char();
@@ -298,6 +300,36 @@ impl<'t> Cursor<'t> {
 #[cfg(test)]
 mod tests {
     use super::Cursor;
+
+    #[test]
+    fn advancing_bytes_ends_at_the_columns_of_the_text_before_it() {
+        for line in ["a\tb\t\tc", "\t\ta", " \té\té\t", "é€\t𝄞a", "a", ""] {
+            for start in 0..12 {
+                for bytes in 1..=line.len() + 2 {
+                    let mut cursor = Cursor::new(line.as_bytes());
+                    // Within the line, and maybe inside a tab.
+                    cursor.advance_cols(start);
+                    let mut end = (cursor.pos() + bytes).min(line.len());
+                    while !line.is_char_boundary(end) {
+                        end += 1;
+                    }
+                    let column = line[..end].chars().fold(0, |column, c| match c {
+                        '\t' => (column / 4 + 1) * 4,
+                        _ => column + 1,
+                    });
+                    cursor.advance_bytes(bytes);
+                    assert_eq!(
+                        (cursor.pos(), cursor.partial_tab),
+                        (end, 0),
+                        "{line:?} from column {start}, {bytes} bytes on"
+                    );
+                    if !line.is_empty() {
+                        assert_eq!(cursor.col(), column, "{line:?}, {start}, {bytes}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn bump_all_ends_where_bumping_each_byte_ends() {

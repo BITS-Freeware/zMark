@@ -138,3 +138,66 @@ fn a_clone_keeps_the_values() {
         Some(OptionValue::String("x".to_string()))
     );
 }
+
+#[test]
+fn a_new_value_replaces_only_its_own_option() {
+    let probe = Arc::new(Probe {
+        seen: Mutex::new(Vec::new()),
+    });
+    let mut options = Options::new();
+    options.extension(probe.clone());
+    let text = |value: &str| OptionValue::String(value.to_string());
+    options
+        .set_extension_option("probe", "label", text("one"))
+        .unwrap()
+        .set_extension_option("probe", "strict", OptionValue::Bool(true))
+        .unwrap()
+        .set_extension_option("probe", "label", text("two"))
+        .unwrap();
+    let _ = parse_with("a\n", &options);
+    assert_eq!(
+        *probe.seen.lock().unwrap(),
+        [vec![
+            ("label".to_string(), text("two")),
+            ("strict".to_string(), OptionValue::Bool(true)),
+        ]]
+    );
+}
+
+#[test]
+fn two_extensions_keep_their_values_for_an_option_of_the_same_name() {
+    struct Named(&'static str, Mutex<Vec<OptionValue>>);
+
+    impl Extension for Named {
+        fn name(&self) -> &str {
+            self.0
+        }
+
+        fn option_decls(&self) -> Vec<OptionDecl> {
+            vec![OptionDecl {
+                name: "on".to_string(),
+                default: OptionValue::Bool(false),
+            }]
+        }
+
+        fn begin_parse_with(&self, values: &[(String, OptionValue)]) {
+            let values = values.iter().map(|(_, value)| value.clone());
+            self.1.lock().unwrap().extend(values);
+        }
+    }
+
+    let named = ["one", "two"].map(|name| Arc::new(Named(name, Mutex::default())));
+    let mut options = Options::new();
+    for extension in &named {
+        options.extension(extension.clone());
+    }
+    for name in ["one", "two"] {
+        options
+            .set_extension_option(name, "on", OptionValue::Bool(true))
+            .unwrap();
+    }
+    let _ = parse_with("a\n", &options);
+    for extension in &named {
+        assert_eq!(*extension.1.lock().unwrap(), [OptionValue::Bool(true)]);
+    }
+}

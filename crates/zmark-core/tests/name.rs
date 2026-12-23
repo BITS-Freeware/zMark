@@ -18,6 +18,11 @@ fn static_and_shared_names_with_the_same_text_agree() {
     assert!(fixed == "cell" && "cell" == fixed && fixed == *"cell");
     let owned = String::from("cell");
     assert!(shared == owned && owned == shared);
+    // Every way to compare tells different names apart too.
+    let other = String::from("cells");
+    assert!(fixed != "cells" && "cells" != fixed && fixed != *"cells");
+    assert!(*"cell" == fixed && *"cells" != fixed);
+    assert!(shared != other && other != shared);
     let hashed: HashSet<Name> = [fixed.clone(), shared.clone()].into_iter().collect();
     assert_eq!(hashed.len(), 1);
     assert!(hashed.contains("cell"));

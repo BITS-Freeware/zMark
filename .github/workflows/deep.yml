@@ -17,7 +17,6 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  DEEP_REF: 138432df40f1fac4af289be346deab624c5ab085
 
 jobs:
   plan:
@@ -32,7 +31,7 @@ jobs:
           import json
           # name, mutated package(s), packages whose tests judge, extra flags, shards
           groups = [
-              ("core", "zmark-core", "zmark-core zmark-ext zmark-incremental zmark-json zmark-mdast zmark-writer", "", 24),
+              ("core", "zmark-core", "zmark-core zmark-ext zmark-incremental zmark-json zmark-mdast zmark-writer", "", 30),
               ("ext", "zmark-ext", "zmark-ext zmark-incremental zmark-mdast zmark-writer", "", 8),
               ("incremental", "zmark-incremental", "zmark-incremental", "", 3),
               ("writer", "zmark-writer", "zmark-writer", "", 5),
@@ -60,8 +59,6 @@ jobs:
       matrix: ${{ fromJson(needs.plan.outputs.mutants) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.DEEP_REF }}
       - name: Install Rust and cargo-mutants
         run: |
           rustup toolchain install stable --profile minimal --no-self-update
@@ -76,11 +73,19 @@ jobs:
           FLAGS: ${{ matrix.flags }}
         run: |
           # A mutant can make a test allocate without bound (decision
-          # 0040): stop any test process past 5 GB.
-          (while sleep 1; do
-             ps -eo pid=,rss=,args= | awk '$2 > 5000000 && /\/debug\/deps\// {print $1}' | xargs -r kill -9
-           done) &
-          guard=$!
+          # 0040), fast enough to take the runner down: no process gets
+          # more than 6 GB of addresses. The WebAssembly runtime reserves
+          # far more than it uses, so its tests are stopped by what they
+          # hold instead, as soon as that is seen.
+          guard=
+          case "${{ matrix.group }}" in
+            loader|ffi)
+              (while sleep 1; do
+                 ps -eo pid=,rss=,args= | awk '$2 > 5000000 && /\/debug\/deps\// {print $1}' | xargs -r kill -9
+               done) &
+              guard=$! ;;
+            *) ulimit -v 6000000 ;;
+          esac
           set -f
           set -- --shard ${{ matrix.shard }}/${{ matrix.shards }} --jobs 2 --timeout 240 $FLAGS
           for p in $PACKAGES; do set -- "$@" --package "$p"; done
@@ -88,7 +93,7 @@ jobs:
           code=0
           cargo mutants "$@" --output "$RUNNER_TEMP/out" --no-times --colors never \
             -- -- --skip scale_linearly --skip scales_linearly --skip costs_the_same || code=$?
-          kill "$guard" || true
+          if [ -n "$guard" ]; then kill "$guard" || true; fi
           cd "$RUNNER_TEMP/out/mutants.out"
           wc -l caught.txt missed.txt timeout.txt unviable.txt
           sed 's/^/SURVIVED /' missed.txt
@@ -116,8 +121,6 @@ jobs:
           load_package, host_boundary, simd_scan]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          ref: ${{ env.DEEP_REF }}
       - name: Install Rust nightly and cargo-fuzz
         run: |
           rustup toolchain install nightly --profile minimal --no-self-update

@@ -178,6 +178,19 @@ fn unclosed_inline_html_openers_scale_linearly() {
 /// document a budget of expanded bytes, its own size or 100,000 when it
 /// is smaller, and leaves a reference that would pass it as text.
 #[test]
+fn a_parse_reports_what_its_references_took() {
+    for (source, taken) in [
+        ("a\n", 0),
+        ("[a]: /u\n\nb\n", 0),
+        ("[a]: /u\n\n[a] [a][] [b][a]\n", 6),
+        ("[a]: /u 'tt'\n\n> [a]\n", 4),
+    ] {
+        let doc = parse_document(source);
+        assert_eq!(doc.reference_expansion, Some(taken), "{source:?}");
+    }
+}
+
+#[test]
 fn reference_expansion_is_bounded_by_the_document_size() {
     let destination = "u".repeat(1_024);
     let small = format!("[a]: /{destination}\n\n{}\n", "[a] ".repeat(16_000));

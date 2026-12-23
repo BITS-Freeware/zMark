@@ -220,3 +220,17 @@ impl zmark_core::extension::Extension for NoOp {
         "no-op"
     }
 }
+
+#[test]
+fn the_reference_code_span_memo_loses_the_later_spans() {
+    // cmark 0.31.2's bug, kept as an option for the differential.
+    let source = "a ```b `c` `d`\n";
+    let mut options = Options::new();
+    assert!(!options.uses_reference_code_span_memo());
+    let html = zmark_core::to_html(source, &options).unwrap();
+    assert_eq!(html, "<p>a ```b <code>c</code> <code>d</code></p>\n");
+    options.reference_code_span_memo(true);
+    assert!(options.uses_reference_code_span_memo());
+    let html = zmark_core::to_html(source, &options).unwrap();
+    assert_eq!(html, "<p>a ```b <code>c</code> `d`</p>\n");
+}
