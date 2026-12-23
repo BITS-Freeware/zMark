@@ -1,6 +1,7 @@
 //! Kill tests for the cargo-mutants survivors in `basic_html.rs` that
-//! M20's run found (decision 0040's policy; `TESTING.md` records the
-//! run). Each `kills:` comment names the mutants its test catches.
+//! M20's run found (decision 0040's policy; `docs/testing/results.md`
+//! records the run). Each `kills:` comment names the mutants its test
+//! catches.
 //!
 //! These trees are ones the parser never builds but an extension's
 //! post-processing pass can: the renderer takes any tree.

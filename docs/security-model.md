@@ -592,7 +592,7 @@ sandbox's limits (decision 0095). The regression tests are listed below.
 - The fuzz crate's twelve targets, including `edit_sequence`,
   `exports`, `safe_preset`, `load_package` and `host_boundary` (M20),
   each run for three minutes on every pull request and for an hour per
-  milestone (results in `TESTING.md`).
+  milestone (results in `docs/testing/results.md`).
 
 Any change that weakens a guarantee above must come with a failing test
 first — the suite is the enforcement mechanism for this document.

@@ -1,5 +1,6 @@
 //! Kill tests for the cargo-mutants survivors in `zmark-ext` that M20's
-//! run found (decision 0040's policy; `TESTING.md` records the run).
+//! run found (decision 0040's policy; `docs/testing/results.md` records
+//! the run).
 //!
 //! Each test asserts the reference's behavior, checked against
 //! cmark-gfm 0.29.0.gfm.13, and its `kills:` comment names the mutants

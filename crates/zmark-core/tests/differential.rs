@@ -4,9 +4,10 @@
 //! run through both engines; the HTML output must be byte-identical,
 //! except in the ways `explained` checks: zMark's URL policy, and places
 //! where cmark 0.31.2 departs from the specification. The
-//! test skips itself when the `cmark` binary is not on PATH (CI installs
-//! it on Linux and macOS; Windows has no package, so the differential
-//! layer runs only where the reference binary exists).
+//! tests skip themselves when cmark 0.31.2 is not on PATH, unless
+//! `ZMARK_REQUIRE_CMARK` is set, which makes that a failure. CI builds
+//! that version on Linux and macOS and sets it, so a skip there cannot
+//! pass for a comparison.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -117,9 +118,28 @@ fn generate(rng: &mut Rng, token_count: usize) -> String {
     out
 }
 
-/// Returns the reference implementation's version, or `None` when the
-/// binary is missing. Only 0.31.2 output matches this suite: other
-/// versions differ by spec changes, so they must not be compared.
+/// Whether the reference implementation is there to compare with. Only
+/// 0.31.2 output matches this suite: other versions differ by spec
+/// changes, so they must not be compared.
+///
+/// # Panics
+///
+/// When it is not and `ZMARK_REQUIRE_CMARK` is set.
+fn reference_available() -> bool {
+    let found = cmark_version();
+    if found.as_deref() == Some("0.31.2") {
+        return true;
+    }
+    let found = found.map_or("no cmark".to_owned(), |version| format!("cmark {version}"));
+    assert!(
+        std::env::var_os("ZMARK_REQUIRE_CMARK").is_none(),
+        "this suite needs cmark 0.31.2 on PATH and found {found}"
+    );
+    eprintln!("skipping: this suite needs cmark 0.31.2 on PATH and found {found}");
+    false
+}
+
+/// The version of the `cmark` on PATH, or `None` when there is none.
 fn cmark_version() -> Option<String> {
     let out = Command::new("cmark").arg("--version").output().ok()?;
     if !out.status.success() {
@@ -436,19 +456,8 @@ fn code_span_memo(input: &str, theirs: &str, omit: bool) -> bool {
 
 #[test]
 fn differential_against_reference() {
-    match cmark_version() {
-        None => {
-            eprintln!("skipping: the cmark reference binary is not installed");
-            return;
-        }
-        Some(version) if version != "0.31.2" => {
-            eprintln!(
-                "skipping: the installed cmark is {version}, but this suite \
-                 compares against 0.31.2; install cmark 0.31.2 to run it"
-            );
-            return;
-        }
-        Some(_) => {}
+    if !reference_available() {
+        return;
     }
     let mut rng = Rng(SEED);
     let mut failures = 0usize;
@@ -479,12 +488,8 @@ fn differential_against_reference() {
 /// marker in both, and nothing else changes (decision 0054).
 #[test]
 fn omit_policy_against_reference_safe_mode() {
-    match cmark_version() {
-        Some(version) if version == "0.31.2" => {}
-        _ => {
-            eprintln!("skipping: cmark 0.31.2 is not installed");
-            return;
-        }
+    if !reference_available() {
+        return;
     }
     let mut options = zmark_core::extension::Options::new();
     options.raw_html(zmark_core::extension::RawHtml::Omit);
@@ -522,16 +527,8 @@ fn omit_policy_against_reference_safe_mode() {
 /// has not been checked out.
 #[test]
 fn differential_over_fuzz_corpus() {
-    match cmark_version() {
-        None => {
-            eprintln!("skipping: the cmark reference binary is not installed");
-            return;
-        }
-        Some(version) if version != "0.31.2" => {
-            eprintln!("skipping: the installed cmark is {version}, not 0.31.2");
-            return;
-        }
-        Some(_) => {}
+    if !reference_available() {
+        return;
     }
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/seeds");
     let Ok(corpus_dirs) = std::fs::read_dir(&dir) else {

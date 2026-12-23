@@ -27,12 +27,22 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
           rustup default stable
-      - name: Install the cmark reference binary (Linux)
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends cmark
-      - name: Install the cmark reference binary (macOS)
-        if: runner.os == 'macOS'
-        run: brew install cmark
+      - name: Build the cmark reference binary (Linux and macOS)
+        # The differential tests compare with cmark 0.31.2 and no other
+        # version, and packages follow their own: Ubuntu's is 0.30.2. So
+        # the release's commit is built, and ZMARK_REQUIRE_CMARK turns
+        # the tests' skip into a failure.
+        if: runner.os != 'Windows'
+        run: |
+          git init --quiet "$RUNNER_TEMP/cmark"
+          cd "$RUNNER_TEMP/cmark"
+          git fetch --quiet --depth 1 https://github.com/commonmark/cmark eec0eeba6d31189fd828314576494566d539b1e3
+          git checkout --quiet FETCH_HEAD
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DBUILD_TESTING=OFF
+          cmake --build build --parallel 3
+          build/src/cmark --version
+          echo "$RUNNER_TEMP/cmark/build/src" >> "$GITHUB_PATH"
+          echo "ZMARK_REQUIRE_CMARK=1" >> "$GITHUB_ENV"
       - name: Cache the cargo-deny advisory database
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -288,7 +298,7 @@ jobs:
           rustup toolchain install stable --profile minimal --component llvm-tools --no-self-update
           rustup default stable
       - name: Install cargo-llvm-cov
-        # The version the numbers in TESTING.md were measured with;
+        # The version TESTING.md names;
         # bump both together.
         run: cargo install --locked cargo-llvm-cov@0.9.2
       - name: Measure line coverage

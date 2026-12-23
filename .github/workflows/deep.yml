@@ -3,9 +3,9 @@ name: Deep checks
 # The checks too long for every push: mutation testing of the Rust
 # crates (decision 0040's policy, split into shards) and an hour of
 # fuzzing per target. Started by hand before a release or after a change
-# to the engine; results go to TESTING.md. A mutation shard fails only
-# when it could not run: survivors are listed in its log and its
-# artifact, and get a verdict in docs/testing/. The wasm and Python
+# to the engine; results go to docs/testing/results.md. A mutation shard
+# fails only when it could not run: survivors are listed in its log and
+# its artifact, and get a verdict in docs/testing/. The wasm and Python
 # bindings are left out: tests in their own languages judge them.
 
 on:
@@ -17,9 +17,6 @@ on:
       targets:
         description: Fuzz targets to run, separated by spaces; all when empty, none for "none"
         default: ""
-  push:
-    branches: [claude/project-thread-wo7j7t]
-    paths: [.github/workflows/deep.yml]
 
 permissions:
   contents: read
@@ -38,7 +35,7 @@ jobs:
       - id: plan
         env:
           GROUPS_WANTED: ${{ inputs.groups }}
-          TARGETS_WANTED: ${{ inputs.targets || 'round_trip exports edit_sequence' }}
+          TARGETS_WANTED: ${{ inputs.targets }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json
