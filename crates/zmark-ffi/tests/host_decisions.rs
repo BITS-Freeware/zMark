@@ -330,6 +330,34 @@ fn a_failure_ends_the_hooks_of_its_own_parse_or_render_only() {
     assert_eq!(document.render_html().unwrap(), "<own />\n<own />\n");
 }
 
+/// The same with the engine called directly, where no host call stands
+/// between the registered extension and its renders.
+#[test]
+fn a_render_the_engine_runs_has_an_instance_of_its_own() {
+    let first = Mutex::new(true);
+    let host = HostExtension::from_hooks(
+        "host".to_string(),
+        vec![],
+        vec![],
+        hooks(|built| {
+            built.render_kinds = vec!["thematic_break".to_string()];
+            built.render_kind = Some(Box::new(move |_, _, _: &[(String, String)]| {
+                if std::mem::take(&mut *first.lock().unwrap()) {
+                    return Err("not yet".to_string());
+                }
+                Ok(Some("<own />\n".to_string()))
+            }));
+        }),
+    )
+    .unwrap();
+    let mut options = zmark_core::extension::Options::new();
+    options.extension(Arc::new(host));
+    let document = zmark_core::parser::parse_with("---\n", &options);
+    let html = || zmark_core::basic_html::render_with(&document, &options);
+    assert_eq!(html(), "<hr />\n");
+    assert_eq!(html(), "<own />\n");
+}
+
 /// A panic in a hook is a failure with the panic's message.
 #[test]
 fn a_panicking_hook_reports_what_it_said() {

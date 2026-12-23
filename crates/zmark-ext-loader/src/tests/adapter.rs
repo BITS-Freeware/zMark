@@ -578,6 +578,14 @@ fn each_continue_decision_does_what_it_names_to_the_line() {
 
 #[test]
 fn a_block_that_closes_as_html_is_that_html() {
+    // One line of it, whether or not the component ended the line.
+    for open in ["H", "Hn"] {
+        assert_eq!(
+            scripted(&format!("{open}\none\n\n---\n")),
+            "<hr class=\"closed\" />\n<hr />\n",
+            "{open}"
+        );
+    }
     assert_eq!(
         scripted("H\none\n\nW\ntwo\n"),
         "<hr class=\"closed\" />\n<box in=none><p>two</p>\n</box>"

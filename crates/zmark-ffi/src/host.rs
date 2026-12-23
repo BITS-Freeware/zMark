@@ -2818,11 +2818,10 @@ impl OffsetIndex {
         if self.marks.is_empty() {
             return offset;
         }
+        // The block's mark is at its first boundary, and `offset` is a
+        // boundary of it or past every mark, so the mark is not after it.
         let block = (offset / Self::BLOCK).min(self.marks.len() - 1);
-        let (mut from, mut counted) = self.marks[block];
-        if from > offset {
-            (from, counted) = self.marks[block - 1];
-        }
+        let (from, counted) = self.marks[block];
         counted
             + source[from..offset]
                 .chars()

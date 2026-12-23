@@ -11,7 +11,8 @@
 ;;                    line, K keeps the whole line, 2 keeps two columns,
 ;;                    and an indented line closes and takes the line. Any
 ;;                    other line is content.
-;;   block-close      The HTML of a block that H opened, once.
+;;   block-close      The HTML of a block that H opened, once: a line, with
+;;                    its ending if the line that opened it was `Hn`.
 ;;   inline-trigger   By the byte after the trigger: x declines, l is
 ;;                    literal, n a node, k a delimiter whose kind is the
 ;;                    line itself, and any other a delimiter of kind `em`.
@@ -28,8 +29,8 @@
     (data (i32.const 64) "em")
     (data (i32.const 80) "badge")
     (data (i32.const 96) "of")
-    (data (i32.const 112) "<hr class=\"closed\" />")
-    ;; Whether the open block closes as HTML.
+    (data (i32.const 112) "<hr class=\"closed\" />\n")
+    ;; The length of the HTML the open block closes as, or zero for none.
     (global $html (mut i32) (i32.const 0))
     ;; Where the next allocation and the next answer go, until the call
     ;; is over.
@@ -111,7 +112,12 @@
             (i32.eq (call $byte (local.get $kind) (local.get $kind_len) (i32.const 0))
               (i32.const 0x62))) ;; b
         (then (return (local.get $at))))
-      (global.set $html (i32.eq (local.get $first) (i32.const 0x48)))
+      (global.set $html (i32.const 0))
+      (if (i32.eq (local.get $first) (i32.const 0x48))
+        (then
+          (global.set $html (i32.add (i32.const 21)
+            (i32.eq (call $byte (local.get $line) (local.get $len) (i32.const 1))
+              (i32.const 0x6e)))))) ;; n
       (if (i32.eqz (local.get $inside))
         (then
           (local.set $kind (i32.const 48))
@@ -161,10 +167,10 @@
       (local.set $at (call $new (i32.const 12)))
       (if (global.get $html)
         (then
-          (global.set $html (i32.const 0))
           (i32.store (local.get $at) (i32.const 1))
           (call $put (i32.add (local.get $at) (i32.const 4))
-            (i32.const 112) (i32.const 21))))
+            (i32.const 112) (global.get $html))
+          (global.set $html (i32.const 0))))
       (local.get $at))
 
     ;; option<inline-action>: the tag at 0, the case at 4, the kind at 8,
