@@ -540,27 +540,27 @@ impl Editor {
         for index in start..checkpoint.blocks.len() {
             let candidate_old = checkpoint.blocks[index].span.start;
             let candidate_new = (candidate_old as isize + delta) as usize;
-            if candidate_new > new_source.len() || candidate_new <= prefix_end {
-                break;
-            }
             // The first block has no block before it, and no blank line
             // between the document's start and it to close one.
             let before = index.checked_sub(1).map(|at| &checkpoint.blocks[at]);
             if before.is_none_or(|block| block.tail_continues) {
                 continue;
             }
-            // A boundary inside a character (an extension's span can
-            // name one) is no boundary.
-            let (Some(old_head), Some(new_head)) = (
+            // A boundary outside the source or inside a character (an
+            // extension's span can name one) is no boundary. One right
+            // at the prefix's end is: when whole blocks are deleted, no
+            // text is left to reparse.
+            let (Some(old_head), Some(new_head), Some(text)) = (
                 old_source.get(..candidate_old),
                 new_source.get(..candidate_new),
+                new_source.get(prefix_end..candidate_new),
             ) else {
                 continue;
             };
             if !ends_with_blank_line(old_head) || !ends_with_blank_line(new_head) {
                 continue;
             }
-            if !brackets_allowed && new_source[prefix_end..candidate_new].contains('[') {
+            if !brackets_allowed && text.contains('[') {
                 break;
             }
             // A cap on window parses: a document of many paragraphs
