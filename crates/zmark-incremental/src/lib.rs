@@ -50,9 +50,9 @@
 //!   against a definition inside the reparsed region, and the copied
 //!   tail cannot carry definitions either;
 //! * the bytes before the first reparsed block, when the reparse
-//!   starts at the document's first block, are whole blank lines —
-//!   anything else there is outside every block and takes the full
-//!   parse;
+//!   starts at the document's first block, are whole blank lines, or
+//!   there are none — anything else there is outside every block and
+//!   takes the full parse;
 //! * the boundary is hard: the window starts at the beginning of the
 //!   document, or after a blank line that follows a block which cannot
 //!   continue across one. A
@@ -76,12 +76,13 @@
 //! line (no list, no unfenced code, no extension block). That check
 //! is what proves every block in the window closed: a block still
 //! open at the window's end — an unclosed fence, an HTML comment —
-//! absorbs the line instead. A window that ends at such a boundary lets everything from
-//! the boundary on mount from the previous arena with every span
-//! shifted by one delta — the common suffix of the line diff is
-//! byte-identical, so the mounted values are the ones a full parse
-//! would produce. When no boundary qualifies, the window runs to
-//! end-of-document and the tail is empty.
+//! absorbs the line instead. A window that ends at such a boundary
+//! lets everything from the boundary on mount from the previous arena
+//! with every span shifted by one delta — the common suffix of the line
+//! diff is byte-identical, so the mounted values are the ones a full
+//! parse would produce. Where whole blocks were deleted the window is
+//! empty, and only the line after it is parsed. When no boundary
+//! qualifies, the window runs to end-of-document and the tail is empty.
 
 #![forbid(unsafe_code)]
 
@@ -155,7 +156,6 @@ impl Plan {
         };
         for (index, extension) in options.extensions().iter().enumerate() {
             match extension.incremental() {
-                Incremental::FullParse => return None,
                 Incremental::BlockLocal => {}
                 Incremental::BlockLocalPass => {
                     // A window pass after a whole-tree pass would see
@@ -177,8 +177,8 @@ impl Plan {
                     plan.whole_passes.push(index);
                     plan.document_passes.push(index);
                 }
-                // A class this engine does not know promises nothing
-                // it can rely on.
+                // `FullParse`, or a class this engine does not know,
+                // promises nothing it can rely on.
                 _ => return None,
             }
             if let Some(delimiter) = extension.front_matter_delimiter() {
@@ -490,17 +490,15 @@ impl Editor {
         }
         // Guard: a full parse skips a leading byte order mark, and a
         // fragment parse does not, so a window from the first byte of a
-        // source that starts with one takes the full parse.
-        if prefix_end == 0
-            && (old_source.starts_with('\u{feff}') || new_source.starts_with('\u{feff}'))
-        {
+        // source that starts with one takes the full parse. (One in the
+        // old source failed the check of the window's first line.)
+        if prefix_end == 0 && new_source.starts_with('\u{feff}') {
             return None;
         }
         // Guard: bytes before the first reparsed block belong to no
         // block. They are droppable only as whole blank lines — a full
-        // parse gives blank lines no nodes, definitions or problems —
-        // and only then does the fragment start at a line start. Any
-        // other leading bytes (a block span starting inside its first
+        // parse gives blank lines no nodes, definitions or problems.
+        // Any other leading bytes (a byte order mark before a blank
         // line, say) take the full parse.
         if first == 0 && !blank_prefix(&old_source[..prefix_end]) {
             return None;
@@ -797,37 +795,21 @@ fn closes_at(fragment: &Document<'_>, boundary: usize) -> bool {
 fn first_changed_block(document: &Document<'_>, changes: &[NodeId], first: usize) -> Option<usize> {
     let arena = &document.arena;
     let blocks = &arena.children(document.root)[..first.min(arena.children(document.root).len())];
-    let mut earliest: Option<usize> = None;
+    // Every changed node and every node around one, each walked once.
+    let mut around = vec![false; arena.len()];
     for &node in changes {
-        // The top-level block holding the node: its ancestor whose
-        // parent is the root. The root itself, changed, changes its
-        // child list, which an update reports from the window anyway.
-        let mut block = node;
-        while let Some(parent) = arena.parent(block) {
-            if parent == document.root {
+        let mut at = Some(node);
+        while let Some(id) = at {
+            if std::mem::replace(&mut around[id.index()], true) {
                 break;
             }
-            block = parent;
-        }
-        if arena.parent(block) != Some(document.root) {
-            continue;
-        }
-        // Prefix blocks sit in document order; find this one by its
-        // span, then confirm it by id, since an extension may have set
-        // any span.
-        let start = arena.span(block).start;
-        let at = blocks.partition_point(|&id| arena.span(id).start < start);
-        let index = blocks[at..]
-            .iter()
-            .take_while(|&&id| arena.span(id).start == start)
-            .position(|&id| id == block)
-            .map(|offset| at + offset)
-            .or_else(|| blocks.iter().position(|&id| id == block));
-        if let Some(index) = index {
-            earliest = Some(earliest.map_or(index, |seen: usize| seen.min(index)));
+            at = arena.parent(id);
         }
     }
-    earliest.map(|index| arena.span(blocks[index]).start)
+    blocks
+        .iter()
+        .find(|id| around[id.index()])
+        .map(|&id| arena.span(id).start)
 }
 
 /// A span covering all of `source`.
@@ -874,17 +856,13 @@ fn hard_boundary(
     ends_with_blank_line(&old_source[..prefix_end])
 }
 
-/// Whether `src` is a run of whole blank lines: every line blank
-/// after trimming spaces and tabs, and the text ending with a line
-/// ending, so the byte after `src` starts a line. Such a prefix
-/// produces no blocks, no definitions and no problems in a full
-/// parse, so dropping it from a reparse changes nothing.
+/// Whether `src`, whole lines or nothing, holds only spaces, tabs, and
+/// line endings. Such a prefix produces no blocks, no definitions and
+/// no problems in a full parse, so dropping it from a reparse changes
+/// nothing.
 fn blank_prefix(src: &str) -> bool {
-    (src.ends_with('\n') || src.ends_with('\r'))
-        && src.lines().all(|line| {
-            line.trim_matches(|c: char| c == ' ' || c == '\t')
-                .is_empty()
-        })
+    src.bytes()
+        .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
 /// Whether `src`'s last line is empty after trimming spaces and tabs.

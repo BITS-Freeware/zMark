@@ -340,22 +340,36 @@ fn deleting_the_last_block_reports_an_empty_window() {
     assert_eq!(spans, vec![Span::new(3, 3)]);
 }
 
+/// How many lines an update offers a block start to, checked against a
+/// full parse.
+fn asked(old: &str, new: &str) -> usize {
+    let asked = Arc::new(AtomicUsize::new(0));
+    let mut options = Options::new();
+    options.extension(Arc::new(Counter(Arc::clone(&asked))));
+    let previous = parse_with(old, &options);
+    asked.store(0, Ordering::Relaxed);
+    let (document, _) = Editor::new(options.clone()).update(&previous, old, new);
+    let asked = asked.load(Ordering::Relaxed);
+    assert_same(&document, &parse_with(new, &options), &|| new.to_owned());
+    asked
+}
+
 /// Deleting whole blocks leaves nothing to reparse: only the next
 /// block's first line is tried, to see that it still starts a block.
 #[test]
 fn deleting_a_block_does_not_reparse_the_blocks_after_it() {
-    let asked = Arc::new(AtomicUsize::new(0));
-    let mut options = Options::new();
-    options.extension(Arc::new(Counter(Arc::clone(&asked))));
     let old = "one\n\ntwo\n\nthree\n\nfour\n\nfive\n\nsix\n";
-    let previous = parse_with(old, &options);
-    for new in [
-        "one\n\nthree\n\nfour\n\nfive\n\nsix\n",
-        "one\n\nfour\n\nfive\n\nsix\n",
-    ] {
-        asked.store(0, Ordering::Relaxed);
-        let (document, _) = Editor::new(options.clone()).update(&previous, old, new);
-        assert_eq!(asked.load(Ordering::Relaxed), 1, "{new:?}");
-        assert_same(&document, &parse_with(new, &options), &|| new.to_owned());
+    let one_gone = "one\n\nthree\n\nfour\n\nfive\n\nsix\n";
+    assert_eq!(asked(old, one_gone), 1);
+    assert_eq!(asked(old, "one\n\nfour\n\nfive\n\nsix\n"), 1);
+}
+
+/// An edit in a document's first block reparses that block and the next
+/// one's first line, as an edit in any other does.
+#[test]
+fn an_edit_in_the_first_block_does_not_reparse_the_blocks_after_it() {
+    for lead in ["", "\n", " \t\r\n\r\n"] {
+        let document = |first: &str| format!("{lead}{first}\n\ntwo\n\nthree\n\nfour\n\nfive\n");
+        assert_eq!(asked(&document("one"), &document("ones")), 2, "{lead:?}");
     }
 }
