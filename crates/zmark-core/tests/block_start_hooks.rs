@@ -243,6 +243,11 @@ fn a_converted_paragraph_starts_after_the_text_kept_in_front() {
         converted("\u{e9}\u{e9}b\n%%", 1),
         [paragraph("\u{e9}"), block("\u{e9}b\n%%")]
     );
+    // A first line rebuilt around a NUL starts at its own source.
+    assert_eq!(
+        converted("x\n\n\0a\n%%", 0),
+        [paragraph("x"), block("\0a\n%%")]
+    );
 }
 
 /// A setext underline under nothing but definitions leaves the

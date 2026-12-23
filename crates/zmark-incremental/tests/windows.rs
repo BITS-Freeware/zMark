@@ -373,3 +373,18 @@ fn an_edit_in_the_first_block_does_not_reparse_the_blocks_after_it() {
         assert_eq!(asked(&document("one"), &document("ones")), 2, "{lead:?}");
     }
 }
+
+/// The first line of the next block, whichever way it ends, is all of it
+/// that is tried, and it is tried whole: `  b` continues a list that the
+/// edit started.
+#[test]
+fn an_edit_tries_one_whole_line_of_the_next_block() {
+    for end in ["\n", "\r", "\r\n"] {
+        let document = |first: &str| format!("a\n\n{first}\n\n2{end}2{end}2{end}\nthree\n");
+        assert_eq!(asked(&document("one"), &document("ones")), 2, "{end:?}");
+        let document = |first: &str| format!("a\n\n{first}\n\n  b{end}  c{end}\nd\n\ne\n");
+        asked(&document("one"), &document("- one"));
+        let document = |first: &str| format!("a\n\n{first}\n\n  b{end}");
+        asked(&document("one"), &document("- one"));
+    }
+}

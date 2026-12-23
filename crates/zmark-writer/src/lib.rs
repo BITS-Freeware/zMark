@@ -648,8 +648,6 @@ impl Inlines {
 enum Tail {
     /// Nothing that matters.
     Closed,
-    /// A paragraph.
-    Paragraph,
     /// An HTML block whose end condition no line met: a blank line would
     /// be one more line of its text, unless it ends a container the block
     /// is in. Its prefix tells.
@@ -854,10 +852,6 @@ impl<'a, 's> Writer<'a, 's> {
             self.floor = arena.span(ids[index - 1]).end;
         }
         let after_para = frame.prev_para && frame.sep == Sep::Tight;
-        if frame.written > 1 && !after_para && self.tail == Tail::Paragraph {
-            // The paragraph ended with the block it is in.
-            self.tail = Tail::Closed;
-        }
         let mode = if frame.top {
             modes.get(index).copied()
         } else {
@@ -1026,9 +1020,6 @@ impl<'a, 's> Writer<'a, 's> {
                     self.out.push('>');
                     self.out.push('\n');
                 } else {
-                    if self.tail == Tail::Paragraph {
-                        self.tail = Tail::Closed;
-                    }
                     let inner_lp = self.extend(lp, "> ");
                     let inner_flp = if flp == lp {
                         inner_lp
@@ -1099,12 +1090,10 @@ impl<'a, 's> Writer<'a, 's> {
                 };
                 let mut first = flp;
                 let indented = data.literal.starts_with([' ', '\t']);
-                if indented && flp != lp && self.tail != Tail::Paragraph {
+                if indented && flp != lp {
                     // After a list marker the text's own indentation
                     // would count as the marker's: the marker stands
-                    // alone and the text starts on the next line. A
-                    // marker with nothing after it cannot follow a
-                    // paragraph.
+                    // alone and the text starts on the next line.
                     self.marker_alone(flp);
                     first = lp;
                 }
@@ -1254,11 +1243,6 @@ impl<'a, 's> Writer<'a, 's> {
         if index > 0 && !frame.tight {
             self.separator(frame.lp);
         }
-        if (index > 0 || frame.flp != frame.lp) && self.tail == Tail::Paragraph {
-            // The paragraph is in the item before, which this one ends,
-            // or a marker that ends it stands before this one.
-            self.tail = Tail::Closed;
-        }
         let mut marker = if frame.ordered {
             format!("{}{} ", frame.start + index as u64, frame.marker)
         } else {
@@ -1339,8 +1323,8 @@ impl<'a, 's> Writer<'a, 's> {
         let mut body = self.inline_body(id, false);
         let first_line = body.split('\n').next().unwrap_or_default().to_owned();
         let mut first = flp;
-        if self.tail != Tail::Paragraph
-            && first_line.starts_with('<')
+        if first_line.starts_with('<')
+            && !self.ends_with_a_box(flp)
             && !continues_lazily(&first_line)
         {
             // A tag alone on a paragraph's first line can only
@@ -1356,7 +1340,14 @@ impl<'a, 's> Writer<'a, 's> {
             }
         }
         self.emit_multiline(&body, lp, first);
-        self.tail = Tail::Paragraph;
+        self.tail = Tail::Closed;
+    }
+
+    /// Whether `prefix` ends with a task list item's box, which keeps what
+    /// follows it on its line from opening a block.
+    fn ends_with_a_box(&self, prefix: Prefix) -> bool {
+        let marker = &self.segments[prefix.0].text;
+        marker.ends_with("[x] ") || marker.ends_with("[ ] ")
     }
 
     /// A definition to write right before the paragraph `id`: the one
@@ -1606,7 +1597,6 @@ impl<'a, 's> Writer<'a, 's> {
             Node::SoftBreak => pair('\n', '\n'),
             Node::HardBreak => pair(' ', '\n'),
             Node::Emphasis | Node::Strong => pair('*', '*'),
-            Node::Link(_) if self.source_angle(id).is_some() => pair('<', '>'),
             Node::Link(_) => pair('[', ']'),
             Node::Extension(ext) => match self.syntax.builtin(&ext.kind) {
                 Some(Builtin::Strikethrough) => pair('~', '~'),
@@ -2639,12 +2629,6 @@ impl<'s> Writer<'_, 's> {
     /// The source text of a `<…>` autolink whose text is what the angle
     /// brackets hold, which reads back as the same link anywhere.
     fn source_angle(&self, id: NodeId) -> Option<&'s str> {
-        let Node::Link(data) = self.arena.kind(id) else {
-            return None;
-        };
-        if data.image || data.title.is_some() {
-            return None;
-        }
         let [kid] = self.arena.children(id) else {
             return None;
         };
@@ -2671,7 +2655,7 @@ impl<'s> Writer<'_, 's> {
     /// Whether a core node was claimed by an extension that renders it
     /// its own way, so only its source text keeps it as it was.
     fn claimed_by_other(&self, id: NodeId) -> bool {
-        if self.source.is_none() || matches!(self.arena.kind(id), Node::Extension(_)) {
+        if matches!(self.arena.kind(id), Node::Extension(_)) {
             return false;
         }
         let Some(owner) = self.arena.extension_of(id) else {
@@ -2974,17 +2958,15 @@ fn encode_code_span(content: &str) -> String {
 }
 
 /// Re-encodes a cleaned (entity-decoded, backslash-unescaped) info string so
-/// it parses back to the same value: backslashes double, entity-starting
-/// ampersands and edge whitespace become numeric references.
+/// it parses back to the same value: backslashes double, and entity-starting
+/// ampersands and line ends become numeric references. A parsed info string
+/// has no whitespace at its edges, however it was written.
 fn encode_info(info: &str) -> String {
     let mut out = String::with_capacity(info.len());
     for (index, c) in info.char_indices() {
         match c {
             '\\' => out.push_str("\\\\"),
             '&' => push_ampersand(info, index, &mut out),
-            ' ' | '\t' if index == 0 || index + c.len_utf8() == info.len() => {
-                out.push_str(if c == ' ' { "&#32;" } else { "&#9;" });
-            }
             '\n' => out.push_str("&#10;"),
             '\r' => out.push_str("&#13;"),
             _ => out.push(c),
@@ -3469,9 +3451,9 @@ fn push_tokens(arena: &Arena<'_>, id: NodeId, tokens: &mut Vec<Token>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Chain, mismatch};
+    use super::{Chain, encode_code_span, mismatch};
     use zmark_core::extension::Options;
-    use zmark_core::parser::parse_document;
+    use zmark_core::parser::{parse_document, parse_with};
 
     /// The blocks to write again are those between the ones that match
     /// from either end; where blocks came or went between two that match,
@@ -3495,6 +3477,38 @@ mod tests {
         assert_eq!(between("aa", "aaa"), Some((1, 2)));
         assert_eq!(between("aaa", "aa"), Some((2, 3)));
         assert_eq!(between("ab", "xab"), Some((0, 1)));
+    }
+
+    /// A code span's padding is there for a backtick at either edge, which
+    /// no parsed span has: its text keeps the padding it was written with.
+    #[test]
+    fn a_code_span_is_padded_for_a_backtick_at_either_edge() {
+        assert_eq!(encode_code_span("a`b"), "``a`b``");
+        assert_eq!(encode_code_span("`a"), "`` `a ``");
+        assert_eq!(encode_code_span("a`"), "`` a` ``");
+    }
+
+    /// A block that differs in any of its node's own values does not
+    /// match, but for the blank lines after front matter, which
+    /// the writer drops.
+    #[test]
+    fn blocks_match_only_when_their_values_do() {
+        let mut options = Options::new();
+        for extension in zmark_ext::by_name("all").expect("a built-in name") {
+            options.extension(extension);
+        }
+        let matches = |source: &str, written| {
+            mismatch(&parse_with(source, &options), written, &options).is_none()
+        };
+        assert!(matches("---\na\n---\n\n\nb", "---\na\n---\nb"));
+        assert!(!matches("---\na\n---\n", "---\nb\n---\n"));
+        assert!(matches("```a\n```\n", "~~~a\n~~~\n"));
+        assert!(!matches("```a\n```\n", "```b\n```\n"));
+        assert!(!matches("```a\n```\n", "```\n```\n"));
+        assert!(matches("- [x] a\n", "* [X] a\n"));
+        assert!(!matches("- [x] a\n", "- [ ] a\n"));
+        assert!(!matches("[[a|b]]", "[[c|b]]"));
+        assert!(!matches("$$a$$", "$$a $$"));
     }
 
     /// The canonical nesting a fully matched delimiter run of `total`

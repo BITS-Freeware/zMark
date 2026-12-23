@@ -387,6 +387,33 @@ const CHOSEN: &[&str] = &[
     "a\r\n> *******b****a*\r>\r> - c\r>   d\r",
     // A raw tag alone on its line opens a block.
     "<b>\\\n/",
+    // Links that angle brackets would change, and ones they would not.
+    "[![ab:c](ab:c)](/u) ![[ab:c](ab:c 't')](/u)",
+    "[a@b.cc](a@b.cc) ![[a@b.cc](a@b.cc)](/u)",
+    "!<ab:c>",
+    // Addresses that smart typography would change.
+    "<a--b@c.de> [a\\--b@c.de](mailto:a--b@c.de) [a..b@c.de](mailto:a..b@c.de)",
+    // Dollars inside display math.
+    "$$a $$b$$ $$$a$$b$$$",
+    // A backtick at one edge of a code span.
+    "`` `a `` `` a` ``",
+    // Raw HTML indented by a tab whose column moves.
+    "-  - a\n\n     \t<div>\n",
+    // A delimiter before whitespace that is written as a reference.
+    "a *&#9;\nb* _&#32;\n",
+    "a \\*&#10;b\\* c \\*&#32;&#10;d\\*",
+    // Blank lines in front matter.
+    "---\na\n  \n---\n\\\nb\n",
+    // A raw tag behind a task's box, which keeps it from opening a block.
+    "[a]: /u\n\n- [x] <b>\n- [ ] <!-- c -->b\n",
+    "- [x] [a]: /u\n  <b>\n",
+];
+
+/// The same for the options of [`copying_options`].
+const CHOSEN_COPIED: &[&str] = &[
+    // What an extension's own node puts beside the text around it.
+    "&[[a]]b;",
+    "a*[[b]]*c &%d% &==e==",
 ];
 
 /// Claims blocks the way an extension that renders core nodes itself
@@ -528,6 +555,9 @@ fn record() -> String {
     }
     for (case, source) in CHOSEN.iter().enumerate() {
         add("chosen", case, source, &all);
+    }
+    for (case, source) in CHOSEN_COPIED.iter().enumerate() {
+        add("chosen-copied", case, source, &copying);
     }
     record
 }

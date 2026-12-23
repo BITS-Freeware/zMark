@@ -21,6 +21,15 @@ fn options(name: &str) -> Options {
     options
 }
 
+/// The conformance kit's block containers, whose blocks the writer copies.
+fn options_of_containers() -> Options {
+    let manifest = include_str!("../../../conformance/behavior/block-containers/extension.toml");
+    let manifest = zmark_ext_loader::manifest::parse(manifest).expect("the manifest parses");
+    let mut options = Options::new();
+    options.extension(zmark_ext_loader::compile::compile(manifest));
+    options
+}
+
 /// Writes `source` every way the writer can, and checks that each
 /// written text renders the same HTML as the source.
 fn round_trips(name: &str, source: &str, options: &Options) {
@@ -269,6 +278,39 @@ fn definitions_before_a_description_go_bare_after_the_first() {
     round_trips("definitions before a description", &source, &all);
     let written = to_common_mark_unverified(&parse_with(&source, &all), &source, &all);
     assert!(written.contains(&format!("\n{quotes}[a]: /u\n[b]: /v\n{quotes}: c\n")));
+}
+
+/// The same for a block copied from the source: past the allowance a line
+/// the source leaves bare is written as it stands there, and the others
+/// keep their containers' prefixes.
+#[test]
+fn copied_lines_go_bare_only_where_the_source_leaves_them_bare() {
+    let options = options_of_containers();
+    let quotes = "> ".repeat(100);
+    // As many bytes and markers, spaced another way.
+    let uneven = format!("{}>>  ", "> ".repeat(98));
+    let copied = |lines: usize| {
+        format!(
+            "{quotes}::: frame\n{quotes}a\n{}{quotes}\n{uneven}b\n{quotes}:::\n",
+            "c\n".repeat(lines)
+        )
+    };
+    let write = |source: &str| {
+        round_trips("copied lines", source, &options);
+        to_common_mark_unverified(&parse_with(source, &options), source, &options)
+    };
+    let short = write(&copied(350));
+    assert_eq!(short.matches(&format!("{quotes}c\n")).count(), 350);
+    let long = write(&copied(500));
+    let bare = long.lines().filter(|&line| line == "c").count();
+    assert!((80..120).contains(&bare), "{bare} bare lines");
+    let blank = quotes.trim_end();
+    assert!(
+        long.contains(&format!("\nc\n{blank}\n{quotes}b\n{quotes}:::\n"))
+            || long.contains(&format!("\nc\n{quotes}\n{quotes}b\n{quotes}:::\n")),
+        "{}",
+        &long[long.len() - 1000..]
+    );
 }
 
 /// And the time stays in proportion too.
