@@ -849,7 +849,7 @@ impl<'a, 's> Writer<'a, 's> {
             frame.lp
         };
         frame.written += 1;
-        let adjacency = if index > 0 { frame.prev_marker } else { None };
+        let adjacency = frame.prev_marker;
         if index > 0 {
             self.floor = arena.span(ids[index - 1]).end;
         }
@@ -1019,7 +1019,6 @@ impl<'a, 's> Writer<'a, 's> {
         }
         let arena = self.arena;
         match arena.kind(id) {
-            Node::Document => {}
             Node::BlockQuote => {
                 if arena.children(id).is_empty() {
                     // An empty quote still has to exist after re-parsing.
@@ -1166,7 +1165,7 @@ impl<'a, 's> Writer<'a, 's> {
                     }
                 }
             },
-            // Leaf inline kinds never appear at block level; render them as
+            // The other kinds never appear at block level; render them as
             // a one-line paragraph so nothing is silently dropped.
             _ => {
                 let mut body = String::new();

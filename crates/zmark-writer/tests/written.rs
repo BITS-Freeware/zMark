@@ -377,6 +377,16 @@ const CHOSEN: &[&str] = &[
     "- > a\n  -\n     <div>\n",
     "+ *\n  +\n         <div>\n",
     "+ * +\n         <div>\n",
+    // A third bullet with nothing after it on its line.
+    "- - +\n       <div>\n",
+    "- - +\n      - [ ] a\n",
+    // The marker of a list beside one that only a copy keeps.
+    "1. *******b****a*\n\n1) b\n",
+    "- *******b****a*\n\n+ b\n",
+    // A copy of lines that end in carriage returns.
+    "a\r\n> *******b****a*\r>\r> - c\r>   d\r",
+    // A raw tag alone on its line opens a block.
+    "<b>\\\n/",
 ];
 
 /// Claims blocks the way an extension that renders core nodes itself
