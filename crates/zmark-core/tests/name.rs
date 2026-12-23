@@ -13,6 +13,7 @@ fn static_and_shared_names_with_the_same_text_agree() {
     assert_eq!(fixed, shared);
     assert_eq!(fixed.as_str(), "cell");
     assert_eq!(&*shared, "cell");
+    assert_eq!(AsRef::<str>::as_ref(&shared), "cell");
     assert_eq!(format!("{fixed} {shared:?}"), "cell \"cell\"");
     assert_eq!(String::from(shared.clone()), "cell");
     assert!(fixed == "cell" && "cell" == fixed && fixed == *"cell");

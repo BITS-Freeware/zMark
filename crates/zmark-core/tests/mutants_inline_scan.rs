@@ -11,6 +11,7 @@ use zmark_core::arena::NodeId;
 use zmark_core::basic_html::render_with;
 use zmark_core::extension::{Extension, Options};
 use zmark_core::node::Node;
+use zmark_core::normalize_code;
 use zmark_core::parser::parse_with;
 
 fn html_of(src: &str) -> String {
@@ -412,4 +413,49 @@ fn disabled_link_close_bracket_text_covers_one_byte() {
     let (slice, span) = span_of(src, &doc, last);
     assert_eq!(slice, " d]");
     assert_eq!(span, (9, 12));
+}
+
+#[test]
+fn a_run_of_1000_backticks_opens_a_code_span() {
+    // The longest run that is not literal text.
+    let ticks = "`".repeat(1000);
+    let src = format!("{ticks}x{ticks}\n");
+    assert_eq!(html_of(&src), "<p><code>x</code></p>\n");
+}
+
+#[test]
+fn parentheses_nest_32_deep_in_a_bare_destination() {
+    let nested = |depth: usize| format!("{}{}", "(".repeat(depth), ")".repeat(depth));
+    let inside = nested(32);
+    assert_eq!(
+        html_of(&format!("[a]({inside})\n")),
+        format!("<p><a href=\"{inside}\">a</a></p>\n")
+    );
+    let beyond = nested(33);
+    assert_eq!(
+        html_of(&format!("[a]({beyond})\n")),
+        format!("<p>[a]({beyond})</p>\n")
+    );
+}
+
+#[test]
+fn code_content_reads_every_line_ending_as_one_space() {
+    for line_end in ["\n", "\r", "\r\n"] {
+        let content = format!("{line_end}a{line_end}{line_end}b{line_end}");
+        assert_eq!(normalize_code(&content), "a  b", "{line_end:?}");
+        assert_eq!(normalize_code(line_end), " ", "{line_end:?}");
+    }
+}
+
+#[test]
+fn an_image_marker_that_marks_nothing_is_text() {
+    let src = "a![b";
+    let doc = parse_with(src, &Options::new());
+    assert_eq!(only_text(src, &doc), (src.to_owned(), (0, 4)));
+}
+
+#[test]
+fn a_paragraph_of_whitespace_alone_holds_no_text() {
+    let doc = parse_with("\u{b}", &Options::new());
+    assert!(doc.arena.children(paragraph(&doc)).is_empty());
 }

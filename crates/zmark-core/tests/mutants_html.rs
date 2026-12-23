@@ -8,9 +8,11 @@
 use std::sync::Arc;
 
 use zmark_core::basic_html::{render, render_with};
-use zmark_core::extension::{CodeHighlighter, Options};
+use zmark_core::extension::{
+    AttrValue, CodeHighlighter, CoreNode, Extension, Options, OverrideChildren,
+};
 use zmark_core::node::{CodeBlockData, Node};
-use zmark_core::parser::parse_document as parse;
+use zmark_core::parser::{parse_document as parse, parse_with};
 use zmark_core::span::Span;
 
 #[test]
@@ -71,4 +73,45 @@ fn an_info_string_with_an_empty_first_word_offers_no_language() {
         render_with(&document, &options),
         "<pre><code class=\"language-\">x\n</code></pre>\n"
     );
+}
+
+/// Writes an image as its description's plain text.
+struct Described;
+
+impl Extension for Described {
+    fn name(&self) -> &str {
+        "described"
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        vec!["link".to_owned()]
+    }
+
+    fn render_kind(
+        &self,
+        node: &CoreNode<'_>,
+        _: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        let alt = node.attrs.iter().find(|(name, _)| name == "alt");
+        let Some((_, AttrValue::Str(alt))) = alt else {
+            return false;
+        };
+        out.push_str(&format!("({alt})"));
+        true
+    }
+}
+
+#[test]
+fn an_image_hook_gets_the_whole_description_as_text() {
+    let mut options = Options::new();
+    options.extension(Arc::new(Described));
+    for (source, expected) in [
+        ("![a `` `b` `` *c*<i>](u)\n", "<p>(a `b` c<i>)</p>\n"),
+        ("![a\nb  \nc\\\nd](u)\n", "<p>(a b c d)</p>\n"),
+        ("![a ![b `c`](v)](u)\n", "<p>(a b c)</p>\n"),
+    ] {
+        let html = render_with(&parse_with(source, &options), &options);
+        assert_eq!(html, expected, "{source:?}");
+    }
 }

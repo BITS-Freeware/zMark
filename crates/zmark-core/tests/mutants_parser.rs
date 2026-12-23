@@ -242,6 +242,9 @@ fn pre_table_cell_unescapes_pipes_and_trims() {
         "|é b",
         "the escape must become a literal pipe, not stay escaped or vanish"
     );
+    // The pipe stands for the one after the backslash.
+    let text = doc.arena.children(children[0])[0];
+    assert_eq!(doc.arena.span(text).start, 1);
     // The converted node keeps its identity as the block that follows.
     assert_eq!(
         exts[0].0, children[1],

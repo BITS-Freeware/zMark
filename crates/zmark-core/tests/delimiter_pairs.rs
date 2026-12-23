@@ -125,7 +125,8 @@ impl Piece {
 fn split(text: &str) -> Vec<Piece> {
     let chars: Vec<char> = text.chars().collect();
     let skipped = |c: &&char| **c == '~' || **c == '^';
-    let punctuation = |c: char| c.is_ascii_punctuation();
+    let space = |c: char| matches!(c, ' ' | '\u{a0}' | '\u{2003}');
+    let punctuation = |c: char| c.is_ascii_punctuation() || "«€😀".contains(c);
     let mut pieces = Vec::new();
     let mut at = 0;
     while at < chars.len() {
@@ -143,9 +144,9 @@ fn split(text: &str) -> Vec<Piece> {
         let after = chars[at..].iter().find(|c| !skipped(c));
         let (before, after) = (*before.unwrap_or(&' '), *after.unwrap_or(&' '));
         let left_flanking =
-            after != ' ' && (!punctuation(after) || before == ' ' || punctuation(before));
+            !space(after) && (!punctuation(after) || space(before) || punctuation(before));
         let right_flanking =
-            before != ' ' && (!punctuation(before) || after == ' ' || punctuation(after));
+            !space(before) && (!punctuation(before) || space(after) || punctuation(after));
         let (opens, closes) = match ch {
             '_' => (
                 left_flanking && (!right_flanking || punctuation(before)),
@@ -206,7 +207,7 @@ fn opener_of(pieces: &[Piece], closer: usize) -> Option<usize> {
 }
 
 fn expected(text: &str) -> String {
-    let mut pieces = split(text.trim_end());
+    let mut pieces = split(text.trim_end_matches(' '));
     let mut at = 0;
     while at < pieces.len() {
         let Piece::Run {
@@ -320,7 +321,21 @@ fn an_extensions_runs_pair_with_their_own_kind() {
 fn quotes_pair_and_let_emphasis_cross_them() {
     check(&["a", " ", "'", "*"], 8);
     check(&["a", " ", "'", "\"", "~"], 6);
+    check(&["a", " ", "'", "\"", "_"], 7);
     check(&["a", " ", "'", ".", "(", ")", "[", "]"], 5);
+}
+
+/// Characters of two, three, and four bytes: a letter, a space, and a
+/// punctuation mark or symbol of each length there is one of.
+#[test]
+fn every_character_flanks_as_its_class_says() {
+    let characters = ["é", "\u{a0}", "«", "語", "\u{2003}", "€", "\u{1d41a}", "😀"];
+    for run in ["*", "_", "~", "'"] {
+        for character in characters {
+            check(&["a", ".", run, character], 5);
+        }
+        check(&[&characters[..], &[run]].concat(), 4);
+    }
 }
 
 /// The flanking rules remember a long stretch they looked past, and

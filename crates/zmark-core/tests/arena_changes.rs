@@ -4,7 +4,7 @@
 use std::borrow::Cow;
 
 use zmark_core::arena::{Arena, NodeId};
-use zmark_core::extension::AttrValue;
+use zmark_core::extension::{AttrValue, Name};
 use zmark_core::node::Node;
 use zmark_core::span::Span;
 
@@ -163,4 +163,37 @@ fn released_subtrees_hold_nothing_and_compacting_drops_them() {
     for &text in &texts {
         assert_eq!(arena.parent(text), Some(kids[0]));
     }
+}
+
+#[test]
+fn a_nodes_attributes_are_replaced_as_a_whole() {
+    let (mut arena, _, [para, other], _) = tree();
+    let list = |names: &[&'static str]| -> Vec<(Name, AttrValue)> {
+        let attr = |name: &&'static str| (Name::from_static(name), AttrValue::Bool(true));
+        names.iter().map(attr).collect()
+    };
+    arena.track_changes();
+    arena.set_attrs(para, list(&["b", "a"]));
+    assert_eq!(arena.attrs(para), list(&["b", "a"]));
+    arena.set_attrs(para, list(&["c"]));
+    assert_eq!(arena.attrs(para), list(&["c"]));
+    arena.set_attrs(other, list(&[]));
+    assert_eq!(arena.take_changes(), [para]);
+    arena.set_attrs(para, list(&[]));
+    assert!(arena.attrs(para).is_empty());
+}
+
+#[test]
+fn an_extension_owns_a_node_up_to_the_last_index() {
+    let (mut arena, _, [para, _], _) = tree();
+    let last = u32::MAX as usize - 2;
+    arena.set_extension(para, last);
+    assert_eq!(arena.extension_of(para), Some(last));
+}
+
+#[test]
+#[should_panic(expected = "cannot own a node")]
+fn an_extension_past_the_last_index_owns_nothing() {
+    let (mut arena, _, [para, _], _) = tree();
+    arena.set_extension(para, u32::MAX as usize - 1);
 }

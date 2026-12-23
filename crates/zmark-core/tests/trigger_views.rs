@@ -282,3 +282,60 @@ fn a_link_that_rewinds_into_a_character_covers_all_of_it() {
     };
     assert_eq!(text, "é&nGt;~");
 }
+
+/// The views are of the cursor's line also after the hook took bytes,
+/// up to and with the end of the line it is on.
+#[test]
+fn the_views_follow_what_the_hook_takes() {
+    let seen: Log<(usize, String, usize, String)> = Arc::default();
+    let log = seen.clone();
+    let options = with_hook(b"~", move |ctx| {
+        let text = |bytes: &[u8]| String::from_utf8(bytes.to_vec()).unwrap();
+        for _ in 0..2 {
+            let line = ctx.line();
+            log.lock().unwrap().push((
+                ctx.position(),
+                line.text.to_owned(),
+                line.column,
+                text(ctx.rest_of_line()),
+            ));
+            ctx.emit_text(ctx.rest_of_line().len(), String::new());
+        }
+    });
+    let _ = parse_with("ab~cd\nef", &options);
+    let line = || "ab~cd".to_owned();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [
+            (2, line(), 2, "~cd".to_owned()),
+            (5, line(), 5, String::new())
+        ]
+    );
+}
+
+/// A run scanned where the trigger is already taken is empty, and leaves
+/// the text around it as it is.
+#[test]
+fn an_empty_run_joins_no_text() {
+    let options = with_hook(b"~", |ctx| {
+        ctx.emit_text(1, "~".to_owned());
+        let run = ctx.scan_run();
+        assert_eq!((run.length, run.can_open, run.can_close), (0, false, false));
+        ctx.push_delim(&run, "run");
+    });
+    let document = parse_with("a~b", &options);
+    let paragraph = document.arena.children(document.root)[0];
+    let texts: Vec<(&str, usize, usize)> = document
+        .arena
+        .children(paragraph)
+        .iter()
+        .map(|&id| match document.arena.kind(id) {
+            Node::Text(text) => {
+                let span = document.arena.span(id);
+                (text.as_ref(), span.start, span.end)
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(texts, [("a~", 0, 2), ("", 2, 2), ("b", 2, 3)]);
+}

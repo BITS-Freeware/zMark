@@ -1372,3 +1372,56 @@ fn inline_trigger_emit_link_text_covers_the_span_from_rewind() {
     assert!(matches!(doc.arena.kind(kids[2]), Node::Text(t) if t.as_ref() == "q"));
     assert_eq!(span(kids[2]), (14, 15));
 }
+
+/// Puts a paragraph with a text of its own in place of a `@@` line.
+struct Written(String);
+
+impl Extension for Written {
+    fn name(&self) -> &str {
+        "written"
+    }
+
+    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        if ctx.line() == b"@@" {
+            let node = ctx.open_extension("written".to_owned(), Box::new(()));
+            let text = Node::Text(Cow::Owned(self.0.clone()));
+            let paragraph = ctx.arena().alloc(Node::Paragraph, Span::empty(0));
+            let text = ctx.arena().alloc(text, Span::empty(0));
+            ctx.arena().push_child(paragraph, text);
+            ctx.arena().push_child(node, paragraph);
+        }
+    }
+}
+
+/// Text an extension writes can hold what no paragraph's text does: any
+/// line end, and spaces at the start of a line.
+#[test]
+fn a_break_in_an_extensions_text_takes_its_whole_line_end() {
+    for line_end in ["\n", "\r", "\r\n"] {
+        for (before, soft) in [("a", true), ("a ", true), ("a  ", false), ("a\\", false)] {
+            for after in ["b", "  b", "\tb"] {
+                let text = format!("{before}{line_end}{after}");
+                let mut options = Options::new();
+                options.extension(Arc::new(Written(text.clone())));
+                let doc = parse_with("@@\n", &options);
+                let written = doc.arena.children(doc.root)[0];
+                let paragraph = doc.arena.children(written)[0];
+                let kinds: Vec<&Node<'_>> = doc
+                    .arena
+                    .children(paragraph)
+                    .iter()
+                    .map(|&id| doc.arena.kind(id))
+                    .collect();
+                assert!(
+                    matches!(
+                        kinds[..],
+                        [Node::Text(a), Node::SoftBreak | Node::HardBreak, Node::Text(b)]
+                            if a == "a" && b == "b"
+                    ),
+                    "{text:?} gives {kinds:?}"
+                );
+                assert_eq!(matches!(kinds[1], Node::SoftBreak), soft, "{text:?}");
+            }
+        }
+    }
+}
