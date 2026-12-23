@@ -16,6 +16,8 @@
 //! wiki's percent-encoded target, and one `{name}` slot per declared
 //! attribute the node carries — absent attributes render empty.
 
+use std::collections::{HashMap, HashSet};
+
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
     AttrValue, ExtNode, Extension, InlineBracketCtx, InlineTriggerCtx, KindDecl, Name,
@@ -305,11 +307,7 @@ impl Extension for InlineTier {
         if self.spans.iter().all(|span| span.multiline) {
             return;
         }
-        let mut violations: Vec<(NodeId, String, String)> = Vec::new();
-        collect_violations(ctx.arena, ctx.root, &self.spans, &mut violations);
-        for (id, open, close) in violations {
-            unwrap_span(ctx.arena, id, &open, &close);
-        }
+        unwrap_violations(ctx.arena, ctx.root, &self.spans);
     }
 
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
@@ -423,65 +421,67 @@ fn decoded_char(bytes: &[u8]) -> Option<char> {
     std::str::from_utf8(bytes.get(..len)?).ok()?.chars().next()
 }
 
-/// Collects the multiline-off span nodes whose content crossed a soft
-/// break, paired with the delimiter texts to restore, walking the tree
-/// iteratively so deep trees cannot overflow the stack.
-fn collect_violations(
-    arena: &Arena<'_>,
-    root: NodeId,
-    spans: &[SpanRule],
-    out: &mut Vec<(NodeId, String, String)>,
-) {
-    let mut work: Vec<NodeId> = vec![root];
-    while let Some(id) = work.pop() {
-        for child in arena.children(id) {
-            if let Node::Extension(ext) = arena.kind(*child) {
-                if let Some(span) = spans
-                    .iter()
-                    .find(|span| !span.multiline && span.kind == ext.kind)
-                {
-                    if subtree_has_softbreak(arena, *child) {
-                        out.push((*child, span.open.clone(), span.close.clone()));
-                    }
-                }
+/// Replaces each multiline-off span whose content crossed a soft break
+/// with its delimiters as literal text around its children: the opener
+/// and closer the machinery consumed reappear as text, the span's inline
+/// content stays.
+///
+/// Each node is visited a fixed number of times and each child list is
+/// rebuilt once, however many spans one paragraph holds and however
+/// deeply they nest (decision 0094).
+fn unwrap_violations(arena: &mut Arena<'_>, root: NodeId, spans: &[SpanRule]) {
+    // Every node before its children, so that the reverse order has
+    // each node's subtree settled before the node.
+    let mut order: Vec<NodeId> = vec![root];
+    let mut at = 0;
+    while let Some(&id) = order.get(at) {
+        order.extend_from_slice(arena.children(id));
+        at += 1;
+    }
+    let mut broken: HashSet<NodeId> = HashSet::new();
+    let mut unwrap: HashMap<NodeId, &SpanRule> = HashMap::new();
+    for &id in order.iter().rev() {
+        if !matches!(arena.kind(id), Node::SoftBreak) && !broken.contains(&id) {
+            continue;
+        }
+        if let Some(parent) = arena.parent(id) {
+            broken.insert(parent);
+        }
+        if let Node::Extension(ext) = arena.kind(id) {
+            if let Some(span) = spans
+                .iter()
+                .find(|span| !span.multiline && span.kind == ext.kind)
+            {
+                unwrap.insert(id, span);
             }
-            work.push(*child);
         }
     }
-}
-
-/// Whether the inline subtree under `id` holds a soft break.
-fn subtree_has_softbreak(arena: &Arena<'_>, id: NodeId) -> bool {
-    let mut work: Vec<NodeId> = arena.children(id).to_vec();
-    while let Some(current) = work.pop() {
-        match arena.kind(current) {
-            Node::SoftBreak => return true,
-            Node::Text(_) | Node::CodeSpan(_) | Node::InlineHtml(_) | Node::HardBreak => {}
-            _ => work.extend(arena.children(current).iter().copied()),
+    for &parent in &order {
+        if unwrap.contains_key(&parent)
+            || !arena
+                .children(parent)
+                .iter()
+                .any(|child| unwrap.contains_key(child))
+        {
+            continue;
         }
+        let mut rebuilt = Vec::new();
+        let mut work = arena.take_children(parent);
+        work.reverse();
+        while let Some(id) = work.pop() {
+            let Some(span) = unwrap.get(&id) else {
+                rebuilt.push(id);
+                continue;
+            };
+            let delimiter = |arena: &mut Arena<'_>, text: &str| {
+                arena.alloc(Node::Text(text.to_owned().into()), Span::empty(0))
+            };
+            rebuilt.push(delimiter(arena, &span.open));
+            work.push(delimiter(arena, &span.close));
+            work.extend(arena.take_children(id).into_iter().rev());
+        }
+        arena.set_children(parent, rebuilt);
     }
-    false
-}
-
-/// Replaces one span node with its delimiters as literal text around
-/// the node's children: the opener and closer the machinery consumed
-/// reappear as text, the span's inline content stays.
-fn unwrap_span(arena: &mut Arena<'_>, id: NodeId, open: &str, close: &str) {
-    let Some(parent) = arena.parent(id) else {
-        return;
-    };
-    let Some(index) = arena.children(parent).iter().position(|child| *child == id) else {
-        return;
-    };
-    let children: Vec<NodeId> = arena.children(id).to_vec();
-    arena.remove_child(parent, index);
-    let open_id = arena.alloc(Node::Text(open.to_owned().into()), Span::empty(0));
-    arena.insert_child(parent, index, open_id);
-    for (offset, child) in children.iter().enumerate() {
-        arena.insert_child(parent, index + 1 + offset, *child);
-    }
-    let close_id = arena.alloc(Node::Text(close.to_owned().into()), Span::empty(0));
-    arena.insert_child(parent, index + 1 + children.len(), close_id);
 }
 
 /// The substitution for one declared attribute's `{name}` slot: the

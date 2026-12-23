@@ -84,6 +84,27 @@ fn missing_spec_md_declines() {
     );
 }
 
+/// A `spec.md` past the format's 4 MiB declines, from a directory and
+/// from memory; one of exactly that size loads.
+#[test]
+fn an_oversized_spec_md_declines() {
+    let limit = 4 * 1024 * 1024;
+    let mut spec = "# sample\n".to_owned();
+    spec.push_str(&"x".repeat(limit - spec.len()));
+    package::load_from_memory(MANIFEST, &spec).expect("a spec of the limit's size loads");
+    spec.push('x');
+    let expected = "spec.md: 4194305 bytes exceeds the limit of 4194304 bytes (4 MiB)";
+    let error = package::load_from_memory(MANIFEST, &spec).expect_err("one byte more must fail");
+    assert_eq!(error.message, expected);
+
+    let dir = temp_dir("bigspec");
+    std::fs::write(dir.join("extension.toml"), MANIFEST).expect("write manifest");
+    std::fs::write(dir.join("spec.md"), &spec).expect("write spec");
+    let error = package::load(&dir).expect_err("one byte more must fail");
+    remove(&dir);
+    assert_eq!(error.message, expected);
+}
+
 /// A complete tier-1 package loads: the manifest, the extension object
 /// and the root path all round-trip, and the debug output names them.
 #[test]

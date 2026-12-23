@@ -95,6 +95,8 @@ Rules the loader enforces:
   type-checked against the declaration.
 - The manifest is at most 64 KiB; a package holds at most 64 kinds and
   at most 256 behavior entries.
+- `[wasm] path` names a file of the package: relative to it, with `/`
+  between its parts and no `..`, whatever the platform.
 
 ## Hooks
 
@@ -365,7 +367,15 @@ this section describes its shape and the rules around it.
   with loader caps of 1e9 fuel and 256 pages). Running out of either
   is a defined error carrying the hook's name, surfaced as a parse
   problem with a source span — never a hang or an abort the host
-  cannot report.
+  cannot report. The memory limit covers all the component's memories
+  and tables together, and one call returns no more data than it.
+- A parse, or a render, also has a budget over all its calls: a hundred
+  times the per-call fuel, and sixteen times the memory limit of
+  returned data, plus an allowance for each call (100,000 fuel and 100
+  for each byte passed in; 4 KiB and four times those bytes of output).
+  A hook that reads its input and answers stays inside its allowance, so
+  only a component that works near its limits on call after call meets
+  the budget (decision 0095).
 - The sandbox gets no imports beyond the interface: no file system,
   no network, no clock, no randomness. Extensions see only the bytes
   and state the hooks hand them.
@@ -383,7 +393,13 @@ this section describes its shape and the rules around it.
   which stays whole after the claimed node.
 - Hooks' state is the component's own memory, per parse; the engine
   holds an opaque store handle across a document's calls and drops it
-  after.
+  after. Documents parsed at the same time each have their own. `render`
+  runs in an instance of its own for each render, after `init`, so it
+  sees no memory the parse hooks wrote: what it needs travels in the
+  node's attributes (decision 0093).
+- A hook that fails ends the component's part in that parse or render:
+  the document continues without it, the host reports the error, and
+  the next document starts with a fresh instance.
 - `render` returns the HTML for its node kinds given the children's
   rendered HTML (and per-child kind information), as the declarative
   templates do.
@@ -494,7 +510,7 @@ The extension's examples, in the CommonMark example format:
    binary, exports the world's required functions, and its kinds
    match the manifest.
 4. Conflict check against the other extensions loaded in the same
-   session (names, kinds, options).
+   session (names, kinds, declared `conflicts`).
 5. Run `spec.md` through the engine with the extension loaded.
 
 Messages are one line each: what failed, which key or example, and
@@ -540,5 +556,9 @@ normative:
 | options | 32 |
 | attribute lists per document | unbounded (per-list 32 entries) |
 | wasm fuel | 1e9 (loader cap; the manifest may ask for less) |
-| wasm memory | 256 pages (loader cap; the manifest may ask for less) |
+| wasm memory | 256 pages (loader cap; the manifest may ask for less), over all memories and tables |
+| wasm fuel per parse or render | 100 × the per-call limit, and an allowance per call |
+| wasm output per call | the memory limit |
+| wasm output per parse or render | 16 × the memory limit, and an allowance per call |
+| memories, tables, core instances per component | 16, 64, 256 |
 | spec.md size | 4 MiB |

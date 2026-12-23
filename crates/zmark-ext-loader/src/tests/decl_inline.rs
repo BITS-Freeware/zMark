@@ -505,3 +505,55 @@ fn template_unknown_slot_stays_literal() {
         "<p><mark>x{unknown}</mark></p>\n"
     );
 }
+
+/// Spans that crossed a line unwrap at every depth, in place, while the
+/// ones between them that did not keep their markup.
+#[test]
+fn single_line_spans_unwrap_inside_each_other() {
+    let manifest = manifest(
+        vec![kind("mark"), kind("del")],
+        vec![
+            span_lines("mark", "==", "==", MARK, false),
+            span_lines("del", "~~", "~~", DEL, false),
+        ],
+    );
+    assert_eq!(
+        render(&manifest, "x ==a ~~b\nc~~ ~~d~~== *~~e\nf~~* ==g=="),
+        "<p>x ==a ~~b\nc~~ <del>d</del>== <em>~~e\nf~~</em> <mark>g</mark></p>\n"
+    );
+}
+
+/// Many spans that crossed a line, side by side or nested, unwrap in
+/// time proportional to their number (decision 0094).
+#[test]
+fn many_crossing_spans_unwrap_in_linear_time() {
+    let manifest = manifest(
+        vec![kind("mark"), kind("del")],
+        vec![
+            span_lines("mark", "==", "==", MARK, false),
+            span_lines("del", "~~", "~~", DEL, false),
+        ],
+    );
+    let timed = |source: &str| {
+        (0..5)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let _ = render(&manifest, source);
+                start.elapsed()
+            })
+            .min()
+            .expect("five runs")
+    };
+    let wide = |n: usize| "==a\nb== ".repeat(n);
+    let deep = |n: usize| format!("{}\n{}", "==a ~~b ".repeat(n / 2), " b~~ a==".repeat(n / 2));
+    for (name, small, big) in [
+        ("side by side", wide(1_000), wide(10_000)),
+        ("nested", deep(1_000), deep(10_000)),
+    ] {
+        let (small, big) = (timed(&small), timed(&big));
+        assert!(
+            big.as_secs_f64() < 25.0 * small.as_secs_f64().max(1e-6),
+            "{name}: {small:?} for 1,000, {big:?} for 10,000"
+        );
+    }
+}

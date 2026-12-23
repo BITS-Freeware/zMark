@@ -621,3 +621,102 @@ fn list_without_target_stays_text() {
     let out = html("{: .x}\n", &attr_manifest());
     assert_eq!(out, "<p>{: .x}</p>\n");
 }
+
+/// Lists keep to their order: each spent line adds to the block before
+/// it, a list line inside a paragraph to that paragraph, and one with
+/// nothing before it stays text.
+#[test]
+fn lists_attach_in_order() {
+    let manifest = attr_manifest();
+    let source = "{: .z}\n\na\n{: .b #i}\n\n{: .c #j k=1}\n\n{: .d k=2}\n\n> {: .e}\n\n{: .f}\n";
+    let document = parsed(source, &manifest);
+    let blocks = document.arena.children(document.root);
+    assert_eq!(blocks.len(), 3, "the spent lines are gone");
+    assert_eq!(attr(&document, blocks[0], "class"), None);
+    assert_eq!(attr(&document, blocks[1], "class"), Some("b c d"));
+    assert_eq!(attr(&document, blocks[1], "id"), Some("j"));
+    assert_eq!(attr(&document, blocks[1], "k"), Some("2"));
+    assert_eq!(attr(&document, blocks[2], "class"), Some("f"));
+    assert_eq!(
+        rendered(&document, &manifest),
+        "<p>{: .z}</p>\n<p>a</p>\n<blockquote>\n<p>{: .e}</p>\n</blockquote>\n"
+    );
+}
+
+/// Several spans in one paragraph, one inside another, each take their
+/// own list and leave the text after it.
+#[test]
+fn lists_attach_to_each_span() {
+    let manifest = attr_manifest();
+    let document = parsed("==a=={:.b} ==c=={:.d}x *==e=={: k=1 .f}*\n", &manifest);
+    let mut classes = Vec::new();
+    let mut stack = vec![document.root];
+    while let Some(id) = stack.pop() {
+        if matches!(
+            document.arena.kind(id),
+            zmark_core::node::Node::Extension(_)
+        ) {
+            classes.push(attr(&document, id, "class"));
+        }
+        stack.extend(document.arena.children(id).iter().rev());
+    }
+    assert_eq!(classes, [Some("b"), None, Some("f")]);
+    assert_eq!(
+        rendered(&document, &manifest),
+        "<p><mark>a</mark> <mark>c</mark>{:.d}x <em><mark>e</mark></em></p>\n"
+    );
+}
+
+/// The least of five times to parse and render `source`.
+fn timed(source: &str, manifest: &Manifest) -> std::time::Duration {
+    (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let _ = html(source, manifest);
+            start.elapsed()
+        })
+        .min()
+        .expect("five runs")
+}
+
+/// Many lists, in one container, on one block or in one paragraph, take
+/// time in proportion to their number: ten times the input takes far less
+/// than the hundred times a pass that searched the siblings for each
+/// would (decision 0094).
+#[test]
+fn many_attribute_lists_scale_linearly() {
+    let manifest = attr_manifest();
+    /// Builds a family's input at a size.
+    type Build = fn(usize) -> String;
+    let families: [(&str, Build); 4] = [
+        ("a list for each paragraph", |n| "a\n\n{: .b}\n\n".repeat(n)),
+        ("classes on one block", |n| {
+            format!("a\n\n{}", "{: .b}\n\n".repeat(n))
+        }),
+        ("attributes on one block", |n| {
+            let name = |mut at: usize| {
+                let mut name = String::new();
+                for _ in 0..5 {
+                    name.push(char::from(b'a' + (at % 26) as u8));
+                    at /= 26;
+                }
+                name
+            };
+            let lists: String = (0..n)
+                .map(|at| format!("{{: {}=1}}\n\n", name(at)))
+                .collect();
+            format!("a\n\n{lists}")
+        }),
+        ("a list for each span", |n| "==a=={:.b} ".repeat(n)),
+    ];
+    for (name, build) in families {
+        let (small, big) = (
+            timed(&build(1_000), &manifest),
+            timed(&build(10_000), &manifest),
+        );
+        assert!(
+            big.as_secs_f64() < 25.0 * small.as_secs_f64().max(1e-6),
+            "{name}: {small:?} for 1,000, {big:?} for 10,000"
+        );
+    }
+}

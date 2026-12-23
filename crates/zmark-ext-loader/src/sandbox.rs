@@ -22,7 +22,14 @@
 //!   a source span — never a hang.
 //! - A memory limit, from the manifest's `[wasm] memory_pages` with a
 //!   loader cap of 256 pages (16 MiB), enforced on every allocation the
-//!   component makes, including at instantiation.
+//!   component makes, including at instantiation. It covers all of the
+//!   component's memories and tables together, and it also bounds what
+//!   one hook call returns.
+//! - A budget for the whole parse or render, a hundred calls' fuel and
+//!   sixteen times the memory limit of returned data, with a small
+//!   allowance for each call on top (see `Budget`), so an extension
+//!   that stays just inside the per-call limits cannot hold a long
+//!   document's parse for hours or fill the host's memory with it.
 //! - Per-parse state. The engine holds one [`SandboxInstance`] across a
 //!   document's hook calls and drops it after; the component's state
 //!   lives in its own instance memory and outlives nothing.
@@ -44,7 +51,7 @@ use std::path::Path;
 
 use wasmtime::component::types::ComponentItem;
 use wasmtime::component::{Component, Func, Instance, Linker, Val};
-use wasmtime::{Config, Engine, Store, StoreLimits, StoreLimitsBuilder, Trap};
+use wasmtime::{Config, Engine, ResourceLimiter, Store, Trap};
 
 use crate::types::{KindEntry, OptionValue};
 
@@ -60,6 +67,34 @@ const MEMORY_PAGES_CAP: u32 = 256;
 
 /// A WebAssembly page's size in bytes.
 const PAGE_SIZE: u64 = 65_536;
+
+/// How many of a component's memories, tables, and core instances one
+/// store may hold. A component from the usual tools has one memory, a
+/// table or two, and a handful of instances; each costs the host some
+/// bookkeeping and address space even when it is empty.
+const MAX_MEMORIES: usize = 16;
+const MAX_TABLES: usize = 64;
+const MAX_INSTANCES: usize = 256;
+
+/// How many times its per-call fuel a component may use over one parse
+/// or render, before the allowance each call adds.
+const RUN_CALLS: u64 = 100;
+
+/// The fuel each call adds to the run's budget, plain and for each byte
+/// it hands the component: several times what a hook that looks at its
+/// input and answers uses, so that a long document never spends the
+/// budget by its length alone.
+const CALL_FUEL: u64 = 100_000;
+const CALL_FUEL_PER_BYTE: u64 = 100;
+
+/// How many times its memory limit a component may return over one parse
+/// or render, before the allowance each call adds.
+const RUN_OUTPUTS: usize = 16;
+
+/// The bytes each call adds to what the run may return, plain and for
+/// each byte it hands the component.
+const CALL_OUTPUT: usize = 4096;
+const CALL_OUTPUT_PER_BYTE: usize = 4;
 
 /// The name the world exports the hooks interface under. A component
 /// built against the world names its export with the interface's id.
@@ -90,30 +125,21 @@ impl SandboxError {
     }
 
     /// Maps a wasmtime error from a hook call onto the sandbox's error
-    /// shape, naming fuel and memory exhaustion specifically: those are
-    /// the two defined limit errors, everything else is the trap or
-    /// failure wasmtime reports.
+    /// shape, naming the limits a component can run into specifically;
+    /// everything else is the trap or failure wasmtime reports.
     fn from_call(hook: &str, err: wasmtime::Error) -> Self {
-        if let Some(trap) = err.downcast_ref::<Trap>() {
-            if matches!(trap, Trap::OutOfFuel) {
-                return SandboxError::new(hook, "fuel exhausted");
-            }
-            return SandboxError::new(hook, trap.to_string());
+        if let Some(over) = err.downcast_ref::<OverLimit>() {
+            return SandboxError::new(hook, format!("memory limit exceeded: {over}"));
         }
-        // The store limiter rejects growth with its own error, not a
-        // trap, when a component allocates past its memory limit; the
-        // reason sits deeper in the error chain than the top-level
-        // backtrace text, so the chain is searched for it.
-        let top = err.to_string();
-        let mut cause: Option<&(dyn std::error::Error + 'static)> = err.source();
-        while let Some(current) = cause {
-            let message = current.to_string();
-            if message.contains("growing memory") || message.contains("memory limits") {
-                return SandboxError::new(hook, format!("memory limit exceeded: {message}"));
-            }
-            cause = current.source();
+        match err.downcast_ref::<Trap>() {
+            Some(Trap::OutOfFuel) => SandboxError::new(hook, "fuel exhausted"),
+            Some(Trap::HostcallFuelExhausted) => SandboxError::new(
+                hook,
+                "memory limit exceeded: the call returned more than the component may hold",
+            ),
+            Some(trap) => SandboxError::new(hook, trap.to_string()),
+            None => SandboxError::new(hook, err.to_string()),
         }
-        SandboxError::new(hook, top)
     }
 }
 
@@ -252,11 +278,99 @@ struct HookIndices {
     render: wasmtime::component::ComponentExportIndex,
 }
 
-/// A store's data: the resource limiter the store reports allocations
-/// to. Set before instantiation, so the memory limit bounds even the
-/// component's initial memory.
+/// A store's data: what is left of the component's memory limit. Set
+/// before instantiation, so the limit bounds even the component's
+/// initial memory.
+///
+/// The limit is for the component as a whole. A component can hold any
+/// number of memories, and tables, whose entries live in the host's
+/// memory, so a limit on each one alone would be no limit.
 struct State {
-    limits: StoreLimits,
+    /// The bytes the component's memories and tables may still grow by.
+    left: usize,
+}
+
+/// A memory or table growth past the component's memory limit.
+#[derive(Debug)]
+struct OverLimit {
+    what: &'static str,
+    wanted: usize,
+    left: usize,
+}
+
+impl fmt::Display for OverLimit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "growing a {} by {} bytes with {} left",
+            self.what, self.wanted, self.left
+        )
+    }
+}
+
+impl std::error::Error for OverLimit {}
+
+impl State {
+    /// Takes the bytes of one growth from what is left. A growth past
+    /// what the module itself declares as the most fails as WebAssembly
+    /// defines, with an answer the component sees; one past the limit
+    /// stops the call.
+    fn grow(
+        &mut self,
+        what: &'static str,
+        (current, desired, maximum): (usize, usize, Option<usize>),
+        unit: usize,
+    ) -> wasmtime::Result<bool> {
+        if maximum.is_some_and(|maximum| desired > maximum) {
+            return Ok(false);
+        }
+        let wanted = desired.saturating_sub(current).saturating_mul(unit);
+        match self.left.checked_sub(wanted) {
+            Some(left) => {
+                self.left = left;
+                Ok(true)
+            }
+            None => Err(OverLimit {
+                what,
+                wanted,
+                left: self.left,
+            }
+            .into()),
+        }
+    }
+}
+
+impl ResourceLimiter for State {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.grow("memory", (current, desired, maximum), 1)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        // A table entry is a pointer in the host's memory.
+        self.grow("table", (current, desired, maximum), size_of::<usize>())
+    }
+
+    fn instances(&self) -> usize {
+        MAX_INSTANCES
+    }
+
+    fn tables(&self) -> usize {
+        MAX_TABLES
+    }
+
+    fn memories(&self) -> usize {
+        MAX_MEMORIES
+    }
 }
 
 impl SandboxExtension {
@@ -335,12 +449,9 @@ impl SandboxExtension {
     /// not the per-call limit: a component's setup cost is fixed at
     /// load time, while the manifest's fuel bounds each hook call.
     pub fn instantiate(&self) -> Result<SandboxInstance, SandboxError> {
-        let limits = StoreLimitsBuilder::new()
-            .memory_size(self.memory_bytes())
-            .trap_on_grow_failure(true)
-            .build();
-        let mut store = Store::new(&self.engine, State { limits });
-        store.limiter(|state| &mut state.limits);
+        let memory = self.memory_bytes();
+        let mut store = Store::new(&self.engine, State { left: memory });
+        store.limiter(|state| state);
         store
             .set_fuel(FUEL_CAP)
             .map_err(|err| SandboxError::new("instantiate", err.to_string()))?;
@@ -350,9 +461,16 @@ impl SandboxExtension {
             .map_err(|err| SandboxError::from_call("instantiate", err))?;
         let funcs = self.hooks.resolve(&instance, &mut store)?;
         Ok(SandboxInstance {
-            store,
+            guest: Guest {
+                store,
+                fuel: self.fuel,
+                memory,
+                budget: Budget {
+                    fuel: self.fuel.saturating_mul(RUN_CALLS),
+                    output: memory.saturating_mul(RUN_OUTPUTS),
+                },
+            },
             funcs,
-            fuel: self.fuel,
         })
     }
 
@@ -511,47 +629,104 @@ struct Hooks {
 /// One parse's instance of a tier-2 extension: the store, the instance
 /// and the bound hooks, held across a document's calls and dropped
 /// after. Every hook call runs under the extension's fuel limit, armed
-/// anew each call, and the memory limit covers the instance's whole
-/// life.
+/// anew each call; the memory limit and the `Budget` cover the
+/// instance's whole life.
 pub struct SandboxInstance {
-    store: Store<State>,
+    guest: Guest,
     funcs: Hooks,
+}
+
+/// What a component may still use over one parse or render. The limits
+/// on one call bound that call, but a document makes a call for each of
+/// its lines and trigger bytes, so a component that always stayed just
+/// inside them would take as many times the limit as the document has
+/// lines.
+///
+/// Each call adds a small allowance first, so what a component may use
+/// grows with the document, at a rate the usual hook stays far below.
+struct Budget {
+    /// Fuel, over all calls.
     fuel: u64,
+    /// Bytes returned, over all calls: the engine keeps the attributes
+    /// and HTML a component returns as long as the document.
+    output: usize,
+}
+
+/// The store a component runs in, with the limits on its calls.
+struct Guest {
+    store: Store<State>,
+    /// The most fuel one call may use.
+    fuel: u64,
+    /// The component's memory limit in bytes, which is also the most
+    /// one call may return.
+    memory: usize,
+    budget: Budget,
+}
+
+impl Guest {
+    /// Calls one hook with `params` under the limits, mapping traps
+    /// onto [`SandboxError`], and returns its result, whose shape each
+    /// hook's method then reads.
+    fn call(&mut self, name: &str, hook: &Hook, params: &[Val]) -> Result<Val, SandboxError> {
+        let input = params.iter().map(val_bytes).sum::<usize>();
+        let earned = u64::try_from(input)
+            .unwrap_or(u64::MAX)
+            .saturating_mul(CALL_FUEL_PER_BYTE)
+            .saturating_add(CALL_FUEL);
+        self.budget.fuel = self.budget.fuel.saturating_add(earned);
+        self.budget.output = self
+            .budget
+            .output
+            .saturating_add(input.saturating_mul(CALL_OUTPUT_PER_BYTE))
+            .saturating_add(CALL_OUTPUT);
+        let fuel = self.fuel.min(self.budget.fuel);
+        let output = self.memory.min(self.budget.output);
+        self.store
+            .set_fuel(fuel)
+            .map_err(|err| SandboxError::new(name, err.to_string()))?;
+        self.store.set_hostcall_fuel(output);
+        let mut results = vec![Val::Bool(false); hook.results];
+        if let Err(err) = hook.func.call(&mut self.store, params, &mut results) {
+            let over = match err.downcast_ref::<Trap>() {
+                Some(Trap::OutOfFuel) if fuel < self.fuel => Some("fuel"),
+                Some(Trap::HostcallFuelExhausted) if output < self.memory => Some("output"),
+                _ => None,
+            };
+            return Err(match over {
+                Some(what) => {
+                    SandboxError::new(name, format!("{what} exhausted for the whole document"))
+                }
+                None => SandboxError::from_call(name, err),
+            });
+        }
+        let used = fuel.saturating_sub(self.store.get_fuel().unwrap_or(0));
+        self.budget.fuel = self.budget.fuel.saturating_sub(used);
+        let returned = results.iter().map(val_bytes).sum::<usize>();
+        self.budget.output = self.budget.output.saturating_sub(returned);
+        if results.is_empty() {
+            return Err(unexpected(name, "one result"));
+        }
+        Ok(results.swap_remove(0))
+    }
+}
+
+/// Roughly the bytes a value holds: its text, and the value itself for
+/// each entry of a list or a record.
+fn val_bytes(value: &Val) -> usize {
+    let nested = |values: &[Val]| values.iter().map(val_bytes).sum::<usize>();
+    size_of::<Val>()
+        + match value {
+            Val::String(text) => text.len(),
+            Val::List(items) | Val::Tuple(items) => nested(items),
+            Val::Record(fields) => fields.iter().map(|(_, field)| val_bytes(field)).sum(),
+            Val::Variant(_, Some(payload))
+            | Val::Option(Some(payload))
+            | Val::Result(Ok(Some(payload)) | Err(Some(payload))) => val_bytes(payload),
+            _ => 0,
+        }
 }
 
 impl SandboxInstance {
-    /// Calls one hook with `params`, arming the fuel limit first and
-    /// mapping traps onto [`SandboxError`]. Returns the results, whose
-    /// shapes each hook's method then reads.
-    fn call(
-        store: &mut Store<State>,
-        fuel: u64,
-        hook: &str,
-        func: &Func,
-        results: usize,
-        params: &[Val],
-    ) -> Result<Vec<Val>, SandboxError> {
-        store
-            .set_fuel(fuel)
-            .map_err(|err| SandboxError::new(hook, err.to_string()))?;
-        let mut out = vec![Val::Bool(false); results];
-        func.call(store, params, &mut out)
-            .map_err(|err| SandboxError::from_call(hook, err))?;
-        Ok(out)
-    }
-
-    /// Calls one hook and keeps only its first result, for the hooks
-    /// that return one value.
-    fn call_one(
-        store: &mut Store<State>,
-        fuel: u64,
-        hook: &str,
-        func: &Hook,
-        params: &[Val],
-    ) -> Result<Val, SandboxError> {
-        Ok(Self::call(store, fuel, hook, &func.func, func.results, params)?.remove(0))
-    }
-
     /// Hands the component the manifest's kinds and the user-set
     /// options, once per parse, before any other hook. Fails with the
     /// component's reason when it rejects the manifest — the engine's
@@ -590,13 +765,9 @@ impl SandboxInstance {
                 })
                 .collect(),
         );
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
-            "init",
-            &self.funcs.init,
-            &[kinds, options],
-        )?;
+        let result = self
+            .guest
+            .call("init", &self.funcs.init, &[kinds, options])?;
         match result_result_unit(result, "init")? {
             Ok(()) => Ok(()),
             Err(reason) => Err(SandboxError::new("init", reason)),
@@ -614,9 +785,7 @@ impl SandboxInstance {
         column: u32,
     ) -> Result<bool, SandboxError> {
         let hook = &self.funcs.block_start_look;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
+        let result = self.guest.call(
             "block-start-look",
             hook,
             &[
@@ -643,9 +812,7 @@ impl SandboxInstance {
         container_kind: Option<&str>,
     ) -> Result<Option<BlockStart>, SandboxError> {
         let hook = &self.funcs.block_start;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
+        let result = self.guest.call(
             "block-start",
             hook,
             &[
@@ -680,9 +847,7 @@ impl SandboxInstance {
         blank: bool,
     ) -> Result<Option<ContinueDecision>, SandboxError> {
         let hook = &self.funcs.block_continue;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
+        let result = self.guest.call(
             "block-continue",
             hook,
             &[
@@ -717,7 +882,7 @@ impl SandboxInstance {
     /// renders.
     pub fn block_close(&mut self) -> Result<Option<RenderedBlock>, SandboxError> {
         let hook = &self.funcs.block_close;
-        let result = Self::call_one(&mut self.store, self.fuel, "block-close", hook, &[])?;
+        let result = self.guest.call("block-close", hook, &[])?;
         let option = result_option(result, "block-close")?;
         option
             .map(|block| {
@@ -739,9 +904,7 @@ impl SandboxInstance {
         pos: u32,
     ) -> Result<Option<InlineAction>, SandboxError> {
         let hook = &self.funcs.inline_trigger;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
+        let result = self.guest.call(
             "inline-trigger",
             hook,
             &[Val::String(line.to_owned()), Val::U32(pos)],
@@ -756,13 +919,9 @@ impl SandboxInstance {
     /// literal text, exactly as without the hook.
     pub fn inline_bracket(&mut self, content: &str) -> Result<Option<InlineAction>, SandboxError> {
         let hook = &self.funcs.inline_bracket;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
-            "inline-bracket",
-            hook,
-            &[Val::String(content.to_owned())],
-        )?;
+        let result = self
+            .guest
+            .call("inline-bracket", hook, &[Val::String(content.to_owned())])?;
         result_inline_action(result, "inline-bracket")
     }
 
@@ -771,13 +930,9 @@ impl SandboxInstance {
     /// this returns.
     pub fn post_process(&mut self, text: &str) -> Result<String, SandboxError> {
         let hook = &self.funcs.post_process;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
-            "post-process",
-            hook,
-            &[Val::String(text.to_owned())],
-        )?;
+        let result = self
+            .guest
+            .call("post-process", hook, &[Val::String(text.to_owned())])?;
         result_string(result, "post-process")
     }
 
@@ -791,9 +946,7 @@ impl SandboxInstance {
         children: &str,
     ) -> Result<String, SandboxError> {
         let hook = &self.funcs.render;
-        let result = Self::call_one(
-            &mut self.store,
-            self.fuel,
+        let result = self.guest.call(
             "render",
             hook,
             &[

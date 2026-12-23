@@ -679,6 +679,22 @@ fn wasm_section_and_limits() {
     let wasm = m.wasm.expect("a wasm section");
     assert_eq!((wasm.fuel, wasm.memory_pages), (Some(15), Some(5)));
     assert_rejected(&(header() + "[wasm]\npath = \"\"\n\n"), "non-empty");
+    // The component is a file of the package, wherever that is loaded.
+    let m = ok_of(&(header() + "[wasm]\npath = \"build/c..v2.wasm\"\n\n"));
+    assert_eq!(m.wasm.expect("a wasm section").path, "build/c..v2.wasm");
+    for outside in [
+        "../c.wasm",
+        "a/../../c.wasm",
+        "..",
+        "/c.wasm",
+        "C:c.wasm",
+        "a\\c.wasm",
+    ] {
+        assert_rejected(
+            &(header() + &format!("[wasm]\npath = '{outside}'\n\n")),
+            "wasm.path: must stay inside the package",
+        );
+    }
     assert_rejected(&(header() + "[wasm]\nfuel = 5\n\n"), "wasm.path: missing");
     assert_rejected(
         &(header() + "[wasm]\npath = \"c.wasm\"\nfuel = 0\n\n"),

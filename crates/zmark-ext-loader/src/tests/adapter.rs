@@ -380,3 +380,131 @@ fn manifest_helpers_agree_with_the_loader_shape() {
     );
     assert_eq!(manifest.extension.name, "sample");
 }
+
+/// A document whose `BURN` line exhausts a small fuel budget at the
+/// lazy continuation gate, and what follows it.
+const BURNING: &str = "> before\nBURN\n\n$$: note\nalpha\n";
+
+/// A failed parse ends with its document: the next one starts afresh,
+/// whether or not the host took the error, which waits for it.
+#[test]
+fn a_failure_ends_with_its_own_document() {
+    let options = fixture_options(Some(100_000), None);
+    let healthy = parse_with("$$: note\nalpha\n", &options);
+    let expected = basic_html::render_with(&healthy, &options);
+    assert!(expected.contains("<b>"), "{expected}");
+
+    let burned = parse_with(BURNING, &options);
+    assert!(!basic_html::render_with(&burned, &options).contains("<b>"));
+    assert_eq!(
+        basic_html::render_with(&healthy, &options),
+        expected,
+        "a document parsed before the failure still renders"
+    );
+    let next = parse_with("$$: note\nalpha\n", &options);
+    assert_eq!(basic_html::render_with(&next, &options), expected);
+
+    let extension = options.extensions()[0].clone();
+    let error = extension.take_error().expect("the failure is kept");
+    assert!(error.contains("fuel exhausted"), "{error}");
+    assert!(extension.take_error().is_none());
+}
+
+/// Documents parsed at the same time each have a component instance of
+/// their own: one that fails, again and again, takes nothing from the
+/// others.
+#[test]
+fn documents_on_several_threads_keep_their_instances_apart() {
+    let options = fixture_options(Some(100_000), None);
+    std::thread::scope(|scope| {
+        for tag in ["alice", "bob"] {
+            let options = &options;
+            scope.spawn(move || {
+                let source = format!("$$: note\n{tag} foo\n\nsay [hello] %{tag}%\n");
+                let alone = fixture_options(Some(100_000), None);
+                let expected = basic_html::render_with(&parse_with(&source, &alone), &alone);
+                assert!(expected.contains("<b>") && expected.contains("<em>"));
+                for _ in 0..40 {
+                    let document = parse_with(&source, options);
+                    assert_eq!(basic_html::render_with(&document, options), expected);
+                }
+            });
+            scope.spawn(move || {
+                for _ in 0..40 {
+                    let document = parse_with(BURNING, options);
+                    assert!(!basic_html::render_with(&document, options).contains("<b>"));
+                }
+            });
+        }
+    });
+}
+
+/// A document rendered inside another's render hook runs on instances
+/// of its own, so its failure is not the outer document's.
+#[test]
+fn a_nested_document_fails_alone() {
+    use std::sync::OnceLock;
+    use zmark_core::extension::{CoreNode, Extension, OverrideChildren};
+
+    struct Embed(Arc<OnceLock<Options>>);
+    impl Extension for Embed {
+        fn name(&self) -> &str {
+            "embed"
+        }
+        fn render_kinds(&self) -> Vec<String> {
+            vec!["thematic_break".to_owned()]
+        }
+        fn render_kind(
+            &self,
+            _node: &CoreNode<'_>,
+            _children: &mut OverrideChildren<'_, '_>,
+            out: &mut String,
+        ) -> bool {
+            let options = self.0.get().expect("set before the render");
+            let document = parse_with(BURNING, options);
+            out.push_str(&basic_html::render_with(&document, options));
+            true
+        }
+    }
+
+    let own = Arc::new(OnceLock::new());
+    let mut options = fixture_options(Some(100_000), None);
+    options.extension(Arc::new(Embed(Arc::clone(&own))));
+    assert!(own.set(options.clone()).is_ok());
+    let document = parse_with("$$: note\nfirst\n\n---\n\n$$: note\nsecond\n", &options);
+    let html = basic_html::render_with(&document, &options);
+    for (text, count) in [("first</p>\n</b>", 1), ("second</p>\n</b>", 1)] {
+        assert_eq!(html.matches(text).count(), count, "{text} in {html}");
+    }
+}
+
+/// A trigger byte far into a long line still reaches the component,
+/// which sees the line around it.
+#[test]
+fn a_trigger_far_into_a_long_line_pairs() {
+    let before = "é ".repeat(5_000);
+    let html = render_with_fixture(&format!("{before}a %b% c {before}\n"), None, None);
+    assert!(html.contains("a <em>b</em> c"));
+}
+
+/// A long line of trigger bytes hands the component a bounded stretch
+/// of itself for each, not the whole line (decision 0094).
+#[test]
+fn a_line_of_triggers_takes_linear_time() {
+    let timed = |n: usize| {
+        let source = "a %".repeat(n);
+        (0..3)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                let _ = render_with_fixture(&source, None, None);
+                start.elapsed()
+            })
+            .min()
+            .expect("three runs")
+    };
+    let (small, big) = (timed(3_000), timed(30_000));
+    assert!(
+        big.as_secs_f64() < 25.0 * small.as_secs_f64().max(1e-6),
+        "{small:?} for 3,000 triggers, {big:?} for 30,000"
+    );
+}

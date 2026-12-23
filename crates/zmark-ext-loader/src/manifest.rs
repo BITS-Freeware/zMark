@@ -1184,7 +1184,16 @@ fn check_tier(entries: usize, wasm: bool, host: bool) -> Result<(), LoadError> {
     }
 }
 
-/// The `[wasm]` section: a non-empty path and positive, in-range limits.
+/// Whether a path in a manifest names a file in the package, on every
+/// platform: a backslash and a colon separate on Windows alone, so a
+/// path with either would mean something else there.
+fn stays_inside(path: &str) -> bool {
+    !path.starts_with('/')
+        && !path.contains(['\\', ':', '\0'])
+        && path.split('/').all(|part| part != "..")
+}
+
+/// The `[wasm]` section: a path inside the package and positive, in-range limits.
 fn parse_wasm(wasm: Option<&Spanned<RawWasm>>) -> Result<Option<Wasm>, LoadError> {
     let Some(w) = wasm else {
         return Ok(None);
@@ -1201,6 +1210,12 @@ fn parse_wasm(wasm: Option<&Spanned<RawWasm>>) -> Result<Option<Wasm>, LoadError
         return Err(err(
             Some(path_v.span()),
             "wasm.path: must be a non-empty path to the component file",
+        ));
+    }
+    if !stays_inside(path) {
+        return Err(err(
+            Some(path_v.span()),
+            "wasm.path: must stay inside the package: relative, with `/` between its parts and no `..`",
         ));
     }
     let fuel = match &raw.fuel {

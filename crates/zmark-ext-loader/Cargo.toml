@@ -32,5 +32,9 @@ wasmtime = { version = "51.0.2", optional = true, default-features = false, feat
     "cranelift",
 ] }
 
+[dev-dependencies]
+# Hostile components for the sandbox tests, written as text.
+wat = "1.263.0"
+
 [package.metadata.docs.rs]
 all-features = true

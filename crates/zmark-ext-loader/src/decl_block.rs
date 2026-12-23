@@ -18,6 +18,7 @@
 //! rendering) are documented on the implementing functions.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
@@ -399,19 +400,11 @@ impl PostTier {
             apply_replaces(ctx.arena, ctx.root, &self.replaces);
         }
         if !self.attr_lists.is_empty() {
-            for paragraph in collect_paragraphs(ctx.arena, ctx.root) {
-                attach_block_attr_list(ctx.arena, paragraph, &self.attr_lists);
+            for parent in walk_all(ctx.arena, ctx.root) {
+                attach_block_attr_lists(ctx.arena, parent, &self.attr_lists);
             }
-            let mut spans = Vec::new();
-            for id in walk_all(ctx.arena, ctx.root) {
-                if let Node::Extension(ext) = ctx.arena.kind(id) {
-                    if self.span_kinds.iter().any(|kind| ext.kind == *kind) {
-                        spans.push(id);
-                    }
-                }
-            }
-            for span in spans {
-                attach_inline_attr_list(ctx.arena, span, &self.attr_lists);
+            for parent in walk_all(ctx.arena, ctx.root) {
+                attach_inline_attr_lists(ctx.arena, parent, &self.span_kinds, &self.attr_lists);
             }
         }
     }
@@ -469,88 +462,118 @@ fn walk_all(arena: &Arena<'_>, root: NodeId) -> Vec<NodeId> {
     order
 }
 
-/// Collects every paragraph node under `root`.
-fn collect_paragraphs(arena: &Arena<'_>, root: NodeId) -> Vec<NodeId> {
-    walk_all(arena, root)
-        .into_iter()
-        .filter(|id| matches!(arena.kind(*id), Node::Paragraph))
-        .collect()
+/// What a paragraph's final line holds, as an attribute list goes.
+enum FinalLine {
+    /// No list: the paragraph stays as it is.
+    Plain,
+    /// The paragraph is exactly one list line.
+    Whole(Vec<AttrItem>),
+    /// Content, a soft break and then one list line, which is as many
+    /// trailing text nodes as counted here.
+    Tail(Vec<AttrItem>, usize),
 }
 
-/// Attaches an attribute list to `paragraph` when its final line is
-/// exactly one list, following the format's paragraph-final rule.
+/// Reads the final line of `paragraph` as an attribute list.
 ///
 /// The line's content is read off the paragraph's trailing text nodes
 /// — the inline parser splits a line's text into several nodes (at an
 /// entity's `&`, for one), so one node is not one line — walking back
 /// until the last soft break. A paragraph whose trailing inline
-/// content is not plain text cannot carry a list this way. A list that
-/// parses is consumed and merged: when the paragraph holds nothing but
-/// the list line, the attributes go to the paragraph's preceding
-/// sibling block and the spent paragraph is removed; when the
-/// paragraph has content before the list line, the attributes go to
-/// the paragraph itself and the list line is dropped — the list
-/// terminates the block it sits inside, which is the paragraph here.
-/// A list with no preceding sibling to attach to stays literal text.
-fn attach_block_attr_list(arena: &mut Arena<'_>, paragraph: NodeId, rules: &[AttributeList]) {
-    let Some(parent) = arena.parent(paragraph) else {
-        return;
-    };
-    let Some(index) = arena
-        .children(parent)
-        .iter()
-        .position(|child| *child == paragraph)
-    else {
-        return;
-    };
-    // The paragraph's final line: the trailing text nodes, back to the
-    // last soft break.
-    let children = arena.children(paragraph).to_vec();
-    let mut parts: Vec<String> = Vec::new();
+/// content is not plain text cannot carry a list this way.
+fn final_line(arena: &Arena<'_>, paragraph: NodeId, rules: &[AttributeList]) -> FinalLine {
+    let children = arena.children(paragraph);
     let mut trailing = 0usize;
     let mut softbreak = false;
     for child in children.iter().rev() {
         match arena.kind(*child) {
-            Node::Text(cow) => {
-                parts.push(cow.to_string());
-                trailing += 1;
-            }
+            Node::Text(_) => trailing += 1,
             Node::SoftBreak => {
                 softbreak = true;
                 break;
             }
-            _ => return,
+            _ => return FinalLine::Plain,
         }
     }
-    let line = parts.into_iter().rev().collect::<String>();
-    let Some(items) = parse_whole_list(rules, &line) else {
-        return;
-    };
-    if !softbreak {
-        // The paragraph is exactly the list line: the list attaches to
-        // the preceding sibling block and the spent paragraph goes.
-        if index == 0 {
-            return;
-        }
-        let target = arena.children(parent)[index - 1];
-        merge_attributes(arena, target, &items);
-        arena.remove_child(parent, index);
-        return;
+    let line = joined_text(arena, &children[children.len() - trailing..]);
+    match parse_whole_list(rules, &line) {
+        None => FinalLine::Plain,
+        Some(items) if softbreak => FinalLine::Tail(items, trailing),
+        Some(items) => FinalLine::Whole(items),
     }
-    // The list ends a paragraph with content: it attaches to the
-    // paragraph itself and the spent line goes.
-    merge_attributes(arena, paragraph, &items);
-    for _ in 0..trailing {
-        let tail = arena.children(paragraph).len() - 1;
-        arena.remove_child(paragraph, tail);
-    }
-    let tail = arena.children(paragraph).len() - 1;
-    arena.remove_child(paragraph, tail);
 }
 
-/// Attaches an attribute list to the inline span `span` when text
-/// follows it with the list at its start: `span{.class}` with the list
-/// immediately after the span's closing delimiter.
+/// The text of the text nodes `nodes`, joined.
+fn joined_text(arena: &Arena<'_>, nodes: &[NodeId]) -> String {
+    let mut joined = String::new();
+    for node in nodes {
+        if let Node::Text(text) = arena.kind(*node) {
+            joined.push_str(text);
+        }
+    }
+    joined
+}
+
+/// Attaches the attribute lists of `parent`'s paragraphs whose final
+/// line is exactly one list, following the format's paragraph-final
+/// rule.
+///
+/// A list that parses is consumed and merged: when the paragraph holds
+/// nothing but the list line, the attributes go to the paragraph's
+/// preceding sibling block and the spent paragraph is removed; when the
+/// paragraph has content before the list line, the attributes go to
+/// the paragraph itself and the list line is dropped — the list
+/// terminates the block it sits inside, which is the paragraph here.
+/// A list with no preceding sibling to attach to stays literal text.
+///
+/// One pass over the children: the items a block collects are merged
+/// once, and the child list is set once, so many lists in one container
+/// cost their own length and no more (decision 0094).
+fn attach_block_attr_lists(arena: &mut Arena<'_>, parent: NodeId, rules: &[AttributeList]) {
+    let children = arena.children(parent).to_vec();
+    if !children
+        .iter()
+        .any(|child| matches!(arena.kind(*child), Node::Paragraph))
+    {
+        return;
+    }
+    let mut kept: Vec<NodeId> = Vec::with_capacity(children.len());
+    // The items the last block kept has collected so far.
+    let mut items: Vec<AttrItem> = Vec::new();
+    for child in children {
+        let line = match arena.kind(child) {
+            Node::Paragraph => final_line(arena, child, rules),
+            _ => FinalLine::Plain,
+        };
+        let own = match line {
+            FinalLine::Whole(list) if !kept.is_empty() => {
+                items.extend(list);
+                continue;
+            }
+            FinalLine::Tail(list, trailing) => {
+                // The list line goes, and the soft break before it.
+                for _ in 0..=trailing {
+                    arena.pop_child(child);
+                }
+                list
+            }
+            FinalLine::Plain | FinalLine::Whole(_) => Vec::new(),
+        };
+        if let Some(&target) = kept.last() {
+            merge_attributes(arena, target, &items);
+        }
+        items = own;
+        kept.push(child);
+    }
+    if let Some(&target) = kept.last() {
+        merge_attributes(arena, target, &items);
+    }
+    arena.set_children_from(parent, &kept);
+}
+
+/// Attaches an attribute list to each inline span among `parent`'s
+/// children when text follows it with the list at its start:
+/// `span{.class}` with the list immediately after the span's closing
+/// delimiter.
 ///
 /// The following siblings are joined for the parse — the inline pass
 /// may split one text run into several nodes (`{color=red}` splits at
@@ -559,81 +582,61 @@ fn attach_block_attr_list(arena: &mut Arena<'_>, paragraph: NodeId, rules: &[Att
 /// `{.class}` only attaches where the list ends the token. The
 /// attributes merge into the span node's own attribute list, the
 /// channel the declared kind names for extension targets.
-fn attach_inline_attr_list(arena: &mut Arena<'_>, span: NodeId, rules: &[AttributeList]) {
-    let Some(parent) = arena.parent(span) else {
-        return;
+fn attach_inline_attr_lists(
+    arena: &mut Arena<'_>,
+    parent: NodeId,
+    span_kinds: &[String],
+    rules: &[AttributeList],
+) {
+    let is_span = |arena: &Arena<'_>, id: NodeId| match arena.kind(id) {
+        Node::Extension(ext) => span_kinds.iter().any(|kind| ext.kind == *kind),
+        _ => false,
     };
-    let Some(index) = arena
-        .children(parent)
-        .iter()
-        .position(|child| *child == span)
-    else {
-        return;
-    };
-    // The run of text nodes after the span; the parse runs over their
-    // concatenation.
-    let run: Vec<NodeId> = arena
-        .children(parent)
-        .iter()
-        .skip(index + 1)
-        .copied()
-        .take_while(|child| matches!(arena.kind(*child), Node::Text(_)))
-        .collect();
-    if run.is_empty() {
+    let children = arena.children(parent).to_vec();
+    if !children.iter().any(|child| is_span(arena, *child)) {
         return;
     }
-    let joined: String = run
-        .iter()
-        .map(|child| match arena.kind(*child) {
-            Node::Text(cow) => cow.to_string(),
-            _ => String::new(),
-        })
-        .collect();
-    let Some((items, rest)) = parse_prefixed_list(rules, &joined) else {
-        return;
-    };
-    if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
-        return;
-    }
-    merge_attributes(arena, span, &items);
-    let consumed = joined.len() - rest.len();
-    // Rewrite the run: drop the nodes fully under the consumed prefix,
-    // trim the one holding the boundary, keep the tail beyond it.
-    let mut taken = 0;
-    let mut rewritten: Vec<(NodeId, Option<String>)> = Vec::new();
-    for child in &run {
-        let Node::Text(cow) = arena.kind(*child) else {
-            unreachable!("selected as text above");
-        };
-        let text = cow.to_string();
-        if taken + text.len() <= consumed {
-            taken += text.len();
-            rewritten.push((*child, None));
+    let mut kept: Vec<NodeId> = Vec::with_capacity(children.len());
+    let mut at = 0;
+    while at < children.len() {
+        let child = children[at];
+        kept.push(child);
+        at += 1;
+        if !is_span(arena, child) {
             continue;
         }
-        let keep = &text[consumed - taken..];
-        if keep.is_empty() {
-            rewritten.push((*child, None));
-        } else {
-            rewritten.push((*child, Some(keep.to_owned())));
-        }
-        break;
-    }
-    for (child, replacement) in rewritten {
-        // Positions are taken fresh from the current child list, which
-        // already reflects earlier removals.
-        let at = arena
-            .children(parent)
+        // The run of text nodes after the span; the parse runs over
+        // their concatenation.
+        let run = children[at..]
             .iter()
-            .position(|candidate| *candidate == child)
-            .unwrap_or(0);
-        match replacement {
-            Some(text) => arena.set_kind(child, Node::Text(Cow::Owned(text))),
-            None => {
-                arena.remove_child(parent, at);
+            .take_while(|next| matches!(arena.kind(**next), Node::Text(_)))
+            .count();
+        let joined = joined_text(arena, &children[at..at + run]);
+        let Some((items, rest)) = parse_prefixed_list(rules, &joined) else {
+            continue;
+        };
+        if !rest.is_empty() && !rest.starts_with([' ', '\t']) {
+            continue;
+        }
+        merge_attributes(arena, child, &items);
+        // Rewrite the run: drop the nodes fully under the consumed
+        // prefix, trim the one holding the boundary, keep the tail
+        // beyond it.
+        let mut left = joined.len() - rest.len();
+        while left > 0 {
+            let Node::Text(text) = arena.kind(children[at]) else {
+                unreachable!("counted as text above");
+            };
+            if text.len() > left {
+                let keep = text[left..].to_owned();
+                arena.set_kind(children[at], Node::Text(Cow::Owned(keep)));
+                break;
             }
+            left -= text.len();
+            at += 1;
         }
     }
+    arena.set_children_from(parent, &kept);
 }
 
 /// Parses `text` as one whole attribute list under the first fitting
@@ -842,48 +845,45 @@ fn decode_one_entity(rest: &str) -> Decoded {
 /// the arena's attribute table, which the core renderer reads for the
 /// kinds that render attributes.
 fn merge_attributes(arena: &mut Arena<'_>, target: NodeId, items: &[AttrItem]) {
+    if items.is_empty() {
+        return;
+    }
+    let mut attrs = match arena.kind(target) {
+        Node::Extension(ext) => ext.attrs.clone(),
+        _ => arena.attrs(target).to_vec(),
+    };
+    let mut places: HashMap<String, usize> = HashMap::new();
+    for (at, (name, _)) in attrs.iter().enumerate() {
+        places.entry(name.to_string()).or_insert(at);
+    }
     for item in items {
-        match item {
-            AttrItem::Id(value) => set_attribute(arena, target, "id", value.clone()),
-            AttrItem::Class(value) => append_class(arena, target, value.clone()),
-            AttrItem::Pair(key, value) => set_attribute(arena, target, key, value.clone()),
-            AttrItem::Flag(key) => set_attribute(arena, target, key, String::new()),
-        }
-    }
-}
-
-/// Sets one attribute on `target`, on the extension node or in the
-/// arena's table as the node's kind calls for.
-fn set_attribute(arena: &mut Arena<'_>, target: NodeId, name: &str, value: String) {
-    if matches!(arena.kind(target), Node::Extension(_)) {
-        let (kind, mut attrs) = match arena.kind(target) {
-            Node::Extension(ext) => (ext.kind.clone(), ext.attrs.clone()),
-            _ => return,
+        let (name, value) = match item {
+            AttrItem::Id(value) => ("id", value.as_str()),
+            AttrItem::Class(value) => ("class", value.as_str()),
+            AttrItem::Pair(key, value) => (key.as_str(), value.as_str()),
+            AttrItem::Flag(key) => (key.as_str(), ""),
         };
-        match attrs.iter_mut().find(|(attr, _)| attr == name) {
-            Some(slot) => slot.1 = AttrValue::Str(value),
-            None => attrs.push((name.into(), AttrValue::Str(value))),
+        let Some(&at) = places.get(name) else {
+            places.insert(name.to_owned(), attrs.len());
+            attrs.push((name.into(), AttrValue::Str(value.to_owned())));
+            continue;
+        };
+        match (&mut attrs[at].1, item) {
+            // A class joins the ones before it, space-separated.
+            (AttrValue::Str(classes), AttrItem::Class(_)) => {
+                classes.push(' ');
+                classes.push_str(value);
+            }
+            (slot, _) => *slot = AttrValue::Str(value.to_owned()),
         }
-        arena.set_kind(target, Node::Extension(Box::new(ExtNode { kind, attrs })));
-    } else {
-        arena.set_attr(target, name, AttrValue::Str(value));
     }
-}
-
-/// Appends one class to `target`'s `class`, space-separated.
-fn append_class(arena: &mut Arena<'_>, target: NodeId, value: String) {
-    let existing = match arena.kind(target) {
-        Node::Extension(ext) => ext_attr_str(ext, "class"),
-        _ => match arena.attr(target, "class") {
-            Some(AttrValue::Str(text)) => Some(text.clone()),
-            _ => None,
-        },
-    };
-    let combined = match existing {
-        Some(previous) => format!("{previous} {value}"),
-        None => value,
-    };
-    set_attribute(arena, target, "class", combined);
+    match arena.kind(target) {
+        Node::Extension(ext) => {
+            let kind = ext.kind.clone();
+            arena.set_kind(target, Node::Extension(Box::new(ExtNode { kind, attrs })));
+        }
+        _ => arena.set_attrs(target, attrs),
+    }
 }
 
 /// The string value of `name` on an extension node's attributes.
