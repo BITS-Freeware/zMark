@@ -778,6 +778,19 @@ impl<'a> Arena<'a> {
         }
     }
 
+    /// Replaces every attribute on a node with `attrs`, in order. A pass
+    /// that merges many attributes into one node builds the list and sets
+    /// it once; doing the same with [`set_attr`](Self::set_attr) searches
+    /// the list on every call, which is quadratic in its length. The names
+    /// should be distinct: only the first of two alike is ever found.
+    pub fn set_attrs(&mut self, id: NodeId, attrs: Vec<(Name, AttrValue)>) {
+        if self.attrs(id) == attrs {
+            return;
+        }
+        self.changed(id);
+        *self.attr_slot(id) = attrs;
+    }
+
     /// The named attribute's value on a node, if a hook set one.
     #[must_use]
     pub fn attr(&self, id: NodeId, name: &str) -> Option<&AttrValue> {

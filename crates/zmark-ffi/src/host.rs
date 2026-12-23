@@ -45,11 +45,17 @@
 //!   the answer is yes, `0` means decline or no, a negative value
 //!   reports failure.
 //! * A hook that fails — a negative return, a malformed decision, an
-//!   undeclared kind, or a panic — latches the first such error: later
-//!   failures do not overwrite it, every hook declines until the host
-//!   takes the error with `Extension::take_error`, and a new parse
-//!   begins. That is the format's error-surfacing rule, shared with
-//!   tier 2.
+//!   undeclared kind, or a panic — ends the extension's part in that
+//!   parse or render: every later hook of it declines, and the error is
+//!   latched for `Extension::take_error`, the first one winning. The
+//!   next parse or render starts afresh. That is the format's
+//!   error-surfacing rule, shared with tier 2.
+//! * One extension may serve several documents at once: on several
+//!   threads, when the host parses or renders on several, and one
+//!   inside another, when a hook parses or renders. The engine keeps
+//!   its own state for each apart; what the callbacks keep behind the
+//!   context pointer is the host's to keep apart and thread-safe
+//!   (decision 0093).
 //!
 //! # Memory discipline
 //!
@@ -63,6 +69,7 @@
 use std::borrow::Cow;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use zmark_core::arena::{Arena, NodeId};
@@ -365,7 +372,9 @@ pub fn incremental_from_name(name: &str) -> Option<Incremental> {
 /// value of every option the vtable declares, in declaration order
 /// (the default, or the value `zmark_options_set_option` set). The
 /// values are borrowed for the call. Negative return rejects the
-/// parse — the extension latches and declines.
+/// parse — the extension latches and declines. Another parse with the
+/// same extension may begin before this one ends, on another thread or
+/// from inside a hook: state behind `ctx` must keep them apart.
 pub type ZMarkHookInit = Option<
     unsafe extern "C" fn(
         ctx: *mut c_void,
@@ -537,8 +546,10 @@ pub type ZMarkHookRenderKind = Option<
 >;
 
 /// `begin-render`: called once at the start of every render, before
-/// any node renders, so the host can reset what it collects during a
-/// render. Returns `0`, or negative on failure.
+/// any node renders, so the host can start what it collects during a
+/// render. A render on another thread, or one a hook starts, may run
+/// before this one ends: what `ctx` collects is kept per render.
+/// Returns `0`, or negative on failure.
 pub type ZMarkHookBeginRender = Option<unsafe extern "C" fn(ctx: *mut c_void) -> i32>;
 
 /// `document-suffix`: called once at the end of every render; HTML it
@@ -1191,6 +1202,33 @@ fn is_core_trigger_byte(byte: u8) -> bool {
 /// the safe module's `Options::enable_host` — or to the C ABI's
 /// `zmark_options_enable_host`, which does both steps.
 pub struct HostExtension {
+    /// What this extension and its instances share.
+    shared: Arc<Shared>,
+    /// Whether a hook of this parse or render has failed, after which
+    /// every hook of it declines.
+    failed: AtomicBool,
+    /// The latched error, for `take_error`.
+    error: Latch,
+    /// The latch of the extension this instance was made from; `None`
+    /// for the registered extension.
+    origin: Option<Latch>,
+    /// The engine's serial of the line the trigger hook last fired on,
+    /// which is unique within one parse, and the id that line got.
+    line: Mutex<Option<(u64, u64)>>,
+    /// The source the last span conversion indexed, for spans in
+    /// units other than bytes. A document renders from one source,
+    /// which outlives its render, so no other source can take its
+    /// address while an instance holds the index.
+    offsets: Mutex<Option<OffsetIndex>>,
+}
+
+/// The first error of an extension and the instances made from it,
+/// until the host takes it.
+type Latch = Arc<Mutex<Option<String>>>;
+
+/// The declared data and the callbacks, which a registered extension
+/// shares with the instance each parse and each render gets.
+struct Shared {
     /// The extension's name, copied at construction.
     name: String,
     /// The declared kinds, copied at construction.
@@ -1201,48 +1239,11 @@ pub struct HostExtension {
     hooks: HostHooks,
     /// The context pointer and its free function, for the C surface's
     /// lifetime contract.
-    cleanup: Option<(unsafe extern "C" fn(ctx: *mut c_void), *mut c_void)>,
-    /// The latched error, if any: shared with the C-adapted callbacks
-    /// so a negative return latches the same way a panic does.
-    error: Arc<Mutex<Option<String>>>,
-    /// Numbers the lines the trigger hook fires on (see `LineIds`).
-    line_ids: Mutex<LineIds>,
-    /// The source the last span conversion indexed, for spans in
-    /// units other than bytes; cleared at every render's start.
-    offsets: Mutex<Option<OffsetIndex>>,
+    cleanup: Option<(unsafe extern "C" fn(ctx: *mut c_void), HostCtx)>,
+    /// How many lines have got an id: a binding keys its converted copy
+    /// of a line by it, so no two lines of any parse share one.
+    lines: AtomicU64,
 }
-
-/// Gives every line the trigger hook fires on a number of its own for
-/// this extension's lifetime: the parse count and the engine's line
-/// serial, which is unique within one parse, map to a counter that
-/// only grows. A binding keys its converted copy of the line by it.
-#[derive(Debug, Default)]
-struct LineIds {
-    /// Parses begun so far.
-    parse: u64,
-    /// The parse and serial of the line the last id went to.
-    last: Option<(u64, u64)>,
-    /// The last id given out.
-    id: u64,
-}
-
-impl LineIds {
-    /// The id of the line `serial` names in the current parse.
-    fn id(&mut self, serial: u64) -> u64 {
-        let key = (self.parse, serial);
-        if self.last != Some(key) {
-            self.last = Some(key);
-            self.id += 1;
-        }
-        self.id
-    }
-}
-
-// The contract this type exists for: the host's context pointer is
-// valid for every call and the host keeps its own state thread-safe,
-// so the extension may travel behind the parser's `Arc`s.
-unsafe impl Send for HostExtension {}
-unsafe impl Sync for HostExtension {}
 
 impl HostExtension {
     /// Gives the context back to the host: `free_ctx` will not run when
@@ -1251,17 +1252,56 @@ impl HostExtension {
     /// context with the host, as the header promises.
     #[cfg(feature = "c-abi")]
     pub(crate) fn release_ctx(&mut self) {
-        self.cleanup = None;
+        // Nothing has parsed with a refused extension, so no instance
+        // shares the data.
+        if let Some(shared) = Arc::get_mut(&mut self.shared) {
+            shared.cleanup = None;
+        }
+    }
+
+    /// An extension over `shared`, which latches its errors in `origin`
+    /// too.
+    fn over(shared: Arc<Shared>, origin: Option<Latch>) -> Self {
+        Self {
+            shared,
+            failed: AtomicBool::new(false),
+            error: Latch::default(),
+            origin,
+            line: Mutex::new(None),
+            offsets: Mutex::new(None),
+        }
+    }
+
+    /// The instance one parse or render works with: the same callbacks,
+    /// with state and errors of its own.
+    fn instance(&self) -> Arc<dyn Extension> {
+        Arc::new(Self::over(
+            Arc::clone(&self.shared),
+            Some(Arc::clone(&self.error)),
+        ))
+    }
+
+    /// The id of the line `serial` names in this parse.
+    fn line_id(&self, serial: u64) -> u64 {
+        let mut line = self.line.lock().expect("the line mutex stays sound");
+        match *line {
+            Some((last, id)) if last == serial => id,
+            _ => {
+                let id = self.shared.lines.fetch_add(1, Ordering::Relaxed) + 1;
+                *line = Some((serial, id));
+                id
+            }
+        }
     }
 }
 
-impl Drop for HostExtension {
+impl Drop for Shared {
     fn drop(&mut self) {
         if let Some((free_ctx, ctx)) = self.cleanup {
             // SAFETY: the host contract — the free function stays
             // valid for the extension's lifetime and accepts the
             // context it was registered with.
-            unsafe { free_ctx(ctx) };
+            unsafe { free_ctx(ctx.ptr()) };
         }
     }
 }
@@ -1269,9 +1309,9 @@ impl Drop for HostExtension {
 impl std::fmt::Debug for HostExtension {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("HostExtension")
-            .field("name", &self.name)
-            .field("kinds", &self.kinds.len())
-            .field("triggers", &self.triggers.len())
+            .field("name", &self.shared.name)
+            .field("kinds", &self.shared.kinds.len())
+            .field("triggers", &self.shared.triggers.len())
             .finish_non_exhaustive()
     }
 }
@@ -1433,18 +1473,19 @@ impl HostExtension {
         // SAFETY: the caller's contract — the delimiter span and the
         // `render_kinds_len` spans are valid reads.
         let (front_matter_delimiter, render_kinds) = unsafe { render_data_from_vtable(vtable) }?;
-        let error = Arc::new(Mutex::new(None::<String>));
         // SAFETY: the caller's vtable contract — the spans, arrays and
         // function pointers are valid reads for the duration of this
         // call, and the pointers stay valid for the extension's
         // lifetime.
-        let mut hooks = unsafe { hooks_from_vtable(vtable, &error) };
+        let mut hooks = unsafe { hooks_from_vtable(vtable) };
         hooks.options = options;
         hooks.incremental = incremental;
         hooks.front_matter_delimiter = front_matter_delimiter;
         hooks.render_kinds = render_kinds;
-        let cleanup = vtable.free_ctx.map(|free_ctx| (free_ctx, vtable.ctx));
-        Self::build(name, kinds, triggers, hooks, cleanup, error)
+        let cleanup = vtable
+            .free_ctx
+            .map(|free_ctx| (free_ctx, HostCtx(vtable.ctx)));
+        Self::build(name, kinds, triggers, hooks, cleanup)
     }
 
     /// Builds a tier-3 extension from boxed callbacks: the surface the
@@ -1462,14 +1503,7 @@ impl HostExtension {
         triggers: Vec<u8>,
         hooks: HostHooks,
     ) -> Result<Self, HostError> {
-        Self::build(
-            name,
-            kinds,
-            triggers,
-            hooks,
-            None,
-            Arc::new(Mutex::new(None::<String>)),
-        )
+        Self::build(name, kinds, triggers, hooks, None)
     }
 
     /// The shared constructor: validates the declared data and builds
@@ -1479,8 +1513,7 @@ impl HostExtension {
         kinds: Vec<KindDecl>,
         triggers: Vec<u8>,
         hooks: HostHooks,
-        cleanup: Option<(unsafe extern "C" fn(ctx: *mut c_void), *mut c_void)>,
-        error: Arc<Mutex<Option<String>>>,
+        cleanup: Option<(unsafe extern "C" fn(ctx: *mut c_void), HostCtx)>,
     ) -> Result<Self, HostError> {
         if !is_name(&name) {
             return Err(HostError::Name {
@@ -1547,33 +1580,36 @@ impl HostExtension {
                     .to_string(),
             });
         }
-        Ok(Self {
-            name,
-            kinds,
-            triggers,
-            hooks,
-            cleanup,
-            error,
-            line_ids: Mutex::new(LineIds::default()),
-            offsets: Mutex::new(None),
-        })
+        Ok(Self::over(
+            Arc::new(Shared {
+                name,
+                kinds,
+                triggers,
+                hooks,
+                cleanup,
+                lines: AtomicU64::new(0),
+            }),
+            None,
+        ))
     }
 
-    /// Whether an error is latched.
-    fn latched(&self) -> bool {
-        self.error
-            .lock()
-            .expect("the host runtime mutex stays sound")
-            .is_some()
+    /// Whether a hook of this parse or render has failed.
+    fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 
-    /// Latches the first error: later failures do not overwrite it.
-    fn latch(&self, message: String) {
-        let mut slot = self
-            .error
-            .lock()
-            .expect("the host runtime mutex stays sound");
-        slot.get_or_insert(message);
+    /// Ends this extension's part in the parse or render with an error,
+    /// which waits for `take_error` here and on the extension this
+    /// instance was made from, unless an earlier one waits there.
+    fn latch(&self, message: impl Into<String>) {
+        let message = message.into();
+        self.failed.store(true, Ordering::Relaxed);
+        for latch in std::iter::once(&self.error).chain(&self.origin) {
+            latch
+                .lock()
+                .expect("the host runtime mutex stays sound")
+                .get_or_insert_with(|| message.clone());
+        }
     }
 
     /// Calls a hook with panic handling: a panic latches with the
@@ -1581,7 +1617,7 @@ impl HostExtension {
     /// returns `Option<T>`: `None` for declined or failed, `Some` for
     /// an answer.
     fn call<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
-        if self.latched() {
+        if self.failed() {
             return None;
         }
         match catch_unwind(AssertUnwindSafe(run)) {
@@ -1611,7 +1647,10 @@ impl HostExtension {
     /// kinds its extension declared, so a foreign name cannot route
     /// another extension's renderer against content the hook chose.
     fn owns_kind(&self, kind: &str) -> bool {
-        self.kinds.iter().any(|declared| declared.kind == kind)
+        self.shared
+            .kinds
+            .iter()
+            .any(|declared| declared.kind == kind)
     }
 }
 
@@ -1749,8 +1788,8 @@ unsafe fn render_data_from_vtable(
 
 /// Builds the closure surface from a vtable: each present hook becomes
 /// a closure over the context pointer and the function pointer, and a
-/// negative return latches through the shared error slot the closures
-/// carry. The closures own a [`HostCtx`] so the raw pointer's
+/// negative return or a malformed answer is the closure's error, which
+/// the extension latches. The closures own a [`HostCtx`] so the raw pointer's
 /// `Send`/`Sync` guarantee comes from the host contract, stated once
 /// here rather than re-argued at every hook.
 ///
@@ -1759,17 +1798,12 @@ unsafe fn render_data_from_vtable(
 /// contract without following helper indirection. Splitting it would
 /// hide that correspondence.
 #[allow(clippy::too_many_lines)]
-unsafe fn hooks_from_vtable(
-    vtable: &ZMarkHostVTable,
-    error: &Arc<Mutex<Option<String>>>,
-) -> HostHooks {
+unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
     let ctx = HostCtx(vtable.ctx);
-    let error = Arc::clone(error);
     HostHooks {
         options: Vec::new(),
         incremental: Incremental::FullParse,
         init: vtable.init.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move |values: &[(String, OptionValue)]| {
                 let c_values: Vec<ZMarkOptionValue> = values
                     .iter()
@@ -1780,7 +1814,6 @@ unsafe fn hooks_from_vtable(
                 // values borrow `values` for the call.
                 let status = unsafe { hook(ctx.ptr(), c_values.as_ptr(), c_values.len()) };
                 if status < 0 {
-                    latch_shared(&error, format!("the init hook failed with status {status}"));
                     Err(format!("the init hook failed with status {status}"))
                 } else {
                     Ok(())
@@ -1788,7 +1821,6 @@ unsafe fn hooks_from_vtable(
             }) as InitHook
         }),
         block_start_look: vtable.block_start_look.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move |line: &str, indented: bool, column: u32| {
                 // SAFETY: the host contract, as above; the line's
                 // bytes are borrowed for the call.
@@ -1802,16 +1834,14 @@ unsafe fn hooks_from_vtable(
                     )
                 };
                 if status < 0 {
-                    return Err(latch_shared(
-                        &error,
-                        format!("the block-start-look hook failed with status {status}"),
+                    return Err(format!(
+                        "the block-start-look hook failed with status {status}"
                     ));
                 }
                 Ok(status > 0)
             }) as Box<dyn Fn(&str, bool, u32) -> Result<bool, String> + Send + Sync>
         }),
         block_start: vtable.block_start.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |line: &str,
                       indented: bool,
@@ -1835,10 +1865,7 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the block-start hook failed with status {status}"),
-                        ));
+                        return Err(format!("the block-start hook failed with status {status}"));
                     }
                     if status == 0 {
                         return Ok(None);
@@ -1846,12 +1873,7 @@ unsafe fn hooks_from_vtable(
                     // SAFETY: the contract — the hook returned 1, so
                     // it wrote the decision.
                     let decision = unsafe { slot.assume_init() };
-                    match unsafe { start_from_c(&decision, &error) } {
-                        Some(started) => Ok(Some(started)),
-                        None => {
-                            Err("the block-start hook returned a malformed decision".to_string())
-                        }
-                    }
+                    unsafe { start_from_c(&decision) }.map(Some)
                 },
             )
                 as Box<
@@ -1861,7 +1883,6 @@ unsafe fn hooks_from_vtable(
                 >
         }),
         block_continue: vtable.block_continue.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |line: &str,
                       indented: bool,
@@ -1883,9 +1904,8 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the block-continue hook failed with status {status}"),
+                        return Err(format!(
+                            "the block-continue hook failed with status {status}"
                         ));
                     }
                     if status == 0 {
@@ -1894,12 +1914,7 @@ unsafe fn hooks_from_vtable(
                     // SAFETY: the contract — the hook returned 1, so
                     // it wrote the decision.
                     let decision = unsafe { slot.assume_init() };
-                    match unsafe { continue_from_c(&decision, &error) } {
-                        Some(continued) => Ok(Some(continued)),
-                        None => {
-                            Err("the block-continue hook returned a malformed decision".to_string())
-                        }
-                    }
+                    continue_from_c(&decision).map(Some)
                 },
             )
                 as Box<
@@ -1909,31 +1924,23 @@ unsafe fn hooks_from_vtable(
                 >
         }),
         block_close: vtable.block_close.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move || -> Result<Option<String>, String> {
                 let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
                 // SAFETY: the host contract; a return of 1 means the
                 // hook wrote the rendering.
                 let status = unsafe { hook(ctx.ptr(), slot.as_mut_ptr()) };
                 if status < 0 {
-                    return Err(latch_shared(
-                        &error,
-                        format!("the block-close hook failed with status {status}"),
-                    ));
+                    return Err(format!("the block-close hook failed with status {status}"));
                 }
                 if status == 0 {
                     return Ok(None);
                 }
                 // SAFETY: the contract — the hook returned 1, so it
                 // wrote the rendering.
-                match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
-                    Some(html) => Ok(Some(html)),
-                    None => Err("the block-close hook returned a malformed rendering".to_string()),
-                }
+                unsafe { rendered_from_c("block-close", &slot.assume_init()) }.map(Some)
             }) as Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>
         }),
         inline_trigger: vtable.inline_trigger.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |line: &str,
                       pos: u32,
@@ -1953,9 +1960,8 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the inline-trigger hook failed with status {status}"),
+                        return Err(format!(
+                            "the inline-trigger hook failed with status {status}"
                         ));
                     }
                     if status == 0 {
@@ -1967,23 +1973,17 @@ unsafe fn hooks_from_vtable(
                     match decision.tag {
                         ZMARK_INLINE_DELIMITER => match unsafe { read_str(&decision.kind) } {
                             Ok(kind) => Ok(Some(TriggerDecision::Delimiter(kind.to_owned()))),
-                            Err(reason) => {
-                                Err(latch_shared(&error, format!("inline-trigger: {reason}")))
-                            }
+                            Err(reason) => Err(format!("inline-trigger: {reason}")),
                         },
                         ZMARK_INLINE_NODE | ZMARK_INLINE_BRACKET => {
                             // SAFETY: the contract — a node decision's
                             // kind span and attribute array are valid
                             // reads until the hook's next call.
-                            let kind = unsafe { read_str(&decision.kind) }.map_err(|reason| {
-                                latch_shared(&error, format!("inline-trigger: {reason}"))
-                            })?;
+                            let kind = unsafe { read_str(&decision.kind) }
+                                .map_err(|reason| format!("inline-trigger: {reason}"))?;
                             let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
                                 .ok_or_else(|| {
-                                latch_shared(
-                                    &error,
-                                    "inline-trigger: malformed attributes".to_string(),
-                                )
+                                "inline-trigger: malformed attributes".to_string()
                             })?;
                             let claim = NodeClaim {
                                 kind: kind.to_owned(),
@@ -2005,7 +2005,6 @@ unsafe fn hooks_from_vtable(
                 >
         }),
         inline_bracket: vtable.inline_bracket.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |content: &str| -> Result<Option<BracketClaim>, String> {
                     let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::uninit();
@@ -2020,9 +2019,8 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the inline-bracket hook failed with status {status}"),
+                        return Err(format!(
+                            "the inline-bracket hook failed with status {status}"
                         ));
                     }
                     if status == 0 {
@@ -2031,16 +2029,11 @@ unsafe fn hooks_from_vtable(
                     // SAFETY: the contract — the hook returned 1, so it
                     // wrote the decision.
                     let decision = unsafe { slot.assume_init() };
-                    // A None from the conversion is either a legitimate
-                    // literal decline or a malformed decision — the
-                    // conversion latched the malformed case, so both
-                    // surfaces decline the same way.
-                    Ok(unsafe { bracket_from_c(&decision, &error) })
+                    unsafe { bracket_from_c(&decision) }
                 },
             ) as Box<dyn Fn(&str) -> Result<Option<BracketClaim>, String> + Send + Sync>
         }),
         post_process: vtable.post_process.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move |text: &str| -> Result<Option<String>, String> {
                 let mut slot = std::mem::MaybeUninit::<ZMarkSpan>::uninit();
                 // SAFETY: the host contract; a return of 1 means the
@@ -2048,10 +2041,7 @@ unsafe fn hooks_from_vtable(
                 let status =
                     unsafe { hook(ctx.ptr(), text.as_ptr(), text.len(), slot.as_mut_ptr()) };
                 if status < 0 {
-                    return Err(latch_shared(
-                        &error,
-                        format!("the post-process hook failed with status {status}"),
-                    ));
+                    return Err(format!("the post-process hook failed with status {status}"));
                 }
                 if status == 0 {
                     return Ok(None);
@@ -2062,12 +2052,11 @@ unsafe fn hooks_from_vtable(
                 let span = unsafe { slot.assume_init() };
                 match unsafe { read_str(&span) } {
                     Ok(rewritten) => Ok(Some(rewritten.to_owned())),
-                    Err(reason) => Err(latch_shared(&error, format!("post-process: {reason}"))),
+                    Err(reason) => Err(format!("post-process: {reason}")),
                 }
             }) as Box<dyn Fn(&str) -> Result<Option<String>, String> + Send + Sync>
         }),
         render: vtable.render.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |kind: &str,
                       attrs: &[(String, String)],
@@ -2090,20 +2079,14 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the render hook failed with status {status}"),
-                        ));
+                        return Err(format!("the render hook failed with status {status}"));
                     }
                     if status == 0 {
                         return Ok(None);
                     }
                     // SAFETY: the contract — the hook returned 1, so
                     // it wrote the rendering.
-                    match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
-                        Some(html) => Ok(Some(html)),
-                        None => Err("the render hook returned a malformed rendering".to_string()),
-                    }
+                    unsafe { rendered_from_c("render", &slot.assume_init()) }.map(Some)
                 },
             )
                 as Box<
@@ -2113,7 +2096,6 @@ unsafe fn hooks_from_vtable(
                 >
         }),
         render_override: vtable.render_override.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |node: &CoreNode,
                       children: &[String],
@@ -2138,9 +2120,8 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the render-override hook failed with status {status}"),
+                        return Err(format!(
+                            "the render-override hook failed with status {status}"
                         ));
                     }
                     if status == 0 {
@@ -2150,16 +2131,9 @@ unsafe fn hooks_from_vtable(
                     }
                     // SAFETY: the contract — the hook returned 1, so
                     // it wrote the rendering.
-                    match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
-                        Some(html) => {
-                            out.push_str(&html);
-                            Ok(true)
-                        }
-                        None => {
-                            Err("the render-override hook returned a malformed rendering"
-                                .to_string())
-                        }
-                    }
+                    let html = unsafe { rendered_from_c("render-override", &slot.assume_init()) }?;
+                    out.push_str(&html);
+                    Ok(true)
                 },
             )
                 as Box<
@@ -2170,7 +2144,6 @@ unsafe fn hooks_from_vtable(
         front_matter_delimiter: None,
         render_kinds: Vec::new(),
         render_kind: vtable.render_kind.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(
                 move |node: &CoreNode,
                       span: (usize, usize),
@@ -2202,66 +2175,46 @@ unsafe fn hooks_from_vtable(
                         )
                     };
                     if status < 0 {
-                        return Err(latch_shared(
-                            &error,
-                            format!("the render-kind hook failed with status {status}"),
-                        ));
+                        return Err(format!("the render-kind hook failed with status {status}"));
                     }
                     if status == 0 {
                         return Ok(None);
                     }
                     // SAFETY: the contract — the hook returned 1, so
                     // it wrote the rendering.
-                    match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
-                        Some(html) => Ok(Some(html)),
-                        None => {
-                            Err("the render-kind hook returned a malformed rendering".to_string())
-                        }
-                    }
+                    unsafe { rendered_from_c("render-kind", &slot.assume_init()) }.map(Some)
                 },
             ) as RenderKindHook
         }),
         begin_render: vtable.begin_render.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move || -> Result<(), String> {
                 // SAFETY: the host contract.
                 let status = unsafe { hook(ctx.ptr()) };
                 if status < 0 {
-                    return Err(latch_shared(
-                        &error,
-                        format!("the begin-render hook failed with status {status}"),
-                    ));
+                    return Err(format!("the begin-render hook failed with status {status}"));
                 }
                 Ok(())
             }) as BeginRenderHook
         }),
         document_suffix: vtable.document_suffix.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move || -> Result<Option<String>, String> {
                 let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
                 // SAFETY: the host contract; a return of 1 means the
                 // hook wrote the rendering.
                 let status = unsafe { hook(ctx.ptr(), slot.as_mut_ptr()) };
                 if status < 0 {
-                    return Err(latch_shared(
-                        &error,
-                        format!("the document-suffix hook failed with status {status}"),
+                    return Err(format!(
+                        "the document-suffix hook failed with status {status}"
                     ));
                 }
                 if status == 0 {
                     return Ok(None);
                 }
                 // SAFETY: the contract — the hook returned 1.
-                match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
-                    Some(html) => Ok(Some(html)),
-                    None => {
-                        Err("the document-suffix hook returned a malformed rendering".to_string())
-                    }
-                }
+                unsafe { rendered_from_c("document-suffix", &slot.assume_init()) }.map(Some)
             }) as SuffixHook
         }),
         fill_slot: vtable.fill_slot.map(|hook| {
-            let error = Arc::clone(&error);
             Box::new(move |key: &str| -> Result<Option<String>, String> {
                 let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
                 // SAFETY: the host contract; the key borrows a string
@@ -2269,19 +2222,13 @@ unsafe fn hooks_from_vtable(
                 // hook wrote the rendering.
                 let status = unsafe { hook(ctx.ptr(), key.as_ptr(), key.len(), slot.as_mut_ptr()) };
                 if status < 0 {
-                    return Err(latch_shared(
-                        &error,
-                        format!("the fill-slot hook failed with status {status}"),
-                    ));
+                    return Err(format!("the fill-slot hook failed with status {status}"));
                 }
                 if status == 0 {
                     return Ok(None);
                 }
                 // SAFETY: the contract — the hook returned 1.
-                match unsafe { rendered_from_c(&slot.assume_init(), &error) } {
-                    Some(html) => Ok(Some(html)),
-                    None => Err("the fill-slot hook returned a malformed rendering".to_string()),
-                }
+                unsafe { rendered_from_c("fill-slot", &slot.assume_init()) }.map(Some)
             }) as FillSlotHook
         }),
         span_units: SpanUnits::Bytes,
@@ -2294,15 +2241,15 @@ unsafe fn hooks_from_vtable(
 
 impl Extension for HostExtension {
     fn name(&self) -> &str {
-        &self.name
+        &self.shared.name
     }
 
     fn inline_triggers(&self) -> &[u8] {
-        &self.triggers
+        &self.shared.triggers
     }
 
     fn kinds(&self) -> Vec<KindDecl> {
-        self.kinds.clone()
+        self.shared.kinds.clone()
     }
 
     /// Extension blocks hold blocks, the way tier 2's do: the
@@ -2314,12 +2261,23 @@ impl Extension for HostExtension {
         true
     }
 
-    /// Starts a parse. While an error stays latched — from an earlier
-    /// parse the host has not drained with `take_error` — every hook
-    /// declines, so the latch survives `begin_parse` until it is
-    /// taken, exactly tier 2's rule.
+    /// Every parse and every render gets an instance of its own, so
+    /// one's error, line ids and span index never reach another that
+    /// runs at the same time (decision 0093). State the host keeps
+    /// behind its callbacks is the host's to keep apart.
+    fn parse_instance(&self) -> Option<Arc<dyn Extension>> {
+        Some(self.instance())
+    }
+
+    fn render_instance(&self, values: &[(String, OptionValue)]) -> Option<Arc<dyn Extension>> {
+        let _ = values;
+        Some(self.instance())
+    }
+
+    /// Starts a parse with the options' defaults.
     fn begin_parse(&self) {
         let defaults: Vec<(String, OptionValue)> = self
+            .shared
             .hooks
             .options
             .iter()
@@ -2329,26 +2287,19 @@ impl Extension for HostExtension {
     }
 
     fn option_decls(&self) -> Vec<OptionDecl> {
-        self.hooks.options.clone()
+        self.shared.hooks.options.clone()
     }
 
     /// Starts a parse with the option values the host set: `init`
     /// receives them.
     fn begin_parse_with(&self, values: &[(String, OptionValue)]) {
-        self.line_ids
-            .lock()
-            .expect("the line id mutex stays sound")
-            .parse += 1;
-        if self.latched() {
-            return;
-        }
-        if let Some(init) = &self.hooks.init {
+        if let Some(init) = &self.shared.hooks.init {
             let _: Option<()> = self.call_result(|| init(values).map(|()| None));
         }
     }
 
     fn incremental(&self) -> Incremental {
-        self.hooks.incremental
+        self.shared.hooks.incremental
     }
 
     /// The latched error, if one has occurred: returned and taken.
@@ -2364,7 +2315,7 @@ impl Extension for HostExtension {
     /// start a block on this line. A failure latches and declines
     /// (`false`).
     fn block_start_looks(&self, ctx: &LookCtx<'_, '_>) -> bool {
-        let Some(hook) = &self.hooks.block_start_look else {
+        let Some(hook) = &self.shared.hooks.block_start_look else {
             return false;
         };
         let line = lossy(ctx.line);
@@ -2392,7 +2343,7 @@ impl Extension for HostExtension {
     /// A decision naming an undeclared kind, or a claim with no plain
     /// container open, is a malformed decision and latches.
     fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
-        let Some(hook) = &self.hooks.block_start else {
+        let Some(hook) = &self.shared.hooks.block_start else {
             return;
         };
         let container = ctx.container();
@@ -2422,7 +2373,7 @@ impl Extension for HostExtension {
                 if !self.owns_kind(&decision.kind) {
                     self.latch(format!(
                         "extension `{}` answered block-start with the undeclared kind `{}`",
-                        self.name, decision.kind
+                        self.shared.name, decision.kind
                     ));
                     return;
                 }
@@ -2434,7 +2385,7 @@ impl Extension for HostExtension {
                 if !self.owns_kind(&decision.kind) {
                     self.latch(format!(
                         "extension `{}` answered block-start with the undeclared kind `{}`",
-                        self.name, decision.kind
+                        self.shared.name, decision.kind
                     ));
                     return;
                 }
@@ -2447,7 +2398,7 @@ impl Extension for HostExtension {
                 if !self.owns_kind(&decision.kind) {
                     self.latch(format!(
                         "extension `{}` answered block-start with the undeclared kind `{}`",
-                        self.name, decision.kind
+                        self.shared.name, decision.kind
                     ));
                     return;
                 }
@@ -2460,7 +2411,7 @@ impl Extension for HostExtension {
                 let Some(item) = ctx.container_node() else {
                     self.latch(format!(
                         "extension `{}` answered block-start with a claim but no plain container is open",
-                        self.name
+                        self.shared.name
                     ));
                     return;
                 };
@@ -2480,7 +2431,7 @@ impl Extension for HostExtension {
     /// the container prefixes, which is when the context's line is
     /// empty.
     fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
-        let Some(hook) = &self.hooks.block_continue else {
+        let Some(hook) = &self.shared.hooks.block_continue else {
             return ContinueOutcome::Close;
         };
         let blank = ctx.line().is_empty();
@@ -2520,7 +2471,7 @@ impl Extension for HostExtension {
         if state.downcast_ref::<()>().is_none() {
             return;
         }
-        let Some(hook) = &self.hooks.block_close else {
+        let Some(hook) = &self.shared.hooks.block_close else {
             return;
         };
         let Some(html) = self.call_result(|| hook.as_ref()()) else {
@@ -2548,16 +2499,12 @@ impl Extension for HostExtension {
     /// run at the cursor; anything else leaves the byte as text, the
     /// way tier 2 treats literal and node decisions.
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
-        let Some(hook) = &self.hooks.inline_trigger else {
+        let Some(hook) = &self.shared.hooks.inline_trigger else {
             return;
         };
         let line = ctx.line();
         let pos = u32::try_from(line.column).unwrap_or(u32::MAX);
-        let line_id = self
-            .line_ids
-            .lock()
-            .expect("the line id mutex stays sound")
-            .id(line.serial);
+        let line_id = self.line_id(line.serial);
         let Some(decision) = self.call_result(|| hook(line.text, pos, line_id)) else {
             return;
         };
@@ -2568,7 +2515,7 @@ impl Extension for HostExtension {
         if !self.owns_kind(kind) {
             self.latch(format!(
                 "extension `{}` answered inline-trigger with the undeclared kind `{kind}`",
-                self.name
+                self.shared.name
             ));
             return;
         }
@@ -2593,7 +2540,7 @@ impl Extension for HostExtension {
                 {
                     self.latch(format!(
                         "extension `{}` answered inline-trigger with a bracket marker of {take} bytes that does not end with `[` on the line",
-                        self.name
+                        self.shared.name
                     ));
                 }
             }
@@ -2607,7 +2554,7 @@ impl Extension for HostExtension {
     /// claim takes the whole group, keeping up to `end` bytes of the
     /// content as the node's children.
     fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
-        let Some(hook) = &self.hooks.inline_bracket else {
+        let Some(hook) = &self.shared.hooks.inline_bracket else {
             return;
         };
         if !ctx.content_starts_with(b"") {
@@ -2623,7 +2570,7 @@ impl Extension for HostExtension {
         if !self.owns_kind(&claim.kind) {
             self.latch(format!(
                 "extension `{}` answered inline-bracket with the undeclared kind `{}`",
-                self.name, claim.kind
+                self.shared.name, claim.kind
             ));
             return;
         }
@@ -2637,7 +2584,7 @@ impl Extension for HostExtension {
     /// exist yet at this pass — so text inside them is never offered.
     /// A failure latches and ends the walk.
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
-        let Some(hook) = &self.hooks.post_process else {
+        let Some(hook) = &self.shared.hooks.post_process else {
             return;
         };
         let mut stack: Vec<NodeId> = vec![ctx.root];
@@ -2656,7 +2603,7 @@ impl Extension for HostExtension {
                 }
                 // A declined text node stays as it is and the pass goes
                 // on; only a failure, which latches, ends the pass.
-                None if self.latched() => return,
+                None if self.failed() => return,
                 None => {}
             }
             stack.extend(ctx.arena.children(id).iter().copied());
@@ -2668,7 +2615,7 @@ impl Extension for HostExtension {
     /// the children's rendered HTML. A failure latches and renders
     /// nothing, the neutral result.
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        let Some(hook) = &self.hooks.render else {
+        let Some(hook) = &self.shared.hooks.render else {
             return;
         };
         let attrs: Vec<(String, String)> = node
@@ -2694,7 +2641,7 @@ impl Extension for HostExtension {
         children: &mut OverrideChildren<'_, '_>,
         out: &mut String,
     ) {
-        let Some(hook) = &self.hooks.render_override else {
+        let Some(hook) = &self.shared.hooks.render_override else {
             return;
         };
         let mut rendered: Vec<String> = Vec::new();
@@ -2707,14 +2654,14 @@ impl Extension for HostExtension {
     }
 
     fn front_matter_delimiter(&self) -> Option<&str> {
-        self.hooks.front_matter_delimiter.as_deref()
+        self.shared.hooks.front_matter_delimiter.as_deref()
     }
 
     fn render_kinds(&self) -> Vec<String> {
-        if self.hooks.render_kind.is_none() {
+        if self.shared.hooks.render_kind.is_none() {
             return Vec::new();
         }
-        self.hooks.render_kinds.clone()
+        self.shared.hooks.render_kinds.clone()
     }
 
     /// The `render-kind` call. The children are pre-rendered with the
@@ -2727,7 +2674,7 @@ impl Extension for HostExtension {
         children: &mut OverrideChildren<'_, '_>,
         out: &mut String,
     ) -> bool {
-        let Some(hook) = &self.hooks.render_kind else {
+        let Some(hook) = &self.shared.hooks.render_kind else {
             return false;
         };
         let kinds: Vec<String> = children
@@ -2754,19 +2701,13 @@ impl Extension for HostExtension {
     }
 
     fn begin_render(&self) {
-        // A source the index was built for may be gone by now, and a
-        // new one may sit at its address.
-        *self
-            .offsets
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        if let Some(hook) = &self.hooks.begin_render {
+        if let Some(hook) = &self.shared.hooks.begin_render {
             let _: Option<()> = self.call_result(|| hook().map(|()| None));
         }
     }
 
     fn document_suffix(&self, out: &mut String) {
-        if let Some(hook) = &self.hooks.document_suffix {
+        if let Some(hook) = &self.shared.hooks.document_suffix {
             if let Some(html) = self.call_result(hook) {
                 out.push_str(&html);
             }
@@ -2774,11 +2715,11 @@ impl Extension for HostExtension {
     }
 
     fn fills_slots(&self) -> bool {
-        self.hooks.fill_slot.is_some()
+        self.shared.hooks.fill_slot.is_some()
     }
 
     fn fill_slot(&self, key: &str, out: &mut String) -> bool {
-        let Some(hook) = &self.hooks.fill_slot else {
+        let Some(hook) = &self.shared.hooks.fill_slot else {
             return false;
         };
         match self.call_result(|| hook(key)) {
@@ -2798,7 +2739,7 @@ impl HostExtension {
     /// span costs about as much as reading the source once.
     fn span_in_units(&self, node: &CoreNode<'_>) -> (usize, usize) {
         let (start, end) = (node.span.start, node.span.end);
-        if self.hooks.span_units == SpanUnits::Bytes {
+        if self.shared.hooks.span_units == SpanUnits::Bytes {
             return (start, end);
         }
         let mut cached = self
@@ -2807,9 +2748,9 @@ impl HostExtension {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let fresh = cached
             .as_ref()
-            .is_none_or(|index| !index.indexes(node.source, self.hooks.span_units));
+            .is_none_or(|index| !index.indexes(node.source, self.shared.hooks.span_units));
         if fresh {
-            *cached = Some(OffsetIndex::new(node.source, self.hooks.span_units));
+            *cached = Some(OffsetIndex::new(node.source, self.shared.hooks.span_units));
         }
         let index = cached.as_ref().expect("built above");
         (
@@ -2895,126 +2836,84 @@ impl OffsetIndex {
 // ---------------------------------------------------------------------------
 
 /// Reads a `block-start` decision the C surface wrote, validating its
-/// tags and spans; a malformed decision latches and declines.
-unsafe fn start_from_c(
-    decision: &ZMarkStartDecision,
-    error: &Mutex<Option<String>>,
-) -> Option<StartDecision> {
-    let read_kind = |decision: &ZMarkStartDecision| -> Option<String> {
-        // SAFETY: the caller's contract — the decision's spans are
-        // valid reads.
-        match unsafe { read_str(&decision.kind) } {
-            Ok(kind) => Some(kind.to_owned()),
-            Err(reason) => {
-                latch_shared(error, format!("block-start: {reason}"));
-                None
-            }
+/// tags and spans; a malformed decision is an error.
+unsafe fn start_from_c(decision: &ZMarkStartDecision) -> Result<StartDecision, String> {
+    // SAFETY: the caller's contract — the decision's attribute array
+    // and spans are valid reads.
+    let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
+        .ok_or_else(|| "block-start: a malformed attribute list".to_string())?;
+    let consume = match decision.tag {
+        ZMARK_START_WHOLE_LINE => StartConsume::WholeLine,
+        ZMARK_START_COLUMNS => StartConsume::Columns(decision.columns),
+        ZMARK_START_REST => StartConsume::Rest,
+        ZMARK_START_CLAIM => {
+            return Ok(StartDecision {
+                consume: StartConsume::Claim(decision.columns),
+                kind: String::new(),
+                attrs,
+            });
         }
+        tag => return Err(format!("block-start: the unknown consume tag {tag}")),
     };
-    let read = unsafe { read_attrs(decision.attrs, decision.attrs_len) };
-    let Some(attrs) = read else {
-        latch_shared(error, "block-start: a malformed attribute list".to_string());
-        return None;
-    };
-    match decision.tag {
-        ZMARK_START_WHOLE_LINE => read_kind(decision).map(|kind| StartDecision {
-            consume: StartConsume::WholeLine,
-            kind,
-            attrs,
-        }),
-        ZMARK_START_COLUMNS => read_kind(decision).map(|kind| StartDecision {
-            consume: StartConsume::Columns(decision.columns),
-            kind,
-            attrs,
-        }),
-        ZMARK_START_REST => read_kind(decision).map(|kind| StartDecision {
-            consume: StartConsume::Rest,
-            kind,
-            attrs,
-        }),
-        ZMARK_START_CLAIM => Some(StartDecision {
-            consume: StartConsume::Claim(decision.columns),
-            kind: String::new(),
-            attrs,
-        }),
-        tag => {
-            latch_shared(error, format!("block-start: the unknown consume tag {tag}"));
-            None
-        }
-    }
+    // SAFETY: as above.
+    let kind =
+        unsafe { read_str(&decision.kind) }.map_err(|reason| format!("block-start: {reason}"))?;
+    Ok(StartDecision {
+        consume,
+        kind: kind.to_owned(),
+        attrs,
+    })
 }
 
-/// Reads a `block-continue` decision the C surface wrote.
-unsafe fn continue_from_c(
-    decision: &ZMarkContinueDecision,
-    error: &Mutex<Option<String>>,
-) -> Option<ContinueDecision> {
+/// Reads a `block-continue` decision the C surface wrote; an unknown
+/// tag is an error.
+fn continue_from_c(decision: &ZMarkContinueDecision) -> Result<ContinueDecision, String> {
     match decision.tag {
-        ZMARK_CONTINUE_KEEP => Some(ContinueDecision::Keep(match decision.columns {
+        ZMARK_CONTINUE_KEEP => Ok(ContinueDecision::Keep(match decision.columns {
             u32::MAX => ContinueConsume::WholeLine,
             columns => ContinueConsume::Columns(columns),
         })),
-        ZMARK_CONTINUE_CLOSE_LINE => Some(ContinueDecision::CloseLine),
-        tag => {
-            latch_shared(error, format!("block-continue: the unknown tag {tag}"));
-            None
-        }
+        ZMARK_CONTINUE_CLOSE_LINE => Ok(ContinueDecision::CloseLine),
+        tag => Err(format!("block-continue: the unknown tag {tag}")),
     }
 }
 
-/// Reads an `inline-bracket` decision the C surface wrote.
-unsafe fn bracket_from_c(
-    decision: &ZMarkInlineDecision,
-    error: &Mutex<Option<String>>,
-) -> Option<BracketClaim> {
-    match decision.tag {
-        ZMARK_INLINE_NODE => {
-            let kind = match unsafe { read_str(&decision.kind) } {
-                Ok(kind) => kind.to_owned(),
-                Err(reason) => {
-                    latch_shared(error, format!("inline-bracket: {reason}"));
-                    return None;
-                }
-            };
-            // The bracket claim carries typed attributes the same way
-            // a block start does: the C surface fills the decision's
-            // attribute array, and a malformed array latches and
-            // declines.
-            let read = unsafe { read_attrs(decision.attrs, decision.attrs_len) };
-            let Some(attrs) = read else {
-                latch_shared(
-                    error,
-                    "inline-bracket: a malformed attribute list".to_string(),
-                );
-                return None;
-            };
-            Some(BracketClaim {
-                kind,
-                attrs,
-                end: decision.end,
-            })
-        }
-        // `literal` and `delimiter` leave the group as text, the way
-        // tier 2 declines them.
-        _ => None,
+/// Reads an `inline-bracket` decision the C surface wrote: a claim,
+/// `None` for one that leaves the group as text, or an error for a
+/// malformed one.
+unsafe fn bracket_from_c(decision: &ZMarkInlineDecision) -> Result<Option<BracketClaim>, String> {
+    // `literal` and `delimiter` leave the group as text, the way
+    // tier 2 declines them.
+    if decision.tag != ZMARK_INLINE_NODE {
+        return Ok(None);
     }
+    // SAFETY: the caller's contract — the decision's kind span and
+    // attribute array are valid reads.
+    let kind = unsafe { read_str(&decision.kind) }
+        .map_err(|reason| format!("inline-bracket: {reason}"))?
+        .to_owned();
+    // The bracket claim carries typed attributes the same way a block
+    // start does.
+    let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
+        .ok_or_else(|| "inline-bracket: a malformed attribute list".to_string())?;
+    Ok(Some(BracketClaim {
+        kind,
+        attrs,
+        end: decision.end,
+    }))
 }
 
-/// Reads a `zmark_rendered` the C surface wrote.
-unsafe fn rendered_from_c(
-    rendered: &ZMarkRendered,
-    error: &Mutex<Option<String>>,
-) -> Option<String> {
-    match rendered.tag {
-        ZMARK_OUT_HTML => match unsafe { read_str(&rendered.html) } {
-            Ok(html) => Some(html.to_owned()),
-            Err(reason) => {
-                latch_shared(error, format!("render: {reason}"));
-                None
-            }
-        },
-        _ => None,
+/// Reads the `zmark_rendered` the C surface's `hook` wrote; a tag that
+/// is not HTML or a bad span is an error.
+unsafe fn rendered_from_c(hook: &str, rendered: &ZMarkRendered) -> Result<String, String> {
+    if rendered.tag != ZMARK_OUT_HTML {
+        return Err(format!("the {hook} hook returned a malformed rendering"));
     }
+    // SAFETY: the caller's contract — the rendering's span is a valid
+    // read.
+    unsafe { read_str(&rendered.html) }
+        .map(str::to_owned)
+        .map_err(|reason| format!("render: {reason}"))
 }
 
 /// Reads an attribute array the C surface wrote, as typed values.
@@ -3165,12 +3064,4 @@ fn set_attrs_on(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(Name, AttrValue
     for (name, value) in attrs {
         arena.set_attr(node, name, value);
     }
-}
-
-/// Latches through the shared error slot the C-adapted closures carry:
-/// the same first-error-wins rule the extension's own latch applies.
-fn latch_shared(error: &Mutex<Option<String>>, message: String) -> String {
-    let mut slot = error.lock().expect("the host runtime mutex stays sound");
-    slot.get_or_insert(message.clone());
-    message
 }

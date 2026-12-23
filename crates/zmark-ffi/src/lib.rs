@@ -2196,10 +2196,17 @@ pub mod safe {
     }
 
     /// Drops the errors a panicked run latched: they describe a parse
-    /// that produced no document, and left latched they would be
-    /// reported with whatever the next call produces.
+    /// that produced no document, and an extension without instances
+    /// of its own for each call would report them with whatever the
+    /// next call produces.
     fn discard_extension_errors(options: &CoreOptions) {
         drain_extension_errors(options, &mut Vec::new());
+    }
+
+    /// The incremental editor over one call's options.
+    #[cfg(feature = "incremental")]
+    fn editor(options: &CoreOptions) -> zmark_incremental::Editor {
+        zmark_incremental::Editor::new(options.clone())
     }
 
     impl OwnedDocument {
@@ -2229,11 +2236,12 @@ pub mod safe {
         pub(crate) fn parse_inner(source: &str, options: &CoreOptions) -> Result<Self, ParseError> {
             check_input(source, options).map_err(ParseError::TooLarge)?;
             let input: Arc<str> = Arc::from(source);
-            let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, options)));
+            let call = options.for_call();
+            let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, &call)));
             let document = match parsed {
                 Ok(document) => document,
                 Err(panic) => {
-                    discard_extension_errors(options);
+                    discard_extension_errors(&call);
                     return Err(ParseError::Panic(PanicReport {
                         message: panic_message(&panic),
                     }));
@@ -2247,7 +2255,7 @@ pub mod safe {
             let document: Document<'static> =
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
             let mut extension_errors = Vec::new();
-            drain_extension_errors(options, &mut extension_errors);
+            drain_extension_errors(&call, &mut extension_errors);
             Ok(Self {
                 document,
                 input,
@@ -2281,13 +2289,14 @@ pub mod safe {
             // to (the editor's signature says so), so that source goes
             // into the allocation the new handle owns first.
             let input: Arc<str> = Arc::from(new_source);
+            let call = self.options.for_call();
             let updated = catch_unwind(AssertUnwindSafe(|| {
-                self.editor().update(&self.document, &self.input, &input)
+                editor(&call).update(&self.document, &self.input, &input)
             }));
             let (document, spans) = match updated {
                 Ok(updated) => updated,
                 Err(panic) => {
-                    discard_extension_errors(&self.options);
+                    discard_extension_errors(&call);
                     return Err(ParseError::Panic(PanicReport {
                         message: panic_message(&panic),
                     }));
@@ -2302,7 +2311,7 @@ pub mod safe {
             let document: Document<'static> =
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
             let mut extension_errors = Vec::new();
-            drain_extension_errors(&self.options, &mut extension_errors);
+            drain_extension_errors(&call, &mut extension_errors);
             Ok(Updated {
                 owned: Self {
                     document,
@@ -2341,10 +2350,10 @@ pub mod safe {
             // The update consumes the document; an empty parse of a
             // static string holds its place meanwhile.
             let previous = std::mem::replace(&mut self.document, parse_with("", &super::PLAIN));
-            let editor = self.editor();
+            let call = self.options.for_call();
             let old: &str = &self.input;
             let updated = catch_unwind(AssertUnwindSafe(|| {
-                editor.update_owned(previous, old, &input)
+                editor(&call).update_owned(previous, old, &input)
             }));
             let (document, spans) = match updated {
                 Ok(updated) => updated,
@@ -2352,7 +2361,8 @@ pub mod safe {
                     let report = PanicReport {
                         message: panic_message(&panic),
                     };
-                    discard_extension_errors(&self.options);
+                    discard_extension_errors(&call);
+                    drop(call);
                     self.recover();
                     return Err(ParseError::Panic(report));
                 }
@@ -2369,7 +2379,8 @@ pub mod safe {
             self.document = document;
             self.input = input;
             let mut extension_errors = Vec::new();
-            drain_extension_errors(&self.options, &mut extension_errors);
+            drain_extension_errors(&call, &mut extension_errors);
+            drop(call);
             *self
                 .extension_errors
                 .get_mut()
@@ -2385,8 +2396,8 @@ pub mod safe {
         /// could, and has no extension errors.
         fn recover(&mut self) {
             let input = Arc::clone(&self.input);
-            let options = &self.options;
-            let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, options)));
+            let call = self.options.for_call();
+            let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, &call)));
             let mut extension_errors = Vec::new();
             if let Ok(document) = parsed {
                 // SAFETY: the document borrows `input`, the same
@@ -2394,22 +2405,17 @@ pub mod safe {
                 // and outlives it.
                 self.document =
                     unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
-                drain_extension_errors(options, &mut extension_errors);
+                drain_extension_errors(&call, &mut extension_errors);
             } else {
-                discard_extension_errors(options);
+                discard_extension_errors(&call);
                 self.document = parse_with("", &super::PLAIN);
                 self.input = Arc::from("");
             }
+            drop(call);
             *self
                 .extension_errors
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = extension_errors;
-        }
-
-        #[cfg(feature = "incremental")]
-        /// The incremental editor over this document's options.
-        fn editor(&self) -> zmark_incremental::Editor {
-            zmark_incremental::Editor::new(self.options.clone())
         }
 
         /// Renders the document's HTML.
@@ -2450,22 +2456,33 @@ pub mod safe {
             produce: impl FnOnce(&Document<'static>, &str, &CoreOptions) -> String,
         ) -> Result<String, PanicReport> {
             let source: &str = &self.input;
-            let rendered = catch_unwind(AssertUnwindSafe(|| {
-                produce(&self.document, source, &self.options)
-            }));
-            let text = rendered.map_err(|panic| PanicReport {
-                message: panic_message(&panic),
+            let call = self.options.for_call();
+            let rendered =
+                catch_unwind(AssertUnwindSafe(|| produce(&self.document, source, &call)));
+            let text = rendered.map_err(|panic| {
+                discard_extension_errors(&call);
+                PanicReport {
+                    message: panic_message(&panic),
+                }
             })?;
             // Render hooks and the highlighter can latch too: drain
             // after the render, so the next `problems` call reports what
             // failed. A lock poisoned by a hook panic still holds
             // consistent data — the drain is a plain append loop — so
             // recover it.
-            let mut drained = self
+            let mut latched = Vec::new();
+            drain_extension_errors(&call, &mut latched);
+            let mut kept = self
                 .extension_errors
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            drain_extension_errors(&self.options, &mut drained);
+            // A document rendered many times reports a hook that fails
+            // each time once, or its problems would grow without end.
+            for error in latched {
+                if !kept.contains(&error) {
+                    kept.push(error);
+                }
+            }
             Ok(text)
         }
 
@@ -2643,6 +2660,47 @@ mod panic_recovery {
         assert!(document.update("boom\n").is_err());
         document.render_html().unwrap();
         assert_eq!(messages(&document), ["extension 'faulty': run 1"]);
+    }
+
+    /// Fails each render: with a message of its own, or by panicking
+    /// once told to.
+    #[derive(Default)]
+    struct FaultyRender {
+        panics: std::sync::atomic::AtomicBool,
+        latched: Mutex<Option<String>>,
+    }
+
+    impl Extension for FaultyRender {
+        fn name(&self) -> &'static str {
+            "faulty-render"
+        }
+
+        fn begin_render(&self) {
+            let panics = self.panics.load(Ordering::SeqCst);
+            *self.latched.lock().unwrap() =
+                Some(if panics { "panicked" } else { "failed" }.to_string());
+            assert!(!panics, "planted panic");
+        }
+
+        fn take_error(&self) -> Option<String> {
+            self.latched.lock().unwrap().take()
+        }
+    }
+
+    #[test]
+    fn a_hook_that_fails_every_render_is_reported_once() {
+        let extension = Arc::new(FaultyRender::default());
+        let mut options = Options::new();
+        options.extension(Arc::clone(&extension) as Arc<dyn Extension>);
+        let document = OwnedDocument::parse_inner("one\n", &options).unwrap();
+        for _ in 0..3 {
+            document.render_html().unwrap();
+        }
+        assert_eq!(messages(&document), ["extension 'faulty-render': failed"]);
+        // A panicked render's error goes with it.
+        extension.panics.store(true, Ordering::SeqCst);
+        assert!(document.render_html().is_err());
+        assert!(extension.take_error().is_none());
     }
 
     #[test]

@@ -241,7 +241,10 @@ pub(crate) fn parse_reusing<'a>(
     options: &crate::extension::Options,
     scratch: &mut Scratch,
 ) -> Document<'a> {
-    parse_reusing_as(src, options, scratch, false)
+    // A parse begins: every extension gets the signal before the first
+    // line, on an instance of its own for this parse where it keeps
+    // state (decision 0093).
+    parse_reusing_as(src, &options.begin_parse(), scratch, false)
 }
 
 /// Parses the block structure of `src`, leaving each leaf block's text
@@ -249,7 +252,10 @@ pub(crate) fn parse_reusing<'a>(
 /// the inline content as it renders each leaf (decision 0088). With
 /// extensions, the leaves they need in the tree parse here, and the
 /// scratch notes the others (decision 0089). The document goes only to
-/// that renderer, and back to the session.
+/// that renderer, and back to the session. The caller has begun the
+/// parse: `options` is what
+/// [`Options::begin_parse`](crate::extension::Options::begin_parse)
+/// gave.
 pub(crate) fn parse_blocks_reusing<'a>(
     src: &'a str,
     options: &crate::extension::Options,
@@ -262,6 +268,9 @@ pub(crate) fn parse_blocks_reusing<'a>(
     parse_reusing_as(src, options, scratch, true)
 }
 
+/// The parse both entry points above share, with the options
+/// [`Options::begin_parse`](crate::extension::Options::begin_parse)
+/// gave for it.
 fn parse_reusing_as<'a>(
     src: &'a str,
     options: &crate::extension::Options,
@@ -273,10 +282,6 @@ fn parse_reusing_as<'a>(
         "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
         src.len()
     );
-    // A parse begins: every extension gets the signal before the first
-    // line, so per-parse state — a sandboxed component's instance, say —
-    // is set up exactly once, in registration order.
-    options.begin_parse();
     let mut parser = Parser::new(src, scratch).extensions(options);
     parser.max_nesting = options.nesting_limit();
     parser.reference_code_span_memo = options.uses_reference_code_span_memo();
@@ -425,7 +430,8 @@ pub fn sort_problems(problems: &mut Vec<crate::problems::Problem>) {
 /// incremental reparsing: the block and inline phases run exactly as
 /// [`parse_with`] runs them over a standalone source, except that the
 /// extensions' `begin_parse` and `post_process` hooks do not fire
-/// (the caller drives those, per decision 0050) and no front matter
+/// (the caller drives those, per decision 0050, and passes the options
+/// `Options::begin_parse` gave) and no front matter
 /// prologue is claimed: a prologue exists only at the very beginning
 /// of a document, and a fragment never begins one. Spans stay in
 /// fragment coordinates: the caller shifts them into document
@@ -619,6 +625,10 @@ struct Parser<'a, 'ext> {
     /// A line containing NUL bytes is rebuilt with U+FFFD replacements
     /// and is not, so its content must not be borrowed from the source.
     line_is_src: bool,
+    /// How far into the current line `source_past_nuls` has walked: a
+    /// position in the line and the source bytes it stands for; reset for
+    /// every line.
+    nul_walk: std::cell::Cell<(usize, usize)>,
     /// The maps from text-buffer offsets back to source offsets, for
     /// the inline texts that are not a stretch of the source, filed
     /// under their text nodes. The inline phase reads them to place
@@ -662,6 +672,9 @@ struct Parser<'a, 'ext> {
     /// same text again and again; the cap ends that loop and keeps any
     /// hostile extension from spinning the parse.
     extension_opens: usize,
+    /// How many extension containers matched the current line without
+    /// taking any of it (see [`UNMARKED_CONTAINERS`]).
+    unmarked: usize,
     /// Whether a registered front matter delimiter may claim a
     /// prologue at the source's start: true for a document, false for
     /// a fragment (see [`parse_fragment`]).
@@ -678,6 +691,14 @@ use crate::prepared::EXTENSION_START_BITS;
 /// short (`: - item` opens two); anything past the cap cannot advance
 /// the line and is an extension fighting itself.
 const EXTENSION_OPENS_PER_LINE: usize = 16;
+
+/// How many extension containers a line may pass through without a mark
+/// of its own for them before it opens no more. A block quote costs each
+/// of its lines a `>` and a list item its indentation, so the lines pay
+/// for their depth; a container fenced by its first and last line costs
+/// the lines between them nothing, and without a bound each of many
+/// lines would pass through each of many such containers (decision 0094).
+const UNMARKED_CONTAINERS: usize = 100;
 
 /// The state behind a block-start hook. Its fields stay private to
 /// the parser; hooks reach the state through the context's methods.
@@ -811,20 +832,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// The source offset of the line content's first byte.
     pub(crate) fn line_start_offset(&self) -> usize {
         let prefix = self.cursor.line().len() - self.line.len();
-        if self.parser.line_is_src {
-            return self.line_offset + prefix;
-        }
-        // The parser replaced each NUL with the three bytes of U+FFFD,
-        // and an extension's container prefix can hold one, so the
-        // prefix is walked back to the source through the expansions.
-        let src = self.parser.src.as_bytes();
-        let mut replaced = 0;
-        let mut at = self.line_offset;
-        while replaced < prefix && at < src.len() {
-            replaced += if src[at] == 0 { 3 } else { 1 };
-            at += 1;
-        }
-        at
+        self.parser.source_at(self.line_offset, prefix)
     }
 
     /// The source offset of every byte of the hook's line, and of its
@@ -854,8 +862,6 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         offsets
     }
 
-    /// The source span of the open paragraph text's buffer range
-    /// `[start, end)`, through the paragraph's text map.
     /// Gives `node`'s text child a source offset for each of its bytes,
     /// so the inline phase maps the nodes it parses from that text back
     /// to the source exactly.
@@ -891,11 +897,16 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         self.parser.text_maps.assign(text, id);
     }
 
+    /// The source span of the open paragraph text's buffer range
+    /// `[start, end)`, through the paragraph's text map; the range is
+    /// kept to the text.
     pub(crate) fn paragraph_span(&self, start: usize, end: usize) -> Option<Span> {
         let frame = self.parser.open.last().unwrap();
-        if !matches!(frame.kind, OpenKind::Paragraph { .. }) {
+        let OpenKind::Paragraph { text, .. } = &frame.kind else {
             return None;
-        }
+        };
+        let end = end.min(text.len());
+        let start = start.min(end);
         Some(self.parser.frame_span_map(frame).map_span(start, end))
     }
 
@@ -930,8 +941,12 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     ) -> NodeId {
         let frame = self.parser.open.pop().expect("a paragraph frame is open");
         let OpenKind::Paragraph { text, map } = &frame.kind else {
-            unreachable!("convert_paragraph runs on a paragraph frame");
+            panic!("convert_paragraph without an open paragraph");
         };
+        let mut pre_len = pre_len;
+        while pre_len < text.len() && !text.is_char_boundary(pre_len) {
+            pre_len += 1;
+        }
         // The paragraph's map leaves the pool for good: the kept text's
         // map is built from it below, and nothing holds the paragraph's
         // own text after this.
@@ -1143,6 +1158,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             loose_items: std::mem::take(&mut scratch.loose_items),
             definition_tails: std::mem::take(&mut scratch.definition_tails),
             line_is_src: true,
+            nul_walk: std::cell::Cell::new((0, 0)),
             text_maps: std::mem::take(&mut scratch.text_maps),
             extensions: None,
             max_nesting: None,
@@ -1155,6 +1171,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             problems: std::mem::take(&mut scratch.problems),
             line_consumed: false,
             extension_opens: 0,
+            unmarked: 0,
             claim_prologue: true,
             prepared: &crate::prepared::PLAIN,
         }
@@ -1283,6 +1300,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         let root = self.open[0].id;
         let prepared = self.prepared;
+        self.nul_walk.set((0, 0));
         match (self.defer_inlines, self.extensions, &prepared.scan) {
             (true, None, _) => {
                 // The leaves' inline content parses as it renders, with
@@ -1536,12 +1554,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// to match, or [`WalkResult::FenceClosed`] when a fenced block's closing
     /// fence ends the line's processing.
     fn walk(&mut self, cursor: &mut Cursor<'_>, line_stop: usize) -> WalkResult {
+        self.unmarked = 0;
         for depth in 0..self.open.len() {
             // Extension frames need mutable access to their state, so
             // they are matched before the shared-borrow match below.
             if let OpenKind::Extension { index, state } = &mut self.open[depth].kind {
                 let (pos, _) = cursor.find_nonspace();
                 let line = &cursor.line()[pos..];
+                let column = cursor.col();
+                let extension = &self.extensions.unwrap()[*index];
                 let mut inner = state.take();
                 let state_ref: Option<&mut dyn std::any::Any> =
                     inner.as_deref_mut().map(|s| s as _);
@@ -1550,7 +1571,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     state: state_ref,
                     cursor,
                 };
-                let outcome = self.extensions.unwrap()[*index].try_continue(&mut ctx);
+                let outcome = extension.try_continue(&mut ctx);
                 *state = inner;
                 match outcome {
                     crate::extension::ContinueOutcome::Continue => {
@@ -1559,6 +1580,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         // cursor. Blank lines reach the hook here too:
                         // unlike the built-in containers, a hook decides
                         // on the whole line.
+                        if cursor.col() == column && extension.contains_blocks() {
+                            self.unmarked += 1;
+                        }
                     }
                     crate::extension::ContinueOutcome::Close => {
                         return WalkResult::FailedAt(depth);
@@ -1743,11 +1767,42 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         };
         // At the nesting limit a block-holding extension would open
         // nothing, so it does not interrupt the lazy continuation.
-        let container_fits = self.may_open_container(frames);
+        let container_fits = self.unmarked < UNMARKED_CONTAINERS && self.may_open_container(frames);
         extensions
             .iter()
             .filter(|extension| container_fits || !extension.contains_blocks())
             .any(|extension| extension.block_start_looks(&ctx))
+    }
+
+    /// The source offset of the current line's byte `at`, for a line
+    /// that starts at `line_offset`.
+    #[inline]
+    fn source_at(&self, line_offset: usize, at: usize) -> usize {
+        if self.line_is_src {
+            line_offset + at
+        } else {
+            self.source_past_nuls(line_offset, at)
+        }
+    }
+
+    /// [`source_at`](Self::source_at) on a line with NUL bytes. The
+    /// parser replaced each with the three bytes of U+FFFD, and a prefix
+    /// an extension consumed can hold one, so the position is walked back
+    /// through the expansions, from where the last answer on the line
+    /// left off.
+    #[cold]
+    fn source_past_nuls(&self, line_offset: usize, at: usize) -> usize {
+        let src = self.src.as_bytes();
+        let (mut replaced, mut passed) = self.nul_walk.get();
+        if replaced > at {
+            (replaced, passed) = (0, 0);
+        }
+        while replaced < at && line_offset + passed < src.len() {
+            replaced += if src[line_offset + passed] == 0 { 3 } else { 1 };
+            passed += 1;
+        }
+        self.nul_walk.set((replaced, passed));
+        line_offset + passed
     }
 
     /// Whether the deepest open frame is an extension block that holds
@@ -1860,7 +1915,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 {
                     self.interrupt_paragraph();
                     self.close_until_can_contain();
-                    let id = self.open_block_quote(line_offset + pos, line_stop);
+                    let id = self.open_block_quote(self.source_at(line_offset, pos), line_stop);
                     cursor.set_pos_col(pos, col);
                     cursor.bump();
                     if matches!(cursor.peek(), Some(b' ') | Some(b'\t')) {
@@ -1881,7 +1936,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                             &cursor.line()[content_pos..content_pos + content_len],
                             content_pos,
                             line_offset,
-                            line_offset + pos,
+                            self.source_at(line_offset, pos),
                             line_stop,
                         );
                         self.raise_ancestor_ends(line_stop);
@@ -1896,7 +1951,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     if let Some(fence) = leaf::fence_start(&at) {
                         self.interrupt_paragraph();
                         self.close_until_can_contain();
-                        let id = self.open_fenced_code(&fence, indent, line_offset + pos);
+                        let id =
+                            self.open_fenced_code(&fence, indent, self.source_at(line_offset, pos));
                         cursor.set_pos_col(pos, col);
                         cursor.bump_n(fence.len);
                         return Some(id);
@@ -1910,7 +1966,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     if let Some(start) = leaf::html_block_start(&at, !maybe_lazy && !scan_is_para) {
                         self.interrupt_paragraph();
                         self.close_until_can_contain();
-                        let id = self.open_html_block(start.kind, line_offset + cursor.pos());
+                        let id = self
+                            .open_html_block(start.kind, self.source_at(line_offset, cursor.pos()));
                         return Some(id);
                     }
                 }
@@ -1940,7 +1997,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 if indent < 4 && leaf::thematic_break(&at, &self.thematic_dead) {
                     self.interrupt_paragraph();
                     self.close_until_can_contain();
-                    let id = self.open_thematic_break(line_offset + pos, line_stop);
+                    let id = self.open_thematic_break(self.source_at(line_offset, pos), line_stop);
                     self.raise_ancestor_ends(line_stop);
                     cursor.bump_all();
                     return Some(id);
@@ -1962,7 +2019,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // container prefixes left it, not from the first non-space byte.
             if !maybe_lazy && !cursor.blank_from_here() && indent >= 4 {
                 self.close_until_can_contain();
-                let id = self.open_indented_code(line_offset + cursor.pos());
+                let id = self.open_indented_code(self.source_at(line_offset, cursor.pos()));
                 cursor.advance_cols(4);
                 return Some(id);
             }
@@ -2039,7 +2096,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // The rest of the line holds a byte that is not a space or tab.
         let line_blank = false;
         let extensions = self.extensions.unwrap();
-        let container_fits = self.may_open_container(self.open.len());
+        let container_fits =
+            self.unmarked < UNMARKED_CONTAINERS && self.may_open_container(self.open.len());
         let leaf_owner = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. }
                 if extensions
@@ -2058,7 +2116,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             if asked & (1u32 << index.min(EXTENSION_START_BITS)) == 0 && own != Some(index) {
                 continue;
             }
-            // At the nesting limit a block-holding extension opens
+            // At either nesting limit a block-holding extension opens
             // nothing, like a block quote or list item there.
             if !container_fits && extension.contains_blocks() {
                 continue;
@@ -2169,7 +2227,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     ) {
         // The item's span starts at its marker, the item's own first
         // byte; capture it before the cursor moves into the padding.
-        let at_marker = line_offset + cursor.pos();
+        let at_marker = self.source_at(line_offset, cursor.pos());
         // The item's padding: spaces and tabs after the marker, up to five
         // columns; more than four, none, or nothing but blankness rewind to
         // one column past the marker.
@@ -2433,8 +2491,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             // line, in replaced-line coordinates.
             let entries =
                 self.replacement_range_map(line_offset, line_stop, content_pos, text.len());
-            let start = entries.first().copied().unwrap_or(content_start);
-            let end = entries.last().copied().unwrap_or(content_start) + 1;
+            let (start, end) = match (entries.first(), entries.last()) {
+                (Some(&first), Some(&last)) => (first, last + 1),
+                _ => {
+                    let at = self.source_at(line_offset, content_pos);
+                    (at, at)
+                }
+            };
             (
                 Span::new(start, end),
                 Some(LineAnchor {

@@ -948,7 +948,9 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 ///
 /// A hook may parse and render another document, with these options
 /// or others; that render calls `begin_render` and fills its own
-/// slots.
+/// slots before the outer one goes on. Callbacks that collect during a
+/// render keep one collection per open render, and per thread when
+/// documents render on several.
 ///
 /// `front_matter` claims a front matter delimiter such as `"---"`.
 ///

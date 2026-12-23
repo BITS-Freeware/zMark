@@ -183,6 +183,11 @@ struct DelimList {
 }
 
 impl DelimList {
+    /// The text node of the last run on the stack.
+    fn last_node(&self) -> Option<u32> {
+        self.last.map(|id| self.cells[id as usize].node)
+    }
+
     fn push(&mut self, cell: DelimCell) {
         let id = self.cells.len() as u32;
         self.cells.push(DelimCell {
@@ -305,6 +310,9 @@ struct Parser<'defs, 'a, 'ext> {
     reference_budget: usize,
     /// Whether this text passed a reference over at the limit.
     reference_capped: bool,
+    /// How many bytes of bracket groups this text may still offer the
+    /// extensions' hooks (see [`BRACKET_OFFERS`]).
+    bracket_budget: usize,
     /// Reusable buffer for normalized link-label lookups; taken from the
     /// session so one document's lookups share its capacity.
     label_scratch: String,
@@ -338,11 +346,28 @@ struct Parser<'defs, 'a, 'ext> {
     /// comes from bytes the text runs did not read past, or from a
     /// decoded or substituted string.
     marked: bool,
+    /// A stretch of bytes the flanking walk steps over, `start..end`,
+    /// as far as the last long walk saw it. Delimiter runs of different
+    /// extensions can stand side by side (`=~=~`), each transparent to
+    /// the others, so without it every run would walk over all of them.
+    transparent: (usize, usize),
 }
 
 /// Runs of a literal span's trigger byte longer than this never open,
 /// so the number of distinct run lengths scanned for stays bounded.
 const MAX_LITERAL_RUN: usize = 32;
+
+/// How many times over a text's bytes may reach the extensions' bracket
+/// hooks as the content of groups they are in. A group inside another
+/// is offered on its own and then as part of the outer one, so without
+/// a bound a run of nested brackets would be copied once per level,
+/// which is quadratic in its length. Past the bound a group's content
+/// reads as absent, as it does for a group that is not plain text.
+const BRACKET_OFFERS: usize = 16;
+
+/// What a text may offer beyond [`BRACKET_OFFERS`] times its length, so
+/// a short text's groups may nest deeper than that.
+const BRACKET_OFFER_FLOOR: usize = 4096;
 
 /// Backtick runs longer than this are never scanned for closers, as in
 /// the reference implementation's `MAXBACKTICKS`.
@@ -1367,12 +1392,20 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
         }
     }
 
-    /// Builds the group's text content, or `None` when a non-text node
-    /// sits inside the brackets.
-    fn build_content(&mut self) -> Option<String> {
-        if let Some(cached) = &self.content {
-            return cached.clone();
+    /// Builds the group's text content when it is not built yet: `None`
+    /// when a non-text node sits inside the brackets, or when the text
+    /// has offered as much as it may (see [`BRACKET_OFFERS`]).
+    fn build_content(&mut self) {
+        if self.content.is_some() {
+            return;
         }
+        // Paid for before the walk, which costs as much as the copy.
+        let size = self.parser.pos.saturating_sub(self.opener_position);
+        let Some(left) = self.parser.bracket_budget.checked_sub(size) else {
+            self.content = Some(None);
+            return;
+        };
+        self.parser.bracket_budget = left;
         let mut text = String::new();
         let mut ok = true;
         let mut id = self.parser.pool[self.opener_node as usize].next;
@@ -1388,9 +1421,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
             }
             id = self.parser.pool[cur as usize].next;
         }
-        let built = ok.then_some(text);
-        self.content = Some(built.clone());
-        built
+        self.content = Some(ok.then_some(text));
     }
 }
 
@@ -1407,7 +1438,10 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineBracketCtx<'p, 'defs, 'a, 'ext
     /// The `[`…`]` group's text content: every Text and inline HTML
     /// node between the brackets, concatenated, already entity-decoded
     /// where the inline phase decoded it. `None` when a code span,
-    /// emphasis, break or other non-text node sits inside the brackets.
+    /// emphasis, break or other non-text node sits inside the brackets,
+    /// or when groups nest so deep that a block's hooks have been offered
+    /// its text many times over (sixteen, and 4 KiB more), which keeps a
+    /// run of brackets from costing its length at every level.
     /// Build this only after [`content_starts_with`](Self::content_starts_with)
     /// passed, so bracket-heavy input stays linear.
     pub fn content(&mut self) -> Option<&str> {
@@ -1483,7 +1517,13 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// including the flanking rules. The run stays pending;
     /// [`push_delim`](crate::extension::InlineTriggerCtx::push_delim)
     /// decides whether it joins the delimiter stack.
+    ///
+    /// Where the hook has already consumed the trigger byte, there is
+    /// no run: its length is zero and it neither opens nor closes.
     pub fn scan_run(&mut self) -> crate::extension::Run {
+        if !self.at_trigger() {
+            return self.empty_run();
+        }
         let (length, can_open, can_close) = self.inner.parser.scan_delims(self.inner.byte);
         let text = Txt::Slice(
             &self.inner.parser.input[self.inner.parser.pos - length..self.inner.parser.pos],
@@ -1505,8 +1545,12 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// length one: the byte is consumed, its text node is pushed, and
     /// the flanking rules are applied to it alone, the way the
     /// reference scans a quote. The run stays pending, as after
-    /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run).
+    /// [`scan_run`](crate::extension::InlineTriggerCtx::scan_run), and
+    /// is empty where a run would be.
     pub fn scan_one(&mut self) -> crate::extension::Run {
+        if !self.at_trigger() {
+            return self.empty_run();
+        }
         let (can_open, can_close) = self.inner.parser.scan_one_delim();
         let end = self.inner.parser.pos;
         let text = Txt::Slice(&self.inner.parser.input[end - 1..end]);
@@ -1519,6 +1563,25 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             length: 1,
             can_open,
             can_close,
+        }
+    }
+
+    /// Whether the byte at the cursor is still the trigger byte.
+    fn at_trigger(&self) -> bool {
+        let parser = &*self.inner.parser;
+        parser.bytes.get(parser.pos) == Some(&self.inner.byte)
+    }
+
+    /// The pending run of a scan that finds none.
+    fn empty_run(&mut self) -> crate::extension::Run {
+        let parser = &mut *self.inner.parser;
+        let at = parser.pos;
+        let node = parser.push_spanned(Kind::Text(Txt::Slice("")), at, at);
+        self.inner.pending = Some((node, at));
+        crate::extension::Run {
+            length: 0,
+            can_open: false,
+            can_close: false,
         }
     }
 
@@ -1853,7 +1916,8 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     /// Unwrites `n` bytes of trailing text: walks back over the text
     /// cells before the cursor shortening them, as the reference's
     /// node_unput does for an extended URL autolink's scheme. Stops at
-    /// a non-text cell or the list's start. A count that ends inside a
+    /// a non-text cell, at a delimiter run or a bracket that may still
+    /// match, or at the list's start. A count that ends inside a
     /// character unwrites the whole character.
     pub fn unput(&mut self, n: usize) {
         self.inner.unput(n);
@@ -1920,7 +1984,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
 
     /// Unwrites `n` bytes of trailing text, walking back over text
     /// cells exactly as the reference's node_unput does, and returns
-    /// how many it unwrote: fewer at a non-text cell or the list's
+    /// how many it unwrote: fewer at a cell it stops at or the list's
     /// start, more when `n` ends inside a character, which goes whole.
     fn unput(&mut self, mut n: usize) -> usize {
         let mut unwritten = 0;
@@ -1928,6 +1992,14 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
         while n > 0 {
             let Some(id) = cursor else { break };
             let parser = &mut *self.parser;
+            // The text of a delimiter run or a bracket that may still
+            // match belongs to that match, which counts its bytes. The
+            // walk meets the latest of each first.
+            if parser.delims.last_node() == Some(id)
+                || parser.brackets.last().map(|bracket| bracket.node) == Some(id)
+            {
+                break;
+            }
             let cell = &mut parser.pool[id as usize];
             let Kind::Text(text) = cell.kind else {
                 break;
@@ -1946,7 +2018,9 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
                 }
                 let gone = chars.len() - keep;
                 cell.kind = Kind::Text(text.truncated(keep));
-                cell.end -= gone as u32;
+                // Text an extension emitted in place of a shorter span
+                // has more bytes than the span to take them from.
+                cell.end = cell.end.saturating_sub(gone as u32).max(cell.start);
                 unwritten += gone;
                 n = 0;
             }
@@ -2057,6 +2131,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             scanned_for_backticks: false,
             link_defs,
             reference_budget: session.reference_budget,
+            bracket_budget: text
+                .len()
+                .saturating_mul(BRACKET_OFFERS)
+                .saturating_add(BRACKET_OFFER_FLOOR),
             reference_capped: false,
             label_scratch: std::mem::take(&mut session.label_scratch),
             block_span,
@@ -2066,6 +2144,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             literal_failed: Vec::new(),
             reference_memo: session.reference_memo,
             marked: false,
+            transparent: (0, 0),
         };
         session.memo_gen = parser.memo_gen;
         parser
@@ -2715,45 +2794,64 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// The walk steps over transparent bytes; when it reaches the
     /// subject's start through them, the before-character is the
     /// newline stand-in, as in the reference implementation.
-    fn char_before(&self, pos: usize) -> Option<char> {
-        if pos == 0 {
+    fn char_before(&mut self, pos: usize) -> Option<char> {
+        let mut start = pos;
+        while start > 0 && self.is_walk_through(self.bytes[start - 1]) {
+            let (from, to) = self.transparent;
+            start = if from < start && start <= to {
+                from
+            } else {
+                start - 1
+            };
+        }
+        self.note_transparent(start, pos);
+        if start == 0 {
             return Some('\n');
         }
-        let bytes = &self.bytes[..pos];
-        // Step back over transparent bytes.
-        let mut start = pos - 1;
-        while start > 0 && self.is_walk_through(bytes[start]) {
-            start -= 1;
-        }
-        if self.is_walk_through(bytes[start]) {
-            return Some('\n');
-        }
-        if bytes[start].is_ascii() {
-            return Some(char::from(bytes[start]));
-        }
-        std::str::from_utf8(&bytes[start..])
-            .ok()
-            .and_then(|s| s.chars().next())
-            .or(Some('\n'))
+        // The byte before is no continuation byte, so a character starts
+        // there, and the bytes after it hold all of it.
+        self.char_starting(start - 1)
     }
 
     /// The character at `pos`, or a newline stand-in at the end of the
     /// input, as the reference parser's decoder yields. Transparent
     /// bytes are stepped over first.
-    fn char_at(&self, pos: usize) -> Option<char> {
-        let mut pos = pos;
-        while pos < self.bytes.len() && self.is_walk_through(self.bytes[pos]) {
-            pos += 1;
+    fn char_at(&mut self, pos: usize) -> Option<char> {
+        let mut end = pos;
+        while end < self.bytes.len() && self.is_walk_through(self.bytes[end]) {
+            let (from, to) = self.transparent;
+            end = if from <= end && end < to { to } else { end + 1 };
         }
-        if pos >= self.bytes.len() {
+        self.note_transparent(pos, end);
+        if end == self.bytes.len() {
             return Some('\n');
         }
-        let bytes = &self.bytes[pos..];
-        if bytes[0].is_ascii() {
-            return Some(char::from(bytes[0]));
+        self.char_starting(end)
+    }
+
+    /// Remembers that every byte of `from..to` is transparent to the
+    /// flanking walk. A stretch that continues the remembered one
+    /// extends it; a short one is cheaper to walk again than to keep.
+    fn note_transparent(&mut self, from: usize, to: usize) {
+        const WORTH_KEEPING: usize = 16;
+        let known = &mut self.transparent;
+        if to - from >= WORTH_KEEPING {
+            *known = if from <= known.1 && known.0 <= to {
+                (known.0.min(from), known.1.max(to))
+            } else {
+                (from, to)
+            };
         }
-        let len = utf8_len(bytes[0]);
-        std::str::from_utf8(&bytes[..len.min(bytes.len())])
+    }
+
+    /// The character whose first byte is at `at`.
+    fn char_starting(&self, at: usize) -> Option<char> {
+        let first = self.bytes[at];
+        if first.is_ascii() {
+            return Some(char::from(first));
+        }
+        let end = (at + utf8_len(first)).min(self.bytes.len());
+        std::str::from_utf8(&self.bytes[at..end])
             .ok()
             .and_then(|s| s.chars().next())
             .or(Some('\n'))

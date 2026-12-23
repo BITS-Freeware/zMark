@@ -174,7 +174,9 @@ public struct ZMarkHostHooks {
                              _ children: [(kind: String, html: String)],
                              _ span: Range<Int>)
         throws -> String?)?
-    /// Called at the start of every render.
+    /// Called at the start of every render. A render on another thread,
+    /// or one a hook starts, may run before this one ends: callbacks
+    /// that collect during a render keep one collection per render.
     public var beginRender: (() throws -> Void)?
     /// HTML to follow the document's last block, or `nil`.
     public var documentSuffix: (() throws -> String?)?

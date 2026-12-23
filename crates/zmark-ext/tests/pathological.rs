@@ -156,6 +156,22 @@ fn strikethrough_and_highlight_scale_linearly() {
             needle: "<mark>",
             expected: 10 * N,
         },
+        // With every built-in on, both bytes are transparent to the
+        // flanking walk, so each run once walked over all the others.
+        Family {
+            name: "highlight and strikethrough runs side by side",
+            builtin: "highlight",
+            build: |n| "=~".repeat(2 * n),
+            needle: "<mark>",
+            expected: 0,
+        },
+        Family {
+            name: "highlight and strikethrough runs in one long word",
+            builtin: "strikethrough",
+            build: |n| format!("a{}b", "==~~".repeat(n)),
+            needle: "<del>",
+            expected: 5 * N - 1,
+        },
     ]);
 }
 

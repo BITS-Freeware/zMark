@@ -124,7 +124,8 @@ impl Session {
             // with extensions, the leaves they need in the tree parse
             // into it first (decision 0089).
             crate::parser::check_input(src, options)?;
-            let document = crate::parser::parse_blocks_reusing(src, options, &mut self.parse);
+            let parsing = options.begin_parse();
+            let document = crate::parser::parse_blocks_reusing(src, &parsing, &mut self.parse);
             self.out.clear();
             let some_in_tree = !options.is_empty();
             let (inline, join, deferred) = self.parse.inline_parts();
@@ -133,9 +134,12 @@ impl Session {
                 options,
                 &mut self.render,
                 &mut self.out,
-                inline,
-                join,
-                some_in_tree.then_some(deferred),
+                crate::basic_html::LeafScan {
+                    parsing: &parsing,
+                    inline: &mut *inline,
+                    join,
+                    deferred: some_in_tree.then_some(deferred),
+                },
             );
             // The tree's leaves took from the reference budget before
             // the leaves before them did. Unless one went without, every

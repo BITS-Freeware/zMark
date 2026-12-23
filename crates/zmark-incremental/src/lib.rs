@@ -306,6 +306,7 @@ impl Editor {
                 first: checkpoint.blocks.len(),
                 prefix_end: old_source.len(),
                 fragment: empty_document(&self.options),
+                run: Cow::Borrowed(&self.options),
                 window_blocks: 0,
                 tail: None,
             },
@@ -369,7 +370,7 @@ impl Editor {
         mut document: Document<'new>,
         new_source: &'new str,
         plan: &Plan,
-        window: &Window<'new>,
+        window: &Window<'_, 'new>,
         previous: &Arena<'_>,
         replaced: &[NodeId],
     ) -> (Document<'new>, Vec<Span>) {
@@ -383,23 +384,31 @@ impl Editor {
     }
 
     /// Parses one fragment with the update's extensions, signalling
-    /// the start of a parse first, as a full parse does.
-    fn fragment<'doc>(&self, source: &'doc str) -> Document<'doc> {
-        self.options.begin_parse();
-        zmark_core::parser::parse_fragment(source, &self.options)
+    /// the start of a parse first, as a full parse does. Returns the
+    /// options that parse ran with, whose instances of the extensions
+    /// run its post-processing passes too (decision 0093).
+    fn fragment<'doc>(&self, source: &'doc str) -> (Document<'doc>, Cow<'_, Options>) {
+        let run = self.options.begin_parse();
+        let document = zmark_core::parser::parse_fragment(source, &run);
+        (document, run)
     }
 
-    /// Runs the post-processing passes of the extensions at `passes`
-    /// over `document`, whose spans index into `source`, in
+    /// Runs the post-processing passes of `run`'s extensions at
+    /// `passes` over `document`, whose spans index into `source`, in
     /// registration order.
-    fn run_passes<'doc>(&self, document: &mut Document<'doc>, source: &'doc str, passes: &[usize]) {
-        let extensions = self.options.extensions();
+    fn run_passes<'doc>(
+        run: &Options,
+        document: &mut Document<'doc>,
+        source: &'doc str,
+        passes: &[usize],
+    ) {
+        let extensions = run.extensions();
         for &index in passes {
             extensions[index].post_process(&mut TreeCtx::new(
                 &mut document.arena,
                 document.root,
                 source,
-                &self.options,
+                run,
                 &mut document.problems,
             ));
         }
@@ -419,7 +428,7 @@ impl Editor {
         old_source: &str,
         new_source: &'new str,
         region: &EditRegion,
-    ) -> Option<Window<'new>> {
+    ) -> Option<Window<'_, 'new>> {
         let mut first = region_blocks(checkpoint, region.old_start, region.old_end)?;
         // A block that may continue across a blank line cannot end the
         // prefix: the edited text after it could continue it. Start
@@ -531,7 +540,7 @@ impl Editor {
             .blocks
             .partition_point(|block| block.span.start < region.old_end);
         let new_bytes = new_source.as_bytes();
-        let mut chosen: Option<(Document<'new>, &'new str, usize, usize)> = None;
+        let mut chosen: Option<(Document<'new>, Cow<'_, Options>, &'new str, usize, usize)> = None;
         let mut attempts = 0usize;
         for index in start..checkpoint.blocks.len() {
             let candidate_old = checkpoint.blocks[index].span.start;
@@ -571,16 +580,18 @@ impl Editor {
             }
             let overlap_end = line_end(new_bytes, candidate_new);
             let overlap = &new_source[prefix_end..overlap_end];
-            let parsed = self.fragment(overlap);
+            let (parsed, run) = self.fragment(overlap);
             let boundary = candidate_new - prefix_end;
             if !closes_at(&parsed, boundary) {
                 continue;
             }
-            chosen = Some((parsed, overlap, boundary, index));
+            chosen = Some((parsed, run, overlap, boundary, index));
             break;
         }
-        let (mut fragment, fragment_source, window_len, tail) = match chosen {
-            Some((parsed, overlap, boundary, index)) => (parsed, overlap, boundary, Some(index)),
+        let (mut fragment, run, fragment_source, window_len, tail) = match chosen {
+            Some((parsed, run, overlap, boundary, index)) => {
+                (parsed, run, overlap, boundary, Some(index))
+            }
             None => {
                 // No qualifying window: the end-of-document window is
                 // always correct about the tail (there is none),
@@ -589,7 +600,8 @@ impl Editor {
                 if !brackets_allowed && rest.contains('[') {
                     return None;
                 }
-                (self.fragment(rest), rest, rest.len(), None)
+                let (parsed, run) = self.fragment(rest);
+                (parsed, run, rest, rest.len(), None)
             }
         };
         // Guard: the window defines nothing. A new definition could
@@ -597,7 +609,7 @@ impl Editor {
         if !fragment.defs.is_empty() {
             return None;
         }
-        self.run_passes(&mut fragment, fragment_source, &plan.window_passes);
+        Self::run_passes(&run, &mut fragment, fragment_source, &plan.window_passes);
         // The window's blocks: every top-level child before the
         // overlap line's block. Problems follow them; one straddling
         // the boundary would be neither kept nor dropped whole.
@@ -635,6 +647,7 @@ impl Editor {
             first,
             prefix_end,
             fragment,
+            run,
             window_blocks,
             tail: tail.map(|index| (index, window_end_old, tail_delta)),
         })
@@ -650,7 +663,7 @@ impl Editor {
         document: &mut Document<'new>,
         new_source: &'new str,
         plan: &Plan,
-        window: &Window<'_>,
+        window: &Window<'_, '_>,
         previous: &Arena<'_>,
         replaced: &[NodeId],
     ) -> Option<Vec<Span>> {
@@ -661,7 +674,7 @@ impl Editor {
         // restores document order.
         zmark_core::parser::sort_problems(&mut document.problems);
         if !plan.whole_passes.is_empty() {
-            let extensions = self.options.extensions();
+            let extensions = window.run.extensions();
             // Each whole-tree pass first gets the chance to bring the
             // window alone up to date, in registration order. Once one
             // cannot, it and every pass after it run over the whole
@@ -676,7 +689,7 @@ impl Editor {
                     &mut document.arena,
                     document.root,
                     new_source,
-                    &self.options,
+                    &window.run,
                     &window_ids,
                     previous,
                     replaced,
@@ -702,7 +715,7 @@ impl Editor {
                 document.arena.track_changes();
                 for &index in rest {
                     let problems = document.problems.len();
-                    self.run_passes(document, new_source, &[index]);
+                    Self::run_passes(&window.run, document, new_source, &[index]);
                     if document.problems.len() != problems && !plan.document_passes.contains(&index)
                     {
                         return None;
@@ -740,7 +753,7 @@ impl<'old> Previous<'_, 'old> {
 
 /// The outcome of [`Editor::plan_window`]: what an update reparsed and
 /// where it goes.
-struct Window<'new> {
+struct Window<'e, 'new> {
     /// The index of the first replaced top-level block; the blocks
     /// before it are the prefix.
     first: usize,
@@ -749,6 +762,9 @@ struct Window<'new> {
     /// The reparsed window, parsed from the new source at `prefix_end`
     /// (its spans count from there).
     fragment: Document<'new>,
+    /// The options the window parsed with, whose instances of the
+    /// extensions run the passes over the assembled document.
+    run: Cow<'e, Options>,
     /// How many of the fragment's top-level blocks are the window's;
     /// any after them belong to the line it was parsed with.
     window_blocks: usize,
@@ -927,12 +943,13 @@ fn assemble<'old, 'new>(
     checkpoint: &Checkpoint,
     old_source: &'old str,
     new_source: &'new str,
-    window: &Window<'new>,
+    window: &Window<'_, 'new>,
 ) -> Document<'new> {
     let Window {
         first,
         prefix_end,
         ref fragment,
+        run: _,
         window_blocks,
         tail,
     } = *window;
@@ -1055,7 +1072,7 @@ fn assemble<'old, 'new>(
 }
 
 /// The roots of the blocks a window replaces, in the previous document.
-fn replaced_blocks(checkpoint: &Checkpoint, window: &Window<'_>) -> Vec<NodeId> {
+fn replaced_blocks(checkpoint: &Checkpoint, window: &Window<'_, '_>) -> Vec<NodeId> {
     let end = window
         .tail
         .map_or(checkpoint.blocks.len(), |(from, _, _)| from);
@@ -1073,7 +1090,7 @@ fn assemble_owned<'old, 'new>(
     previous: Document<'old>,
     old_source: &'old str,
     new_source: &'new str,
-    window: &Window<'new>,
+    window: &Window<'_, 'new>,
 ) -> Document<'new> {
     let Document {
         mut arena,

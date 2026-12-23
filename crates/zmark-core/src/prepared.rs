@@ -40,8 +40,9 @@ pub(crate) struct Prepared {
     /// For each core kind, by [`Node::kind_index`](crate::node::Node::kind_index),
     /// its place in `kind_hooks` when an extension renders it.
     pub(crate) core_hooks: [Option<u32>; KIND_NAMES.len()],
-    /// The extensions that filter raw HTML output.
-    pub(crate) filters: Vec<Arc<dyn Extension>>,
+    /// The extensions that filter raw HTML output, in registration
+    /// order.
+    pub(crate) filters: Vec<usize>,
     /// For each extension, the option values its `begin_parse_with`
     /// receives, or `None` for one that declares no options and gets
     /// `begin_parse`.
@@ -108,10 +109,8 @@ impl Prepared {
             kind_hooks,
             kinds,
             core_hooks,
-            filters: extensions
-                .iter()
-                .filter(|extension| extension.filters_html())
-                .cloned()
+            filters: (0..extensions.len())
+                .filter(|&index| extensions[index].filters_html())
                 .collect(),
             option_values: extensions
                 .iter()

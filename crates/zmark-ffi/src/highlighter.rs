@@ -10,7 +10,7 @@
 //! first error, which the document's problems report.
 
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use zmark_core::extension::CodeHighlighter;
 
@@ -107,9 +107,15 @@ impl HostCtx {
 
 /// A highlighter a host language supplies.
 pub struct HostHighlighter {
-    hook: HighlightHook,
+    /// The callback, which the copies made for host calls share.
+    shared: Arc<Shared>,
     /// The first failure since the last [`CodeHighlighter::take_error`].
     error: Mutex<Option<String>>,
+}
+
+/// What a highlighter and the copies made for host calls share.
+struct Shared {
+    hook: HighlightHook,
     /// The C surface's `free_ctx` and context, run on drop.
     cleanup: Option<(unsafe extern "C" fn(*mut c_void), HostCtx)>,
 }
@@ -118,10 +124,16 @@ impl HostHighlighter {
     /// A highlighter over a closure.
     #[must_use]
     pub fn new(hook: HighlightHook) -> Self {
-        Self {
+        Self::over(Arc::new(Shared {
             hook,
-            error: Mutex::new(None),
             cleanup: None,
+        }))
+    }
+
+    fn over(shared: Arc<Shared>) -> Self {
+        Self {
+            shared,
+            error: Mutex::new(None),
         }
     }
 
@@ -177,15 +189,16 @@ impl HostHighlighter {
                 .map(|html| Some(html.to_owned()))
                 .map_err(|_| "the highlighted HTML is not valid UTF-8".to_string())
         };
-        let mut built = Self::new(Box::new(call));
-        built.cleanup = highlighter.free_ctx.map(|free_ctx| (free_ctx, ctx));
-        Ok(built)
+        Ok(Self::over(Arc::new(Shared {
+            hook: Box::new(call),
+            cleanup: highlighter.free_ctx.map(|free_ctx| (free_ctx, ctx)),
+        })))
     }
 }
 
 impl CodeHighlighter for HostHighlighter {
     fn highlight(&self, code: &str, language: &str) -> Option<String> {
-        match (self.hook)(code, language) {
+        match (self.shared.hook)(code, language) {
             Ok(highlighted) => highlighted,
             Err(message) => {
                 // First error wins, as with extension hooks; a poisoned
@@ -200,6 +213,10 @@ impl CodeHighlighter for HostHighlighter {
         }
     }
 
+    fn instance(&self) -> Option<Arc<dyn CodeHighlighter>> {
+        Some(Arc::new(Self::over(Arc::clone(&self.shared))))
+    }
+
     fn take_error(&self) -> Option<String> {
         self.error
             .lock()
@@ -208,7 +225,7 @@ impl CodeHighlighter for HostHighlighter {
     }
 }
 
-impl Drop for HostHighlighter {
+impl Drop for Shared {
     fn drop(&mut self) {
         if let Some((free_ctx, ctx)) = self.cleanup.take() {
             // SAFETY: the host contract — `free_ctx` runs once, with

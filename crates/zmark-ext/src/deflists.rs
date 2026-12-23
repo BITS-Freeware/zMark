@@ -294,7 +294,7 @@ impl Extension for DescriptionLists {
         // closed paragraph the marker line follows. Its children move
         // under a `dt` node and the paragraph leaves the tree.
         let prev = arena.parent(item).and_then(|parent| {
-            let index = arena.children(parent).iter().position(|&c| c == item)?;
+            let index = arena.children(parent).iter().rposition(|&c| c == item)?;
             if index == 0 {
                 None
             } else {
@@ -322,7 +322,7 @@ impl Extension for DescriptionLists {
                         arena.push_child(term, child);
                     }
                     if let Some(parent) = arena.parent(prev) {
-                        if let Some(index) = arena.children(parent).iter().position(|&c| c == prev)
+                        if let Some(index) = arena.children(parent).iter().rposition(|&c| c == prev)
                         {
                             arena.remove_child(parent, index);
                         }
@@ -374,7 +374,7 @@ impl Extension for DescriptionLists {
         let Some(parent) = arena.parent(item) else {
             return;
         };
-        let Some(index) = arena.children(parent).iter().position(|&c| c == item) else {
+        let Some(index) = arena.children(parent).iter().rposition(|&c| c == item) else {
             return;
         };
         let prev_is_list = match index.checked_sub(1).map(|i| arena.children(parent)[i]) {
