@@ -69,8 +69,6 @@ impl LineAnchor {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextMap {
     anchors: Vec<LineAnchor>,
-    /// The buffer length the anchors cover, joins included.
-    next: usize,
 }
 
 impl TextMap {
@@ -79,7 +77,7 @@ impl TextMap {
     pub(crate) fn from_offsets(offsets: Vec<usize>) -> TextMap {
         let past = offsets.last().map_or(1, |last| last + 1);
         let mut map = TextMap::default();
-        map.record(offsets.len(), LineAnchor::listed(offsets.into(), past));
+        map.record(0, LineAnchor::listed(offsets.into(), past));
         map
     }
 
@@ -87,7 +85,6 @@ impl TextMap {
     /// next buffer that uses it.
     pub(crate) fn clear(&mut self) {
         self.anchors.clear();
-        self.next = 0;
     }
 
     /// Records the lines of `text`, a buffer that is the source's
@@ -105,32 +102,25 @@ impl TextMap {
                 [b'\r' | b'\n', ..] => 1,
                 _ => 0,
             };
-            self.next = line_start;
-            self.record(line.len(), LineAnchor::whole_line(start, end + ending));
+            self.record(line_start, LineAnchor::whole_line(start, end + ending));
             line_start += line.len() + 1;
         }
     }
 
-    /// Records one appended line of `text_len` buffer bytes at the
-    /// buffer's end.
-    pub(crate) fn record(&mut self, text_len: usize, anchor: LineAnchor) {
+    /// Records the line whose first byte is the buffer's at `buf_start`,
+    /// after the lines before it and the newlines that join them.
+    pub(crate) fn record(&mut self, buf_start: usize, anchor: LineAnchor) {
         self.anchors.push(LineAnchor {
-            buf_start: self.next,
+            buf_start,
             ..anchor
         });
-        self.next += text_len;
-    }
-
-    /// Records one appended line of `text_len` buffer bytes after the
-    /// joining newline: the join shifts the line's buffer start by one.
-    pub(crate) fn record_after_join(&mut self, text_len: usize, anchor: LineAnchor) {
-        self.next += 1;
-        self.record(text_len, anchor);
     }
 
     /// The source span of the buffer range `[start, end)`: the source
     /// offset of the range's first byte through the offset past its last
-    /// byte.
+    /// byte. Kept out of line, so that the case of a buffer that is one
+    /// stretch of the source stays small where it is inlined.
+    #[inline(never)]
     pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
         if end <= start {
             return Span::empty(self.byte_before(start));
@@ -173,17 +163,6 @@ impl TextMap {
         for line in &mut self.anchors {
             line.buf_start -= consumed;
         }
-        self.next -= consumed;
-    }
-
-    /// The line's buffer length, joins excluded, for the anchor at
-    /// `index`: the next anchor's start minus this one's, minus the join
-    /// byte; the last line runs to the buffer's end.
-    fn line_len_at(&self, index: usize) -> usize {
-        match self.anchors.get(index + 1) {
-            Some(next) => next.buf_start - self.anchors[index].buf_start - 1,
-            None => self.next - self.anchors[index].buf_start,
-        }
     }
 
     /// The source offset of the buffer byte at `o`.
@@ -207,13 +186,13 @@ impl TextMap {
     /// `index` holds (see [`line_of`](Self::line_of)).
     fn map_on(&self, index: usize, o: usize) -> usize {
         let anchor = &self.anchors[index];
-        let within = o - anchor.buf_start;
-        let line_len = self.line_len_at(index);
-        if within >= line_len {
+        let joins = |next: &LineAnchor| next.buf_start == o + 1;
+        if self.anchors.get(index + 1).is_some_and(joins) {
             // The newline joining this line to the next: the ending's
             // last byte.
             return anchor.src_end - 1;
         }
+        let within = o - anchor.buf_start;
         if let Some(nul_map) = &anchor.nul_map {
             return nul_map.get(within).copied().unwrap_or(anchor.src_start);
         }
@@ -246,29 +225,22 @@ impl SpanMap<'_> {
     pub(crate) fn map_span(&self, start: usize, end: usize) -> Span {
         match *self {
             SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
-            _ => self.map_span_mapped(start, end),
+            SpanMap::Anchors(map) => map.map_span(start, end),
+            SpanMap::Parts(_) => self.map_span_over_parts(start, end),
         }
     }
 
-    /// [`map_span`](Self::map_span) for a buffer that is not one
-    /// stretch of the source, kept out of line so the stretch's case
-    /// stays small where it is inlined.
-    #[inline(never)]
-    fn map_span_mapped(&self, start: usize, end: usize) -> Span {
-        match *self {
-            SpanMap::Linear(base) => Span::new(base + start, base + end.max(start)),
-            SpanMap::Anchors(map) => map.map_span(start, end),
-            SpanMap::Parts(_) => {
-                if end <= start {
-                    let at = match start {
-                        0 => self.map_byte(0),
-                        _ => self.map_byte(start - 1) + 1,
-                    };
-                    return Span::empty(at);
-                }
-                Span::new(self.map_byte(start), self.map_byte(end - 1) + 1)
-            }
-        }
+    /// [`map_span`](Self::map_span) for several buffers joined, which
+    /// only a leaf a hook built has. A hook can join them in any order,
+    /// so a range over two may end before the place it starts at: it
+    /// gets an empty span there.
+    #[cold]
+    fn map_span_over_parts(&self, start: usize, end: usize) -> Span {
+        let first = self.map_byte(start);
+        let past = end
+            .checked_sub(1)
+            .map_or(first, |last| self.map_byte(last) + 1);
+        Span::new(first, past.max(first))
     }
 
     /// The source offset of the buffer byte at `o`.
@@ -277,12 +249,11 @@ impl SpanMap<'_> {
             SpanMap::Linear(base) => base + o,
             SpanMap::Anchors(map) => map.map_byte(o),
             SpanMap::Parts(parts) => {
-                let index = match parts.partition_point(|part| part.0 <= o) {
-                    0 => return o,
-                    i => i - 1,
-                };
-                let (start, map) = parts[index];
-                map.map_byte(o - start)
+                let up_to = parts.partition_point(|part| part.0 <= o);
+                match parts[..up_to].last() {
+                    Some((start, map)) => map.map_byte(o - start),
+                    None => o,
+                }
             }
         }
     }
@@ -369,8 +340,8 @@ mod tests {
     #[test]
     fn setext_span_after_consumed_defs() {
         let mut map = TextMap::default();
-        map.record(7, LineAnchor::whole_line(0, 8));
-        map.record_after_join(4, LineAnchor::whole_line(8, 13));
+        map.record(0, LineAnchor::whole_line(0, 8));
+        map.record(8, LineAnchor::whole_line(8, 13));
         assert_eq!(map.map_span(8, 12), Span::new(8, 12));
     }
 }

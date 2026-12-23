@@ -1415,51 +1415,6 @@ fn line_end(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
-/// The start offset of the line ending at `end` (one past its ending,
-/// or the source length for a final line without one): the previous
-/// line's end. Matches [`line_starts`]' splitting.
-fn line_start(bytes: &[u8], end: usize) -> usize {
-    if end == 0 {
-        return 0;
-    }
-    let mut j = end - 1;
-    // Skip this line's own ending, if it has one: a final line may
-    // lack an ending, in which case j stays on its last content byte.
-    if bytes[j] == b'\n' {
-        if j == 0 {
-            return 0;
-        }
-        j -= 1;
-        if bytes[j] == b'\r' {
-            if j == 0 {
-                return 0;
-            }
-            j -= 1;
-        }
-    } else if bytes[j] == b'\r' {
-        if j == 0 {
-            return 0;
-        }
-        j -= 1;
-    }
-    // Scan for the previous line's ending: the largest position at or
-    // before j whose byte ends a line. A line's content never holds a
-    // line ending (the splitter would have split there), so the first
-    // ending byte found belongs to the previous line.
-    loop {
-        if bytes[j] == b'\n' {
-            return j + 1;
-        }
-        if bytes[j] == b'\r' && bytes.get(j + 1) != Some(&b'\n') {
-            return j + 1;
-        }
-        if j == 0 {
-            return 0;
-        }
-        j -= 1;
-    }
-}
-
 /// Splits `src` into line-start offsets; each line includes its line
 /// ending, and the last line may lack one.
 #[must_use]
@@ -1513,79 +1468,40 @@ pub struct EditRegion {
 #[must_use]
 #[doc(hidden)]
 pub fn diff_regions(old: &str, new: &str) -> Vec<EditRegion> {
-    let ob = old.as_bytes();
-    let nb = new.as_bytes();
-    // Forward: walk the common prefix line by line; the first unequal
-    // line bounds it. Equal lines have equal endings, so the walk
-    // stays aligned.
-    // The lines before the first differing byte are common to both;
-    // start the walk at the last line start that both sources agree
-    // is one, which the walk would have reached line by line.
-    let mut o = agreed_line_start(ob, common_prefix(ob, nb));
-    let mut n = o;
-    let p_old;
-    let p_new;
-    loop {
-        let oe = line_end(ob, o);
-        let ne = line_end(nb, n);
-        if ob[o..oe] != nb[n..ne] {
-            p_old = o;
-            p_new = n;
-            break;
-        }
-        o = oe;
-        n = ne;
-        if o >= ob.len() || n >= nb.len() {
-            p_old = o;
-            p_new = n;
-            break;
-        }
-    }
-    if p_old >= ob.len() && p_new >= nb.len() {
-        // Every line matched: the sources are identical.
+    if old == new {
         return Vec::new();
     }
-    // Backward: walk the common suffix line by line, from the ends up,
-    // never crossing the forward boundary.
-    let mut o_stop = ob.len();
-    let mut n_stop = nb.len();
-    let mut o_edge = ob.len();
-    let mut n_edge = nb.len();
-    // Likewise from the ends: the lines inside the common suffix of
-    // bytes are common, so the walk starts at the first line start
-    // the suffix decides for both sources.
-    let suffix = common_suffix(ob, nb)
-        .min(ob.len() - p_old)
-        .min(nb.len() - p_new);
-    if let Some(start) = suffix_line_start(ob, ob.len() - suffix) {
-        let back = ob.len() - start;
-        if start > p_old && nb.len() - back > p_new {
-            o_stop = start;
-            n_stop = nb.len() - back;
-            o_edge = o_stop;
-            n_edge = n_stop;
-        }
+    let (ob, nb) = (old.as_bytes(), new.as_bytes());
+    // The region starts at the last line start, in both sources, that
+    // the bytes they share from the front reach.
+    let mut start = common_prefix(ob, nb);
+    while !(starts_line(ob, start) && starts_line(nb, start)) {
+        start -= 1;
     }
-    while o_stop > p_old && n_stop > p_new {
-        let os = line_start(ob, o_edge);
-        let ns = line_start(nb, n_edge);
-        if ob[os..o_edge] != nb[ns..n_edge] {
-            break;
-        }
-        o_stop = os;
-        n_stop = ns;
-        if os == 0 || ns == 0 {
-            break;
-        }
-        o_edge = os;
-        n_edge = ns;
-    }
+    // It ends at the first line start, in both, inside the bytes they
+    // share at the end, but not before it starts; without one, both
+    // sources change to their ends.
+    let shared = common_suffix(&ob[start..], &nb[start..]);
+    let back = (1..=shared)
+        .rev()
+        .find(|back| starts_line(ob, ob.len() - back) && starts_line(nb, nb.len() - back))
+        .unwrap_or(0);
     vec![EditRegion {
-        old_start: p_old,
-        old_end: o_stop,
-        new_start: p_new,
-        new_end: n_stop,
+        old_start: start,
+        old_end: ob.len() - back,
+        new_start: start,
+        new_end: nb.len() - back,
     }]
+}
+
+/// Whether a line starts at `at`: the first one, or one after a line
+/// ending. Matches [`line_starts`]' splitting.
+fn starts_line(bytes: &[u8], at: usize) -> bool {
+    match bytes[..at].last() {
+        None | Some(b'\n') => true,
+        Some(b'\r') => bytes.get(at) != Some(&b'\n'),
+        Some(_) => false,
+    }
 }
 
 /// How many leading bytes `a` and `b` share, compared a chunk at a
@@ -1621,55 +1537,13 @@ fn common_suffix(a: &[u8], b: &[u8]) -> usize {
     back
 }
 
-/// The last line start at or before `at` that the bytes before `at`
-/// decide, for any source that shares `bytes[..at]`: the document
-/// start, or a position after `\n`, or after a `\r` not followed by
-/// `\n` where that next byte is still before `at`.
-fn agreed_line_start(bytes: &[u8], at: usize) -> usize {
-    let mut q = at;
-    while q > 0 {
-        let ending =
-            bytes[q - 1] == b'\n' || (bytes[q - 1] == b'\r' && q < at && bytes[q] != b'\n');
-        if ending {
-            return q;
-        }
-        q -= 1;
-    }
-    0
-}
-
-/// The first line start after `from` that the bytes from `from` on
-/// decide, for any source that shares `bytes[from..]` at its end: a
-/// position after a `\n` or after a lone `\r`, where that line
-/// ending lies at or after `from`. `None` when there is none.
-fn suffix_line_start(bytes: &[u8], from: usize) -> Option<usize> {
-    let mut q = from + 1;
-    while q <= bytes.len() {
-        let ending =
-            bytes[q - 1] == b'\n' || (bytes[q - 1] == b'\r' && bytes.get(q) != Some(&b'\n'));
-        if ending && q < bytes.len() {
-            return Some(q);
-        }
-        q += 1;
-    }
-    None
-}
-
 /// Shifts a span by `delta` bytes, clamped at zero.
 #[must_use]
 pub(crate) fn shift_span(span: Span, delta: isize) -> Span {
-    Span::new(span.start.ishift_add(delta), span.end.ishift_add(delta))
-}
-
-trait IShift {
-    fn ishift_add(self, delta: isize) -> usize;
-}
-
-impl IShift for usize {
-    fn ishift_add(self, delta: isize) -> usize {
-        let moved = self as isize + delta;
-        if moved < 0 { 0 } else { moved as usize }
-    }
+    Span::new(
+        span.start.saturating_add_signed(delta),
+        span.end.saturating_add_signed(delta),
+    )
 }
 
 /// The crate's internals, published for the test suite and for the

@@ -9,6 +9,7 @@ use zmark_core::extension::{
 };
 use zmark_core::node::Node;
 use zmark_core::parser::parse_with;
+use zmark_core::span::Span;
 
 type StartCtx<'x, 'p, 'a, 'l, 'ext> = &'x mut BlockStartCtx<'p, 'a, 'l, 'ext>;
 
@@ -295,4 +296,57 @@ fn a_block_in_a_list_sees_every_blank_line() {
         parse_with(source, &options);
         assert_eq!(*lines.lock().unwrap(), ["", "", "", "a"], "{source:?}");
     }
+}
+
+/// Several texts under one block are read as one, and what is made of
+/// them maps back through the text it came from.
+#[test]
+fn texts_from_different_places_keep_their_offsets() {
+    // The words of the line, in order or in reverse, as one paragraph.
+    let parsed = |source: &'static str, reversed: bool| {
+        let mut options = Options::new();
+        options.extension(Arc::new(hook(
+            "block",
+            move |ctx: StartCtx<'_, '_, '_, '_, '_>| {
+                let Some(words) = source.strip_prefix("%%") else {
+                    return;
+                };
+                let mut words: Vec<&str> = words.split('|').collect();
+                if reversed {
+                    words.reverse();
+                }
+                let span = Span::new(0, source.len());
+                let arena = ctx.arena();
+                let paragraph = arena.alloc(Node::Paragraph, span);
+                for word in words {
+                    let at = word.as_ptr() as usize - source.as_ptr() as usize;
+                    let span = Span::new(at, at + word.len());
+                    let text = arena.alloc(Node::Text(word.to_owned().into()), span);
+                    arena.push_child(paragraph, text);
+                }
+                let block = ctx.open_extension("block", Box::new(()));
+                ctx.arena().push_child(block, paragraph);
+            },
+        )));
+        let doc = parse_with(source, &options);
+        let block = doc.arena.children(doc.root)[0];
+        zmark_core::debug::print(&doc.arena, doc.arena.children(block)[0])
+    };
+    assert_eq!(
+        parsed("%%a*b|c*`d`|e", false),
+        "Paragraph [0, 13]\n  \
+           Text(\"a\") [2, 3]\n  \
+           Emphasis [3, 8]\n    \
+             Text(\"bc\") [4, 7]\n  \
+           CodeSpan(\"d\") [8, 11]\n  \
+           Text(\"e\") [12, 13]\n"
+    );
+    // The emphasis starts in the last word and ends in the first: its
+    // span stays where it starts.
+    assert_eq!(
+        parsed("%%b*|*a", true),
+        "Paragraph [0, 7]\n  \
+           Emphasis [5, 5]\n    \
+             Text(\"ab\") [6, 6]\n"
+    );
 }

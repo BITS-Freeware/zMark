@@ -369,6 +369,15 @@ fn indented_raw_html_keeps_its_place() {
     written_as(&[
         ("-\n    <div>\n", "-\n    <div>\n"),
         ("-   a\n\n  <div>\n", "-   a\n\n  <div>\n"),
+        // A list or a quote before the marker does not keep the text on
+        // its line, and three markers alone are not a rule.
+        ("- > a\n  -\n     <div>\n", "- > a\n  -\n     <div>\n"),
+        ("+ * +\n         <div>\n", "- - +\n         <div>\n"),
+        ("1.\n     </pre>\n  <pre>\n", "1.\n     </pre>\n\n  <pre>\n"),
+        (">   <div>\n", ">   <div>\n"),
+        // A tab reaches as far as it did.
+        (">> \t<div>\n", ">  > \t<div>\n"),
+        ("   >   \t<div>\n", "   >   \t<div>\n"),
     ]);
 }
 
@@ -376,4 +385,54 @@ fn indented_raw_html_keeps_its_place() {
 #[test]
 fn emphasis_that_starts_with_a_hard_break_opens() {
     written_as(&[("*\\\na*\n", "*\\\na*\n")]);
+}
+
+/// A rule differs from the bullet right before it, whatever stands
+/// before that one.
+#[test]
+fn a_rule_does_not_run_into_its_bullet() {
+    written_as(&[
+        ("* - ***\n", "- - ***\n"),
+        ("-\n\n+\n\n* + ---\n", "- \n\n+ \n\n* - ***\n"),
+        ("- > ***\n", "- > ---\n"),
+    ]);
+}
+
+/// A line break that is written as a reference is punctuation to the
+/// delimiters beside it, and in an image's text it is a space.
+#[test]
+fn a_break_written_as_a_reference_keeps_what_it_was() {
+    written_as(&[
+        ("a\n*\n*\n===\n", "# a&#10;\\*&#10;\\*\n"),
+        ("*a*\n(*b*)\n===\n", "# *a*&#10;(*b*)\n"),
+        ("![a\nb](/u)\n===\n", "# ![a&#32;b](/u)\n"),
+        ("![a\n<b>](/u)\n", "![a&#32;<b>](/u)\n"),
+        ("(*&#32;\n*)\n", "(\\*&#32;\n\\*)\n"),
+    ]);
+}
+
+/// A link inside a link can only be an autolink.
+#[test]
+fn an_autolink_in_a_link_stays_one() {
+    written_as(&[
+        ("[<x@y.zz>](/u)\n", "[<x@y.zz>](/u)\n"),
+        ("[*<https://a.b>*](/u)\n", "[*<https://a.b>*](/u)\n"),
+        (
+            "[![<https://a.b>](/v)](/u)\n",
+            "[![<https://a.b>](/v)](/u)\n",
+        ),
+        ("<https://a.b>\n", "[https://a.b](https://a.b)\n"),
+    ]);
+}
+
+/// Emphasis that opens inside a word would close the emphasis around it
+/// if both used the same character.
+#[test]
+fn emphasis_inside_a_word_differs_from_the_emphasis_around_it() {
+    written_as(&[
+        ("_a*b*_\n", "_a*b*_\n"),
+        ("__a*b*__\n", "__a*b*__\n"),
+        ("*a *b**\n", "*a _b_*\n"),
+        ("_a[c*b*](/u)_\n", "*a[c*b*](/u)*\n"),
+    ]);
 }

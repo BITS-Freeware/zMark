@@ -479,3 +479,36 @@ fn the_sources_line_ends_do_not_show_in_what_is_written() {
         failures[..failures.len().min(12)].join("\n")
     );
 }
+
+/// One pass, without a look at the output, reads back the same too
+/// wherever the syntax leaves a choice that does.
+#[test]
+fn one_pass_picks_a_form_that_reads_back() {
+    let cases: &[(&str, &str)] = &[
+        // A definition between two descriptions stands apart from the
+        // first one's text.
+        ("T\n: b\n\n[c]: /w\n: d\n", "T\n: b\n\n[c]: /w\n: d\n"),
+        // Raw HTML in a description keeps its indentation, and a term
+        // that starts with a tag has a definition before it.
+        ("T\n: \n   <div>\n", "T\n: \n   <div>\n"),
+        ("[b]: /v\n</pre>\n: c\n", "[b]: /v\n</pre>\n: c\n"),
+        // A box is read behind the first marker of its line only, and
+        // before text only.
+        ("+\n  - [x] a\n", "-\n  - [x] a\n"),
+        ("- [ ] \n  > a\n", "- [ ] \n  > a\n"),
+        ("+ +\n    +\n      - [ ] a\n", "- - +\n      - [ ] a\n"),
+        // A bare address stays bare before whitespace that is kept.
+        ("www.a.b &#32;c\n", "www.a.b  c\n"),
+        ("www.a.b &#32;\n", "[www\\.a.b](http://www.a.b)&#32;&#32;\n"),
+        (
+            "www.a.b &#13;c\n",
+            "[www\\.a.b](http://www.a.b)&#32;&#13;c\n",
+        ),
+    ];
+    let all = options(&["all"]);
+    for (source, expected) in cases {
+        let written = to_common_mark_unverified(&parse_with(source, &all), source, &all);
+        assert_eq!(&written, expected, "written from {source:?}");
+        assert_eq!(round_trip(source, &all, to_common_mark_unverified), None);
+    }
+}

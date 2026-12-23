@@ -913,7 +913,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         let taken = map.map(|id| std::mem::take(self.parser.text_maps.get_mut(id)));
         let span_map = match &taken {
             Some(map) => SpanMap::Anchors(map),
-            None => SpanMap::Linear(text.source_start().unwrap_or(frame.start_offset)),
+            None => SpanMap::Linear(frame.start_offset),
         };
         self.parser.arena.set_kind(
             frame.id,
@@ -2550,14 +2550,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }) => (std::mem::take(text), map.take(), *id, *start_offset),
             _ => return SetextOutcome::NotSetext,
         };
-        // A text that is a stretch of the source maps by its start.
-        let base = frame_text.source_start().unwrap_or(frame_start);
         // The map leaves the pool for the extraction (the call needs
         // `&mut self`) and returns below: the heading's text keeps it.
         let mut map = map_id.map(|id| std::mem::take(self.text_maps.get_mut(id)));
         let span_map = match &map {
             Some(map) => SpanMap::Anchors(map),
-            None => SpanMap::Linear(base),
+            // A text that is a stretch of the source maps by its start.
+            None => SpanMap::Linear(frame_start),
         };
         let consumed = self.extract_link_defs(&frame_text, span_map);
         let mut frame_text = frame_text;
@@ -2588,12 +2587,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 map.shift(consumed);
                 map.map_span(0, remainder.len())
             }
-            None => Span::new(base + consumed, base + consumed + remainder.len()),
-        };
-        if consumed > 0 {
-            if let Some(frame) = self.open.last_mut() {
-                frame.start_offset = text_span.start;
+            None => {
+                let start = frame_start + consumed;
+                Span::new(start, start + remainder.len())
             }
+        };
+        if let Some(frame) = self.open.last_mut() {
+            frame.start_offset = text_span.start;
         }
         let text_id = self.arena.alloc(Node::Text(remainder), text_span);
         if let (Some(map_id), Some(map)) = (map_id, map) {
@@ -2768,17 +2768,17 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 Some((_, anchor)) => anchor.src_start,
             };
         }
-        let (len, anchor) = match rebuilt {
+        let anchor = match rebuilt {
             None => {
                 let to = from + cursor.rest_len();
                 if text.push_source(source, from, to) && map.is_none() {
                     return;
                 }
-                (to - from, LineAnchor::whole_line(from, next_line_start))
+                LineAnchor::whole_line(from, next_line_start)
             }
             Some((piece, anchor)) => {
                 text.push_copied(&piece);
-                (piece.len(), anchor)
+                anchor
             }
         };
         let id = match *map {
@@ -2794,21 +2794,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 id
             }
         };
-        let lines = self.text_maps.get_mut(id);
-        if joined {
-            lines.record_after_join(len, anchor);
-        } else {
-            lines.record(len, anchor);
-        }
+        let line_start = if joined { before + 1 } else { 0 };
+        self.text_maps.get_mut(id).record(line_start, anchor);
     }
 
     /// How the open block `frame`'s text maps back to the source.
     fn frame_span_map(&self, frame: &Frame<'_>) -> SpanMap<'_> {
         match &frame.kind {
             OpenKind::Paragraph { map: Some(id), .. } => SpanMap::Anchors(self.text_maps.get(*id)),
-            OpenKind::Paragraph { text, map: None } => {
-                SpanMap::Linear(text.source_start().unwrap_or(frame.start_offset))
-            }
             _ => SpanMap::Linear(frame.start_offset),
         }
     }
@@ -2995,12 +2988,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             OpenKind::Paragraph { text, map } => {
                 // A text that is a stretch of the source maps by its
                 // start; any other maps through its line anchors.
-                let base = text.source_start().unwrap_or(frame.start_offset);
+                let base = frame.start_offset;
                 let (mut text, map_id) = (text.take(), map.take());
                 // Only a text that starts like a definition goes to the
                 // scanner, and only then does a map leave the pool (the
                 // extraction needs `&mut self`).
-                let consumed = if may_start_link_def(&text) {
+                let consumed = if text.starts_with('[') {
                     let map = map_id.map(|id| std::mem::take(self.text_maps.get_mut(id)));
                     let span_map = match &map {
                         Some(map) => SpanMap::Anchors(map),
@@ -3035,9 +3028,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     gathered::drop_front(&mut text, consumed);
                     // Without the definitions, the paragraph starts at
                     // its own text.
-                    if consumed > 0 {
-                        frame.start_offset = text_span.start;
-                    }
+                    frame.start_offset = text_span.start;
                     let text_id = self.arena.alloc(Node::Text(text), text_span);
                     if let Some(id) = map_id {
                         self.text_maps.assign(text_id, id);
@@ -3321,16 +3312,13 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// count. Only whitespace may separate consecutive definitions; the
     /// first non-definition text stops the scan.
     fn extract_link_defs(&mut self, text: &str, map: SpanMap<'_>) -> usize {
-        if !may_start_link_def(text) {
-            return 0;
-        }
         let mut consumed = 0usize;
         loop {
-            let mut skip = 0usize;
-            let bytes = &text.as_bytes()[consumed..];
-            while matches!(bytes.get(skip), Some(b' ') | Some(b'\t') | Some(b'\n')) {
-                skip += 1;
-            }
+            // Each line comes without its indentation, so what can stand
+            // before the next definition is a line that an extension's
+            // hook consumed whole.
+            let rest = text.as_bytes()[consumed..].iter();
+            let skip = rest.take_while(|&&byte| byte == b'\n').count();
             let Some(scanned) = leaf::scan_link_def(&text[consumed + skip..]) else {
                 break;
             };
@@ -3385,19 +3373,6 @@ fn may_start_block(first: u8) -> bool {
         first,
         b'>' | b'#' | b'`' | b'~' | b'<' | b'=' | b'-' | b'*' | b'_' | b'+' | b'0'..=b'9'
     )
-}
-
-/// Whether a paragraph's text could start with a link reference
-/// definition: its first byte past leading whitespace is `[`. The
-/// scan for definitions only goes on after one was found, so a text
-/// that fails this holds none to extract.
-fn may_start_link_def(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut probe = 0usize;
-    while matches!(bytes.get(probe), Some(b' ' | b'\t' | b'\n')) {
-        probe += 1;
-    }
-    bytes.get(probe) == Some(&b'[')
 }
 
 /// Decodes a fenced code block's info string: backslash escapes and
