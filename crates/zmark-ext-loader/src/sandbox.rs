@@ -1226,5 +1226,13 @@ mod tests {
             crate::error::io_message(&std::io::Error::from(ErrorKind::PermissionDenied)),
             "permission denied"
         );
+        // Whatever words the operating system has for them.
+        for (kind, words) in [
+            (ErrorKind::NotFound, "no such file or directory"),
+            (ErrorKind::PermissionDenied, "permission denied"),
+        ] {
+            let error = std::io::Error::new(kind, "the system's own words (os error 5)");
+            assert_eq!(crate::error::io_message(&error), words);
+        }
     }
 }

@@ -2947,9 +2947,8 @@ unsafe fn read_attrs(attrs: *const ZMarkAttr, len: usize) -> Option<Vec<(Name, A
     Some(out)
 }
 
-/// Builds the C surface's attribute array from display-form pairs: a
-/// string value keeps its bytes, an integer or boolean value carries
-/// its number. The `text` span is left empty for the typed tags.
+/// Builds the C surface's attribute array from display-form pairs, each
+/// a string whatever type the attribute had.
 fn attrs_to_c(attrs: &[(String, String)]) -> Vec<ZMarkAttr> {
     attrs
         .iter()
@@ -3063,5 +3062,58 @@ fn set_typed_attrs(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(Name, AttrVa
 fn set_attrs_on(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(Name, AttrValue)>) {
     for (name, value) in attrs {
         arena.set_attr(node, name, value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OffsetIndex, SpanUnits};
+
+    /// Every offset of sources whose characters fall across the index's
+    /// blocks in every way, and past the end, counts what stands before
+    /// it, from the last character boundary.
+    #[test]
+    fn every_offset_converts_to_the_units_before_it() {
+        let block = OffsetIndex::BLOCK;
+        let mut sources = vec![String::new(), "plain".repeat(40), "é".to_string()];
+        for wide in ["é", "€", "😀"] {
+            for shift in 0..4 {
+                sources.push("a".repeat(shift) + &wide.repeat(block));
+                // One wide character at and around a block's edge.
+                let before = "a".repeat(block - 1 + shift);
+                sources.push(before.clone() + wide + &before);
+            }
+        }
+        for source in &sources {
+            for units in [SpanUnits::Utf16, SpanUnits::Chars, SpanUnits::Bytes] {
+                let index = OffsetIndex::new(source, units);
+                for offset in 0..source.len() + 3 {
+                    let mut at = offset.min(source.len());
+                    while !source.is_char_boundary(at) {
+                        at -= 1;
+                    }
+                    let expected = match units {
+                        SpanUnits::Utf16 => source[..at].encode_utf16().count(),
+                        SpanUnits::Chars => source[..at].chars().count(),
+                        SpanUnits::Bytes => at,
+                    };
+                    assert_eq!(
+                        index.convert(source, offset),
+                        expected,
+                        "{units:?} {offset} {source:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_index_answers_for_its_own_source_and_units() {
+        let (one, other) = ("é one".to_string(), "é two".to_string());
+        let index = OffsetIndex::new(&one, SpanUnits::Utf16);
+        assert!(index.indexes(&one, SpanUnits::Utf16));
+        assert!(!index.indexes(&one, SpanUnits::Chars));
+        assert!(!index.indexes(&other, SpanUnits::Utf16));
+        assert!(!index.indexes(&one[..3], SpanUnits::Utf16));
     }
 }

@@ -2638,10 +2638,12 @@ mod panic_recovery {
         let options = options();
         let slot = safe::SessionSlot::default();
         assert!(safe::html_once("one *a*\n", &options, Some(&slot)).is_ok());
-        assert!(matches!(
-            safe::html_once("boom\n", &options, Some(&slot)),
-            Err(safe::ParseError::Panic(_))
-        ));
+        let Err(error) = safe::html_once("boom\n", &options, Some(&slot)) else {
+            panic!("the planted panic is caught");
+        };
+        assert!(matches!(error, safe::ParseError::Panic(_)));
+        assert_eq!(error.to_string(), "the engine panicked: planted panic");
+        assert!(slot.is_poisoned());
         assert_eq!(
             safe::html_once("two *b*\n", &options, Some(&slot)).unwrap(),
             "<p>two <em>b</em></p>\n"
@@ -2652,6 +2654,18 @@ mod panic_recovery {
         // And the panicked run's error was not left latched.
         let document = OwnedDocument::parse_inner("three\n", &options).unwrap();
         assert_eq!(messages(&document), ["extension 'faulty': run 4"]);
+    }
+
+    /// A panic leaves its mark on the session only when the call used it.
+    #[test]
+    fn only_a_source_up_to_the_limit_uses_the_session() {
+        let options = options();
+        for (length, uses) in [(64 * 1024, true), (64 * 1024 + 1, false)] {
+            let slot = safe::SessionSlot::default();
+            let source = "boom".to_string() + &"\n".repeat(length - 4);
+            assert!(safe::html_once(&source, &options, Some(&slot)).is_err());
+            assert_eq!(slot.is_poisoned(), uses, "{length} bytes");
+        }
     }
 
     #[test]

@@ -66,6 +66,10 @@ name = "ffi"
 required-features = ["c-abi"]
 
 [[test]]
+name = "c_host"
+required-features = ["c-abi"]
+
+[[test]]
 name = "update"
 required-features = ["c-abi"]
 
@@ -89,6 +93,7 @@ required-features = ["cross-reference"]
 all-features = true
 
 [dev-dependencies]
+zmark-testing = { path = "../zmark-testing" }
 # The update sweep with loaded extensions registers a sandboxed
 # component, which needs the loader's sandbox (tests only).
 zmark-ext-loader = { workspace = true, features = ["sandbox"] }

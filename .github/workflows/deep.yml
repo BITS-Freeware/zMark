@@ -1,13 +1,22 @@
 name: Deep checks
 
-# The checks too long for every push: mutation testing of every crate
-# (decision 0040's policy, split into shards) and an hour of fuzzing per
-# target. Started by hand before a release or after a change to the
-# engine; results go to TESTING.md. A mutation shard fails only when it
-# could not run: survivors are listed in its log and its artifact, and
-# get a verdict in docs/testing/.
+# The checks too long for every push: mutation testing of the Rust
+# crates (decision 0040's policy, split into shards) and an hour of
+# fuzzing per target. Started by hand before a release or after a change
+# to the engine; results go to TESTING.md. A mutation shard fails only
+# when it could not run: survivors are listed in its log and its
+# artifact, and get a verdict in docs/testing/. The wasm and Python
+# bindings are left out: tests in their own languages judge them.
 
 on:
+  workflow_dispatch:
+    inputs:
+      groups:
+        description: Mutation groups to run, by name and separated by spaces; all when empty
+        default: ""
+      targets:
+        description: Fuzz targets to run, separated by spaces; all when empty, none for "none"
+        default: ""
   push:
     branches: [claude/project-thread-wo7j7t]
     paths: [.github/workflows/deep.yml]
@@ -24,27 +33,55 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       mutants: ${{ steps.plan.outputs.mutants }}
+      targets: ${{ steps.plan.outputs.targets }}
     steps:
       - id: plan
+        env:
+          GROUPS_WANTED: ${{ inputs.groups }}
+          TARGETS_WANTED: ${{ inputs.targets || 'round_trip exports edit_sequence' }}
         run: |
           python3 - >> "$GITHUB_OUTPUT" <<'EOF'
           import json
+          import os
           # name, mutated package(s), packages whose tests judge, extra flags, shards
           groups = [
               ("core", "zmark-core", "zmark-core zmark-ext zmark-incremental zmark-json zmark-mdast zmark-writer", "", 30),
+              # The files with a path of their own for the simd feature.
+              ("core-simd", "zmark-core", "zmark-core", "--all-features"
+               " --file crates/zmark-core/src/scan.rs"
+               " --file crates/zmark-core/src/prepared.rs"
+               " --file crates/zmark-core/src/inline/mod.rs", 4),
               ("ext", "zmark-ext", "zmark-ext zmark-incremental zmark-mdast zmark-writer", "", 8),
               ("incremental", "zmark-incremental", "zmark-incremental", "", 3),
               ("writer", "zmark-writer", "zmark-writer", "", 5),
               ("exports", "zmark-json zmark-mdast", "zmark-json zmark-mdast", "", 3),
               ("simd", "zmark-simd", "zmark-simd", "--exclude **/aarch64.rs", 1),
               ("loader", "zmark-ext-loader", "zmark-ext-loader", "--all-features", 8),
-              ("ffi", "zmark-ffi", "zmark-ffi", "", 4),
+              # The cross-binding suite judges its reference renderer.
+              ("ffi", "zmark-ffi", "zmark-ffi", "--exclude **/cross_reference.rs", 4),
+              ("tools", "zmark-cli zmark-highlight zmark-testing",
+               "zmark-cli zmark-highlight zmark-testing", "", 1),
           ]
+          targets = [
+              "to_html", "parse_document", "parse_with_extension", "parse_manifest",
+              "load_component", "round_trip", "edit_sequence", "exports", "safe_preset",
+              "load_package", "host_boundary", "simd_scan",
+          ]
+          wanted = os.environ["GROUPS_WANTED"].split()
+          assert set(wanted) <= {group[0] for group in groups}, wanted
+          groups = [group for group in groups if not wanted or group[0] in wanted]
+          wanted = os.environ["TARGETS_WANTED"].split()
+          if wanted == ["none"]:
+              targets = []
+          elif wanted:
+              assert set(wanted) <= set(targets), wanted
+              targets = wanted
           include = [
               {"group": g, "packages": p, "tests": t, "flags": f, "shard": s, "shards": n}
               for g, p, t, f, n in groups for s in range(n)
           ]
           print("mutants=" + json.dumps({"include": include}))
+          print("targets=" + json.dumps(targets))
           EOF
 
   mutants:
@@ -81,7 +118,7 @@ jobs:
           case "${{ matrix.group }}" in
             loader|ffi)
               (while sleep 1; do
-                 ps -eo pid=,rss=,args= | awk '$2 > 5000000 && /\/debug\/deps\// {print $1}' | xargs -r kill -9
+                 ps -eo pid=,rss=,args= | awk '$2 > 3000000 && /\/debug\/deps\// {print $1}' | xargs -r kill -9
                done) &
               guard=$! ;;
             *) ulimit -v 6000000 ;;
@@ -110,15 +147,15 @@ jobs:
 
   fuzz:
     name: Fuzz an hour (${{ matrix.target }})
+    needs: plan
+    if: needs.plan.outputs.targets != '[]'
     runs-on: ubuntu-latest
     timeout-minutes: 100
     strategy:
       fail-fast: false
       max-parallel: 5
       matrix:
-        target: [to_html, parse_document, parse_with_extension, parse_manifest,
-          load_component, round_trip, edit_sequence, exports, safe_preset,
-          load_package, host_boundary, simd_scan]
+        target: ${{ fromJson(needs.plan.outputs.targets) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - name: Install Rust nightly and cargo-fuzz

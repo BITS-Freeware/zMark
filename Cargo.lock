@@ -3594,6 +3594,7 @@ dependencies = [
  "zmark-incremental",
  "zmark-json",
  "zmark-mdast",
+ "zmark-testing",
  "zmark-writer",
 ]
 

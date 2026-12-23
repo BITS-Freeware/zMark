@@ -712,6 +712,28 @@ fn wasm_section_and_limits() {
         &(header() + "[wasm]\npath = \"c.wasm\"\nmemory_pages = 5000000000\n\n"),
         "wasm.memory_pages",
     );
+    // The most pages a manifest may ask for, and one more.
+    let pages =
+        |count: u64| header() + &format!("[wasm]\npath = \"c.wasm\"\nmemory_pages = {count}\n\n");
+    let m = ok_of(&pages(4_294_967_295));
+    assert_eq!(m.wasm.expect("a wasm section").memory_pages, Some(u32::MAX));
+    assert_rejected(&pages(4_294_967_296), "must be at most 4294967295 pages");
+}
+
+#[test]
+fn wasm_incremental_classes() {
+    use zmark_core::extension::Incremental;
+    let class =
+        |name: &str| header() + &format!("[wasm]\npath = \"c.wasm\"\nincremental = \"{name}\"\n\n");
+    for (name, expected) in [
+        ("full_parse", Incremental::FullParse),
+        ("block_local", Incremental::BlockLocal),
+        ("block_local_pass", Incremental::BlockLocalPass),
+    ] {
+        let m = ok_of(&class(name));
+        assert_eq!(m.wasm.expect("a wasm section").incremental, expected);
+    }
+    assert_rejected(&class("whole_tree"), "`whole_tree` is not a class");
 }
 
 #[test]
@@ -734,6 +756,26 @@ fn wasm_inline_triggers() {
         &(header() + "[wasm]\npath = \"c.wasm\"\ninline_triggers = [\"%\", \"%\"]\n\n"),
         "wasm.inline_triggers",
     );
+    // Thirty-two of them is the most.
+    let many = |count: u8| {
+        let list: Vec<String> = (b'0'..=b'9')
+            .chain(b'a'..=b'z')
+            .take(usize::from(count))
+            .map(|byte| format!("\"{}\"", byte as char))
+            .collect();
+        let list = list.join(", ");
+        header() + &format!("[wasm]\npath = \"c.wasm\"\ninline_triggers = [{list}]\n\n")
+    };
+    for count in [31, 32] {
+        let m = ok_of(&many(count));
+        assert_eq!(
+            m.wasm.expect("wasm").inline_triggers.len(),
+            usize::from(count)
+        );
+    }
+    for count in [33, 34] {
+        assert_rejected(&many(count), "at most 32 trigger bytes");
+    }
 }
 
 #[test]
@@ -775,6 +817,16 @@ fn rejects_span_delimiters_out_of_range() {
         parse(&(header() + &kind_decl("k") + &inline_span("k", &"=".repeat(16), "==", MARK)))
             .is_ok()
     );
+    assert!(
+        parse(&(header() + &kind_decl("k") + &inline_span("k", "==", &"=".repeat(16), MARK)))
+            .is_ok()
+    );
+    for length in [17, 18] {
+        assert_rejected(
+            &(header() + &kind_decl("k") + &inline_span("k", "==", &"=".repeat(length), MARK)),
+            "inline_span[0].close: must be 1-16 bytes",
+        );
+    }
 }
 
 /// The open's first byte is the span's inline trigger, so it must be
@@ -975,6 +1027,8 @@ fn replace_rules() {
 #[test]
 fn replace_and_entry_limits() {
     assert_rejected(&(header() + &replaces(513)), "exceeds the limit of 512");
+    // The limit on replacements is its own, checked first.
+    assert_rejected(&(header() + &replaces(512)), "exceeds the limit of 256");
     assert_rejected(&(header() + &replaces(300)), "exceeds the limit of 256");
     assert!(parse(&(header() + &replaces(256))).is_ok());
 }
@@ -1034,6 +1088,13 @@ fn wiki_link_rules() {
         &entry("[[", "", MARK),
         "wiki_link[0].suffix: must be 1-16 bytes",
     );
+    for length in [17, 18] {
+        assert_rejected(
+            &entry("[[", &"]".repeat(length), MARK),
+            "wiki_link[0].suffix: must be 1-16 bytes",
+        );
+    }
+    ok_of(&entry(&"[".repeat(16), &"]".repeat(16), MARK));
     assert_rejected(&entry("[[", "]]", "<a>{bogus}</a>"), "unknown substitution");
     let m = ok_of(&entry("[[", "]]", "<a href=\"{target}\">{children}</a>"));
     match &m.behavior[0] {
@@ -1230,6 +1291,11 @@ fn an_unknown_kind_with_a_line_ending_in_its_name_errors_on_one_line() {
     );
     let e = parse(&src).expect_err("an undeclared kind is rejected");
     assert!(!e.message.contains('\n'), "{:?}", e.message);
+    // Any other control character is written as its code point.
+    let e = parse(&src.replace("saample>\\n", "sa\\u0007\\u0085\\t\\r"))
+        .expect_err("an undeclared kind is rejected");
+    assert!(e.message.contains(r"sa\u{7}\u{85}\t\r"), "{:?}", e.message);
+    let e = parse(&src).expect_err("an undeclared kind is rejected");
     let span = e.span.expect("the error points at the input");
     assert!(span.start <= span.end && span.end <= src.len());
 }

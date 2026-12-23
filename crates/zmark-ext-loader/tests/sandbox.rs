@@ -332,6 +332,12 @@ fn a_component_with_imports_fails_to_instantiate() {
 /// the hook's type and how it is lifted. The sandbox checks a hook's
 /// type only when it calls it, so the tests call the one they need.
 fn text_component(core: &str, lift: &str) -> Vec<u8> {
+    text_component_with("", "", core, lift)
+}
+
+/// [`text_component`] with `outside`, definitions beside its core module,
+/// and `named`, the exports that name the types among them.
+fn text_component_with(outside: &str, named: &str, core: &str, lift: &str) -> Vec<u8> {
     let exports: String = [
         "init",
         "block-start-look",
@@ -348,6 +354,7 @@ fn text_component(core: &str, lift: &str) -> Vec<u8> {
     .collect();
     let text = format!(
         r#"(component
+            {outside}
             (core module $m
                 (memory (export "mem") 1)
                 (func (export "realloc") (param i32 i32 i32 i32) (result i32)
@@ -357,7 +364,7 @@ fn text_component(core: &str, lift: &str) -> Vec<u8> {
             (func $hook {lift}
                 (canon lift (core func $i "hook")
                     (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
-            (instance $hooks {exports})
+            (instance $hooks {named} {exports})
             (export "zmark:extension/hooks@1.0.0" (instance $hooks)))"#
     );
     wat::parse_str(&text).expect("the test component is valid text")
@@ -513,6 +520,117 @@ fn a_documents_calls_share_an_output_budget() {
         .expect("the budget ends");
     assert!((16..24).contains(&calls), "{calls} calls");
     assert_eq!(err.message, "output exhausted for the whole document");
+}
+
+#[test]
+fn the_output_budget_counts_what_a_value_holds() {
+    // One string of most of the component's page, in each kind of value
+    // that can hold it: the words a hook leaves at address zero, and the
+    // type that reads them.
+    let named = r#"(export "holder" (type $holder))"#;
+    let text = [64, 60_000];
+    for (outside, named, words, result) in [
+        ("", "", vec![8, 1, text[0], text[1]], "(list string)"),
+        ("", "", vec![text[0], text[1]], "(tuple string)"),
+        ("", "", vec![1, text[0], text[1]], "(option string)"),
+        ("", "", vec![0, text[0], text[1]], "(result string)"),
+        ("", "", vec![1, text[0], text[1]], "(result (error string))"),
+        (
+            r#"(type $holder (record (field "text" string)))"#,
+            named,
+            vec![text[0], text[1]],
+            "$holder",
+        ),
+        (
+            r#"(type $holder (variant (case "text" string)))"#,
+            named,
+            vec![0, text[0], text[1]],
+            "$holder",
+        ),
+    ] {
+        let stores: String = words
+            .iter()
+            .enumerate()
+            .map(|(at, word)| format!("(i32.store (i32.const {}) (i32.const {word}))", at * 4))
+            .collect();
+        let component = text_component_with(
+            outside,
+            named,
+            &format!(
+                r#"(func (export "hook") (param i32 i32) (result i32) {stores} (i32.const 0))"#
+            ),
+            &format!(r#"(param "text" string) (result {result})"#),
+        );
+        let extension =
+            SandboxExtension::from_bytes(&component, None, Some(1)).expect("the component loads");
+        let mut instance = extension.instantiate().expect("instantiate");
+        // The hook's answer is never the string it should be, but it was
+        // copied out all the same.
+        let calls = (0..100)
+            .find(|_| {
+                let err = instance.post_process("x").expect_err("not a string");
+                err.message == "output exhausted for the whole document"
+            })
+            .expect("the budget ends");
+        assert!((16..24).contains(&calls), "{calls} calls for {result}");
+    }
+}
+
+#[test]
+fn a_component_may_have_several_tables_and_instances() {
+    let component = text_component_with(
+        "(core module $other) (core instance (instantiate $other))",
+        "",
+        r#"(table 1 funcref) (table 1 funcref)
+        (func (export "hook") (param i32 i32) (result i32) (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    assert_eq!(instance.post_process("x").expect("call"), "");
+}
+
+#[test]
+fn a_result_without_the_worlds_payload_is_still_read() {
+    // `init` with an ok payload the world does not have, and with an
+    // error that says nothing.
+    let init = |result: &str, answer: u32| {
+        let component = text_component(
+            &format!(
+                r#"(func (export "hook") (param i32 i32 i32 i32) (result i32)
+                    (i32.const {answer}))"#
+            ),
+            &format!(
+                r#"(param "kinds" (list u32)) (param "options" (list u32)) (result {result})"#
+            ),
+        );
+        let extension =
+            SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+        let mut instance = extension.instantiate().expect("instantiate");
+        instance.init(&[], &[]).map_err(|err| err.message)
+    };
+    assert_eq!(init("(result)", 0), Ok(()));
+    assert_eq!(init("(result)", 1), Err("failed".to_owned()));
+    let err = init("(result string)", 0).expect_err("an ok payload");
+    assert!(err.contains("a result with no ok payload"), "{err}");
+
+    let render = |answer: u32| {
+        let component = text_component(
+            &format!(
+                r#"(func (export "hook") (param i32 i32 i32 i32 i32 i32) (result i32)
+                    (i32.const {answer}))"#
+            ),
+            r#"(param "kind" string) (param "attrs" (list u32)) (param "children" string)
+            (result (result))"#,
+        );
+        let extension =
+            SandboxExtension::from_bytes(&component, None, None).expect("the component loads");
+        let mut instance = extension.instantiate().expect("instantiate");
+        instance.render("box", &[], "in").map_err(|err| err.message)
+    };
+    assert_eq!(render(0), Ok(String::new()));
+    assert_eq!(render(1), Err("failed".to_owned()));
 }
 
 #[test]
