@@ -10,7 +10,7 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
-use crate::extension::{AttrValue, Name};
+use crate::extension::{AttrValue, ExtNode, Name};
 use crate::node::Node;
 use crate::span::Span;
 
@@ -202,6 +202,12 @@ pub struct Arena<'a> {
     /// not, and every release and compaction. The same count before
     /// and after an extension's pass means the pass changed nothing.
     writes: u64,
+    /// Emptied extension nodes from the documents a session parsed
+    /// before, for [`extension_node`](Self::extension_node) to fill
+    /// instead of allocating (decision 0097). Each keeps its own box,
+    /// which is the allocation an extension node reuses.
+    #[allow(clippy::vec_box)]
+    ext_pool: Vec<Box<ExtNode>>,
 }
 
 /// An emptied arena's vectors, which a [`Session`](crate::Session)
@@ -214,6 +220,8 @@ pub(crate) struct Storage {
     attr_of: Vec<u32>,
     attr_lists: Vec<Vec<(Name, AttrValue)>>,
     ext_owner: Vec<u32>,
+    #[allow(clippy::vec_box)]
+    ext_pool: Vec<Box<ExtNode>>,
 }
 
 impl<'a> Arena<'a> {
@@ -230,6 +238,7 @@ impl<'a> Arena<'a> {
             changed: None,
             released: 0,
             writes: 0,
+            ext_pool: Vec::new(),
         }
     }
 
@@ -246,12 +255,22 @@ impl<'a> Arena<'a> {
             changed: None,
             released: 0,
             writes: 0,
+            ext_pool: storage.ext_pool,
         }
     }
 
     /// Empties the arena and keeps its vectors' capacity for the next
     /// document a [`Session`](crate::Session) parses.
-    pub(crate) fn into_storage(self) -> Storage {
+    pub(crate) fn into_storage(mut self) -> Storage {
+        // The extension nodes keep their allocations for the next
+        // document's, emptied.
+        for node in self.nodes.drain(..) {
+            if let Node::Extension(mut ext) = node {
+                ext.kind = Name::from_static("");
+                ext.attrs.clear();
+                self.ext_pool.push(ext);
+            }
+        }
         let mut storage = Storage {
             nodes: crate::session::reuse(self.nodes),
             slots: self.slots,
@@ -259,6 +278,7 @@ impl<'a> Arena<'a> {
             attr_of: self.attr_of,
             attr_lists: self.attr_lists,
             ext_owner: self.ext_owner,
+            ext_pool: self.ext_pool,
         };
         storage.slots.clear();
         storage.kids.clear();
@@ -362,6 +382,46 @@ impl<'a> Arena<'a> {
             parent: None,
         });
         id
+    }
+
+    /// An extension node of `kind` with `attrs`, the node
+    /// `Node::Extension(Box::new(ExtNode { kind, attrs }))` is, to
+    /// [`alloc`](Self::alloc) or [`set_kind`](Self::set_kind). Through
+    /// a [`Session`](crate::Session), it takes the storage of an
+    /// extension node an earlier document dropped instead of
+    /// allocating its own (decision 0097).
+    #[inline]
+    pub fn extension_node(
+        &mut self,
+        kind: impl Into<Name>,
+        attrs: Vec<(Name, AttrValue)>,
+    ) -> Node<'a> {
+        let kind = kind.into();
+        Node::Extension(match self.ext_pool.pop() {
+            Some(mut ext) => {
+                ext.kind = kind;
+                // A list with room of its own replaces the kept one; an
+                // empty one has none and leaves the kept one's.
+                if attrs.capacity() > 0 {
+                    ext.attrs = attrs;
+                }
+                ext
+            }
+            None => Box::new(ExtNode { kind, attrs }),
+        })
+    }
+
+    /// Allocates an extension node of `kind` with `attrs` (see
+    /// [`extension_node`](Self::extension_node)) and returns its id.
+    #[inline]
+    pub fn alloc_extension(
+        &mut self,
+        kind: impl Into<Name>,
+        attrs: Vec<(Name, AttrValue)>,
+        span: Span,
+    ) -> NodeId {
+        let node = self.extension_node(kind, attrs);
+        self.alloc(node, span)
     }
 
     /// The kind of node `id` holds.
@@ -637,6 +697,7 @@ impl<'a> Arena<'a> {
             changed: None,
             released: self.released,
             writes: self.writes,
+            ext_pool: self.ext_pool,
         }
     }
 
@@ -722,6 +783,7 @@ impl<'a> Arena<'a> {
             }
         }
         new.writes = old.writes.wrapping_add(1);
+        new.ext_pool = std::mem::take(&mut old.ext_pool);
         *self = new;
         new_root
     }
@@ -823,6 +885,20 @@ impl<'a> Arena<'a> {
         }
         self.changed(id);
         self.set_owner(id, index);
+    }
+
+    /// Whether any node may be claimed by an extension: false when
+    /// none was, so [`Self::extension_of`] is `None` for every node.
+    pub(crate) fn claims_any(&self) -> bool {
+        !self.ext_owner.is_empty()
+    }
+
+    /// Every node's kind and parent, in id order.
+    pub(crate) fn parents(&self) -> impl Iterator<Item = (&Node<'a>, Option<NodeId>)> {
+        self.nodes
+            .iter()
+            .zip(&self.slots)
+            .map(|(kind, slot)| (kind, slot.parent))
     }
 
     /// The index of the extension that claimed the node during parsing,

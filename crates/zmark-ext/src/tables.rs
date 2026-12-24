@@ -118,10 +118,14 @@ struct TableState {
     aligns: Vec<Option<Align>>,
     padded: usize,
     bytes: usize,
-    /// The row `try_continue` scanned to decide that the table goes on,
-    /// with the line's address and length, so `try_row` on the same
-    /// line takes it instead of scanning the line again.
-    scanned: Option<(usize, usize, Vec<Cell>)>,
+    /// The address and length of the line whose row `try_continue`
+    /// scanned into `cells` to decide that the table goes on, so
+    /// `try_row` on the same line takes the cells instead of scanning
+    /// the line again.
+    scanned: Option<(usize, usize)>,
+    /// The cells of the row scanned last. Every row scans into this
+    /// one list, which keeps its room from row to row.
+    cells: Vec<Cell>,
 }
 
 impl Extension for Tables {
@@ -197,14 +201,12 @@ impl Extension for Tables {
         if state.padded > padding_limit(state.bytes) {
             return ContinueOutcome::Close;
         }
-        match scan_row(&line_text(ctx.line())) {
-            Some((cells, _)) => {
-                if let Some(state) = ctx.state::<TableState>() {
-                    state.scanned = Some((key.0, key.1, cells));
-                }
-                ContinueOutcome::Continue
-            }
-            None => ContinueOutcome::Close,
+        if scan_row_into(&line_text(line), &mut state.cells).is_some() {
+            state.scanned = Some(key);
+            ContinueOutcome::Continue
+        } else {
+            state.scanned = None;
+            ContinueOutcome::Close
         }
     }
 
@@ -226,19 +228,11 @@ impl Extension for Tables {
                 },
             )
             .collect();
-        if let Node::Extension(ext) = ctx.arena.kind(ctx.node) {
-            let mut attrs = ext.attrs.clone();
-            attrs.push((
+        if let Node::Extension(ext) = ctx.arena.kind_mut(ctx.node) {
+            ext.attrs.push((
                 Name::from_static("aligns"),
                 AttrValue::Str(joined.join(",")),
             ));
-            ctx.arena.set_kind(
-                ctx.node,
-                Node::Extension(Box::new(ExtNode {
-                    kind: ext.kind.clone(),
-                    attrs,
-                })),
-            );
         }
     }
 
@@ -384,16 +378,15 @@ impl Tables {
                 // Both rows, each with its line ending.
                 bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
                 scanned: None,
+                cells: Vec::new(),
             }),
         );
         // The header row and its cells join the table node.
         let mut cell_ids = Vec::with_capacity(header_cells.len());
         let arena = ctx.arena();
-        let row = arena.alloc(
-            Node::Extension(Box::new(ExtNode {
-                kind: Name::from_static(Self::KIND_ROW),
-                attrs: vec![(Name::from_static("head"), AttrValue::Str("true".to_owned()))],
-            })),
+        let row = arena.alloc_extension(
+            Name::from_static(Self::KIND_ROW),
+            vec![(Name::from_static("head"), AttrValue::Str("true".to_owned()))],
             row_span,
         );
         arena.push_child(table, row);
@@ -406,13 +399,7 @@ impl Tables {
                     AttrValue::Str(align.as_str().to_owned()),
                 ));
             }
-            let cell_id = arena.alloc(
-                Node::Extension(Box::new(ExtNode {
-                    kind: Name::from_static(Self::KIND_CELL),
-                    attrs,
-                })),
-                span,
-            );
+            let cell_id = arena.alloc_extension(Name::from_static(Self::KIND_CELL), attrs, span);
             arena.push_child(row, cell_id);
             let content = cell.text(&text).0.into_owned();
             let text_id = arena.alloc(Node::Text(Cow::Owned(content)), span);
@@ -438,20 +425,16 @@ impl Tables {
         let Some(table) = ctx.open_node() else {
             return;
         };
-        // The row `try_continue` scanned on this line, or a fresh scan.
-        let scanned = ctx
-            .state::<TableState>()
-            .and_then(|state| state.scanned.take())
-            .filter(|&(at, len, _)| (at, len) == key)
-            .map(|(_, _, cells)| cells);
-        let Some(cells) =
-            scanned.or_else(|| scan_row(&line_text(ctx.line())).map(|(cells, _)| cells))
-        else {
-            return;
-        };
         let Some(state) = ctx.state::<TableState>() else {
             return;
         };
+        // The row `try_continue` scanned on this line, or a fresh scan.
+        if state.scanned.take() != Some(key)
+            && scan_row_into(&line_text(line), &mut state.cells).is_none()
+        {
+            return;
+        }
+        let mut cells = std::mem::take(&mut state.cells);
         let aligns = std::mem::take(&mut state.aligns);
         let columns = aligns.len();
         state.padded += columns.saturating_sub(cells.len());
@@ -473,7 +456,8 @@ impl Tables {
         // line without that character is the source as it stands, and
         // its positions map by adding the line's offset.
         let start = ctx.line_offset();
-        let source = holds_replacement(ctx.line()).then(|| ctx.line_source_offsets());
+        let source =
+            (source_line.is_none() && holds_replacement(line)).then(|| ctx.line_source_offsets());
         let map = |at: usize| source.as_ref().map_or(start + at, |source| source[at]);
         let row_span = Span::new(map(0), map(line_len));
         // Offsets rise by at most one per byte and stay put across a
@@ -482,13 +466,7 @@ impl Tables {
         // span's start and needs no offsets of its own.
         let verbatim = row_span.len() == line_len;
         let arena = ctx.arena();
-        let row = arena.alloc(
-            Node::Extension(Box::new(ExtNode {
-                kind: Name::from_static(Self::KIND_ROW),
-                attrs: Vec::new(),
-            })),
-            row_span,
-        );
+        let row = arena.alloc_extension(Name::from_static(Self::KIND_ROW), Vec::new(), row_span);
         arena.push_child(table, row);
         // The row's cells interleave with their text in the arena's child
         // lists; room for all of them up front keeps the row's list from
@@ -496,10 +474,10 @@ impl Tables {
         arena.reserve_children(row, columns);
         // Extra cells are dropped, missing cells padded empty.
         let mut cell_offsets = Vec::new();
-        let mut cells = cells.into_iter();
+        let mut row_cells = cells.drain(..);
         for index in 0..columns {
             // A padded cell sits, empty, at the row's end.
-            let cell = cells.next();
+            let cell = row_cells.next();
             let span = match &cell {
                 Some(cell) => Span::new(map(cell.start), map(cell.end)),
                 None => Span::empty(row_span.end),
@@ -511,13 +489,7 @@ impl Tables {
                     AttrValue::Str(align.as_str().to_owned()),
                 ));
             }
-            let cell_id = arena.alloc(
-                Node::Extension(Box::new(ExtNode {
-                    kind: Name::from_static(Self::KIND_CELL),
-                    attrs,
-                })),
-                span,
-            );
+            let cell_id = arena.alloc_extension(Name::from_static(Self::KIND_CELL), attrs, span);
             arena.push_child(row, cell_id);
             let (content, offsets): (Cow<'_, str>, _) = match cell {
                 Some(cell) => match (cell.text(row_text), source_line) {
@@ -542,11 +514,13 @@ impl Tables {
                 cell_offsets.push((cell_id, offsets));
             }
         }
+        drop(row_cells);
         for (cell_id, offsets) in cell_offsets {
             ctx.set_text_offsets(cell_id, offsets);
         }
         if let Some(state) = ctx.state::<TableState>() {
             state.aligns = aligns;
+            state.cells = cells;
         }
         ctx.absorb_line();
     }
@@ -771,10 +745,18 @@ impl Cell {
 /// are the input's last row-shaped line and the offset just before it.
 /// Returns the cells, trimmed, and that offset.
 fn scan_row(text: &str) -> Option<(Vec<Cell>, usize)> {
+    let mut cells = Vec::new();
+    scan_row_into(text, &mut cells).map(|offset| (cells, offset))
+}
+
+/// Scans a row out of `input` as [`scan_row`] does, into `cells`, and
+/// returns the offset; `cells` then holds the row's cells, and is left
+/// in no particular state when no row is found.
+fn scan_row_into(text: &str, cells: &mut Vec<Cell>) -> Option<usize> {
     let input = text.as_bytes();
     let len = input.len();
     let mut offset = scan_cell_end(input, 0);
-    let mut cells: Vec<Cell> = Vec::new();
+    cells.clear();
     let mut paragraph_offset = 0;
     let mut expect_more = true;
     while offset < len && expect_more {
@@ -814,7 +796,7 @@ fn scan_row(text: &str) -> Option<(Vec<Cell>, usize)> {
     if offset != len || cells.is_empty() {
         return None;
     }
-    Some((cells, paragraph_offset))
+    Some(paragraph_offset)
 }
 
 /// Whether a row or cell node is in the header row.

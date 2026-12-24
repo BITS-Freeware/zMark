@@ -362,6 +362,7 @@ the same way:
 | decision 0091     | 1,045,812 | 434,538 |
 | decisions 0093–0096 | 1,047,553 | 438,495 |
 | decision 0092     | 1,051,528 | 439,778 |
+| decision 0097     | 1,053,736 | 441,844 |
 | budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
@@ -370,6 +371,7 @@ the same way:
 | decision 0091     |   450,312 | 195,447 |
 | decisions 0093–0096 |   444,443 | 192,640 |
 | decision 0092     |   448,621 | 194,928 |
+| decision 0097     |   450,450 | 195,860 |
 | its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in
@@ -385,7 +387,10 @@ nothing (decision 0091), cost 30 KiB raw in the full module and 23 KiB
 in the HTML module. The security review (decisions 0093 to 0096) added
 2 KiB to the full module and took 6 KiB from the HTML module, and
 rendering GFM from the inline scan (decision 0092) 4 KiB more in each,
-which took the full module past its raw budget, amended then.
+which took the full module past its raw budget, amended then. The
+work for each leaf block and table cell (decision 0097) added 2 KiB
+raw to the full module and 1 KiB to the HTML module, which leaves each
+within a kilobyte of its gzipped budget.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

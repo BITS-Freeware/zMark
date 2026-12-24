@@ -645,9 +645,12 @@ fn a_block_whose_rendering_needs_its_children_takes_the_tree() {
 /// Builds from its block hooks what the block parser never makes on
 /// its own: `!claim` claims the heading before it, `!nested` makes a
 /// leaf holding a node other than text, and `!loose` puts text outside
-/// every leaf. Text there with a `@` leaves the autolink pass no marked
+/// every leaf, whose nodes its opening names, so a pass that links it
+/// shows. Text there with a `@` leaves the autolink pass no marked
 /// leaves, so it reads every text node, a scanned leaf's unparsed text
 /// among them, and the document must take the tree (decision 0092).
+/// The one-call path skips the walk over the leaves only where none of
+/// this is in the tree (decision 0097).
 struct Rebuilt;
 
 const REBUILT: [&str; 3] = ["claim", "nested", "loose"];
@@ -720,7 +723,15 @@ impl Extension for Rebuilt {
     }
 
     fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
-        out.push_str(&format!("<{}>", node.node().kind.as_str()));
+        out.push_str(&format!("<{}", node.node().kind.as_str()));
+        if node.node().kind == "loose" {
+            let arena = node.arena();
+            for child in arena.children(node.id()) {
+                out.push(' ');
+                out.push_str(arena.kind(*child).kind_name());
+            }
+        }
+        out.push('>');
     }
 
     fn render_close(&self, _node: StreamNode<'_>, out: &mut String) {
@@ -764,5 +775,10 @@ fn what_block_hooks_build_beyond_the_block_parser_matches_the_tree() {
         tree_html(&inputs[0], &options).starts_with("<claimed heading>one |<em>two</em>|"),
         "{}",
         tree_html(&inputs[0], &options)
+    );
+    assert!(
+        tree_html(&inputs[5], &options).contains("<loose text link>"),
+        "{}",
+        tree_html(&inputs[5], &options)
     );
 }
