@@ -286,10 +286,6 @@ enum Step {
     /// Ends the innermost capture: its buffer joins the captured
     /// children and the set-aside output is restored.
     EndCapture,
-    /// Renders a streamed extension leaf's inline content straight from
-    /// the inline scan, as if it began the output, as its children's
-    /// steps would (decision 0089).
-    ScanLeaf(NodeId),
     /// Renders one child of a streamed extension node straight into
     /// the output, as inline content or as a block, as if it began the
     /// output (see [`Renderer::fresh`]). The last field is the child's
@@ -553,12 +549,17 @@ impl<'a> Renderer<'a> {
         };
         let inline = entry.inline;
         if let Some(entry) = entry.stream {
-            stack.push(Step::StreamClose(id, entry, wrapper));
             if inline && self.fused.as_ref().is_some_and(|fused| fused.scans(id)) {
-                stack.push(Step::ScanLeaf(id));
+                // A leaf the scan renders takes no steps of its own, so
+                // it opens, renders, and closes here, as the steps
+                // would one after another.
                 self.stream_hooks(id, entry, true);
+                self.fresh = Some((self.out.len(), self.depth()));
+                self.leaf_inlines(id, stack);
+                self.stream_close(id, entry, wrapper);
                 return;
             }
+            stack.push(Step::StreamClose(id, entry, wrapper));
             for (index, child) in self.arena.children(id).iter().enumerate().rev() {
                 // Positions fit: a node id, and so a child count, is 32 bits.
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
@@ -977,10 +978,6 @@ impl<'a> Renderer<'a> {
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
             Step::Stream(child, inline, index) => self.stream_child(child, inline, index, stack),
-            Step::ScanLeaf(id) => {
-                self.fresh = Some((self.out.len(), self.depth()));
-                self.leaf_inlines(id, stack);
-            }
             Step::StreamClose(id, entry, wrapper) => self.stream_close(id, entry, wrapper),
             Step::FinishExtension(finish) => self.finish_extension(&finish),
             Step::InlineKind(id) => {
