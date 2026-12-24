@@ -836,6 +836,16 @@ pub(crate) struct StartInner<'p, 'a, 'l, 'ext> {
     fired_node: Option<NodeId>,
 }
 
+/// What every extension asked about a line's block start is given:
+/// the line's place, its content from the first non-space byte, and
+/// its indentation.
+struct ExtensionStart<'l> {
+    line_offset: usize,
+    line_stop: usize,
+    line: &'l [u8],
+    indent: usize,
+}
+
 impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// The index of the extension whose hook is running.
     pub(crate) fn extension_index(&self) -> usize {
@@ -1415,9 +1425,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.extension_opens = 0;
         self.thematic_dead.set((0, 0));
 
-        if self.fenced_code_line(&mut cursor, line_offset, line_stop, next_line_start)
-            || self.blank_top_line(&cursor)
-        {
+        if self.top_line(&mut cursor, line_offset, line_stop, next_line_start) {
             return;
         }
 
@@ -1484,18 +1492,55 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.track_definitions(blank);
     }
 
+    /// Takes a line the short way when the document holds nothing open
+    /// or only one block: a blank line with nothing open but a
+    /// paragraph (see [`blank_top_line`](Self::blank_top_line)), or a
+    /// line inside a fenced code block (see
+    /// [`fenced_code_line`](Self::fenced_code_line)) or an HTML block
+    /// (see [`html_block_line`](Self::html_block_line)). The open
+    /// block's kind is read once for the three. Returns true when it
+    /// took the line; false, with nothing done, otherwise.
+    fn top_line(
+        &mut self,
+        cursor: &mut Cursor<'_>,
+        line_offset: usize,
+        line_stop: usize,
+        next_line_start: usize,
+    ) -> bool {
+        let frame = match self.open.as_slice() {
+            [_] => return self.blank_top_line(cursor),
+            [_, frame] => frame,
+            _ => return false,
+        };
+        let id = frame.id;
+        match frame.kind {
+            OpenKind::Paragraph { .. } => self.blank_top_line(cursor),
+            OpenKind::CodeBlock {
+                fenced: true,
+                fence_char,
+                fence_len,
+                fence_offset,
+                ..
+            } => {
+                let fence = (fence_char, fence_len, fence_offset);
+                self.fenced_code_line(id, fence, cursor, line_offset, line_stop, next_line_start);
+                true
+            }
+            OpenKind::HtmlBlock { kind, .. } => {
+                self.html_block_line(id, kind, cursor, line_offset, line_stop)
+            }
+            _ => false,
+        }
+    }
+
     /// Takes a blank line the short way when the document holds no open
     /// block but a paragraph: the walk would match the document, fail
     /// the paragraph, which no blank line continues, and close it; then
     /// nothing opens, no text is added, and the document is the block
     /// the line lands on. This does the same and returns true. It
-    /// returns false, with nothing done, for any other line or stack.
+    /// returns false, with nothing done, for a line that is not blank.
+    #[inline]
     fn blank_top_line(&mut self, cursor: &Cursor<'_>) -> bool {
-        match self.open.as_slice() {
-            [_] => {}
-            [_, frame] if matches!(frame.kind, OpenKind::Paragraph { .. }) => {}
-            _ => return false,
-        }
         if !cursor.blank_from_here() {
             return false;
         }
@@ -1506,42 +1551,58 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         true
     }
 
-    /// Takes a line inside a fenced code block that sits in the document
-    /// itself, the short way: the walk would match the document, then
-    /// either close the block at a closing fence or strip the fence's
-    /// indentation, and the line would go to the block whole. This does
-    /// the same and returns true. It returns false, with nothing done,
-    /// when the deepest open block is anything else or sits in a
-    /// container.
+    /// Takes a line inside block `id`, a fenced code block with the
+    /// `fence` character, length, and indentation that sits in the
+    /// document itself, the short way: the walk would match the
+    /// document, then either close the block at a closing fence or
+    /// strip the fence's indentation, and the line would go to the
+    /// block whole. This does the same.
     fn fenced_code_line(
         &mut self,
+        id: NodeId,
+        (fence_char, fence_len, fence_offset): (u8, usize, usize),
         cursor: &mut Cursor<'_>,
         line_offset: usize,
         line_stop: usize,
         next_line_start: usize,
-    ) -> bool {
-        let [_, frame] = self.open.as_slice() else {
-            return false;
-        };
-        let OpenKind::CodeBlock {
-            fenced: true,
-            fence_char,
-            fence_len,
-            fence_offset,
-            ..
-        } = frame.kind
-        else {
-            return false;
-        };
-        let id = frame.id;
+    ) {
         if leaf::fence_close(cursor, fence_char, fence_len) {
             self.close_last(Some(line_stop));
-            return true;
+            return;
         }
         cursor.skip_up_to_cols(fence_offset);
         self.append_code_rest(id, cursor, line_offset, line_stop, next_line_start);
         // As the general path ends a line: the block received it.
         let blank = cursor.blank_from_here();
+        self.update_last_line_blank(id, blank);
+        self.track_definitions(blank);
+    }
+
+    /// Takes a line inside block `id`, an HTML block of `kind` that
+    /// sits in the document itself, the short way: the walk would match
+    /// the document and the block, which no line interrupts, and the
+    /// line would go to the block whole, closing it when it holds the
+    /// end the kind waits for. This does the same and returns true. It
+    /// returns false, with nothing done, for a blank line that ends a
+    /// block of kind 6 or 7, which the general path closes.
+    fn html_block_line(
+        &mut self,
+        id: NodeId,
+        kind: u8,
+        cursor: &Cursor<'_>,
+        line_offset: usize,
+        line_stop: usize,
+    ) -> bool {
+        let blank = cursor.blank_from_here();
+        if kind >= 6 && blank {
+            return false;
+        }
+        self.append_html_rest(id, cursor, line_offset);
+        self.set_frame_end(line_stop);
+        if leaf::html_block_end(kind, &cursor.line()[cursor.pos()..]) {
+            self.close_last(Some(line_stop));
+        }
+        // As the general path ends a line: the block received it.
         self.update_last_line_blank(id, blank);
         self.track_definitions(blank);
         true
@@ -2451,8 +2512,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             return None;
         }
         let extensions = self.extensions.unwrap();
-        let container_fits =
-            self.unmarked < UNMARKED_CONTAINERS && self.may_open_container(self.open.len());
         let leaf_owner = match self.open.last().unwrap().kind {
             OpenKind::Extension { index, .. }
                 if extensions
@@ -2463,40 +2522,92 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             _ => None,
         };
-        let order = (0..extensions.len())
-            .filter(|&index| Some(index) != leaf_owner)
-            .chain(leaf_owner);
-        for index in order {
-            let extension = &extensions[index];
-            if asked & (1u32 << index.min(EXTENSION_START_BITS)) == 0 && own != Some(index) {
-                continue;
+        let start = ExtensionStart {
+            line_offset,
+            line_stop,
+            line,
+            indent,
+        };
+        let mut container_fits = None;
+        // Below the top bit each extension has a bit of its own, so the
+        // set bits name the hooks to ask, in registration order; the
+        // innermost block's owner is asked too, and a leaf block's
+        // owner last.
+        let shared = 1u32 << EXTENSION_START_BITS;
+        let mut named = asked & (shared - 1);
+        if let Some(index) = own.filter(|&index| index < EXTENSION_START_BITS) {
+            named |= 1 << index;
+        }
+        if let Some(index) = leaf_owner.filter(|&index| index < EXTENSION_START_BITS) {
+            named &= !(1 << index);
+        }
+        while named != 0 {
+            let index = named.trailing_zeros() as usize;
+            named &= named - 1;
+            if let Some(node) = self.ask_start(cursor, &start, index, &mut container_fits) {
+                return node;
             }
-            // At either nesting limit a block-holding extension opens
-            // nothing, like a block quote or list item there.
-            if !container_fits && extension.contains_blocks() {
-                continue;
+        }
+        // The extensions from the top bit on share it.
+        if asked & shared != 0 || own.is_some_and(|index| index >= EXTENSION_START_BITS) {
+            for index in EXTENSION_START_BITS..extensions.len() {
+                if Some(index) == leaf_owner || (asked & shared == 0 && own != Some(index)) {
+                    continue;
+                }
+                if let Some(node) = self.ask_start(cursor, &start, index, &mut container_fits) {
+                    return node;
+                }
             }
-            let inner = StartInner {
-                parser: self,
-                cursor,
-                line_offset,
-                line_stop,
-                line,
-                indented: indent >= 4,
-                indent,
-                extension: index,
-                fired: false,
-                fired_node: None,
-            };
-            let mut ctx = crate::extension::BlockStartCtx { inner };
-            extension.try_start(&mut ctx);
-            let StartInner {
-                fired, fired_node, ..
-            } = ctx.inner;
-            if fired {
-                self.extension_opens += 1;
-                return fired_node;
+        }
+        if let Some(index) = leaf_owner {
+            if let Some(node) = self.ask_start(cursor, &start, index, &mut container_fits) {
+                return node;
             }
+        }
+        None
+    }
+
+    /// Asks extension `index` whether the line starts its block.
+    /// Returns `Some` with the new block's node, if it made one, when
+    /// the hook fired. `container_fits`, whether a block-holding
+    /// extension may open here, is found the first time one is asked.
+    fn ask_start<'l>(
+        &mut self,
+        cursor: &mut Cursor<'l>,
+        start: &ExtensionStart<'l>,
+        index: usize,
+        container_fits: &mut Option<bool>,
+    ) -> Option<Option<NodeId>> {
+        let extension = &self.extensions.unwrap()[index];
+        // At either nesting limit a block-holding extension opens
+        // nothing, like a block quote or list item there.
+        if extension.contains_blocks()
+            && !*container_fits.get_or_insert_with(|| {
+                self.unmarked < UNMARKED_CONTAINERS && self.may_open_container(self.open.len())
+            })
+        {
+            return None;
+        }
+        let inner = StartInner {
+            parser: self,
+            cursor,
+            line_offset: start.line_offset,
+            line_stop: start.line_stop,
+            line: start.line,
+            indented: start.indent >= 4,
+            indent: start.indent,
+            extension: index,
+            fired: false,
+            fired_node: None,
+        };
+        let mut ctx = crate::extension::BlockStartCtx { inner };
+        extension.try_start(&mut ctx);
+        let StartInner {
+            fired, fired_node, ..
+        } = ctx.inner;
+        if fired {
+            self.extension_opens += 1;
+            return Some(fired_node);
         }
         None
     }

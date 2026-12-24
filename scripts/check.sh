@@ -117,9 +117,9 @@ rustup target list --installed | grep -q wasm32-unknown-unknown || {
     exit 1
 }
 command -v wasm-opt >/dev/null 2>&1 || {
-    echo "wasm-opt not found; install binaryen (brew install binaryen on macOS," >&2
-    echo "apt-get install binaryen on Debian/Ubuntu, or the release tarball from" >&2
-    echo "https://github.com/WebAssembly/binaryen/releases on Windows) — decision 0029" >&2
+    echo "wasm-opt not found; install binaryen 133 or later (brew install binaryen" >&2
+    echo "on macOS, or the release tarball from" >&2
+    echo "https://github.com/WebAssembly/binaryen/releases elsewhere) — decision 0029" >&2
     exit 1
 }
 # Both modules, the full one and the page-load HTML module in html/

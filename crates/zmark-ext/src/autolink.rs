@@ -260,7 +260,9 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
     link_end = autolink_delim(data, link_end, ctx.in_extension_bracket());
 
     let mut url = String::with_capacity(rewind + link_end);
-    url.push_str(std::str::from_utf8(rewound).expect("ASCII letters are UTF-8"));
+    for &byte in rewound {
+        url.push(char::from(byte));
+    }
     url.push_str(&String::from_utf8_lossy(&data[..link_end]));
     ctx.emit_link(rewind, link_end, url);
 }
