@@ -107,7 +107,7 @@ impl Session {
     }
 
     /// Number of `to_html` calls on this session executed via the native GFM
-    /// fast path (decision 0099, for parity tests proving promotion).
+    /// fast path (decision 0098, for parity tests proving promotion).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     #[doc(hidden)]
     #[must_use]
