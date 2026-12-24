@@ -1,4 +1,5 @@
-//! NEON, which every AArch64 processor has.
+//! NEON on little-endian AArch64 (guarded by `target_feature = "neon"`
+//! and `target_endian = "little"` in `lib.rs`).
 
 use core::arch::aarch64::{
     uint8x16_t, vandq_u8, vceqq_u8, vdupq_n_u8, vget_lane_u64, vld1q_u8, vorrq_u8, vqtbl1q_u8,
@@ -10,16 +11,17 @@ use core::arch::aarch64::{
 fn load(bytes: &[u8], at: usize) -> uint8x16_t {
     let window = &bytes[at..at + 16];
     // SAFETY: `window` is sixteen readable bytes, and the load reads
-    // exactly those. NEON is part of every AArch64 processor.
+    // exactly those. This module is compiled only with `target_feature = "neon"`.
     unsafe { vld1q_u8(window.as_ptr()) }
 }
 
 /// Four bits for each lane of `lanes`, all set where the lane is: NEON
 /// has no instruction that gathers one bit a lane, and narrowing each
-/// sixteen-bit pair to eight bits is the usual stand-in.
+/// sixteen-bit pair to eight bits is the usual stand-in. Lane 0 sits in
+/// the least-significant nibble because this module is little-endian only.
 #[inline(always)]
 fn bits(lanes: uint8x16_t) -> u64 {
-    // SAFETY: NEON is part of every AArch64 processor.
+    // SAFETY: this module is compiled only with `target_feature = "neon"`.
     unsafe {
         vget_lane_u64::<0>(vreinterpret_u64_u8(vshrn_n_u16::<4>(vreinterpretq_u16_u8(
             lanes,

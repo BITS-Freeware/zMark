@@ -9,10 +9,11 @@
 //! a byte-at-a-time search, which is what the core does without this
 //! crate and what this crate does where it has no vector code.
 //!
-//! - **x86-64:** SSE2, which every x86-64 processor has, for line
-//!   endings and HTML escapes; SSSE3, found at run time, for sets.
-//! - **AArch64:** NEON, which every AArch64 processor has.
-//! - **Everywhere else**, WebAssembly included: a byte at a time.
+//! - **x86-64 (little-endian, with SSE2):** SSE2 for line endings and
+//!   HTML escapes; SSSE3, found at run time, for sets.
+//! - **AArch64 (little-endian, with NEON):** NEON.
+//! - **Everywhere else**, including WebAssembly, big-endian targets, or
+//!   builds with SSE2/NEON disabled: a byte at a time.
 //!
 //! A search reads the slice sixteen bytes at a time from `from`; the
 //! last, shorter piece is read as the slice's final sixteen bytes, with
@@ -34,13 +35,24 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    target_endian = "little"
+))]
 extern crate std;
 
 /// Searches `$bytes`, which is at least sixteen bytes long, sixteen
 /// bytes at a time from `$from`. `$bits` gives, for the window that
 /// starts at `$at`, `1 << $shift` bits for each byte of the window,
 /// all set where the byte is a hit and clear where it is not.
+#[cfg(all(
+    target_endian = "little",
+    any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+    )
+))]
 macro_rules! search {
     ($bytes:expr, $from:expr, $shift:expr, $at:ident => $bits:expr) => {{
         let len = $bytes.len();
@@ -68,27 +80,57 @@ macro_rules! search {
         }
     }};
 }
+#[cfg(all(
+    target_endian = "little",
+    any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+    )
+))]
 pub(crate) use search;
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(all(
+    target_arch = "aarch64",
+    target_feature = "neon",
+    target_endian = "little"
+))]
 mod aarch64;
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    target_endian = "little"
+))]
 mod x86_64;
 
-/// Whether this target has vector searches: x86-64 and AArch64 do. On
-/// any other target every search here goes a byte at a time, and a
-/// caller with a faster search of its own should keep using it.
-pub const VECTORS: bool = cfg!(any(target_arch = "x86_64", target_arch = "aarch64"));
+/// Whether this target has vector searches: little-endian x86-64 with
+/// SSE2 and little-endian AArch64 with NEON do. On any other target
+/// every search here goes a byte at a time, and a caller with a faster
+/// search of its own should keep using it.
+pub const VECTORS: bool = cfg!(all(
+    target_endian = "little",
+    any(
+        all(target_arch = "x86_64", target_feature = "sse2"),
+        all(target_arch = "aarch64", target_feature = "neon"),
+    )
+));
 
 /// The position of the first line ending or NUL at or after `from`:
 /// the first `\n`, `\r` or zero byte, or `bytes.len()` when none is.
 #[inline]
 pub fn find_line_end(bytes: &[u8], from: usize) -> usize {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_endian = "little"
+    ))]
     if bytes.len() >= 16 {
         return x86_64::find_line_end(bytes, from);
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     if bytes.len() >= 16 {
         return aarch64::find_line_end(bytes, from);
     }
@@ -99,11 +141,19 @@ pub fn find_line_end(bytes: &[u8], from: usize) -> usize {
 /// must escape (`&`, `<`, `>` or `"`), or `bytes.len()` when none is.
 #[inline]
 pub fn find_html_special(bytes: &[u8], from: usize) -> usize {
-    #[cfg(target_arch = "x86_64")]
+    #[cfg(all(
+        target_arch = "x86_64",
+        target_feature = "sse2",
+        target_endian = "little"
+    ))]
     if bytes.len() >= 16 {
         return x86_64::find_html_special(bytes, from);
     }
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(
+        target_arch = "aarch64",
+        target_feature = "neon",
+        target_endian = "little"
+    ))]
     if bytes.len() >= 16 {
         return aarch64::find_html_special(bytes, from);
     }
@@ -199,12 +249,20 @@ impl ByteSet {
     /// set, or `bytes.len()` when none is.
     #[inline]
     pub fn find(&self, bytes: &[u8], from: usize) -> usize {
-        #[cfg(target_arch = "x86_64")]
+        #[cfg(all(
+            target_arch = "x86_64",
+            target_feature = "sse2",
+            target_endian = "little"
+        ))]
         if self.fits && bytes.len() >= 16 && x86_64::has_ssse3() {
             // SAFETY: the processor has SSSE3, as just checked.
             return unsafe { x86_64::find_in_set(&self.low, &self.high, bytes, from) };
         }
-        #[cfg(target_arch = "aarch64")]
+        #[cfg(all(
+            target_arch = "aarch64",
+            target_feature = "neon",
+            target_endian = "little"
+        ))]
         if self.fits && bytes.len() >= 16 {
             return aarch64::find_in_set(&self.low, &self.high, bytes, from);
         }
