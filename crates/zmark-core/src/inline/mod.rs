@@ -279,7 +279,13 @@ struct Parser<'defs, 'a, 'ext> {
     tail: Option<u32>,
     delims: DelimList,
     brackets: Vec<Bracket>,
-    no_link_openers: bool,
+    /// How many brackets, from the bottom of the stack, stand before a
+    /// link that has closed. None of them opens a link again, because
+    /// no link holds another at any depth; an image bracket among them
+    /// still opens its image. The reference implementation keeps one
+    /// flag, which the next `[` clears for the brackets below it too
+    /// (decision 0096).
+    dead_link_openers: usize,
     /// Raw HTML scans that failed for lack of a closer, per the reference
     /// parser's guards against rescanning them.
     skip_comment: bool,
@@ -1799,6 +1805,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         if let Some(last) = parser.brackets.last_mut() {
             last.bracket_after = true;
         }
+        parser.dead_link_openers = parser.dead_link_openers.min(parser.brackets.len());
         parser.brackets.push(Bracket {
             image: false,
             node,
@@ -2202,7 +2209,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             tail: None,
             delims: std::mem::take(&mut session.delims),
             brackets: std::mem::take(&mut session.brackets),
-            no_link_openers: true,
+            dead_link_openers: 0,
             skip_comment: false,
             skip_cdata: false,
             skip_declaration: false,
@@ -2537,6 +2544,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // `self.pos` sits just past the `[` here, so the `[` right
         // after the rewind matches `rescue + 1`.
         let rescued = self.rescue_position.take() == Some(self.pos - 1);
+        // The brackets a link closed after are those still on the
+        // stack below this one.
+        self.dead_link_openers = self.dead_link_openers.min(self.brackets.len());
         self.brackets.push(Bracket {
             image,
             node,
@@ -2547,9 +2557,6 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             ext: None,
             linkish: true,
         });
-        if !image {
-            self.no_link_openers = false;
-        }
     }
 
     /// Scans plain text up to the next special character. The run
@@ -3014,7 +3021,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             return;
         }
         let is_image = self.brackets[opener_index].image;
-        if !is_image && self.no_link_openers {
+        if !is_image && opener_index < self.dead_link_openers {
             self.brackets.pop();
             self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
             return;
@@ -3166,7 +3173,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.process_emphasis(opener_position);
                 self.brackets.pop();
                 if !is_image {
-                    self.no_link_openers = true;
+                    self.dead_link_openers = self.brackets.len();
                 }
             }
             None => {
