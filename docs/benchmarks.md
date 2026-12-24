@@ -362,7 +362,7 @@ the same way:
 | decision 0091     | 1,045,812 | 434,538 |
 | decisions 0093–0096 | 1,047,553 | 438,495 |
 | decision 0092     | 1,051,528 | 439,778 |
-| decision 0096, amended | 1,051,611 | 439,772 |
+| decisions 0092 and 0096, amended | 1,052,299 | 441,028 |
 | budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
@@ -371,7 +371,7 @@ the same way:
 | decision 0091     |   450,312 | 195,447 |
 | decisions 0093–0096 |   444,443 | 192,640 |
 | decision 0092     |   448,621 | 194,928 |
-| decision 0096, amended |   448,588 | 194,922 |
+| decisions 0092 and 0096, amended |   449,254 | 195,656 |
 | its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in

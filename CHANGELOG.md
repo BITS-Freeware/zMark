@@ -519,6 +519,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   amended): a problem table's messages stand in one buffer instead of a
   box each, moved after pointers into them were taken, and an owned
   document may be dropped by a function that takes it by value.
+- One-call HTML with GFM keeps an email address's link in a paragraph
+  when an extension's block hook puts text holding a `@` outside every
+  paragraph, heading, and table cell. Such a document now goes through
+  the tree (decision 0092's amendment); it had lost the address's text.
 - The Swift XCFramework works on Intel Macs and in the iOS simulator on
   them. Its lists named the architectures `arm64`, `x86`, and `64`, so
   Swift found no library for `x86_64`, and the Intel simulator's library

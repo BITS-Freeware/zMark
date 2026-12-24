@@ -287,12 +287,24 @@ fn parse_reusing_as<'a>(
     parser.reference_code_span_memo = options.uses_reference_code_span_memo();
     parser.defer_inlines = defer_inlines;
     let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
+    let mut needs_tree = false;
     if !options.is_empty() {
+        // A pass that links from the scan meets the scanned leaves in
+        // the scan, not in the tree, which it reads all of without the
+        // marked leaves (decision 0092).
+        let scanned = defer_inlines && scratch.defers_any();
+        let linkers = &options.prepared().linkers;
         // The marked leaves hold until a pass changes the tree.
         let marked = scratch.marked_leaves();
         let writes = arena.writes();
-        for ext in options.extensions() {
+        for (index, ext) in options.extensions().iter().enumerate() {
             let marked = marked.filter(|_| arena.writes() == writes);
+            if scanned && marked.is_none() && linkers.contains(&index) {
+                // The document goes through the tree; the passes left
+                // have nothing to do for it.
+                needs_tree = true;
+                break;
+            }
             ext.post_process(&mut crate::extension::TreeCtx {
                 arena: &mut arena,
                 root,
@@ -304,6 +316,7 @@ fn parse_reusing_as<'a>(
         }
         sort_problems(&mut problems);
     }
+    scratch.needs_tree = needs_tree;
     Document {
         arena,
         root,
@@ -570,6 +583,11 @@ pub(crate) struct Scratch {
     /// The leaf blocks the last one-call parse with extensions left for
     /// the renderer to scan, one bit per node id (decision 0089).
     deferred: Vec<u64>,
+    /// Whether the last one-call parse left leaves to the scan that an
+    /// extension linking from the scan would have had to meet in the
+    /// tree: its pass, given no marked leaves, reads every text node,
+    /// a scanned leaf's unparsed text among them (decision 0092).
+    needs_tree: bool,
 }
 
 impl Scratch {
@@ -586,6 +604,17 @@ impl Scratch {
     /// (see [`TreeCtx::marked_leaves`](crate::extension::TreeCtx::marked_leaves)).
     fn marked_leaves(&self) -> Option<&[NodeId]> {
         self.marks_vouched.then_some(self.marked.as_slice())
+    }
+
+    /// Whether the last one-call parse left any leaf to the scan.
+    fn defers_any(&self) -> bool {
+        self.deferred.iter().any(|&word| word != 0)
+    }
+
+    /// Whether the last one-call parse's document must go through the
+    /// tree instead: the scan cannot give the HTML its passes would.
+    pub(crate) fn needs_tree(&self) -> bool {
+        self.needs_tree
     }
 
     /// Keeps a finished document's storage for the next parse.
