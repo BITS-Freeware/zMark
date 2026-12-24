@@ -234,6 +234,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- The GFM tag filter rules out most raw HTML tags by the first letter
+  of their name and compares a listed name only as far as it agrees,
+  where since the security review it compared all nine listed names in
+  full at every `<`. Output is unchanged. With GFM, a session converts
+  twenty timed READMEs with 12% fewer instructions, and one holding
+  nearly 3,000 tags with 40% fewer.
 - Less work for each leaf block and table cell (decision 0097). With
   GFM, one-call HTML no longer walks the tree to find the leaves the
   scan renders when one pass over the nodes shows that it renders them
