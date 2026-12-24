@@ -9,7 +9,7 @@ use std::thread;
 use zmark_core::extension::{CodeHighlighter, Extension, Options};
 use zmark_parallel::{ExecutionTier, ParallelPool, PoolConfig};
 
-/// Stateful counter highlighter: verifies strict serial exclusion (decision 0099)
+/// Stateful counter highlighter: verifies strict serial exclusion (decision 0100)
 /// (always called in deterministic document order `0, 1, 2, ...`, never
 /// concurrently or speculatively!).
 struct CountingHighlighter {

@@ -107,7 +107,7 @@ impl Session {
     }
 
     /// Number of `to_html` calls on this session executed via the native GFM
-    /// fast path (decision 0098, for parity tests proving promotion).
+    /// fast path (decision 0099, for parity tests proving promotion).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     #[doc(hidden)]
     #[must_use]
@@ -212,7 +212,7 @@ impl Session {
             && options.code_highlighter().is_none()
             && !options.uses_reference_code_span_memo()
         {
-            // Core-owned canonical GFM one-call fast path (decision 0097):
+            // Core-owned canonical GFM one-call fast path (decision 0098):
             // zero-alloc flat-slice tables, native tasklist, fused
             // strikethrough, autolink bigram prefilter + streaming email
             // pass, and native tagfilter. Every leaf renders strictly in

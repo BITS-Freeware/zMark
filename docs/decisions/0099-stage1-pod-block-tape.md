@@ -2,10 +2,10 @@
 
 ## Context
 
-Decisions 0088, 0089, 0091, and 0098 removed inline AST allocation and
-GFM extension-hook overhead from `Session::to_html` and `to_html`, yet
-the one-call HTML path still paid four structural costs inherited from
-the tree parser:
+Decisions 0088, 0089, 0091, 0092, 0097, and 0098 removed inline AST
+allocation and GFM extension-hook overhead from `Session::to_html` and
+`to_html`, yet the one-call HTML path still paid four structural costs
+inherited from the tree parser:
 
 1. **Arena and span construction** — allocating 60-byte `Node` records,
    child lists, `Gathered` copies, `TextMap` line-anchor tables, and
@@ -24,15 +24,27 @@ the tree parser:
 At the same time, `zmark-core` must remain strictly
 `#![forbid(unsafe_code)]`, preserve 100% byte-for-byte HTML equivalence
 with `parse_with` + `render_with`, keep full 32-bit (`u32::MAX`) input
-range without silent truncation, and add zero bytes to WebAssembly
-bundles.
+range without silent truncation, and compile no new code into
+WebAssembly bundles.
 
 ## Decision
 
-- Add an opt-in, default-off Cargo feature `stage1` on `zmark-core`,
+- Add an opt-in Cargo feature `stage1` on `zmark-core` (off by default
+  in `zmark-core`, enabled as a dependency feature of `zmark-parallel`),
   gated everywhere behind
   `#[cfg(all(feature = "stage1", not(target_family = "wasm")))]`.
-  Default builds and WebAssembly targets compile none of it.
+  Default builds of `zmark-core` and WebAssembly targets compile none
+  of it.
+- Extend `zmark-simd` with runtime per-function AVX2 / SSSE3 / SSE2
+  dispatch on little-endian x86-64 (no AVX-512) and portable ARMv8.0-A
+  NEON on little-endian AArch64 for 64-byte structural classification
+  (`classify_tile_64`, `classify_line_and_stop`), HTML escape masks
+  (`html_special_masks`), table pipe/cell scans (`find_table_pipe`,
+  `find_table_cell_end`, `table_pipe_masks`), and GFM autolink bigram
+  scans (`find_gfm_autolink_bigram`). CI configures Miri across all
+  four tiers (x86-64 SSE2, SSSE3, AVX2; AArch64 NEON), and
+  `fuzz/fuzz_targets/simd_scan.rs` mirrors all seven new primitives
+  against scalar references.
 - In `Session::to_html` and `to_html`, activate the three-stage
   arena-free pipeline (`crates/zmark-core/src/stage1/`) when:
   - `stage1` is compiled in (non-WebAssembly);
@@ -40,12 +52,13 @@ bundles.
   - either `options.is_empty()` (plain CommonMark, with or without a
     `CodeHighlighter`), or `native-gfm` is compiled in and
     `options.prepared().native_gfm && options.code_highlighter().is_none()`
-    (the exact unforgeable five-extension canonical GFM predicate from
-    decision 0097).
+    (the exact non-delegable five-extension canonical GFM predicate
+    from decision 0098).
 - Structure the pipeline as three cache-friendly stages sharing one
   zero-`Drop` reusable `TapeScratch` inside `Session`:
   1. **Stage 1 (`tile.rs`):** L1d-resident sliding tile classifier
-     (configurable across `4 KiB`, `8 KiB` default, and `16 KiB` tiles)
+     (configurable across `4 KiB`, `8 KiB`, and `16 KiB` tiles; default
+     `4 KiB` on x86-64 and `8 KiB` on AArch64 and other targets)
      consuming `zmark_simd::classify_line_and_stop` for CommonMark
      (2 masks per 64 bytes) and `zmark_simd::classify_tile_64` for
      canonical GFM (4 masks per 64 bytes, with explicit tile-boundary
@@ -71,11 +84,13 @@ bundles.
      and Stage-1 tile masks to tag clean and no-GFM-inline cells in
      one pass.
   3. **Stage 3 (`emit.rs`):** A single linear pass over `tape` with no
-     `Vec<Step>` work stack. List and blockquote tightness tracks the
-     first 64 nesting levels in a `u64` bit register and spills
-     cleanly into `tight_overflow: Vec<bool>` past depth 64. Leaves
-     and table cells marked `LEAF_CLEAN` / `CELL_CLEAN` bypass inline
-     parsing and HTML escaping via direct `memcpy`, enforcing all
+     `Vec<Step>` work stack. Fenced code info strings share
+     `basic_html::language_word` so language tokens end at any ASCII
+     whitespace (decision 0096, amended). List and blockquote tightness
+     tracks the first 64 nesting levels in a `u64` bit register and
+     spills cleanly into `tight_overflow: Vec<bool>` past depth 64.
+     Leaves and table cells marked `LEAF_CLEAN` / `CELL_CLEAN` bypass
+     inline parsing and HTML escaping via direct copy, enforcing all
      CommonMark invariants (`\x0B`/`\x0C` trailing trim, internal
      line-end space/hard-break checks, continuation indentation,
      CommonMark §6.2 intraword ASCII alphanumeric `_` verification,
@@ -84,24 +99,30 @@ bundles.
      `escape_html_into` directly; GFM leaves proved free of `~`, `@`,
      `ww`, `:/`, and `&` (`LEAF_NO_GFM_INLINE` / `CELL_NO_GFM_INLINE`)
      stream through plain `render_inlines` while `TapeSink` still
-     applies GFM tagfilter on raw HTML; remaining complex leaves stream
-     through `InlineSession` in strict document order against one
-     shared reference-expansion budget.
+     applies GFM tagfilter on raw HTML and implements decision 0092's
+     scan-linking interface; remaining complex leaves stream through
+     `InlineSession` in strict document order against one shared
+     reference-expansion budget.
 
 ## Consequences
 
 - `zmark-core` remains `#![forbid(unsafe_code)]`, free of global mutable
   state (both the Stage-1 tile size and activation counter live on each
   `Session` instance), preserves all public APIs and C/Wasm ABIs
-  unchanged, and adds zero bytes to WebAssembly targets.
-- Recycling `Session` between documents drops zero elements and clears
-  `TapeScratch` in O(1), yielding zero warm heap allocations on
-  documents without link reference definitions (including tables,
-  prose, CRLF inputs, and nested lists/blockquotes).
+  unchanged, and compiles none of `stage1` on WebAssembly.
+- Recycling `Session` between documents drops zero `BlockOp` elements
+  and clears `TapeScratch` in O(1), avoiding heap allocations on warm
+  `Session` runs for many workloads without link reference definitions
+  (though inline constructs such as `www.` autolinks can still allocate
+  per link).
 - Parity tests (`tests/stage1_tape.rs`, `zmark-ext/tests/one_call_gfm.rs`,
-  `zmark-ext/tests/cmark_gfm.rs`) verify activation and byte-for-byte
-  HTML equivalence against `parse_with` + `render_with` across all 652
-  CommonMark 0.31.2 examples, the GFM specs, the `cmark-gfm` corpus,
-  all three tile sizes (`4 KiB`, `8 KiB`, `16 KiB`), all three
-  `RawHtml` policies, `Options::safe()`, deep nesting past 64 levels,
-  and randomized property tests.
+  `zmark-ext/tests/cmark_gfm.rs`) verify activation, rejection of
+  delegated-token spoof wrappers, decoded highlighter language arguments,
+  and byte-for-byte HTML equivalence against `parse_with` +
+  `render_with` across all 652 CommonMark 0.31.2 examples, the GFM
+  specs, the `cmark-gfm` corpus, all three tile sizes (`4 KiB`,
+  `8 KiB`, `16 KiB`), all three `RawHtml` policies, `Options::safe()`,
+  deep nesting past 64 levels, and randomized property tests.
+- `fuzz/Cargo.toml` makes default M31, standalone `native-gfm`, and
+  combined `simd,native-gfm,stage1` selectable via features so CI fuzz
+  runs can exercise each configuration.

@@ -165,6 +165,92 @@ definitions) and 1.04 (one-line paragraphs) to 1.7 (emphasis, block
 quotes) and 2.1 (character references and escapes, list items with
 continuation lines); decision 0077 lists what remains.
 
+### 2026-12-23 — historical pre-rebase opt-in native paths (`simd` + `native-gfm` + `stage1`, decisions 0098–0099)
+
+These historical measurements compare the pre-rebase `59361676`
+baseline (`Session::to_html` with `--features simd`) against the
+pre-rebase `3fac97ac` candidate (`--features simd,native-gfm,stage1`),
+plus a buffer-reusing `pulldown-cmark` arm, in a standalone interleaved
+ABBA harness (`A1 -> B1 -> B2 -> A2`). They predate M31 (decision
+0092), M32 (decision 0097), and the reconciled submission on `7225e306`,
+so they do not measure the delta over current `main`. Within each
+measured build, 174 `(workload × flavor)` HTML parity checks passed
+before timing. Compare ratios within each machine's table, not against
+`criterion` or the cross-engine battery.
+
+Apple M4 Max (ARMv8.0-A NEON, `n = 7 × 2` rounds):
+
+| workload | flavor | `59361676` `simd` | `3fac97ac` `+native-gfm,stage1` | ratio | vs `pulldown-cmark` |
+| --- | --- | --- | --- | --- | --- |
+| `corpus_41_geomean` | CommonMark | 570.8 MiB/s | 856.2 MiB/s | 1.50x | 1.94x (441.6) |
+| `note_1m` | CommonMark | 632.5 MiB/s | 1,008.1 MiB/s | 1.59x | 2.09x (482.8) |
+| `spec.txt` | CommonMark | 390.3 MiB/s | 596.2 MiB/s | 1.53x | 1.42x (420.4) |
+| `lists_quotes_64k` | CommonMark | 240.3 MiB/s | 393.1 MiB/s | 1.64x | 1.35x (291.6) |
+| `crlf_64k` | CommonMark | 343.5 MiB/s | 602.0 MiB/s | 1.75x | 1.59x (378.0) |
+| `corpus_41_geomean` | GFM | 517.7 MiB/s | 801.6 MiB/s | 1.55x | 1.81x (442.4) |
+| `tables_64k` | GFM | 84.4 MiB/s | 533.5 MiB/s | 6.32x | 2.45x (218.0) |
+| `tables_plain_64k` | GFM | 64.5 MiB/s | 725.3 MiB/s | 11.24x | 2.90x (250.5) |
+| `table_240x6_aligned` | GFM | 45.4 MiB/s | 527.8 MiB/s | 11.62x | 2.88x (183.3) |
+| `table_240x6_sparse` | GFM | 11.6 MiB/s | 223.9 MiB/s | 19.34x | 2.89x (77.4) |
+| `prose_64k` | GFM | 1,126.1 MiB/s | 4,015.7 MiB/s | 3.57x | 3.37x (1,191.8) |
+| `gfm_mark_100pct` | GFM | 228.0 MiB/s | 1,246.2 MiB/s | 5.46x | 1.66x (750.1) |
+
+Intel Core i7-4785T (x86-64 AVX2, 4C/8T, `n = 5 × 2` rounds):
+
+| workload | flavor | `59361676` `simd` | `3fac97ac` `+native-gfm,stage1` | ratio | vs `pulldown-cmark` |
+| --- | --- | --- | --- | --- | --- |
+| `corpus_41_geomean` | CommonMark | 197.0 MiB/s | 310.8 MiB/s | 1.58x | 1.86x (167.1) |
+| `note_1m` | CommonMark | 213.2 MiB/s | 364.4 MiB/s | 1.71x | 2.06x (177.0) |
+| `corpus_41_geomean` | GFM | 172.7 MiB/s | 296.1 MiB/s | 1.71x | 1.75x (168.9) |
+| `note_1m` | GFM | 178.6 MiB/s | 346.1 MiB/s | 1.94x | 1.89x (183.2) |
+| `tables_64k` | GFM | 26.1 MiB/s | 227.4 MiB/s | 8.70x | 3.27x (69.5) |
+| `tables_plain_64k` | GFM | 20.5 MiB/s | 289.8 MiB/s | 14.10x | 3.67x (79.0) |
+| `table_240x6_sparse` | GFM | 3.6 MiB/s | 106.1 MiB/s | 29.47x | 4.90x (21.6) |
+
+In the Apple M4 Max warm `Session` allocation run on `3fac97ac`,
+`spec.txt`, `tables_64k`, `lists_quotes_64k`, and `crlf_64k` performed
+zero heap allocations.
+
+### 2026-12-23 — historical pre-rebase multi-core scaling (`zmark-parallel`, decision 0100) and PMU counters
+
+Measured on the pre-rebase `e3358469` candidate against the pre-rebase
+`59361676` 1-thread `simd` baseline and against `e3358469`'s own
+1-thread optimized path (`P2c 1T`), using direction-balanced sweeps
+that asserted byte-for-byte HTML parity against serial
+`Session::to_html` at every tested worker count before timing.
+`batch_410_docs` returns one `Vec<String>` per batch; single-document
+entries report peak `to_html` (`String`) / `to_html_chunks` (ordered
+shards without final concatenation). Ratios against `59361676` combine
+single-thread algorithmic changes with parallel execution and are shown
+separately from pure thread scaling against `e3358469` 1T.
+
+| machine (ISA, swept workers) | `batch_410_docs` (CM / GFM) | `doc_4m` (CM / GFM) | `tables_1m` GFM | `prose_1m` (CM / GFM) |
+| --- | --- | --- | --- | --- |
+| Apple M4 Max (NEON, 1–12 workers) | 4.08 GiB/s (6.21x vs opt 1T, 9.60x vs old 1T) / 4.10 GiB/s (6.61x, 10.88x) | 3.69 / 4.10 GiB/s (5.43x, 8.37x) / 3.37 / 3.61 GiB/s (5.33x, 8.55x) | 3.15 / 3.52 GiB/s (5.80x vs opt 1T, 38.00x vs old 1T) | 10.33 / 12.42 GiB/s / 8.32 / 9.43 GiB/s |
+| AMD Ryzen 7 5800X3D (AVX2, 1–8 pinned physical cores; 16 SMT tested separately) | 2.25 GiB/s (5.70x, 8.43x) / 2.06 GiB/s (5.49x, 8.87x) | 1.86 / 2.15 GiB/s (4.45x, 6.60x) / 1.78 / 2.08 GiB/s (4.46x, 7.12x) | 1.58 / 2.39 GiB/s (3.90x vs opt 1T, 31.21x vs old 1T) | 6.89 / 8.69 GiB/s / 6.53 / 8.73 GiB/s |
+| Intel Core i5-12500T (AVX2, 1–5 workers on 5 permitted cores) | 1.42 GiB/s (4.56x, 6.47x) / 1.02 GiB/s (3.43x, 5.32x) | 0.83 / 0.91 GiB/s (2.38x, 3.52x) / 0.66 / 0.76 GiB/s (2.06x, 3.34x) | 0.82 / 0.97 GiB/s (2.26x vs opt 1T, 34.94x vs old 1T) | 4.41 / 6.54 GiB/s / 3.73 / 5.25 GiB/s |
+| Intel Core i7-4785T (AVX2, 4C/8T, 1–8 workers) | 0.59 GiB/s (2.68x, 4.09x) / 0.50 GiB/s (2.41x, 4.01x) | 0.55 / 0.48 GiB/s (2.55x, 3.86x) / 0.48 / 0.46 GiB/s (2.18x, 3.95x) | 0.59 / 0.67 GiB/s (2.61x vs opt 1T, 42.17x vs old 1T) | 2.50 / 3.13 GiB/s / 2.22 / 2.84 GiB/s |
+
+Notes: on the Apple M4 Max, recorded 6T→7T ratios varied by workload
+(0.96x on GFM `prose_1m` and 1.01x on CommonMark `prose_1m`, up to
+1.14x–1.16x on `doc_4m` and `batch_410_docs`). On the AMD Ryzen 7
+5800X3D, running 16 SMT threads regressed throughput to 0.31x–0.69x of
+8 pinned physical cores, which is why `PoolConfig::batch()` targets
+physical cores.
+
+Bare-metal Linux `perf stat` hardware counters on the AMD Ryzen 7
+5800X3D (8 pinned physical cores, comparing 1T `59361676` `simd`
+against 1T and 8T `e3358469` `simd+native-gfm+stage1+parallel`; the
+rightmost column is 8T instructions relative to optimized `e3358469`
+1T):
+
+| workload (flavor, iters) | 1T instructions (vs `59361676`) | 1T branch-misses | 1T L1d load-misses | 1T cache-misses | 8T insn vs opt 1T |
+| --- | --- | --- | --- | --- | --- |
+| `tables_1m` (GFM, 80) | -85.3% (25.67B → 3.76B, IPC 3.32 → 4.04) | -85.2% | -91.3% | -90.0% | +2.2% |
+| `doc_4m` (GFM, 25) | -34.9% (6.07B → 3.95B) | -23.1% | -40.7% | -41.9% | +3.2% |
+| `note_1m` (GFM, 80) | -41.6% (3.66B → 2.13B) | -32.3% | -43.0% | -54.0% | +36.1% |
+| `spec_205k` (CM, 200) | -35.5% (2.16B → 1.39B) | -12.0% | -25.8% | -33.2% | +18.1% |
+
 ## Incremental updates (M11)
 
 What an editor keystroke costs in `zmark-incremental`, measured as a
@@ -366,6 +452,7 @@ the same way:
 | decision 0097, Rust 1.100 | 1,049,564 | 440,256 |
 | decision 0096, amended | 1,049,531 | 440,370 |
 | tag filter by first letter | 1,049,596 | 440,386 |
+| decisions 0098–0100 + hardening | 1,032,942 | 435,890 |
 | budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
@@ -378,6 +465,7 @@ the same way:
 | decision 0097, Rust 1.100 |   449,911 | 195,586 |
 | decision 0096, amended |   449,793 | 195,734 |
 | tag filter by first letter |   449,860 | 196,153 |
+| decisions 0098–0100 + hardening |   451,196 | 196,160 |
 | its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in
@@ -403,6 +491,11 @@ fixes of decision 0096's amendment leave both modules where they were.
 Ruling out tags by their first letter in the tag filter adds under
 0.1 KiB raw to each module and 0.4 KiB gzipped to the HTML module,
 which leaves it 0.4 KiB under its gzipped budget.
+Decisions 0098 to 0100 are gated out on WebAssembly; hardening and
+code-size compaction alongside them move the checked-in full module by
+-16,654 raw bytes and -4,496 stdin-gzipped bytes against `43f46f75`,
+and the HTML module by +1,336 raw bytes and +7 stdin-gzipped bytes
+(with both checked-in and fresh Linux builds under budget).
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

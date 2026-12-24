@@ -1,5 +1,5 @@
 //! Thread-independent Stage-1 block-tape seams for external parallel
-//! drivers (such as `zmark-parallel`, decision 0099).
+//! drivers (such as `zmark-parallel`, decision 0100).
 //!
 //! Contains ZERO threading primitives, ZERO `std::sync`, and ZERO `unsafe`,
 //! and is compiled only under `#[cfg(all(feature = "stage1", not(target_family = "wasm")))]`.

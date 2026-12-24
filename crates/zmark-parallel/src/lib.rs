@@ -1,5 +1,5 @@
 //! Native multi-core Markdown-to-HTML rendering pool for `zMark`
-//! (decision 0099).
+//! (decision 0100).
 //!
 //! `zmark-parallel` is an additive, native-only crate (`#![forbid(unsafe_code)]`,
 //! zero third-party runtime dependencies) that leaves `zmark-core` completely

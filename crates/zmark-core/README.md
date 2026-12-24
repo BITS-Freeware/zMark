@@ -37,7 +37,9 @@ for comment in ["*one*", "two"] {
 
 For GitHub Flavored Markdown, footnotes and the other built-in extensions, add [`zmark-ext`](https://crates.io/crates/zmark-ext).
 
-On x86-64 and AArch64, the `simd` feature searches text sixteen bytes at a time with vector instructions, through [`zmark-simd`](https://crates.io/crates/zmark-simd): the output is the same, with about 8% fewer instructions on a large README. It is off by default, because the vector code needs `unsafe`, which this crate forbids.
+On x86-64 and AArch64, the `simd` feature accelerates byte scans and 64-byte structural classification with vector instructions (AVX2, SSSE3, or SSE2 on x86-64; NEON on AArch64) through [`zmark-simd`](https://crates.io/crates/zmark-simd): the output is byte for byte the same. It is off by default in `zmark-core`, because the vector code needs `unsafe`, which this crate forbids.
+
+Two additional opt-in native-only features speed up one-call HTML (`to_html` and `Session::to_html`) without compiling into default `zmark-core` builds or WebAssembly targets: `native-gfm` (decision 0098) specializes canonical GitHub Flavored Markdown directly on the one-call path, and `stage1` (decision 0099) replaces tree construction with a reusable arena-free block tape and tiled 64-byte structural classifier. Both stay `#![forbid(unsafe_code)]` and match the tree path byte for byte. (Inside this workspace, `zmark-parallel` enables `simd`, `native-gfm`, and `stage1` by default when resolved together.)
 
 ## License
 

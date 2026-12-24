@@ -1,5 +1,5 @@
 //! Arena-free one-call HTML block-tape pipeline with 64-byte tiled Stage-1
-//! SIMD classification (decision 0098).
+//! SIMD classification (decision 0099).
 //!
 //! Compiled only when the opt-in `stage1` feature is enabled on
 //! non-WebAssembly targets, keeping default builds and both browser

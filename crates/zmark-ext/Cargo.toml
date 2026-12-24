@@ -16,7 +16,7 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# Enables the core-owned canonical GFM one-call fast path (decision 0097).
+# Enables the core-owned canonical GFM one-call fast path (decision 0098).
 # Off by default.
 native-gfm = ["zmark-core/native-gfm"]
 

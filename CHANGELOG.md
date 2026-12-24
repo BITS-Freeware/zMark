@@ -10,6 +10,22 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `zmark-parallel`, an additive native-only workspace crate (currently
+  `publish = false`, decision 0100) that renders large CommonMark and
+  GFM documents and multi-document batches across multiple threads
+  while matching `Session::to_html` byte for byte. Keeps `zmark-core`
+  thread-free, `#![forbid(unsafe_code)]`, zero third-party runtime
+  dependencies, and excluded from WebAssembly. Includes `ParallelPool`,
+  `PoolConfig`, `ParallelStats`, `ExecutionTier`, and `gfm_options()`.
+- Opt-in native-only `stage1` feature on `zmark-core` (off by default
+  in `zmark-core`, decision 0099): arena-free 16-byte POD block tape
+  and tiled 64-byte SIMD structural classifier for one-call HTML
+  (`Session::to_html` and `to_html`), excluded on WebAssembly.
+- Opt-in native-only `native-gfm` feature on `zmark-core` and
+  `zmark-ext` (off by default in both crates, decision 0098): canonical
+  five-extension GFM one-call HTML fast path identified by a core-owned
+  non-delegable receiver-pointer token with zero global state, excluded
+  on WebAssembly.
 - `Arena::extension_node` and `Arena::alloc_extension` (decision 0097)
   make an extension node. In a session they take the storage of one an
   earlier document dropped instead of allocating; the built-in
@@ -234,6 +250,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- `zmark-simd` adds runtime per-function AVX2 / SSSE3 / SSE2 dispatch
+  on little-endian x86-64 (no AVX-512) and portable ARMv8.0-A NEON
+  64-byte Stage-1 structural classifiers, HTML escape masks, GFM
+  autolink bigram scans, and table pipe/cell scans (decisions 0087 and
+  0099); CI configures Miri across all four tiers and
+  `fuzz/fuzz_targets/simd_scan.rs` mirrors all seven new primitives.
 - Whitespace-only brackets after a shortcut link or image (such as
   `[a][ ]`) resolve `[a]` as a shortcut reference and leave the
   trailing brackets literal, following CommonMark 0.31.2 prose

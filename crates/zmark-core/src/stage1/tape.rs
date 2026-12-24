@@ -1,5 +1,5 @@
 //! Checked 16-byte POD block tape and zero-`Drop` reusable storage for
-//! the arena-free one-call HTML pipeline (decision 0098).
+//! the arena-free one-call HTML pipeline (decision 0099).
 
 /// Architecture-aware default Stage-1 tile size: `4 KiB` on x86-64 (32 KiB L1d
 /// friendly) and `8 KiB` on AArch64 and other targets (128 KiB L1d friendly).

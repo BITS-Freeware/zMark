@@ -19,12 +19,12 @@ workspace = true
 # default: the safe search stays the default and the WebAssembly path
 # (decision 0087).
 simd = ["dep:zmark-simd"]
-# Native zero-allocation GFM one-call HTML fast path (decision 0097).
+# Native GFM one-call HTML fast path (decision 0098).
 # Off by default and excluded on WebAssembly so browser size budgets
 # are unaffected.
 native-gfm = []
 # Arena-free one-call HTML block-tape pipeline consuming 64-byte Stage-1
-# SIMD classifiers (decision 0098). Off by default and excluded on
+# SIMD classifiers (decision 0099). Off by default and excluded on
 # WebAssembly so browser size budgets are unaffected.
 stage1 = []
 
