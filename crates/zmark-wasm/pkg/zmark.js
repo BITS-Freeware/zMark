@@ -660,9 +660,10 @@ export class UpdatedDocument {
      * The changed byte ranges of the update that produced this
      * document, each as `[start, end]` bytes into the new source;
      * the reparse window extends to block boundaries and covers the
-     * whole source on any fallback, so the pairs are a superset of
-     * the real edit, never a minimal diff. An update whose source is
-     * identical reports an empty list.
+     * whole source on any full-parse fallback (including when the
+     * source is unchanged), so the pairs are a superset of the real
+     * edit, never a minimal diff. Otherwise, an update whose source
+     * is identical reports an empty list.
      * @returns {Uint32Array}
      */
     changedSpans() {

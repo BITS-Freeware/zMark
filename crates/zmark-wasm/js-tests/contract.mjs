@@ -1076,6 +1076,35 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       }),
     );
 
+    // A default (non-block-local) host extension takes a full-parse fallback
+    // on update and updateInPlace, reporting the whole source even when
+    // the source is identical.
+    const fullFallbackOpts = new Options();
+    fullFallbackOpts.enableHost(
+      new HostExtension({
+        name: "default-host-fallback",
+        triggers: ["$"],
+        hooks: {
+          inlineTrigger: () => null,
+        },
+      }),
+    );
+    const fbDoc = Document.parseWith("abc", fullFallbackOpts);
+    const fbUpdated = fbDoc.update("abc");
+    const fbUpdateSpans = Array.from(fbUpdated.changedSpans());
+    fbUpdated.updateInPlace("abc");
+    const fbInPlaceSpans = Array.from(fbUpdated.changedSpans());
+    check(
+      "default host extension identical update and updateInPlace report full-parse fallback span",
+      fbUpdateSpans.length === 2 &&
+        fbUpdateSpans[0] === 0 &&
+        fbUpdateSpans[1] === 3 &&
+        fbInPlaceSpans.length === 2 &&
+        fbInPlaceSpans[0] === 0 &&
+        fbInPlaceSpans[1] === 3,
+      JSON.stringify({ fbUpdateSpans, fbInPlaceSpans }),
+    );
+
     // Symmetric package conflict refusal (A conflicts with B in A -> B order).
     const pkgA =
       '[extension]\nname = "pkg-a"\nversion = "1.0.0"\nformat = "1.0"\n' +

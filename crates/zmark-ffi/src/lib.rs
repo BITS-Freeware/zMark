@@ -2614,8 +2614,9 @@ pub mod safe {
         /// document can be dropped at any time. The spans
         /// list reports, in new-source coordinates, the byte ranges
         /// that were reparsed or whose spans moved; a full-parse
-        /// fallback reports the whole source, and identical sources
-        /// report nothing.
+        /// fallback reports the whole source (including when the
+        /// source is unchanged); otherwise, identical sources report
+        /// nothing.
         ///
         /// # Errors
         /// [`ParseError::TooLarge`] when the new source is over the

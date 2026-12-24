@@ -229,8 +229,9 @@ impl Editor {
     /// byte ranges that were reparsed, whose spans moved, or whose
     /// attributes a whole-tree pass changed, so a renderer can patch
     /// exactly those regions of its output. A full-parse fallback
-    /// reports the whole source; an update on an unchanged source
-    /// reports nothing.
+    /// reports the whole source (including when the source is
+    /// unchanged); otherwise, an update on an unchanged source reports
+    /// nothing.
     #[must_use]
     pub fn update<'old, 'new>(
         &self,

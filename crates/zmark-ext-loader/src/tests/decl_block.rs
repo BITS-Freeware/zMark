@@ -92,9 +92,14 @@ fn highlight() -> InlineSpan {
 
 /// A manifest with the given behavior entries over the test kinds.
 fn manifest(behavior: Vec<Behavior>) -> Manifest {
+    manifest_named("test", behavior)
+}
+
+/// A named manifest with the given behavior entries over the test kinds.
+fn manifest_named(name: &str, behavior: Vec<Behavior>) -> Manifest {
     Manifest {
         extension: ManifestExtension {
-            name: "test".to_owned(),
+            name: name.to_owned(),
             version: "1.0.0".to_owned(),
             format: "1.0".to_owned(),
             description: String::new(),
@@ -906,4 +911,39 @@ fn chained_replace_rules_do_not_explode_exponentially() {
         "chained replace rules must stay linearly bounded, got {} bytes",
         out.len()
     );
+
+    // Two separately compiled declarative manifests must enforce the
+    // same source-derived 128x cap as putting both rules in one package.
+    let single_manifest = manifest_named(
+        "single-chain",
+        vec![
+            Behavior::Replace(replace("a", &"b".repeat(12), false)),
+            Behavior::Replace(replace("b", &"c".repeat(12), false)),
+        ],
+    );
+    let mut single_opts = Options::safe();
+    single_opts.extension(compile(single_manifest));
+    let single_doc = parse_with("a", &single_opts);
+    let single_out = render_with(&single_doc, &single_opts);
+
+    let first_manifest = manifest_named(
+        "chain-first",
+        vec![Behavior::Replace(replace("a", &"b".repeat(12), false))],
+    );
+    let second_manifest = manifest_named(
+        "chain-second",
+        vec![Behavior::Replace(replace("b", &"c".repeat(12), false))],
+    );
+    let mut split_opts = Options::safe();
+    split_opts.extension(compile(first_manifest));
+    split_opts.extension(compile(second_manifest));
+    let split_doc = parse_with("a", &split_opts);
+    let split_out = render_with(&split_doc, &split_opts);
+
+    assert_eq!(single_out, format!("<p>{}</p>\n", "b".repeat(12)));
+    assert_eq!(
+        split_out, single_out,
+        "composed declarative packages must share the source-derived expansion cap"
+    );
+    assert!(split_doc.problems.is_empty());
 }
