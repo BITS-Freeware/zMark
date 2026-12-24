@@ -1787,12 +1787,14 @@ pub fn escape_href(url: &str) -> String {
 /// Appends `url` to `out` escaped for an `href` or `src` attribute, as
 /// [`escape_href`] returns it, without a string of its own.
 pub fn escape_href_into(out: &mut String, url: &str) {
-    const HREF_SAFE: [bool; 256] = {
-        let mut table = [false; 256];
+    // The bytes that are written escaped: all but ASCII letters,
+    // digits, and the punctuation a URL keeps as it is.
+    const HREF_ESCAPED: [bool; 256] = {
+        let mut table = [true; 256];
         let mut i = 0usize;
         while i < 256 {
             let c = i as u8;
-            table[i] = c.is_ascii_alphanumeric()
+            table[i] = !(c.is_ascii_alphanumeric()
                 || matches!(
                     c,
                     b'-' | b'_'
@@ -1813,7 +1815,7 @@ pub fn escape_href_into(out: &mut String, url: &str) {
                         | b'/'
                         | b'$'
                         | b'~'
-                );
+                ));
             i += 1;
         }
         table
@@ -1822,10 +1824,9 @@ pub fn escape_href_into(out: &mut String, url: &str) {
     out.reserve(url.len());
     let bytes = url.as_bytes();
     let mut run = 0;
-    for (at, &byte) in bytes.iter().enumerate() {
-        if HREF_SAFE[usize::from(byte)] {
-            continue;
-        }
+    // The runs of bytes written as they are go by eight at a time.
+    let mut at = crate::scan::find_marked(bytes, 0, &HREF_ESCAPED);
+    while let Some(&byte) = bytes.get(at) {
         // A run of safe bytes is ASCII, so a nonempty one starts and
         // ends on character boundaries; an empty one may sit inside a
         // multi-byte character, between two encoded bytes.
@@ -1842,6 +1843,7 @@ pub fn escape_href_into(out: &mut String, url: &str) {
                 out.push(char::from(HEX[usize::from(byte & 0xF)]));
             }
         }
+        at = crate::scan::find_marked(bytes, run, &HREF_ESCAPED);
     }
     out.push_str(&url[run..]);
 }
