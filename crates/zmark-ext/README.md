@@ -14,7 +14,7 @@ let html = zmark_core::basic_html::render_with(&document, &options);
 assert_eq!(html, "<p><del>old</del> new</p>\n");
 ```
 
-`zmark_ext::BUILTIN_NAMES` lists every name `by_name` accepts, including the `gfm` and `all` bundles. The built-ins use only the core's public extension API, exactly as a third-party extension would. On native targets, the opt-in `native-gfm` feature (off by default in `zmark-ext`, decision 0098) backs the canonical GFM constructors with `zmark-core`'s non-delegable one-call fast path while keeping tree parsing and mixed extension registries unchanged.
+`zmark_ext::BUILTIN_NAMES` lists every name `by_name` accepts, including the `gfm` and `all` bundles. By default, the built-ins use only the core's public extension API, exactly as a third-party extension would. On native targets, the opt-in `native-gfm` feature (off by default in `zmark-ext`, decision 0098) backs the canonical GFM constructors with `zmark-core`'s non-delegable one-call fast path while keeping tree parsing and mixed extension registries unchanged.
 
 ## License
 

@@ -28,11 +28,12 @@ equivalence and linear-time DoS safety are preserved.
    - Explicitly excluded from `wasm32` targets via `compile_error!`,
      leaving `zmark-core` thread-free and keeping `stage1::parallel_seam`
      out of WebAssembly builds. Checked-in Wasm bundles on the rebased
-     submission measure 1,032,176 bytes raw / 435,398 named-file gzip
-     for `zmark_bg.wasm` (budget 1,114,112 / 442,368; -17,355 raw and
-     -4,972 stdin-gzip vs `7225e306`) and 451,117 raw / 196,123
-     named-file gzip for `html/zmark_bg.wasm` (budget 458,752 / 196,608;
-     +1,324 raw and +389 stdin-gzip vs `7225e306`).
+     submission (`43f46f75` plus hardening) measure 1,032,942 bytes raw /
+     435,890 named-file gzip for `zmark_bg.wasm` (budget 1,114,112 /
+     442,368; -16,654 raw and -4,496 stdin-gzip vs `43f46f75`) and
+     451,196 raw / 196,160 named-file gzip for `html/zmark_bg.wasm`
+     (budget 458,752 / 196,608; +1,336 raw and +7 stdin-gzip vs
+     `43f46f75`), byte-identical to PR 1 (`beb1c340`).
 2. **`Main = Worker 0` hybrid spin-then-park pool:**
    - Spawns `N - 1` persistent background threads with the calling
      thread executing Worker 0 (`N` total active threads, preventing

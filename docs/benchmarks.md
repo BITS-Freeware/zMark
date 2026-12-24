@@ -165,6 +165,82 @@ definitions) and 1.04 (one-line paragraphs) to 1.7 (emphasis, block
 quotes) and 2.1 (character references and escapes, list items with
 continuation lines); decision 0077 lists what remains.
 
+### 2026-12-24 — opt-in native paths and multi-core scaling vs current `main` (`beb1c340`, `43f46f75` + hardening)
+
+Interleaved ABBA measurements (`A1 -> B1 -> B2 -> A2`) comparing
+`beb1c340` (`43f46f75` plus boundary hardening, `Session::to_html`
+with `--features simd`) against `2495ef41` (`--features
+simd,native-gfm,stage1`), alongside buffer-reusing `pulldown-cmark`
+0.13.6 (`html` and `simd` enabled; no autolinks or tagfilter). Both
+arms used `rustc 1.100.1`, `opt-level = 3`, `lto = true`, and
+`codegen-units = 1`, and passed 174 `(workload × flavor)` byte-for-byte
+HTML parity checks before timing. High-spread rows (`IQR > 10%`) are
+marked.
+
+Apple M4 Max (NEON, `n = 7 × 2` rounds):
+
+| workload | flavor | `beb1c340` `simd` | `2495ef41` `+native-gfm,stage1` | ratio | vs `pulldown-cmark` (`simd`) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `corpus_41_geomean` | CommonMark | 566.9 MiB/s | 846.4 MiB/s | 1.49x | 1.92x (441.6) |
+| `note_1m` | CommonMark | 631.5 MiB/s | 996.9 MiB/s | 1.58x | 2.10x (474.5) |
+| `spec.txt` | CommonMark | 405.6 MiB/s | 595.9 MiB/s | 1.47x | 1.41x (422.9) |
+| `lists_quotes_64k` | CommonMark | 246.9 MiB/s | 422.8 MiB/s | 1.71x | 1.42x (298.2) |
+| `crlf_64k` | CommonMark | 353.3 MiB/s | 610.1 MiB/s | 1.73x | 1.63x (373.8) |
+| `corpus_41_geomean` | GFM | 524.4 MiB/s | 796.4 MiB/s | 1.52x | 1.80x (443.5) |
+| `note_1m` | GFM | 584.4 MiB/s | 937.3 MiB/s | 1.60x | 1.91x (490.0) |
+| `spec.txt` | GFM | 383.4 MiB/s | 563.4 MiB/s | 1.47x | 1.33x (422.2) |
+| `tables_64k` | GFM | 103.3 MiB/s | 539.1 MiB/s | 5.22x | 2.43x (221.7) |
+| `tables_plain_64k` | GFM | 75.0 MiB/s | 708.0 MiB/s | 9.44x | 2.78x (254.5) |
+| `table_240x6_aligned` | GFM | 53.0 MiB/s | 475.5 MiB/s | 8.97x | 2.76x (172.4) |
+| `table_240x6_sparse` | GFM | 14.4 MiB/s | 223.7 MiB/s | 15.53x | 3.00x (74.5) |
+| `prose_64k` | GFM | 1,124.8 MiB/s | 4,071.5 MiB/s | 3.62x | 3.41x (1,192.4) |
+| `gfm_mark_100pct` | GFM | 408.9 MiB/s | 1,234.0 MiB/s | 3.02x (IQR 10.3%) | 1.61x (768.0) |
+| `lists_quotes_64k` | GFM | 238.0 MiB/s | 385.3 MiB/s | 1.62x | 1.35x (285.3) |
+| `crlf_64k` | GFM | 339.4 MiB/s | 574.1 MiB/s | 1.69x | 1.54x (372.8) |
+
+Intel Core i7-4785T (x86-64 AVX2, pinned with `taskset -c 0`, `n = 5 × 2` rounds):
+
+| workload | flavor | `beb1c340` `simd` | `2495ef41` `+native-gfm,stage1` | ratio | vs `pulldown-cmark` (`simd`) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `corpus_41_geomean` | CommonMark | 195.9 MiB/s | 305.0 MiB/s | 1.56x | 1.67x (182.9) |
+| `note_1m` | CommonMark | 210.8 MiB/s | 358.1 MiB/s | 1.70x | 1.82x (196.4) |
+| `corpus_41_geomean` | GFM | 177.6 MiB/s | 291.1 MiB/s | 1.64x | 1.61x (180.7) |
+| `note_1m` | GFM | 188.2 MiB/s | 333.3 MiB/s | 1.77x (IQR 10.1%) | 1.72x (193.8) |
+| `tables_64k` | GFM | 32.3 MiB/s | 223.2 MiB/s | 6.91x | 3.48x (64.1) |
+| `tables_plain_64k` | GFM | 25.6 MiB/s | 283.8 MiB/s | 11.08x | 4.14x (68.6) |
+| `table_240x6_aligned` | GFM | 17.3 MiB/s | 208.2 MiB/s | 12.05x | 4.50x (46.3) |
+| `table_240x6_sparse` | GFM | 4.5 MiB/s | 104.5 MiB/s | 23.28x (IQR 15.7%) | 4.67x (22.4) |
+| `prose_64k` | GFM | 508.5 MiB/s | 1,912.5 MiB/s | 3.76x | 1.93x (992.0) |
+| `gfm_mark_100pct` | GFM | 140.4 MiB/s | 482.6 MiB/s | 3.44x (IQR 17.2%) | 1.53x (314.6) |
+
+In the Apple M4 Max warm `Session` allocation run on `2495ef41`,
+`spec.txt`, `comment_98b`, `tables_64k`, `tables_plain_64k`,
+`table_240x6_aligned`, `table_240x6_sparse`, `prose_64k`,
+`gfm_mark_100pct`, `lists_quotes_64k`, `lf_64k`, and `crlf_64k`
+performed zero heap allocations. On non-canonical `gfm_no_auto` and
+`zmark_tree` paths when `native-gfm` and `stage1` were compiled in,
+`2495ef41` trailed `beb1c340` by 7–12% on tables because
+`CanonicalTables::try_continue` allocated a fresh row `Vec` per body
+row; reusing `TreeTableState::cells` in the follow-up fix recovered
+M4 Max `gfm_no_auto` tables to `0.94x–0.99x` on `Session` and
+`0.96x–1.00x` on `zmark_tree` (non-canonical `corpus_41_geomean`
+remained `0.96x–0.97x` on M4 Max and `0.94x` on i7-4785T on
+`2495ef41`; default `zmark-core` builds and WebAssembly compile none
+of `native-gfm` or `stage1`).
+
+Multi-core scaling (`zmark-parallel`, `2495ef41` vs `beb1c340` 1T
+`simd` and `2495ef41` 1T, direction-balanced sweeps passing 192 parity
+checks on M4 Max and 56 on i7-4785T; `to_html` / `to_html_chunks`):
+
+| machine (ISA, swept workers) | `batch_410_docs` (CM / GFM) | `doc_4m` (CM / GFM) | `tables_1m` GFM | `prose_1m` GFM |
+| --- | --- | --- | --- | --- |
+| Apple M4 Max (NEON, 1–12 workers, `n = 7`) | 4.21 GiB/s @ 12T (7.01x opt, 10.40x base) / 4.02 GiB/s @ 12T (6.94x, 10.01x) | 3.81 (IQR 37.6%) / 2.91 GiB/s @ 12T / 3.62 / 2.79 GiB/s @ 12T (6.08x, 8.60x) | 3.11 (IQR 14.7%) / 3.44 GiB/s @ 10T (7.31x opt, 41.85x base) | 8.09 / 9.97 GiB/s @ 6T (2.26x opt, 7.21x base) |
+| Intel Core i7-4785T (AVX2, 1–4 physical cores, `n = 5`) | 0.60 GiB/s @ 4T (IQR 15.0%; 2.78x, 4.11x) / 0.65 GiB/s @ 4T (3.18x, 4.97x) | 0.56 / 0.59 GiB/s @ 4T (2.44x, 3.67x) / 0.46 (IQR 31.7%) / 0.56 GiB/s @ 4T | 0.48 / 0.53 GiB/s @ 3T (2.16x opt, 22.42x base) | 2.27 / 2.90 GiB/s @ 3T (1.24x opt, 4.51x base) |
+
+On M4 Max, `batch_410_docs` and `doc_4m` both showed `6T -> 7T = 1.14x`
+across the two 6-core P-clusters (while `batch_41_docs` and GFM
+`prose_1m` measured `0.99x`).
+
 ### 2026-12-23 — historical pre-rebase opt-in native paths (`simd` + `native-gfm` + `stage1`, decisions 0098–0099)
 
 These historical measurements compare the pre-rebase `59361676`
@@ -178,7 +254,7 @@ measured build, 174 `(workload × flavor)` HTML parity checks passed
 before timing. Compare ratios within each machine's table, not against
 `criterion` or the cross-engine battery.
 
-Apple M4 Max (ARMv8.0-A NEON, `n = 7 × 2` rounds):
+Apple M4 Max (NEON, `n = 7 × 2` rounds):
 
 | workload | flavor | `59361676` `simd` | `3fac97ac` `+native-gfm,stage1` | ratio | vs `pulldown-cmark` |
 | --- | --- | --- | --- | --- | --- |

@@ -528,9 +528,8 @@ The risk across all of them is output or limit handling that differs
 from the tree path's, where the policies above are tested. Every path
 enforces the same URL policy, raw-HTML policies, nesting limits,
 table-padding bound (decision 0070), and document-order
-reference-expansion budget (decision 0080); `zmark-wasm` reuses indexed
-JavaScript callback slots and clips JS trigger lines to 4 KiB on each
-side; `stage1_tape.rs`, `zmark-parallel/tests/parity.rs`, and
+reference-expansion budget (decision 0080); `stage1_tape.rs`,
+`zmark-parallel/tests/parity.rs`, and
 `zmark-parallel/tests/forced_cuts.rs` compare against independent tree
 rendering (`parse_with` + `render_with`), `zmark-parallel/tests/lifecycle.rs`
 compares against serial one-call rendering, and `fuzz/Cargo.toml`
