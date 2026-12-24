@@ -114,6 +114,34 @@ fn leaves_with_marks_and_triggers_match_beside_scanned_leaves() {
 }
 
 #[test]
+fn a_mark_written_as_a_character_reference_takes_the_tree() {
+    // The email pass reads a leaf's text after its character
+    // references are decoded, so an `@` written as one makes an
+    // address as a typed one does. The leaf must parse into the tree
+    // though its source holds no `@`: it once rendered from the scan,
+    // and the address stayed plain text in one-call HTML alone.
+    let inputs = strings(&[
+        "alice&#64;example.com\n",
+        "mail alice&#x40;example.com or bob&commat;example.com now\n",
+        "alice&#0064;example.com and alice&#X40;example.com\n",
+        "- alice&#64;example.com\n- plain &amp; &#35; &copy; text\n",
+        "| a |\n| - |\n| alice&#64;example.com |\n| x &amp; y |\n",
+        "# alice&#64;example.com\n\nplain\n",
+        "no address: &#64; alone, a&#64;, &#64;b.c, `a&#64;b.c`\n",
+        "not a reference: a&#64b.c, a&#6 4;b.c, a&commat b.c, a&;b.c, a&\n",
+        "&\n\n&#\n\n&#x\n\n&#64\n\na&#64;b.c&",
+    ]);
+    assert_eq!(
+        tree_html(&inputs[0], &gfm()),
+        "<p><a href=\"mailto:alice@example.com\">alice@example.com</a></p>\n"
+    );
+    assert_same(&inputs, &gfm());
+    let mut safe = gfm();
+    safe.raw_html(RawHtml::Escape);
+    assert_same(&inputs, &safe);
+}
+
+#[test]
 fn a_reference_budget_spent_out_of_order_gives_the_parse_html() {
     // Each reference spends the definition's 40,000-byte destination
     // from a 100,000-byte budget, so only two of the three expand. A
@@ -483,6 +511,9 @@ fn gfm_markdownish() -> impl Strategy<Value = String> {
         Just("<!--"),
         Just("-->"),
         Just("&amp;"),
+        Just("&#64;"),
+        Just("&commat;"),
+        Just("&"),
         Just("\\"),
         Just("@"),
         Just("alice@example.com"),

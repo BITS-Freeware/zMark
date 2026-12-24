@@ -63,3 +63,25 @@ borrowing engine behind a C ABI; it is safe only because the handle
 type is private and its free function is the sole path to the
 allocation. A caller who frees a document twice or uses a handle after
 `zmark_document_free` is outside the contract, as with any C library.
+
+## Amendment, 2026-12-24: the handles under Miri
+
+Miri ran the crate's tests of the C interface and of the safe wrapper
+for the first time and reported two violations of the Stacked Borrows
+rules. Neither read freed memory, and no compiler is known to act on
+either, but both break rules the compiler may rely on.
+
+- A problem table handed out pointers into each message's own `Box<str>`
+  and then moved the boxes into the table. Moving a box claims its
+  allocation anew, which ends the pointers taken before. The messages
+  now stand in one buffer, filled before any pointer is taken.
+- A function that takes an `OwnedDocument` by value and drops it, as
+  `drop` does, frees the input while the document that borrows it is
+  still the function's argument, and a reference in an argument must
+  stay valid until the function returns. The document now sits in a
+  `MaybeUninit`, which promises nothing about what it holds; it is
+  always initialized, and dropped in place before the input.
+
+CI runs these suites under Miri beside `zmark-simd`'s (decision 0087),
+without the timing tests and the bulk comparisons, which an interpreter
+cannot finish.

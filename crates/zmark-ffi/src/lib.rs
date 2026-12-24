@@ -808,41 +808,52 @@ pub unsafe extern "C" fn zmark_parse(
     build_handle(source, options_ref, err, err_cap)
 }
 
-/// One problem list laid out for C: the entries and the messages they
-/// point into.
+/// One problem list laid out for C: the entries and the text of the
+/// messages they point into.
+///
+/// Both are vectors and not boxes. A box that moves is a new owner of
+/// what it holds, and by Rust's aliasing rules a pointer taken before
+/// the move is good no longer, though the bytes stay where they are; a
+/// vector reaches its buffer through a plain pointer, which a move
+/// leaves alone. Miri checks the tests of this crate for it.
 #[cfg(feature = "c-abi")]
 struct ProblemTable {
     /// The entries handed to C, in document order.
-    entries: Box<[ZMarkProblem]>,
-    /// The messages `entries` points into; same order. Never read
-    /// directly — the entries' pointers reach the bytes — but the field
-    /// must live as long as the entries or the pointers would dangle.
+    entries: Vec<ZMarkProblem>,
+    /// The messages, one after another, which `entries` points into.
+    /// Never read directly: the entries' pointers reach the bytes. The
+    /// field must live as long as the entries, or the pointers would
+    /// dangle, and nothing writes to it once they are taken.
     #[allow(dead_code)]
-    messages: Box<[Box<str>]>,
+    text: Vec<u8>,
 }
 
 #[cfg(feature = "c-abi")]
 impl ProblemTable {
-    /// Lays out `reports`: one boxed message per problem, and a C entry
-    /// pointing into it. The messages' heap addresses never change, so
-    /// the entries stay valid for the table's whole life.
+    /// Lays out `reports`: every message in one buffer, and a C entry
+    /// for each pointing at its own. The buffer is whole before the
+    /// first pointer is taken and never grows after, so the entries
+    /// stay valid for the table's whole life.
     fn new(reports: &[safe::ProblemReport]) -> Self {
-        let mut messages: Vec<Box<str>> = Vec::with_capacity(reports.len());
-        let mut entries: Vec<ZMarkProblem> = Vec::with_capacity(reports.len());
+        let mut text = Vec::with_capacity(reports.iter().map(|report| report.message.len()).sum());
         for report in reports {
-            let message: Box<str> = report.message.as_str().into();
-            entries.push(ZMarkProblem {
-                message: message.as_ptr().cast::<c_char>(),
-                message_len: message.len(),
-                start: report.start,
-                end: report.end,
-            });
-            messages.push(message);
+            text.extend_from_slice(report.message.as_bytes());
         }
-        Self {
-            entries: entries.into_boxed_slice(),
-            messages: messages.into_boxed_slice(),
-        }
+        let mut at = 0;
+        let entries = reports
+            .iter()
+            .map(|report| {
+                let message = &text[at..at + report.message.len()];
+                at += message.len();
+                ZMarkProblem {
+                    message: message.as_ptr().cast::<c_char>(),
+                    message_len: message.len(),
+                    start: report.start,
+                    end: report.end,
+                }
+            })
+            .collect();
+        Self { entries, text }
     }
 }
 
@@ -1112,8 +1123,8 @@ pub unsafe extern "C" fn zmark_document_problems(
                 items: table.entries.as_ptr(),
                 len: table.entries.len(),
             };
-            // Moving the table moves its boxes' pointers, never the
-            // allocations the list points into.
+            // Moving the table moves its vectors' pointers, never the
+            // buffers the list points into.
             tables.push(table);
             list
         }
@@ -2160,8 +2171,11 @@ pub mod safe {
     /// `OwnedDocument` moves the `Box`'s pointer, never the allocation,
     /// so the borrows survive any move.
     pub struct OwnedDocument {
-        /// Dropped first: nothing borrows the input after it.
-        document: Document<'static>,
+        /// Dropped first: nothing borrows the input after it. Held
+        /// out of the compiler's sight, because a function that takes
+        /// an `OwnedDocument` by value and drops it frees the input
+        /// while the borrows are still among its arguments.
+        document: Held<Document<'static>>,
         /// The input the document's borrows point into. It keeps the
         /// allocation alive for exactly the document's lifetime;
         /// dropping it after `document` is the whole soundness
@@ -2178,6 +2192,49 @@ pub mod safe {
         /// after each render; [`problems`](Self::problems) appends
         /// them so every binding sees a failed hook without new API.
         extension_errors: Mutex<Vec<String>>,
+    }
+
+    /// A value whose borrows may point at memory that is freed while
+    /// the value is still a function's argument.
+    ///
+    /// A reference passed to a function, directly or as a field of a
+    /// value, must stay valid until the function returns. A document
+    /// that owns what it borrows breaks that when a function such as
+    /// `drop` takes it by value: the input is freed before the
+    /// function returns. A `MaybeUninit` promises nothing about its
+    /// content, so the promise is not made for what it holds. The
+    /// value is always initialized; `Drop` drops it in place.
+    struct Held<T>(std::mem::MaybeUninit<T>);
+
+    impl<T> Held<T> {
+        fn new(value: T) -> Self {
+            Self(std::mem::MaybeUninit::new(value))
+        }
+    }
+
+    impl<T> std::ops::Deref for Held<T> {
+        type Target = T;
+
+        fn deref(&self) -> &T {
+            // SAFETY: `new` is the only constructor and it initializes
+            // the value, which nothing takes out before `drop`.
+            unsafe { self.0.assume_init_ref() }
+        }
+    }
+
+    impl<T> std::ops::DerefMut for Held<T> {
+        fn deref_mut(&mut self) -> &mut T {
+            // SAFETY: as in `deref`.
+            unsafe { self.0.assume_init_mut() }
+        }
+    }
+
+    impl<T> Drop for Held<T> {
+        fn drop(&mut self) {
+            // SAFETY: as in `deref`, and this is the one place the
+            // value is dropped.
+            unsafe { self.0.assume_init_drop() }
+        }
     }
 
     /// Drains every registered extension's latched error into `out`.
@@ -2257,7 +2314,7 @@ pub mod safe {
             let mut extension_errors = Vec::new();
             drain_extension_errors(&call, &mut extension_errors);
             Ok(Self {
-                document,
+                document: Held::new(document),
                 input,
                 options: options.clone(),
                 extension_errors: Mutex::new(extension_errors),
@@ -2314,7 +2371,7 @@ pub mod safe {
             drain_extension_errors(&call, &mut extension_errors);
             Ok(Updated {
                 owned: Self {
-                    document,
+                    document: Held::new(document),
                     input,
                     options: self.options.clone(),
                     extension_errors: Mutex::new(extension_errors),
@@ -2349,7 +2406,7 @@ pub mod safe {
             let input: Arc<str> = Arc::from(new_source);
             // The update consumes the document; an empty parse of a
             // static string holds its place meanwhile.
-            let previous = std::mem::replace(&mut self.document, parse_with("", &super::PLAIN));
+            let previous = std::mem::replace(&mut *self.document, parse_with("", &super::PLAIN));
             let call = self.options.for_call();
             let old: &str = &self.input;
             let updated = catch_unwind(AssertUnwindSafe(|| {
@@ -2376,7 +2433,7 @@ pub mod safe {
             // static text.
             let document: Document<'static> =
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
-            self.document = document;
+            *self.document = document;
             self.input = input;
             let mut extension_errors = Vec::new();
             drain_extension_errors(&call, &mut extension_errors);
@@ -2403,12 +2460,12 @@ pub mod safe {
                 // SAFETY: the document borrows `input`, the same
                 // allocation `self.input` holds, which stays in place
                 // and outlives it.
-                self.document =
+                *self.document =
                     unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
                 drain_extension_errors(&call, &mut extension_errors);
             } else {
                 discard_extension_errors(&call);
-                self.document = parse_with("", &super::PLAIN);
+                *self.document = parse_with("", &super::PLAIN);
                 self.input = Arc::from("");
             }
             drop(call);

@@ -230,6 +230,7 @@ fn scan_bytes(
             })
     };
     let mut bytes: Vec<u8> = Vec::new();
+    let mut marked = false;
     let mut linkers = Vec::new();
     for (index, extension) in extensions.iter().enumerate() {
         let scanned = extension.kinds().iter().all(streams);
@@ -248,8 +249,9 @@ fn scan_bytes(
                 bytes.push(byte);
             }
         }
+        marked |= !marks.is_empty();
     }
-    Some((TreeBytes::new(bytes), linkers))
+    Some((TreeBytes::new(bytes, marked), linkers))
 }
 
 /// The bytes whose presence in a leaf block's text sends the leaf
@@ -257,6 +259,10 @@ fn scan_bytes(
 #[derive(Debug)]
 pub(crate) struct TreeBytes {
     bytes: Vec<u8>,
+    /// Whether a text mark is among `bytes`. A pass reads its marks in
+    /// a leaf's text as the parse leaves it, with its character
+    /// references decoded, so a reference may stand for one.
+    marked: bool,
     /// A byte not in `bytes`, which pads the word search.
     skipped: u8,
     /// `bytes` with the tables a vector search reads.
@@ -268,12 +274,13 @@ impl TreeBytes {
     /// No bytes: every leaf renders from the scan.
     const NONE: TreeBytes = TreeBytes {
         bytes: Vec::new(),
+        marked: false,
         skipped: 0,
         #[cfg(feature = "simd")]
         set: zmark_simd::ByteSet::new(&[false; 256]),
     };
 
-    fn new(bytes: Vec<u8>) -> Self {
+    fn new(bytes: Vec<u8>, marked: bool) -> Self {
         #[cfg(feature = "simd")]
         let set = {
             let mut table = [false; 256];
@@ -285,6 +292,7 @@ impl TreeBytes {
         TreeBytes {
             skipped: crate::scan::skipped_by(&bytes),
             bytes,
+            marked,
             #[cfg(feature = "simd")]
             set,
         }
@@ -303,6 +311,16 @@ impl TreeBytes {
             return !self.bytes.is_empty() && self.set.find(text, 0) < text.len();
         }
         crate::scan::holds_any(text, &self.bytes, self.skipped)
+    }
+
+    /// Whether `text` may hold a character reference that stands for
+    /// a text mark, as `&#64;` stands for an `@`: whether it holds an
+    /// `&` at all. A leaf with one goes through the tree, where the
+    /// pass sees the decoded text; one that stands for nothing of the
+    /// kind goes there for nothing, and the HTML is the same either
+    /// way. Without a text mark among the bytes nothing is searched.
+    pub(crate) fn may_refer_in(&self, text: &str) -> bool {
+        self.marked && text.as_bytes().contains(&b'&')
     }
 }
 
@@ -369,7 +387,7 @@ mod tests {
     #[test]
     fn a_tree_byte_is_found_wherever_it_stands() {
         for bytes in [&b"@"[..], b"@~", b"@~:_%"] {
-            let tree_bytes = TreeBytes::new(bytes.to_vec());
+            let tree_bytes = TreeBytes::new(bytes.to_vec(), false);
             for len in 0..70 {
                 let mut text = vec![b'a'; len];
                 assert!(!tree_bytes.held_in(&text), "{len}");
@@ -383,6 +401,23 @@ mod tests {
                     text[at] = b'a';
                 }
             }
+        }
+    }
+
+    /// An `&` sends a leaf to the tree when a text mark is among the
+    /// bytes, since a reference may stand for the mark, and never when
+    /// there are trigger bytes alone or no bytes at all.
+    #[test]
+    fn a_reference_sends_a_leaf_to_the_tree_only_beside_a_text_mark() {
+        let marked = TreeBytes::new(b"@~".to_vec(), true);
+        let triggers_alone = TreeBytes::new(b"~".to_vec(), false);
+        for text in ["&#64;", "a&#x40;b", "&commat;", "a & b", "&amp;"] {
+            assert!(marked.may_refer_in(text), "{text}");
+            assert!(!triggers_alone.may_refer_in(text), "{text}");
+            assert!(!TreeBytes::NONE.may_refer_in(text), "{text}");
+        }
+        for text in ["", "a", "#64;", "a@b"] {
+            assert!(!marked.may_refer_in(text), "{text}");
         }
     }
 }

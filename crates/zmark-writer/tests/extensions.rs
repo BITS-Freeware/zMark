@@ -351,6 +351,17 @@ fn found_cases_round_trip() {
         // A bare link before a hard break.
         (&["gfm"], "- [ ] * www.x.org \n    ="),
         (&["gfm"], "_2~]_&-~ - [ ] [^a b]  \n\t<!-- c -->[^1]:"),
+        // A link whose text an escape or a reference split: it has an
+        // autolink form when its whole text does, as it will when the
+        // text is read back as one run.
+        (&["gfm"], "a [D\\@b.c](mailto:D@b.c)\n"),
+        (&["gfm"], "a [%\\@b.c](mailto:%@b.c)\n"),
+        (&["gfm"], "a\n[P\\:/\\{](P:/{)\n"),
+        (&[], "[a\\@b.c](mailto:a@b.c) [x&#58;y](x:y)\n"),
+        (
+            &["gfm"],
+            "[http\\://x.y](http://x.y) [www\\.x.y](http://www.x.y)\n",
+        ),
     ];
     let mut failures = Vec::new();
     for (set, source) in cases {

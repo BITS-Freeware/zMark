@@ -14,6 +14,7 @@
 
 mod syntax;
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
@@ -2485,12 +2486,7 @@ impl<'s> Writer<'_, 's> {
         if data.image || data.title.is_some() {
             return None;
         }
-        let [kid] = self.arena.children(id) else {
-            return None;
-        };
-        let Node::Text(text) = self.arena.kind(*kid) else {
-            return None;
-        };
+        let text = self.link_text(id)?;
         let text: &str = text.as_ref();
         let url: &str = data.url.as_ref();
         if url.strip_prefix("mailto:") == Some(text) && self.bare_email(text) {
@@ -2578,18 +2574,38 @@ impl<'s> Writer<'_, 's> {
         if data.image || data.title.is_some() {
             return None;
         }
-        let [kid] = self.arena.children(id) else {
-            return None;
-        };
-        let Node::Text(text) = self.arena.kind(*kid) else {
-            return None;
-        };
+        let text = self.link_text(id)?;
         let (text, url): (&str, &str) = (text.as_ref(), data.url.as_ref());
         if url == text || url.strip_prefix("mailto:") == Some(text) {
             let written = format!("<{text}>");
             return core_autolink(&written, url, text).then_some(written);
         }
         None
+    }
+
+    /// The text of the link `id`, when the link holds text alone. An
+    /// escape or a character reference in the source splits a text in
+    /// two nodes, and what is written reads back as one, so a link's
+    /// form goes by its whole text: the form is then the same when the
+    /// written document is written again.
+    fn link_text(&self, id: NodeId) -> Option<Cow<'_, str>> {
+        match self.arena.children(id) {
+            [] => None,
+            [kid] => match self.arena.kind(*kid) {
+                Node::Text(text) => Some(Cow::Borrowed(text.as_ref())),
+                _ => None,
+            },
+            kids => {
+                let mut whole = String::new();
+                for kid in kids {
+                    let Node::Text(text) = self.arena.kind(*kid) else {
+                        return None;
+                    };
+                    whole.push_str(text);
+                }
+                Some(Cow::Owned(whole))
+            }
+        }
     }
 
     /// Whether an email address written bare is linked by the autolink

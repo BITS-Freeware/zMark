@@ -25,7 +25,7 @@ cargo test -p zmark-core --test spec     # one suite
 | --- | --- |
 | Line coverage gate | [Coverage](#coverage) |
 | Instruction-count gate | [Speed](#speed) |
-| Miri | `zmark-simd`'s tests on x86-64 (SSE2 and SSSE3) and AArch64 (NEON), for undefined behavior |
+| Miri | `zmark-simd`'s tests on x86-64 (SSE2 and SSSE3) and AArch64 (NEON), and the tests of the C interface and its safe wrapper in `crates/zmark-ffi/tests/`, for undefined behavior |
 | MSRV check | The libraries build with the oldest supported Rust |
 | Rust API semver | [Stability promises](#stability-promises) |
 | Fuzz | [Fuzzing](#fuzzing), three minutes for each target |
@@ -45,6 +45,7 @@ Every test file opens with a comment that says what it proves. The tables name t
 | Raw HTML policies | `escape` and `omit` on every specification example that holds raw HTML; no raw tag survives either on generated input; the nesting and size limits | `spec/raw_html/`, run by `crates/zmark-core/tests/raw_html.rs`; `crates/zmark-ext/tests/raw_html_policy.rs` with extensions |
 | Inline grammar | Raw HTML, autolinks, inline links, definitions, and labels agree with the specification's grammar, written a second time as patterns, on every short string over a small alphabet (decision 0096) | `crates/zmark-core/tests/inline_grammar.rs` |
 | Delimiter pairs | Emphasis, an extension's runs, and quotes pair as the rules, written a second time in the plainest way, say they do, on every short text over small alphabets | `crates/zmark-core/tests/delimiter_pairs.rs` |
+| Bracket pairs | Links and images form where the specification's "look for link or image" procedure, written a second time, says they do, on every text of up to eight pieces of brackets, `!`, a destination, and a letter: no link holds a link (decision 0096) | `crates/zmark-core/tests/bracket_pairs.rs` |
 | Extension format | An extension's `spec.md` renders the same whichever kind of extension implements it, and a manifest is accepted or refused as recorded | `conformance/`, run by `conformance/run.sh` |
 
 ### Agreement With Other Implementations
@@ -58,6 +59,8 @@ Every test file opens with a comment that says what it proves. The tables name t
 | github-slugger | The slugs of headings | `crates/zmark-ext/tests/slugger_oracle.rs` |
 
 [Reference comparisons](#reference-comparisons) says how each is made, and [Known Differences](#known-differences) counts what is listed.
+
+Before 1.0.0 the same comparisons ran once on far more input than the suites hold, with tools outside the repository that link five other engines: the inputs of other engines' test suites, every short document over small alphabets, and real documents. `docs/testing/results.md` has what they were and what they found.
 
 ### Hostile Input
 
@@ -125,7 +128,7 @@ The 1,600 generated documents were picked from 97,000, on 95,000 of which zMark 
 Against cmark, every specification example matches byte for byte, and so does every differential case but for these, each with a regression file:
 
 - a link to a dangerous URL, which zMark's renderer empties (decision 0010);
-- the places where cmark 0.31.2 departs from the specification's text and commonmark.js does not, where zMark follows the specification: a title with text after it on its line, and a line ending after a backslash in an angle-bracket destination (decision 0065); a lazy continuation line's leading whitespace, and a whitespace-only line after an empty list item's first line (decision 0066); code spans after an unmatched backtick run (decision 0082); and the closers of comments, instructions, and CDATA sections, whitespace at the ends of an angle-bracket destination, and the order of escapes and character references (decision 0096).
+- the places where cmark 0.31.2 departs from the specification's text and commonmark.js does not, where zMark follows the specification: a title with text after it on its line, and a line ending after a backslash in an angle-bracket destination (decision 0065); a lazy continuation line's leading whitespace, and a whitespace-only line after an empty list item's first line (decision 0066); code spans after an unmatched backtick run (decision 0082); and the closers of comments, instructions, and CDATA sections, whitespace at the ends of an angle-bracket destination, the order of escapes and character references, and a link around a link after a bracket (decision 0096).
 
 Against the recorded references:
 

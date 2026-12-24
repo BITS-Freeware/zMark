@@ -363,6 +363,8 @@ the same way:
 | decisions 0093–0096 | 1,047,553 | 438,495 |
 | decision 0092     | 1,051,528 | 439,778 |
 | decision 0097     | 1,053,736 | 441,844 |
+| decision 0097, Rust 1.100 | 1,049,564 | 440,256 |
+| decision 0096, amended | 1,049,531 | 440,370 |
 | budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
@@ -372,6 +374,8 @@ the same way:
 | decisions 0093–0096 |   444,443 | 192,640 |
 | decision 0092     |   448,621 | 194,928 |
 | decision 0097     |   450,450 | 195,860 |
+| decision 0097, Rust 1.100 |   449,911 | 195,586 |
+| decision 0096, amended |   449,793 | 195,734 |
 | its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in
@@ -390,7 +394,10 @@ rendering GFM from the inline scan (decision 0092) 4 KiB more in each,
 which took the full module past its raw budget, amended then. The
 work for each leaf block and table cell (decision 0097) added 2 KiB
 raw to the full module and 1 KiB to the HTML module, which leaves each
-within a kilobyte of its gzipped budget.
+within a kilobyte of its gzipped budget. The rows from "Rust 1.100" on
+are built with that compiler, where those before them were built with
+Rust 1.97: the newer one takes 4 KiB raw from the full module, and the
+fixes of decision 0096's amendment leave both modules where they were.
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

@@ -61,3 +61,38 @@ commonmark.js follows it:
 - A regression fixture pins each of them, but for the label limit, which
   `mutants_inline_scan.rs` pins.
 - The grammar suite takes about ten seconds in a debug build.
+
+## Amendment, 2026-12-24: a link in a link, and where a language ends
+
+Two more of the same kind. The inputs of other engines' test suites,
+and every short document over small alphabets, went through zMark,
+cmark 0.31.2, commonmark.js, and three more engines, and each
+difference was read against the specification.
+
+- `[[a](b)[x]](c)` was a link around a link. The specification says
+  links hold no links: when a link forms, every `[` before its opener
+  goes inactive. cmark 0.31.2 keeps one flag instead, sets it when a
+  link forms, and clears it at the next `[`, so a bracket between the
+  inner link and the outer closer gave the outer opener its life back.
+  zMark had copied the flag. The parser now keeps how many of the oldest
+  open brackets are dead: the number open when the last link formed.
+  commonmark.js marks each opener and has it right.
+- A fenced code block's language was its info string up to the first
+  space or tab. A line ending or a form feed that a character reference
+  stands for, or a form feed as written, stayed in the word:
+  `` ```a&#10;b `` gave a class attribute of `language-a`, a line
+  ending, and `b`. HTML splits a class attribute at such a character,
+  so the text after it was a second class name of the author's choosing. cmark ends the word at
+  any of the six characters it trims the info string by (space, tab,
+  line feed, vertical tab, form feed, carriage return), and
+  commonmark.js at any whitespace. zMark now ends it where cmark does,
+  for the class and for the language a highlighter is given. The mdast
+  export splits the string as remark does and is unchanged.
+
+The core differential accepts a link inside a link in cmark's output
+when the texts agree with the tags taken out. A new suite,
+`crates/zmark-core/tests/bracket_pairs.rs`, writes the
+specification's "look for link or image" procedure a second time and
+compares the links on every text of up to eight pieces of brackets,
+`!`, a destination, and a letter: 488,280 texts. A regression fixture
+pins each fix.

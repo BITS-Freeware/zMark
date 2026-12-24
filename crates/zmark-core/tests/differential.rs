@@ -350,6 +350,42 @@ fn without_looseness(html: &str) -> String {
         .replace('\n', "")
 }
 
+/// Whether `html` has a link's opening tag inside a link.
+fn links_in_links(html: &str) -> bool {
+    let mut depth = 0u32;
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        rest = &rest[at + 1..];
+        if rest.starts_with("a href=") {
+            depth += 1;
+            if depth > 1 {
+                return true;
+            }
+        } else if rest.starts_with("/a>") {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    false
+}
+
+/// `html` without the tags that open and close its links.
+fn without_link_tags(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let tag = &rest[at..];
+        let end = if tag.starts_with("<a href=") || tag.starts_with("</a>") {
+            tag.find('>').map_or(tag.len(), |end| end + 1)
+        } else {
+            out.push('<');
+            1
+        };
+        rest = &tag[end..];
+    }
+    out + rest
+}
+
 /// Whether zMark's output for `input` is right where it differs from
 /// the reference's in one of the known, explained ways:
 ///
@@ -394,6 +430,13 @@ fn without_looseness(html: &str) -> String {
 ///   specification and commonmark.js have it; cmark removes it before
 ///   it looks (decision 0071). The two must agree once the paragraph
 ///   tags that tell a loose list from a tight one are taken out of both.
+/// - A bracket around a link becomes a link too. No link holds another
+///   at any depth, as the specification and commonmark.js have it;
+///   cmark 0.31.2 lets a `[` before a link open one again once another
+///   `[` has stood after that link (decision 0096). Its output then has
+///   a link in a link that zMark's has not, and what it reads apart
+///   from link tags must be in zMark's, in order, among the brackets
+///   and destinations zMark leaves as text.
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
     if let Some(respelled) = respelled(input) {
         let (ours, theirs) = (ours_html(&respelled), reference_html(&respelled));
@@ -422,6 +465,11 @@ fn explained(input: &str, ours: &str, theirs: &str) -> bool {
     }
     if defines_in_an_item(input) && without_looseness(ours) == without_looseness(theirs) {
         return true;
+    }
+    if links_in_links(theirs) && !links_in_links(ours) {
+        let (ours, theirs) = (without_link_tags(ours), without_link_tags(theirs));
+        let mut left = ours.chars();
+        return theirs.chars().all(|c| left.any(|ours| ours == c));
     }
     let lazy_whitespace = input.lines().any(|line| line.starts_with([' ', '\t']));
     if lazy_whitespace
@@ -599,4 +647,24 @@ fn a_definition_in_an_item_explains_looseness_alone() {
     assert!(!explained(input, &ours, &tight.replace('b', "c")));
     let bare = "- a\n- b\n\n[r]: /u\n";
     assert!(!explained(bare, &ours_html(bare), &ours));
+}
+
+/// A link in a link explains a bracket zMark leaves as text where
+/// cmark 0.31.2 has an outer link, and nothing else.
+#[test]
+fn a_link_in_a_link_explains_the_outer_brackets_alone() {
+    let input = "[[a](b)[x]](c)\n";
+    let ours = ours_html(input);
+    assert_eq!(ours, "<p>[<a href=\"b\">a</a>[x]](c)</p>\n");
+    let nested = "<p><a href=\"c\"><a href=\"b\">a</a>[x]</a></p>\n";
+    assert!(explained(input, &ours, nested));
+    assert!(!explained(input, &ours, &nested.replace("[x]", "[y]")));
+    assert!(!explained(
+        input,
+        &ours,
+        "<p>[<a href=\"b\">b</a>[x]](c)</p>\n"
+    ));
+    if reference_available() {
+        assert_eq!(reference_html(input), nested);
+    }
 }

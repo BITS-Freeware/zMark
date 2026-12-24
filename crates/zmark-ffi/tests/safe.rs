@@ -161,6 +161,8 @@ fn highlighting_off_renders_plain_code() {
     );
 }
 
+// Without the feature the call reports through the error path instead.
+#[cfg(feature = "highlight")]
 #[test]
 fn highlighting_on_wraps_tokens_in_class_spans() {
     let mut options = Options::new();
