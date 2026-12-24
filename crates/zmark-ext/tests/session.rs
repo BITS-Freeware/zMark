@@ -68,3 +68,25 @@ fn footnotes_and_heading_identifiers_start_over_for_each_document() {
     assert_eq!(first, second);
     assert_eq!(second, render_with(&parse_with(src, &options), &options));
 }
+
+/// A session gives a document's extension nodes the storage of those an
+/// earlier document dropped (decision 0097), so each table cell here is
+/// made in the box of a cell that had an alignment: the new one keeps
+/// neither that kind nor those attributes.
+#[test]
+fn extension_nodes_keep_nothing_of_the_document_before() {
+    let options = options_for("all");
+    let mut session = Session::new();
+    let aligned = "| a | b |\n|:-|-:|\n| c | d |\n\nTerm\n: Details\n";
+    let plain = "Term\n: Details\n\n| e | f |\n|-|-|\n| g | h |\n";
+    for src in [aligned, plain, aligned] {
+        let document = session.parse(src, &options);
+        let expected = parse_with(src, &options);
+        assert_eq!(
+            format!("{:?}", document.arena),
+            format!("{:?}", expected.arena),
+            "{src:?}"
+        );
+        session.recycle(document);
+    }
+}
