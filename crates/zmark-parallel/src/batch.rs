@@ -226,7 +226,7 @@ fn render_batch_slices_fail_fast(
         return Ok((vec![html], stats));
     }
 
-    // Strict callback/extension exclusion (decision 0100): exclude highlighters and arbitrary/non-canonical
+    // Strict callback/extension exclusion (decision 0101): exclude highlighters and arbitrary/non-canonical
     // extensions from parallel execution in v1, running serially outside locks.
     let Some(mode) = stage1_mode(options) else {
         return run_batch_serial_unlocked(docs, options, true);

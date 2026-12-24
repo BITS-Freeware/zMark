@@ -79,7 +79,7 @@ enum OpenKind<'a> {
         state: Option<Box<dyn std::any::Any + Send>>,
     },
     /// A native GFM pipe table on the one-call HTML
-    /// path (decision 0098).
+    /// path (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     NativeTable {
         table_idx: u32,
@@ -301,7 +301,7 @@ pub(crate) fn parse_blocks_reusing<'a>(
 }
 
 /// Parses the block structure of `src` for the native
-/// GFM one-call HTML path (decision 0098): built-in tables and tasklist
+/// GFM one-call HTML path (decision 0099): built-in tables and tasklist
 /// items run directly into `scratch.tables` without `dyn Extension`
 /// hooks or per-cell heap allocations, and all leaf blocks defer their
 /// inline scan to `render_native_gfm` in strict document order.
@@ -658,7 +658,7 @@ pub(crate) struct Scratch {
     /// a scanned leaf's unparsed text among them (decision 0092).
     needs_tree: bool,
     /// Reusable flat-slice tables and tasklist states for the native
-    /// GFM one-call fast path (decision 0098).
+    /// GFM one-call fast path (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     tables: crate::native_gfm::TableStore,
 }
@@ -679,7 +679,7 @@ impl Scratch {
     }
 
     /// The inline parser's buffers, join buffer, and native GFM table /
-    /// tasklist store for `render_native_gfm` (decision 0098).
+    /// tasklist store for `render_native_gfm` (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     pub(crate) fn native_gfm_parts(
         &mut self,
@@ -776,7 +776,7 @@ struct Parser<'a, 'ext> {
     /// getting their inline nodes here.
     defer_inlines: bool,
     /// Whether this parse runs the native GFM fast path
-    /// (decision 0098).
+    /// (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     native_gfm: bool,
     /// Flat-slice tables and tasklist states for the native GFM fast path.
@@ -2219,7 +2219,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     }
 
     /// Native GFM block starts (tables and tasklists) on the
-    /// one-call fast path (decision 0098).
+    /// one-call fast path (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     fn native_gfm_starts(
         &mut self,

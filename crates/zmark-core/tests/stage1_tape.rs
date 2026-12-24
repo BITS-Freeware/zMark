@@ -1,5 +1,5 @@
 //! Parity, activation, and edge-case tests for the arena-free one-call
-//! block-tape pipeline (`stage1`, decision 0099).
+//! block-tape pipeline (`stage1`, decision 0100).
 //!
 //! Every test verifies byte-for-byte HTML equivalence against
 //! `parse_with` + `render_with` across all three L1d tile sizes (`4 KiB`,

@@ -1,8 +1,8 @@
-# 0099 — Arena-free one-call block tape and 64-byte SIMD Stage-1 classifier
+# 0100 — Arena-free one-call block tape and 64-byte SIMD Stage-1 classifier
 
 ## Context
 
-Decisions 0088, 0089, 0091, 0092, 0097, and 0098 removed inline AST
+Decisions 0088, 0089, 0091, 0092, 0097, and 0099 removed inline AST
 allocation and GFM extension-hook overhead from `Session::to_html` and
 `to_html`, yet the one-call HTML path still paid four structural costs
 inherited from the tree parser:
@@ -53,7 +53,7 @@ WebAssembly bundles.
     `CodeHighlighter`), or `native-gfm` is compiled in and
     `options.prepared().native_gfm && options.code_highlighter().is_none()`
     (the exact non-delegable five-extension canonical GFM predicate
-    from decision 0098).
+    from decision 0099).
 - Structure the pipeline as three cache-friendly stages sharing one
   zero-`Drop` reusable `TapeScratch` inside `Session`:
   1. **Stage 1 (`tile.rs`):** L1d-resident sliding tile classifier

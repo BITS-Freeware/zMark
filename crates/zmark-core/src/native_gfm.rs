@@ -1,5 +1,5 @@
 //! Native GitHub Flavored Markdown fast path for one-call HTML
-//! (`Session::to_html` and `to_html`, decision 0098).
+//! (`Session::to_html` and `to_html`, decision 0099).
 //!
 //! Compiled only when the opt-in `native-gfm` feature is enabled on
 //! non-WebAssembly targets, keeping default builds and both browser

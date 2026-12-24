@@ -268,7 +268,7 @@ pub(crate) fn execute_stage3_shards(
         }
     }
 
-    // Reference-budget transaction (decision 0100):
+    // Reference-budget transaction (decision 0101):
     // Commit longest document-order prefix of completely valid (`!capped`)
     // shards whose cumulative expenditure fits within `doc_ref_limit`.
     let mut commit_end = 0usize;

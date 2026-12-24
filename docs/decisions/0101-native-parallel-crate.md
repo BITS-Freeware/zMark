@@ -1,11 +1,11 @@
-# 0100 — Native multi-core rendering crate (`zmark-parallel`)
+# 0101 — Native multi-core rendering crate (`zmark-parallel`)
 
 ## Context
 
 `zmark-core` stays free of threads, I/O, global state, and `unsafe`, and
 both WebAssembly bundles (`zmark-wasm`) must stay compact with zero
 threading overhead. Even with the arena-free Stage-1/2/3 POD block-tape
-pipeline (decision 0099) and native GFM fast path (decision 0098), large
+pipeline (decision 0100) and native GFM fast path (decision 0099), large
 single documents (hundreds of KiB to multi-MiB) and multi-document
 batches benefit from multi-core execution when byte-for-byte HTML
 equivalence and linear-time DoS safety are preserved.

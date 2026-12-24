@@ -824,7 +824,7 @@ pub trait Extension: Send + Sync {
     }
 
     /// Identifies one of `zmark-core`'s canonical GFM built-in
-    /// extensions without global state (decision 0098). The returned
+    /// extensions without global state (decision 0099). The returned
     /// token binds its identity to the concrete `self` address of a
     /// private non-ZST canonical extension, so an external wrapper
     /// delegating this method cannot spoof the registered extension.

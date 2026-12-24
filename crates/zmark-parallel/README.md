@@ -1,6 +1,6 @@
 # zmark-parallel
 
-Native multi-core Markdown-to-HTML rendering pool for zMark (decision 0100). It converts large CommonMark and GitHub Flavored Markdown documents, and multi-document batches, across multiple threads while matching `zmark_core::Session::to_html` byte for byte at every thread count.
+Native multi-core Markdown-to-HTML rendering pool for zMark (decision 0101). It converts large CommonMark and GitHub Flavored Markdown documents, and multi-document batches, across multiple threads while matching `zmark_core::Session::to_html` byte for byte at every thread count.
 
 `zmark-core` stays single-threaded and portable to WebAssembly, so multi-core execution lives here in a separate native-only workspace crate (`#![forbid(unsafe_code)]`, standard library only, rejected at compile time on `wasm32`). This crate is currently kept unpublished (`publish = false`) inside the workspace while its API settles; it is not part of the crates.io release set yet.
 

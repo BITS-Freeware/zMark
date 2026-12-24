@@ -69,7 +69,7 @@ pub(crate) enum Kind<'a> {
     /// Strong emphasis; children are its content.
     Strong,
     /// Native GFM strikethrough (`~foo~` / `~~foo~~`) on the one-call
-    /// fast path (decision 0098); zero heap allocation.
+    /// fast path (decision 0099); zero heap allocation.
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     Strike,
     /// A backslash-escaped character; its only child is the character
@@ -1603,7 +1603,7 @@ fn render_inlines_native_gfm_parse(
 /// Parses one leaf block's inline content with native GFM semantics
 /// (strikethrough, bigram-prefiltered URL/www autolinks, and decoded
 /// adjacent-text email autolinks) and streams directly into `sink`
-/// without building tree nodes (decision 0098).
+/// without building tree nodes (decision 0099).
 #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
 #[inline]
 pub(crate) fn render_inlines_native_gfm(

@@ -126,7 +126,7 @@ impl Fused<'_> {
 
 /// Renders a document parsed by
 /// [`parse_native_gfm_blocks_reusing`](crate::parser::parse_native_gfm_blocks_reusing)
-/// on the native GFM one-call fast path (decision 0098):
+/// on the native GFM one-call fast path (decision 0099):
 /// flat-slice tables, native tasklists, fused strikethrough, autolink
 /// bigram prefilter + streaming email pass, and native tagfilter.
 #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
@@ -470,7 +470,7 @@ pub(crate) struct Renderer<'a> {
     /// renders (decision 0092).
     pub(crate) stand_in: Option<(Arena<'static>, NodeId)>,
     /// On the native GFM one-call fast path, the flat-slice tables and
-    /// tasklist item states built during block parsing (decision 0098).
+    /// tasklist item states built during block parsing (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     pub(crate) native_gfm: Option<&'a crate::native_gfm::TableStore>,
 }
@@ -1461,7 +1461,7 @@ impl<'a> Renderer<'a> {
     }
 
     /// Streams one native GFM table directly from `tables` into `self.out`
-    /// with zero per-row or per-cell allocations (decision 0098).
+    /// with zero per-row or per-cell allocations (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     fn render_native_table(
         &mut self,

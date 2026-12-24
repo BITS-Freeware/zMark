@@ -165,7 +165,7 @@ definitions) and 1.04 (one-line paragraphs) to 1.7 (emphasis, block
 quotes) and 2.1 (character references and escapes, list items with
 continuation lines); decision 0077 lists what remains.
 
-### 2026-12-24 — opt-in native paths and multi-core scaling vs current `main` (`beb1c340`, `43f46f75` + hardening)
+### 2026-12-24 — opt-in native paths and multi-core scaling vs `beb1c340` (`43f46f75` + hardening)
 
 Interleaved ABBA measurements (`A1 -> B1 -> B2 -> A2`) comparing
 `beb1c340` (`43f46f75` plus boundary hardening, `Session::to_html`
@@ -175,7 +175,7 @@ simd,native-gfm,stage1`), alongside buffer-reusing `pulldown-cmark`
 arms used `rustc 1.100.1`, `opt-level = 3`, `lto = true`, and
 `codegen-units = 1`, and passed 174 `(workload × flavor)` byte-for-byte
 HTML parity checks before timing. High-spread candidate rows (`IQR > 10%`) are
-marked (on i7-4785T, the `beb1c340` `base_a2` half of `table_240x6_aligned`
+marked (on i7-4785T, the `beb1c340` A2 baseline half of `table_240x6_aligned`
 GFM also had `IQR 10.1%`).
 
 Apple M4 Max (NEON, `n = 7 × 2` rounds):
@@ -276,7 +276,7 @@ Bare-metal Linux `perf stat` hardware counters on AMD Ryzen 7 5800X3D
 | `note_1m` (GFM, 80) | -38.9% (3.53B → 2.16B, IPC 3.45 → 3.58) | -9.0% | -34.7% | -52.3% | +36.6% |
 | `spec_205k` (CM, 200) | -36.3% (2.15B → 1.37B, IPC 2.93 → 2.85) | -16.2% | -25.4% | -46.6% | +18.5% |
 
-### 2026-12-23 — historical pre-rebase opt-in native paths (`simd` + `native-gfm` + `stage1`, decisions 0098–0099)
+### 2026-12-23 — historical pre-rebase opt-in native paths (`simd` + `native-gfm` + `stage1`, decisions 0099–0100)
 
 These historical measurements compare the pre-rebase `59361676`
 baseline (`Session::to_html` with `--features simd`) against the
@@ -322,11 +322,11 @@ In the Apple M4 Max warm `Session` allocation run on `3fac97ac`,
 `spec.txt`, `tables_64k`, `lists_quotes_64k`, and `crlf_64k` performed
 zero heap allocations.
 
-### 2026-12-23 — historical pre-rebase multi-core scaling (`zmark-parallel`, decision 0100) and PMU counters
+### 2026-12-23 — historical pre-rebase multi-core scaling (`zmark-parallel`, decision 0101) and PMU counters
 
 Measured on the pre-rebase `e3358469` candidate against the pre-rebase
 `59361676` 1-thread `simd` baseline and against `e3358469`'s own
-1-thread optimized path (`P2c 1T`), using direction-balanced sweeps
+1-thread optimized path (`opt 1T`), using direction-balanced sweeps
 that asserted byte-for-byte HTML parity against serial
 `Session::to_html` at every tested worker count before timing.
 `batch_410_docs` returns one `Vec<String>` per batch; single-document

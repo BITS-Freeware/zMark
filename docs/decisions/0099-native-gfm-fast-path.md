@@ -1,4 +1,4 @@
-# 0098 — Native GFM one-call HTML fast path
+# 0099 — Native GFM one-call HTML fast path
 
 ## Context
 
@@ -55,7 +55,8 @@ forgeable or delegable trait hook.
 - Check all 32-bit `TableStore` offset and index conversions before
   narrowing; if expanded storage (such as NUL replacement) overflows
   `u32::MAX`, `Session::to_html` falls back transparently to the
-  ordinary tree path without panicking.
+  ordinary non-native rendering path (fused scan or tree) without
+  panicking.
 - Keep mixed-registry scan and M32 parity: `CanonicalTables` uses
   `Arena::alloc_extension` (decision 0097), and `CanonicalAutolink`
   implements `link_from_scan() -> true` and `text_links` (decision 0092)

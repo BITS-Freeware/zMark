@@ -62,7 +62,7 @@ pub(crate) struct Prepared {
     pub(crate) scans_every_leaf: bool,
     /// Whether this option set is the exact five-extension canonical
     /// GFM registration eligible for the native one-call HTML fast path
-    /// (decision 0098). Callers still recheck `code_highlighter().is_none()`
+    /// (decision 0099). Callers still recheck `code_highlighter().is_none()`
     /// and `!uses_reference_code_span_memo()` at call time.
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     pub(crate) native_gfm: bool,

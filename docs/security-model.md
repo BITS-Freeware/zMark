@@ -45,7 +45,7 @@ what the host must still do.
   reads a private allocation length prefix when freeing strings, and
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
   pointer dereference can cross the ABI; CI runs its tests under Miri.
-  The optional crate `zmark-simd` (decisions 0087 and 0099), which the
+  The optional crate `zmark-simd` (decisions 0087 and 0100), which the
   core uses only with its `simd` feature, confines `unsafe` to vector
   loads and instructions inside a safe search and classification
   interface on little-endian x86-64 (SSE2, SSSE3, and runtime-detected
@@ -54,7 +54,7 @@ what the host must still do.
   block states why it is sound, CI configures Miri across all four
   tiers on every pull request, and `fuzz/fuzz_targets/simd_scan.rs`
   compares every primitive with a byte-at-a-time reference. The
-  optional native-only `zmark-parallel` crate (decision 0100) also
+  optional native-only `zmark-parallel` crate (decision 0101) also
   compiles with `#![forbid(unsafe_code)]`, leaving `zmark-core` free of
   threads. No other crate in the tree contains `unsafe`.
 - **Bounded work.** The parser, the renderer (including the hooks
@@ -521,8 +521,8 @@ trigger lines to 4 KiB on each side.
 `to_html` and `Session::to_html` (decisions 0074, 0088, 0089, 0092, and
 0097) render without building the tree nodes a document's text would
 take. On native targets, the opt-in `native-gfm` and `stage1` features
-(decisions 0098 and 0099) and the separate `zmark-parallel` crate
-(decision 0100) add arena-free one-call and multi-core paths gated on
+(decisions 0099 and 0100) and the separate `zmark-parallel` crate
+(decision 0101) add arena-free one-call and multi-core paths gated on
 a non-delegable core-owned receiver-pointer token for canonical GFM.
 The risk across all of them is output or limit handling that differs
 from the tree path's, where the policies above are tested. Every path
