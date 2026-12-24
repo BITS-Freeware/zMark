@@ -14,6 +14,41 @@ fn hrefs_encode_every_byte_outside_the_safe_set() {
     assert_eq!(escape_href(""), "");
 }
 
+/// The escape a byte at a time: every byte outside the safe set
+/// percent-encoded, but `&` and `'` as entities.
+fn href_a_byte_at_a_time(url: &str) -> String {
+    let mut out = String::new();
+    for byte in url.bytes() {
+        match byte {
+            b'&' => out.push_str("&amp;"),
+            b'\'' => out.push_str("&#x27;"),
+            byte if byte.is_ascii_alphanumeric() || b"-_.+!*(),%#@?=;:/$~".contains(&byte) => {
+                out.push(char::from(byte));
+            }
+            byte => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
+}
+
+/// Every ASCII byte and a two-byte character, alone and in runs of
+/// safe bytes around the eight the escape reads at a time, at every
+/// place in the run.
+#[test]
+fn hrefs_escape_as_a_byte_at_a_time_does() {
+    let pieces = (0u8..0x80)
+        .map(|byte| char::from(byte).to_string())
+        .chain(["\u{e9}".to_owned()]);
+    for piece in pieces {
+        for len in 0..20 {
+            for at in 0..=len {
+                let url = format!("{}{piece}{}", "a".repeat(at), "b".repeat(len - at));
+                assert_eq!(escape_href(&url), href_a_byte_at_a_time(&url), "{url:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn href_escaping_appends() {
     let mut out = String::from("<a href=\"");
