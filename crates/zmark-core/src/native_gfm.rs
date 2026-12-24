@@ -38,16 +38,19 @@ use crate::span::Span;
 // Core-owned non-delegable identity tokens (zero global state)
 // ---------------------------------------------------------------------------
 
-/// Core-owned unforgeable, non-delegable token identifying one of the
-/// five canonical GFM built-in extensions. Both its discriminant and
-/// the receiver pointer it was minted for are private to `zmark-core`,
-/// so external crates can neither forge a token nor delegate a
-/// built-in's token from a wrapper type.
+/// Core-owned, lifetime-bound, non-delegable token identifying one of
+/// the five canonical GFM built-in extensions. Both its discriminant
+/// and the receiver pointer it was minted for are private to
+/// `zmark-core`, and its lifetime ties it to `&'a self` without `Copy`
+/// or `Clone`, so external safe code can neither forge a token,
+/// delegate a built-in's token from a wrapper, nor retain a token
+/// past the canonical extension's lifetime.
 #[doc(hidden)]
-#[derive(Clone, Copy, Debug)]
-pub struct NativeGfmToken {
+#[derive(Debug)]
+pub struct NativeGfmToken<'a> {
     kind: u8,
     receiver: *const (),
+    _life: std::marker::PhantomData<&'a ()>,
 }
 
 const KIND_TABLES: u8 = 0;
@@ -56,12 +59,13 @@ const KIND_AUTOLINK: u8 = 2;
 const KIND_TASKLIST: u8 = 3;
 const KIND_TAGFILTER: u8 = 4;
 
-impl NativeGfmToken {
+impl<'a> NativeGfmToken<'a> {
     #[inline]
-    fn mint<T>(kind: u8, this: &T) -> Self {
+    fn mint<T>(kind: u8, this: &'a T) -> Self {
         Self {
             kind,
             receiver: std::ptr::from_ref(this).cast::<()>(),
+            _life: std::marker::PhantomData,
         }
     }
 
@@ -209,6 +213,19 @@ pub(crate) struct TableStore {
     pub(crate) scan_cells: Vec<ScannedCell>,
     /// Reusable delimiter cell scratch during header probing.
     pub(crate) delim_cells: Vec<ScannedCell>,
+    /// Set when any 32-bit offset or index in `TableStore` overflows
+    /// (for example when NUL replacement expands owned cell storage
+    /// past `u32::MAX`), signaling the caller to fall back to the
+    /// standard tree path without panicking.
+    pub(crate) overflow: bool,
+}
+
+/// Checked conversion of a `[start, end)` byte range into `u32` offsets.
+#[inline]
+pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> {
+    let start = u32::try_from(start).ok()?;
+    let end = u32::try_from(end).ok()?;
+    (start <= end).then_some((start, end))
 }
 
 impl TableStore {
@@ -223,6 +240,7 @@ impl TableStore {
         self.task_items.clear();
         self.scan_cells.clear();
         self.delim_cells.clear();
+        self.overflow = false;
     }
 
     /// Registers `id` as holding native table `table_idx`.
@@ -280,34 +298,72 @@ impl TableStore {
 
     /// Pushes one cell's text into `self.cells`, borrowing directly from
     /// `src` at `src_base` when unescaped and borrowed, or copying /
-    /// unescaping `\|` into `self.buf`.
+    /// unescaping `\|` into `self.buf`. Sets `self.overflow` instead of
+    /// truncating if any offset exceeds `u32::MAX`.
     #[inline]
     pub(crate) fn push_cell(&mut self, row_text: &str, src_base: Option<usize>, cell: ScannedCell) {
+        if self.overflow {
+            return;
+        }
         if !cell.escaped {
             if let Some(base) = src_base {
+                let Some(start) = base.checked_add(cell.start) else {
+                    self.overflow = true;
+                    return;
+                };
+                let Some(end) = base.checked_add(cell.end) else {
+                    self.overflow = true;
+                    return;
+                };
+                let Some((start, end)) = checked_u32_range(start, end) else {
+                    self.overflow = true;
+                    return;
+                };
                 self.cells.push(NativeTableCell {
-                    start: (base + cell.start) as u32,
-                    end: (base + cell.end) as u32,
+                    start,
+                    end,
                     in_buf: false,
                 });
                 return;
             }
-            let start = self.buf.len() as u32;
-            self.buf.push_str(&row_text[cell.start..cell.end]);
-            let end = self.buf.len() as u32;
+            let slice = &row_text[cell.start..cell.end];
+            let start = self.buf.len();
+            let Some(end) = start.checked_add(slice.len()) else {
+                self.overflow = true;
+                return;
+            };
+            let Some((start_u32, end_u32)) = checked_u32_range(start, end) else {
+                self.overflow = true;
+                return;
+            };
+            self.buf.push_str(slice);
             self.cells.push(NativeTableCell {
-                start,
-                end,
+                start: start_u32,
+                end: end_u32,
                 in_buf: true,
             });
             return;
         }
-        let start = self.buf.len() as u32;
-        unescape_pipes_into(&row_text[cell.start..cell.end], &mut self.buf);
-        let end = self.buf.len() as u32;
+        let slice = &row_text[cell.start..cell.end];
+        let start = self.buf.len();
+        // Unescaping `\|` never increases byte length, so pre-check the
+        // upper bound before mutating `self.buf`.
+        let Some(max_end) = start.checked_add(slice.len()) else {
+            self.overflow = true;
+            return;
+        };
+        if checked_u32_range(start, max_end).is_none() {
+            self.overflow = true;
+            return;
+        }
+        unescape_pipes_into(slice, &mut self.buf);
+        let Some((start_u32, end_u32)) = checked_u32_range(start, self.buf.len()) else {
+            self.overflow = true;
+            return;
+        };
         self.cells.push(NativeTableCell {
-            start,
-            end,
+            start: start_u32,
+            end: end_u32,
             in_buf: true,
         });
     }
@@ -316,10 +372,24 @@ impl TableStore {
     /// `delim_cells` over `delim_row` into `self.align_words`, returning
     /// the starting word index.
     pub(crate) fn push_aligns_from_delim(&mut self, delim_row: &[u8]) -> u32 {
-        let start = self.align_words.len() as u32;
+        if self.overflow {
+            return 0;
+        }
+        let Ok(start) = u32::try_from(self.align_words.len()) else {
+            self.overflow = true;
+            return 0;
+        };
         let cols = self.delim_cells.len();
         let words = cols.div_ceil(32);
-        self.align_words.resize(self.align_words.len() + words, 0);
+        let Some(new_len) = self.align_words.len().checked_add(words) else {
+            self.overflow = true;
+            return 0;
+        };
+        if u32::try_from(new_len).is_err() {
+            self.overflow = true;
+            return 0;
+        }
+        self.align_words.resize(new_len, 0);
         for (col, cell) in self.delim_cells.iter().enumerate() {
             let slice = &delim_row[cell.start..cell.end];
             let code = align_code(slice);
@@ -1186,7 +1256,7 @@ pub(crate) fn tagfilter_allows(literal: &[u8]) -> bool {
 struct CanonicalStrikethrough(u8);
 
 impl Extension for CanonicalStrikethrough {
-    fn native_gfm_token(&self) -> Option<NativeGfmToken> {
+    fn native_gfm_token(&self) -> Option<NativeGfmToken<'_>> {
         Some(NativeGfmToken::mint(self.0, self))
     }
 
@@ -1250,7 +1320,7 @@ impl Extension for CanonicalStrikethrough {
 struct CanonicalTagfilter(u8);
 
 impl Extension for CanonicalTagfilter {
-    fn native_gfm_token(&self) -> Option<NativeGfmToken> {
+    fn native_gfm_token(&self) -> Option<NativeGfmToken<'_>> {
         Some(NativeGfmToken::mint(self.0, self))
     }
 
@@ -1282,7 +1352,7 @@ impl Extension for CanonicalTagfilter {
 struct CanonicalTasklist(u8);
 
 impl Extension for CanonicalTasklist {
-    fn native_gfm_token(&self) -> Option<NativeGfmToken> {
+    fn native_gfm_token(&self) -> Option<NativeGfmToken<'_>> {
         Some(NativeGfmToken::mint(self.0, self))
     }
 
@@ -1679,7 +1749,7 @@ impl CanonicalAutolink {
 }
 
 impl Extension for CanonicalAutolink {
-    fn native_gfm_token(&self) -> Option<NativeGfmToken> {
+    fn native_gfm_token(&self) -> Option<NativeGfmToken<'_>> {
         Some(NativeGfmToken::mint(self.0, self))
     }
 
@@ -1885,7 +1955,7 @@ fn cell_tag(node: &ExtNode) -> &'static str {
 }
 
 impl Extension for CanonicalTables {
-    fn native_gfm_token(&self) -> Option<NativeGfmToken> {
+    fn native_gfm_token(&self) -> Option<NativeGfmToken<'_>> {
         Some(NativeGfmToken::mint(self.0, self))
     }
 
@@ -2350,5 +2420,34 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn checked_u32_range_rejects_nul_expansion_overflow() {
+        assert_eq!(checked_u32_range(0, 0), Some((0, 0)));
+        assert_eq!(checked_u32_range(0, u32::MAX as usize), Some((0, u32::MAX)));
+        // Reproduces 1,366 rows x 1 MiB of NULs expanding past u32::MAX
+        // without allocating gigabytes.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(checked_u32_range(4_293_918_720, 4_297_064_448), None);
+        assert_eq!(checked_u32_range(10, 9), None);
+
+        let mut store = TableStore {
+            overflow: true,
+            ..TableStore::default()
+        };
+        store.push_cell(
+            "abc",
+            None,
+            ScannedCell {
+                start: 0,
+                end: 3,
+                escaped: false,
+            },
+        );
+        assert!(store.cells.is_empty());
+        assert!(store.buf.is_empty());
+        store.clear();
+        assert!(!store.overflow);
     }
 }

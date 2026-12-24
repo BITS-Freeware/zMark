@@ -174,8 +174,9 @@ simd,native-gfm,stage1`), alongside buffer-reusing `pulldown-cmark`
 0.13.6 (`html` and `simd` enabled; no autolinks or tagfilter). Both
 arms used `rustc 1.100.1`, `opt-level = 3`, `lto = true`, and
 `codegen-units = 1`, and passed 174 `(workload × flavor)` byte-for-byte
-HTML parity checks before timing. High-spread rows (`IQR > 10%`) are
-marked.
+HTML parity checks before timing. High-spread candidate rows (`IQR > 10%`) are
+marked (on i7-4785T, the `beb1c340` `base_a2` half of `table_240x6_aligned`
+GFM also had `IQR 10.1%`).
 
 Apple M4 Max (NEON, `n = 7 × 2` rounds):
 
@@ -250,14 +251,14 @@ remained `0.96x–0.97x` on M4 Max and `0.94x` on i7-4785T on
 of `native-gfm` or `stage1`).
 
 Multi-core scaling (`zmark-parallel`, `2495ef41` on M4 Max / i7-4785T and `cfa6a182` on Ryzen 7 5800X3D vs `beb1c340` 1T
-`simd` and opt 1T, direction-balanced sweeps passing 192 parity
-checks on M4 Max, 84 on Ryzen 7 5800X3D, and 56 on i7-4785T; `to_html` / `to_html_chunks`):
+`simd` and opt 1T, direction-balanced sweeps passing 192 timed parity
+checks on M4 Max, 144 on Ryzen 7 5800X3D, and 96 on i7-4785T; `to_html` / `to_html_chunks`, candidate peaks with `IQR > 10%` marked):
 
 | machine (ISA, swept workers) | `batch_410_docs` (CM / GFM) | `doc_4m` (CM / GFM) | `tables_1m` GFM | `prose_1m` GFM |
 | --- | --- | --- | --- | --- |
-| Apple M4 Max (NEON, 1–12 workers, `n = 7`) | 4.21 GiB/s @ 12T (7.01x opt, 10.40x base) / 4.02 GiB/s @ 12T (6.94x, 10.01x) | 3.81 (IQR 37.6%) / 2.91 GiB/s @ 12T / 3.62 / 2.79 GiB/s @ 12T (6.08x, 8.60x) | 3.11 (IQR 14.7%) / 3.44 GiB/s @ 10T (7.31x opt, 41.85x base) | 8.09 / 9.97 GiB/s @ 6T (2.26x opt, 7.21x base) |
+| Apple M4 Max (NEON, 1–12 workers, `n = 7`) | 4.21 GiB/s @ 12T (7.01x opt, 10.40x base) / 4.02 GiB/s @ 12T (6.94x, 10.01x) | 3.81 (IQR 37.6%) / 2.91 (IQR 23.4%) GiB/s @ 12T / 3.62 / 2.79 GiB/s @ 12T (6.08x, 8.60x) | 3.11 (IQR 14.7%) / 3.44 GiB/s @ 10T (7.31x opt, 41.85x base) | 8.09 / 9.97 GiB/s @ 6T (2.26x opt, 7.21x base) |
 | AMD Ryzen 7 5800X3D (AVX2, 1–8 physical cores, `n = 5`) | 2.22 GiB/s @ 8T (5.42x opt, 8.22x base) / 2.09 GiB/s @ 8T (IQR 13.7%; 5.35x, 8.37x) | 1.88 (IQR 11.6%) / 2.24 GiB/s @ 8T (4.30x, 6.61x) / 1.83 (IQR 10.9%) / 2.15 GiB/s @ 8T (4.39x, 6.85x) | 1.60 @ 6T (IQR 42.1%) / 2.44 GiB/s @ 8T | 6.51 @ 4T / 8.83 GiB/s @ 6T (1.64x opt, 7.13x base) |
-| Intel Core i7-4785T (AVX2, 1–4 physical cores, `n = 5`) | 0.60 GiB/s @ 4T (IQR 15.0%; 2.78x, 4.11x) / 0.65 GiB/s @ 4T (3.18x, 4.97x) | 0.56 / 0.59 GiB/s @ 4T (2.44x, 3.67x) / 0.46 (IQR 31.7%) / 0.56 GiB/s @ 4T | 0.48 / 0.53 GiB/s @ 3T (2.16x opt, 22.42x base) | 2.27 / 2.90 GiB/s @ 3T (1.24x opt, 4.51x base) |
+| Intel Core i7-4785T (AVX2, 1–4 physical cores, `n = 5`) | 0.60 GiB/s @ 4T (IQR 15.0%; 2.78x, 4.11x) / 0.65 GiB/s @ 4T (3.18x, 4.97x) | 0.56 / 0.59 GiB/s @ 4T (2.44x, 3.67x) / 0.46 (IQR 31.7%) / 0.56 GiB/s @ 4T | 0.48 / 0.53 (IQR 39.9%) GiB/s @ 3T (2.16x opt, 22.42x base) | 2.27 / 2.90 GiB/s @ 3T (1.24x opt, 4.51x base) |
 
 On M4 Max, `batch_410_docs` and `doc_4m` both showed `6T -> 7T = 1.14x`
 across the two 6-core P-clusters (while `batch_41_docs` and GFM

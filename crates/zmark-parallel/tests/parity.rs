@@ -267,7 +267,7 @@ fn pr61_regressions_and_canonical_gfm_helper_match_tree_in_tier1_and_tier2() {
 
         struct SpoofDelegateTables(Arc<dyn Extension>);
         impl Extension for SpoofDelegateTables {
-            fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken> {
+            fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken<'_>> {
                 self.0.native_gfm_token()
             }
             fn name(&self) -> &str {

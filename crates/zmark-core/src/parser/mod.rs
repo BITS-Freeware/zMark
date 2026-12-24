@@ -2270,22 +2270,35 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
 
         let align_start = self.tables.push_aligns_from_delim(line);
-        let cell_start = self.tables.cells.len() as u32;
+        let Ok(cell_start) = u32::try_from(self.tables.cells.len()) else {
+            self.tables.overflow = true;
+            return None;
+        };
         let src_base = text.source_start();
         let header_count = self.tables.scan_cells.len();
+        let (Ok(header_count_u32), Ok(delim_cols_u32), Ok(row_start), Ok(table_idx)) = (
+            u32::try_from(header_count),
+            u32::try_from(delim_cols),
+            u32::try_from(self.tables.rows.len()),
+            u32::try_from(self.tables.tables.len()),
+        ) else {
+            self.tables.overflow = true;
+            return None;
+        };
         for idx in 0..header_count {
             let cell = self.tables.scan_cells[idx];
             self.tables.push_cell(text, src_base, cell);
         }
-        let row_start = self.tables.rows.len() as u32;
+        if self.tables.overflow {
+            return None;
+        }
         self.tables.rows.push(crate::native_gfm::NativeTableRow {
             cell_start,
-            cell_len: header_count as u32,
+            cell_len: header_count_u32,
         });
-        let table_idx = self.tables.tables.len() as u32;
         self.tables.tables.push(crate::native_gfm::NativeTable {
             align_start,
-            columns: delim_cols as u32,
+            columns: delim_cols_u32,
             row_start,
             row_len: 1,
         });
@@ -2342,7 +2355,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         let found = self.tables.scan_cells.len();
         let kept = found.min(columns);
-        let cell_start = self.tables.cells.len() as u32;
+        let (Ok(cell_start), Ok(kept_u32)) =
+            (u32::try_from(self.tables.cells.len()), u32::try_from(kept))
+        else {
+            self.tables.overflow = true;
+            return None;
+        };
         let src_base = self.line_is_src.then_some(line_offset + pos);
         let copied;
         let row_text: &str = match src_base {
@@ -2359,11 +2377,21 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             let cell = self.tables.scan_cells[idx];
             self.tables.push_cell(row_text, src_base, cell);
         }
+        if self.tables.overflow {
+            return None;
+        }
+        let Some(next_row_len) = self.tables.tables[table_idx as usize]
+            .row_len
+            .checked_add(1)
+        else {
+            self.tables.overflow = true;
+            return None;
+        };
         self.tables.rows.push(crate::native_gfm::NativeTableRow {
             cell_start,
-            cell_len: kept as u32,
+            cell_len: kept_u32,
         });
-        self.tables.tables[table_idx as usize].row_len += 1;
+        self.tables.tables[table_idx as usize].row_len = next_row_len;
         if let OpenKind::NativeTable { padded, bytes, .. } = &mut self.open.last_mut().unwrap().kind
         {
             *padded += columns.saturating_sub(found);

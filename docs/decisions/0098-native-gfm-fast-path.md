@@ -43,13 +43,19 @@ forgeable or delegable trait hook.
   non-ZST `Arc<dyn Extension>` values defined in `zmark-core`
   (`CanonicalTables(u8)` through `CanonicalTagfilter(u8)`). Each
   implements a `#[doc(hidden)]` `Extension::native_gfm_token(&self)`
-  returning an opaque `NativeGfmToken` holding both a private kind
-  discriminant and the live receiver data pointer (`std::ptr::from_ref`)
-  of `self`. `is_canonical_gfm` verifies both the kind discriminant and
+  returning an opaque, non-`Copy`, non-`Clone` `NativeGfmToken<'_>`
+  holding a private kind discriminant, the live receiver data pointer
+  (`std::ptr::from_ref`) of `self`, and a lifetime marker tied to
+  `&self`. `is_canonical_gfm` verifies both the kind discriminant and
   `std::ptr::eq` against the registered trait object's own pointer. No
-  `OnceLock` singletons, global state, or `unsafe` exist, and an
-  external wrapper that forwards `native_gfm_token()` to a built-in
-  cannot match its own allocation pointer.
+  `OnceLock` singletons, global state, or `unsafe` exist; an external
+  wrapper that forwards `native_gfm_token()` to a built-in cannot match
+  its own allocation pointer, and safe code cannot retain a token past
+  the canonical extension's lifetime.
+- Check all 32-bit `TableStore` offset and index conversions before
+  narrowing; if expanded storage (such as NUL replacement) overflows
+  `u32::MAX`, `Session::to_html` falls back transparently to the
+  ordinary tree path without panicking.
 - Keep mixed-registry scan and M32 parity: `CanonicalTables` uses
   `Arena::alloc_extension` (decision 0097), and `CanonicalAutolink`
   implements `link_from_scan() -> true` and `text_links` (decision 0092)

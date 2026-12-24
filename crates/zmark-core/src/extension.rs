@@ -830,7 +830,7 @@ pub trait Extension: Send + Sync {
     /// delegating this method cannot spoof the registered extension.
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     #[doc(hidden)]
-    fn native_gfm_token(&self) -> Option<crate::native_gfm::NativeGfmToken> {
+    fn native_gfm_token(&self) -> Option<crate::native_gfm::NativeGfmToken<'_>> {
         None
     }
 

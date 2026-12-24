@@ -218,22 +218,25 @@ impl Session {
             // pass, and native tagfilter. Every leaf renders strictly in
             // document order against one shared reference budget.
             crate::parser::check_input(src, options)?;
-            self.native_gfm_calls += 1;
             let document =
                 crate::parser::parse_native_gfm_blocks_reusing(src, options, &mut self.parse);
             self.out.clear();
             let (inline, join, tables) = self.parse.native_gfm_parts();
-            crate::basic_html::render_native_gfm(
-                &document,
-                options,
-                &mut self.render,
-                &mut self.out,
-                inline,
-                join,
-                tables,
-            );
+            if !tables.overflow {
+                self.native_gfm_calls += 1;
+                crate::basic_html::render_native_gfm(
+                    &document,
+                    options,
+                    &mut self.render,
+                    &mut self.out,
+                    inline,
+                    join,
+                    tables,
+                );
+                self.finish(document);
+                return Ok(&self.out);
+            }
             self.finish(document);
-            return Ok(&self.out);
         }
         if options.prepared().scan.is_some() {
             // Where nothing reads a leaf's inline nodes, its inline

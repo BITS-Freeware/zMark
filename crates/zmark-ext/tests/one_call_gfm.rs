@@ -866,7 +866,7 @@ fn native_gfm_promotion_predicate_and_heavy_workloads() {
     struct SpoofDelegateTables(Arc<dyn Extension>);
     impl Extension for SpoofDelegateTables {
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken> {
+        fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken<'_>> {
             self.0.native_gfm_token()
         }
         fn name(&self) -> &str {
@@ -1166,5 +1166,48 @@ fn clean_cell_intraword_underscore_simple_leaf_and_swar_table_edge_cases() {
         let mut opts = gfm();
         opts.raw_html(policy);
         assert_same(&inputs, &opts);
+    }
+}
+
+/// Regression for quadratic suffix rescanning in `handle_text` when
+/// every `ww` or `:/` bigram fails autolink matching under canonical
+/// `native-gfm` (and `stage1`). Scaling 10x input must stay linear.
+#[test]
+fn native_gfm_failed_autolink_bigrams_scale_linearly() {
+    use std::time::{Duration, Instant};
+
+    let options = gfm();
+    let mut session = Session::new();
+
+    for (label, pattern) in [("repeated_w", "w"), ("repeated_colon_slash", ":/")] {
+        let unit = pattern.len();
+        let small = format!("{}\n", pattern.repeat(16_000 / unit));
+        let large = format!("{}\n", pattern.repeat(160_000 / unit));
+
+        // Parity check against the tree path on both sizes.
+        let small_html = session.to_html(&small, &options).expect("small").to_owned();
+        assert_eq!(small_html, tree_html(&small, &options), "{label} small");
+        let large_html = session.to_html(&large, &options).expect("large").to_owned();
+        assert_eq!(large_html, tree_html(&large, &options), "{label} large");
+
+        let mut measure = |src: &str| -> Duration {
+            let mut times = [Duration::ZERO; 3];
+            for slot in &mut times {
+                let start = Instant::now();
+                let out = session.to_html(src, &options).expect("render");
+                assert!(!out.is_empty());
+                *slot = start.elapsed();
+            }
+            times.sort_unstable();
+            times[1]
+        };
+
+        let t_small = measure(&small).max(Duration::from_micros(50));
+        let t_large = measure(&large);
+        let ratio = t_large.as_secs_f64() / t_small.as_secs_f64();
+        assert!(
+            ratio < 35.0,
+            "{label} scaled super-linearly: 16KB={t_small:?}, 160KB={t_large:?} (ratio={ratio:.1}x)"
+        );
     }
 }

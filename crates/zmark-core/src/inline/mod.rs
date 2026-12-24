@@ -353,6 +353,11 @@ struct Parser<'defs, 'a, 'ext> {
     /// allocating `line_breaks` while staying O(N) on multi-URL lines).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
     native_line_end: usize,
+    /// Cached `(scan_from, stop_pos)` for `handle_text` on the native
+    /// GFM path so failed autolink bigrams (`ww`/`:/`) never rescan the
+    /// remaining suffix quadratically.
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    native_stop_span: (usize, usize),
     /// Whether the current native-GFM leaf may contain a `ww` or `:/`
     /// autolink bigram; when `false`, `handle_text` skips bigram scans.
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
@@ -3726,6 +3731,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
             native_line_end: 0,
             #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            native_stop_span: (0, 0),
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
             native_has_bigram: true,
         }
     }
@@ -4174,17 +4181,40 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// at: a mark there is noted already.
     fn handle_text(&mut self) {
         let start = self.pos;
+        let scan_from = start + 1;
         #[allow(unused_mut)]
-        let mut end = self
-            .dispatch
-            .next_stop(self.bytes, start + 1, &mut self.marked);
+        let mut end = {
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            {
+                if self.dispatch.native_gfm && self.native_has_bigram {
+                    let (cached_from, cached_end) = self.native_stop_span;
+                    if scan_from >= cached_from && scan_from <= cached_end {
+                        cached_end
+                    } else {
+                        let next = self
+                            .dispatch
+                            .next_stop(self.bytes, scan_from, &mut self.marked);
+                        self.native_stop_span = (scan_from, next);
+                        next
+                    }
+                } else {
+                    self.dispatch
+                        .next_stop(self.bytes, scan_from, &mut self.marked)
+                }
+            }
+            #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+            {
+                self.dispatch
+                    .next_stop(self.bytes, scan_from, &mut self.marked)
+            }
+        };
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
         if self.dispatch.native_gfm
             && self.native_has_bigram
-            && end.saturating_sub(start + 1) >= 2
+            && end.saturating_sub(scan_from) >= 2
             && !self.session.brackets.last().is_some_and(|b| b.linkish)
         {
-            let bigram = crate::native_gfm::find_gfm_autolink_bigram(&self.bytes[..end], start + 1);
+            let bigram = crate::native_gfm::find_gfm_autolink_bigram(&self.bytes[..end], scan_from);
             if bigram < end {
                 end = bigram;
             }

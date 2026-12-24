@@ -732,7 +732,7 @@ fn stage1_rejects_delegating_spoof_tables_wrapper() {
 
     struct SpoofDelegateTables(Arc<dyn Extension>);
     impl Extension for SpoofDelegateTables {
-        fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken> {
+        fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken<'_>> {
             self.0.native_gfm_token()
         }
         fn name(&self) -> &str {
