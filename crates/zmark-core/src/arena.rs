@@ -790,14 +790,7 @@ impl<'a> Arena<'a> {
 
     /// Makes room for `additional` more children of `parent`, so a pass
     /// that knows how many it will append moves the list at most once.
-    /// A parent with no list yet gets room for exactly that many.
     pub fn reserve_children(&mut self, parent: NodeId, additional: usize) {
-        if self.slots[parent.index()].kids.cap() == 0 && additional > 0 {
-            let start = self.kids.len();
-            self.kids.resize(start + additional, NodeId::VACANT);
-            self.slots[parent.index()].kids = Kids::new(start, 0, additional);
-            return;
-        }
         self.room_for(parent, additional);
     }
 

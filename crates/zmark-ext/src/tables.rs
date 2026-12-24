@@ -506,8 +506,6 @@ impl Tables {
                 None => (Cow::Borrowed(""), None),
             };
             let text_id = arena.alloc(Node::Text(content), span);
-            // The cell's text is its only child.
-            arena.reserve_children(cell_id, 1);
             arena.push_child(cell_id, text_id);
             if let Some(mut offsets) = offsets {
                 for at in &mut offsets {
