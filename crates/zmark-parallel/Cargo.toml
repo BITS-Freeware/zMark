@@ -1,0 +1,26 @@
+[package]
+name = "zmark-parallel"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Native multi-core CommonMark and GFM rendering pool for zMark."
+readme = "README.md"
+keywords = ["markdown", "commonmark", "gfm", "parallel"]
+categories = ["parser-implementations", "text-processing", "concurrency"]
+
+[lints]
+workspace = true
+
+[features]
+default = ["simd", "native-gfm"]
+simd = ["zmark-core/simd"]
+native-gfm = ["zmark-core/native-gfm"]
+
+[dependencies]
+zmark-core = { workspace = true, features = ["stage1"] }
+
+[dev-dependencies]
+zmark-ext = { workspace = true, features = ["native-gfm"] }

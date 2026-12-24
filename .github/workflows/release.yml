@@ -283,7 +283,7 @@ jobs:
           args=""
           for crate in $(cargo metadata --no-deps --format-version 1 \
               | python3 -c 'import json,sys; print(" ".join(p["name"] for p in json.load(sys.stdin)["packages"]))'); do
-            case "$crate" in zmark-bench|zmark-html|zmark-python|zmark-testing|zmark-wasm) continue ;; esac
+            case "$crate" in zmark-bench|zmark-html|zmark-parallel|zmark-python|zmark-testing|zmark-wasm) continue ;; esac
             status=$(curl -s -o /dev/null -w '%{http_code}' -H 'User-Agent: zmark-release-workflow' \
               "https://crates.io/api/v1/crates/$crate/$version")
             if [ "$status" = 200 ]; then echo "$crate $version is already published"; else args="$args -p $crate"; fi

@@ -16,6 +16,7 @@ members = [
     "crates/zmark-json",
     "crates/zmark-highlight",
     "crates/zmark-incremental",
+    "crates/zmark-parallel",
     "crates/zmark-bench",
     "crates/zmark-testing",
 ]
