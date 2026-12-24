@@ -238,6 +238,17 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `[a][ ]`) resolve `[a]` as a shortcut reference and leave the
   trailing brackets literal, following CommonMark 0.31.2 prose
   (decision 0066, amended).
+- Fewer steps for raw HTML, table cells, and every line (decision
+  0098). With GFM, raw HTML goes through the tag filter in whole
+  stretches; a line inside a top-level HTML block goes straight to the
+  block; a line's first byte names the extensions asked to start a
+  block; a table cell the inline scan renders takes no work steps of
+  its own; each line's end is found with one test for most words where
+  it took three; and URLs are escaped eight bytes at a time. Output is
+  unchanged. Per document over 120 timed READMEs, one-call HTML through
+  a session takes 5.3% fewer instructions in CommonMark and 5.8% fewer
+  with GFM, and converts 3% faster in CommonMark and 5% faster with
+  GFM.
 - The GFM tag filter rules out most raw HTML tags by the first letter
   of their name and compares a listed name only as far as it agrees,
   where since the security review it compared all nine listed names in
@@ -533,8 +544,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   consistently.
 - `zmark-wasm` reuses indexed JavaScript callback slots, scopes the
   trigger-line decoder cache per hook with 4 KiB line clipping, and
-  compacts checked-in bundle size (full 1,032,238 bytes raw / 435,587
-  named-file gzip; HTML 448,181 / 194,196).
+  compacts checked-in bundle size (full 1,034,903 bytes raw / 436,470
+  named-file gzip; HTML 450,844 / 194,730).
 - `zmark-simd` gates vector backends on little-endian targets and
   enabled target features.
 - A link no longer forms around a link when a bracket stands between

@@ -66,12 +66,27 @@ jobs:
           rustup target add wasm32-unknown-unknown
       - name: Install binaryen (macOS)
         # check.sh post-processes the wasm with `wasm-opt -Oz --strip-debug`
-        # (decision 0029); any current version fits the size budget.
+        # (decision 0029). The size budgets hold for the modules version 133
+        # makes, the version the checked-in ones are built with; Homebrew's
+        # is the latest release, and scripts/build-wasm.sh refuses an older
+        # one.
         if: runner.os == 'macOS'
         run: brew install binaryen
-      - name: Install binaryen (Linux)
+      - name: Download binaryen (Linux)
+        # The official release tarball, the version the checked-in modules
+        # are built with, pinned with the checksum the project publishes for
+        # it: the distribution's package lags it, and an older wasm-opt
+        # makes larger modules than the ones that ship. Bump the version and
+        # the checksum together. Its wasm-opt is statically linked, so only
+        # bin/ is needed.
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends binaryen
+        run: |
+          curl -sSLo "$RUNNER_TEMP/binaryen.tar.gz" https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz
+          echo "2dc9c7813f5375db93d96ead4b78222fcc3e2677bbb832297af4797782a37489  $RUNNER_TEMP/binaryen.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/binaryen"
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP/binaryen" --strip-components=1 binaryen-version_133/bin
+          echo "$RUNNER_TEMP/binaryen/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/binaryen/bin/wasm-opt" --version
       - name: Download binaryen (Windows)
         # The official release tarball, pinned with the checksum the
         # project publishes for it — bump the version and the checksum
