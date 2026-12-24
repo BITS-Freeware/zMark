@@ -641,3 +641,128 @@ fn a_block_whose_rendering_needs_its_children_takes_the_tree() {
         assert_eq!(tree_html(source, &options), expected);
     }
 }
+
+/// Builds from its block hooks what the block parser never makes on
+/// its own: `!claim` claims the heading before it, `!nested` makes a
+/// leaf holding a node other than text, and `!loose` puts text outside
+/// every leaf. Text there with a `@` leaves the autolink pass no marked
+/// leaves, so it reads every text node, a scanned leaf's unparsed text
+/// among them, and the document must take the tree (decision 0092).
+struct Rebuilt;
+
+const REBUILT: [&str; 3] = ["claim", "nested", "loose"];
+
+impl Extension for Rebuilt {
+    fn name(&self) -> &str {
+        "rebuilt"
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        REBUILT
+            .map(|kind| KindDecl {
+                kind: kind.to_owned(),
+                container: false,
+                inline_text: kind == "nested",
+                attrs: Vec::new(),
+            })
+            .to_vec()
+    }
+
+    fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+        let line = String::from_utf8_lossy(ctx.line()).into_owned();
+        let Some((kind, text)) = line
+            .strip_prefix('!')
+            .map(|rest| rest.split_once(' ').unwrap_or((rest, "")))
+        else {
+            return;
+        };
+        let Some(kind) = REBUILT.iter().find(|name| **name == kind) else {
+            return;
+        };
+        let index = ctx.extension();
+        let container = ctx.container_node();
+        let block = ctx.open_extension(*kind, Box::new(()));
+        let arena = ctx.arena();
+        let span = arena.span(block);
+        match *kind {
+            "claim" => {
+                let before = container.and_then(|container| {
+                    let children = arena.children(container);
+                    children.len().checked_sub(2).map(|at| children[at])
+                });
+                if let Some(heading) =
+                    before.filter(|id| matches!(arena.kind(*id), Node::Heading(_)))
+                {
+                    arena.set_extension(heading, index);
+                }
+            }
+            "nested" => {
+                let text = arena.alloc(Node::Text(text.to_owned().into()), span);
+                arena.push_child(block, text);
+                let emphasis = arena.alloc(Node::Emphasis, span);
+                let inner = arena.alloc(Node::Text("inner".into()), span);
+                arena.push_child(emphasis, inner);
+                arena.push_child(block, emphasis);
+            }
+            _ => {
+                let text = arena.alloc(Node::Text(text.to_owned().into()), span);
+                arena.push_child(block, text);
+            }
+        }
+    }
+
+    fn try_continue(&self, _ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+        ContinueOutcome::Close
+    }
+
+    fn stream_kinds(&self) -> Vec<String> {
+        REBUILT.map(str::to_owned).to_vec()
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        out.push_str(&format!("<{}>", node.node().kind.as_str()));
+    }
+
+    fn render_close(&self, _node: StreamNode<'_>, out: &mut String) {
+        out.push_str("</>\n");
+    }
+
+    fn render_override(
+        &self,
+        node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) {
+        out.push_str(&format!("<claimed {}>", node.kind));
+        while children.render_next(out) {
+            out.push('|');
+        }
+        out.push_str("</claimed>\n");
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn what_block_hooks_build_beyond_the_block_parser_matches_the_tree() {
+    let inputs = strings(&[
+        "# one *two* www.example.com\n!claim\n",
+        "> one *two*\n> ---\n> !claim\n",
+        "!nested one *two* www.example.com\n",
+        "- !nested *one*\n- two www.example.com\n",
+        "!loose www.example.com\n\nsee *www.example.com*\n",
+        "- a\n\n  !loose x@example.com\n- see x@example.com ~~two~~\n",
+        "!loose plain text\n\nsee www.example.com *two*\n",
+        "| a | b |\n| - | - |\n| www.example.com | *c* |\n\n## *c*\n!claim\n",
+    ]);
+    let mut options = gfm();
+    options.extension(Arc::new(Rebuilt));
+    assert_same(&inputs, &options);
+    assert!(
+        tree_html(&inputs[0], &options).starts_with("<claimed heading>one |<em>two</em>|"),
+        "{}",
+        tree_html(&inputs[0], &options)
+    );
+}

@@ -92,3 +92,20 @@ adjacent text cells.
   and 2,288, to 448,621 and 194,928, inside its budget (decision 0075).
   Two of the new functions were rewritten smaller first, saving 831
   bytes of code.
+
+## Amendment (2026-12-24): a linking pass that reads every text node
+
+A linking extension's pass meets the scanned leaves in the scan only
+while it is handed the marked leaves. It is handed none when an
+earlier pass changed the tree, or when a block hook put text holding a
+mark outside every leaf block, and then it reads every text node in the
+tree, a scanned leaf's unparsed text among them. The autolink pass
+linked an email address there, and the scan, which reads only a leaf's
+text nodes, left the address out of the HTML. A one-call parse that
+left any leaf to the scan now stops its passes before a linking
+extension's pass that would get no marked leaves, and the document goes
+through the tree, as one whose reference budget ran out does. The
+built-in extensions put no text outside the leaves, and none of their
+passes before autolink's changes the tree, so their documents keep the
+one-call path; `tests/one_call_gfm.rs` builds such text with a hook of
+its own.
