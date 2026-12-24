@@ -60,6 +60,12 @@ pub(crate) struct Prepared {
     /// sends a leaf through the tree, and every kind with inline text
     /// scans (decision 0097).
     pub(crate) scans_every_leaf: bool,
+    /// Whether this option set is the exact five-extension canonical
+    /// GFM registration eligible for the native one-call HTML fast path
+    /// (decision 0098). Callers still recheck `code_highlighter().is_none()`
+    /// and `!uses_reference_code_span_memo()` at call time.
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    pub(crate) native_gfm: bool,
 }
 
 /// The declarations of no extensions, which options without any use
@@ -77,6 +83,8 @@ pub(crate) static PLAIN: Prepared = Prepared {
     scan: Some(TreeBytes::NONE),
     linkers: Vec::new(),
     scans_every_leaf: true,
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    native_gfm: false,
 };
 
 impl Prepared {
@@ -117,6 +125,9 @@ impl Prepared {
         };
         let scans_every_leaf = scan.as_ref().is_some_and(TreeBytes::is_empty)
             && inline_kinds.iter().all(|kind| kind_scans(&kinds, kind));
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        let native_gfm =
+            crate::native_gfm::is_canonical_gfm(extensions) && options.has_no_extension_options();
         Prepared {
             start_bytes,
             dispatch,
@@ -135,6 +146,8 @@ impl Prepared {
             scan,
             linkers,
             scans_every_leaf,
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            native_gfm,
         }
     }
 

@@ -15,6 +15,9 @@ pub mod basic_html;
 pub mod debug;
 pub mod extension;
 mod inline;
+#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[doc(hidden)]
+pub mod native_gfm;
 pub mod node;
 pub mod parser;
 mod prepared;

@@ -218,5 +218,10 @@ fn is_space(byte: u8) -> bool {
 /// The task list extension as a shared extension value.
 #[must_use]
 pub fn tasklist() -> std::sync::Arc<dyn Extension> {
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    {
+        zmark_core::native_gfm::tasklist()
+    }
+    #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
     std::sync::Arc::new(Tasklist)
 }

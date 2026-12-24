@@ -823,6 +823,17 @@ pub trait Extension: Send + Sync {
         self.render_instance(values)
     }
 
+    /// Identifies one of `zmark-core`'s canonical GFM built-in
+    /// extensions without global state (decision 0098). The returned
+    /// token binds its identity to the concrete `self` address of a
+    /// private non-ZST canonical extension, so an external wrapper
+    /// delegating this method cannot spoof the registered extension.
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[doc(hidden)]
+    fn native_gfm_token(&self) -> Option<crate::native_gfm::NativeGfmToken> {
+        None
+    }
+
     /// Runs when a parse of a document with this extension registered
     /// begins, before the first line is processed, once per parse in
     /// registration order. Per-parse state belongs in a
@@ -2171,6 +2182,12 @@ impl Options {
                 .map(|decl| (decl.name.clone(), self.resolved(name, decl)))
                 .collect(),
         )
+    }
+
+    /// Whether no extension option values were set on these options.
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    pub(crate) fn has_no_extension_options(&self) -> bool {
+        self.option_values.is_empty()
     }
 
     /// The registered extensions' declarations, read the first time

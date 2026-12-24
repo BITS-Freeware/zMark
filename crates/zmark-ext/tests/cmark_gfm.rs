@@ -155,3 +155,29 @@ fn every_difference_from_cmark_gfm_is_listed_with_its_reason() {
         "listed in differences.json but now agreeing with cmark-gfm: {agreeing:?}"
     );
 }
+
+#[test]
+fn one_call_gfm_matches_tree_across_entire_cmark_gfm_corpus() {
+    let mut session = zmark_core::Session::new();
+    let gfm_opts = options_for(&[Value::String("gfm".to_owned())]);
+    let mut checked = 0usize;
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    let before = session.native_gfm_call_count();
+    for line in corpus("cases.jsonl").lines() {
+        let case: Value = serde_json::from_str(line).expect("a case is JSON");
+        let name = case["name"].as_str().expect("a case has a name");
+        let input = case["input"].as_str().expect("a case has input");
+        let expected = render_with(&parse_with(input, &gfm_opts), &gfm_opts);
+        let actual = session
+            .to_html(input, &gfm_opts)
+            .expect("no input limit set");
+        assert_eq!(actual, expected, "cmark-gfm corpus case {name}: {input:?}");
+        checked += 1;
+    }
+    assert!(checked > 3500, "expected full corpus ({checked})");
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    assert!(
+        session.native_gfm_call_count() - before >= checked,
+        "every cmark-gfm corpus case must run on native GFM"
+    );
+}

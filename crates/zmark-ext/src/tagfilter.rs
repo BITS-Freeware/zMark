@@ -119,5 +119,10 @@ fn is_boundary_space(byte: u8) -> bool {
 /// The disallowed raw HTML filter as a shared extension value.
 #[must_use]
 pub fn tagfilter() -> std::sync::Arc<dyn Extension> {
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    {
+        zmark_core::native_gfm::tagfilter()
+    }
+    #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
     std::sync::Arc::new(Tagfilter)
 }

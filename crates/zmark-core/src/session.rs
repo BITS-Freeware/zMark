@@ -40,6 +40,8 @@ pub struct Session {
     /// one-off [`to_html`] uses it: what that document leaves is
     /// dropped, where a session keeps it for the next one.
     one_off: bool,
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    native_gfm_calls: usize,
 }
 
 impl std::fmt::Debug for Session {
@@ -63,7 +65,18 @@ impl Session {
             render: crate::basic_html::Scratch::default(),
             out: String::new(),
             one_off: false,
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            native_gfm_calls: 0,
         }
+    }
+
+    /// How many times `to_html` on this session took the native GFM
+    /// fast path (decision 0098).
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn native_gfm_call_count(&self) -> usize {
+        self.native_gfm_calls
     }
 
     /// Parses `src` like [`parse_with`](crate::parser::parse_with), in
@@ -123,6 +136,34 @@ impl Session {
     /// [`InputTooLarge`] when the source is longer than the limit; nothing
     /// is parsed then.
     pub fn to_html(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        if options.prepared().native_gfm
+            && options.code_highlighter().is_none()
+            && !options.uses_reference_code_span_memo()
+        {
+            // Core-owned canonical GFM one-call fast path (decision 0097):
+            // zero-alloc flat-slice tables, native tasklist, fused
+            // strikethrough, autolink bigram prefilter + streaming email
+            // pass, and native tagfilter. Every leaf renders strictly in
+            // document order against one shared reference budget.
+            crate::parser::check_input(src, options)?;
+            self.native_gfm_calls += 1;
+            let document =
+                crate::parser::parse_native_gfm_blocks_reusing(src, options, &mut self.parse);
+            self.out.clear();
+            let (inline, join, tables) = self.parse.native_gfm_parts();
+            crate::basic_html::render_native_gfm(
+                &document,
+                options,
+                &mut self.render,
+                &mut self.out,
+                inline,
+                join,
+                tables,
+            );
+            self.finish(document);
+            return Ok(&self.out);
+        }
         if options.prepared().scan.is_some() {
             // Where nothing reads a leaf's inline nodes, its inline
             // content renders straight from the scan (decision 0088);

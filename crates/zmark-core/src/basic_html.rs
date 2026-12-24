@@ -124,6 +124,68 @@ impl Fused<'_> {
     }
 }
 
+/// Renders a document parsed by
+/// [`parse_native_gfm_blocks_reusing`](crate::parser::parse_native_gfm_blocks_reusing)
+/// on the native zero-alloc GFM one-call fast path (decision 0097):
+/// flat-slice tables, native tasklists, fused strikethrough, autolink
+/// bigram prefilter + streaming email pass, and native tagfilter.
+#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+pub(crate) fn render_native_gfm<'a>(
+    document: &'a crate::parser::Document<'_>,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+    out: &mut String,
+    inline: &'a mut crate::inline::InlineSession,
+    join: &'a mut String,
+    tables: &'a crate::native_gfm::TableStore,
+) {
+    debug_assert!(out.is_empty(), "the renderer writes into an empty buffer");
+    let source_len = document.arena.span(document.root).len();
+    out.reserve(source_len + source_len / 4 + 64);
+    let mut renderer = Renderer {
+        arena: &document.arena,
+        source: document.source,
+        extensions: &[],
+        filters: &[],
+        highlighter: None,
+        highlight_limit: None,
+        raw_html: options.raw_html_policy(),
+        kind_hooks: &[],
+        stream_kinds: &[],
+        kinds: &[],
+        core_hooks: &[None; crate::node::KIND_NAMES.len()],
+        kind_cache: Default::default(),
+        fresh: None,
+        stream_at: None,
+        prerendered: std::collections::HashMap::new(),
+        prerendering: Vec::new(),
+        empty_cr: false,
+        out: std::mem::take(out),
+        saved: Vec::new(),
+        captured: Vec::new(),
+        fused: Some(Fused {
+            session: inline,
+            join,
+            link_defs: &document.link_defs,
+            extensions: None,
+            dispatch: &crate::prepared::PLAIN.dispatch,
+            deferred: None,
+        }),
+        linkers: &[],
+        stand_in: None,
+        native_gfm: Some(tables),
+    };
+    let roots = document.arena.children(document.root);
+    let stack = &mut scratch.stack;
+    stack.clear();
+    stack.reserve(roots.len() + 64);
+    stack.extend(roots.iter().rev().map(|child| Step::Block(*child, false)));
+    while let Some(step) = stack.pop() {
+        renderer.run(step, stack);
+    }
+    *out = renderer.out;
+}
+
 fn render_into<'a>(
     document: &'a crate::parser::Document<'_>,
     options: &crate::extension::Options,
@@ -167,6 +229,8 @@ fn render_into<'a>(
         fused,
         linkers: &prepared.linkers,
         stand_in: None,
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        native_gfm: None,
     };
     let roots = document.arena.children(document.root);
     let stack = &mut scratch.stack;
@@ -409,6 +473,10 @@ pub(crate) struct Renderer<'a> {
     /// the inline scan get for its place, made when the first such node
     /// renders (decision 0092).
     pub(crate) stand_in: Option<(Arena<'static>, NodeId)>,
+    /// On the native GFM one-call fast path, the flat-slice tables and
+    /// tasklist item states built during block parsing (decision 0097).
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    pub(crate) native_gfm: Option<&'a crate::native_gfm::TableStore>,
 }
 
 /// The extension kinds a render found last, each by the address and
@@ -488,6 +556,23 @@ impl<'a> Renderer<'a> {
             }
         }
         if self.filters.is_empty() {
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            if self.native_gfm.is_some() {
+                let bytes = literal.as_bytes();
+                let mut start = 0;
+                while start < bytes.len() {
+                    let at = crate::scan::find_any(bytes, start, *b"<");
+                    if at == bytes.len() {
+                        self.out.push_str(&literal[start..]);
+                        break;
+                    }
+                    self.out.push_str(&literal[start..at]);
+                    let allowed = crate::native_gfm::tagfilter_allows(&bytes[at..]);
+                    self.out.push_str(if allowed { "<" } else { "&lt;" });
+                    start = at + 1;
+                }
+                return;
+            }
             self.out.push_str(literal);
             return;
         }
@@ -1155,6 +1240,13 @@ impl<'a> Renderer<'a> {
                 self.out.push_str("<hr />\n");
             }
             Node::Paragraph => {
+                #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                if let Some(tables) = self.native_gfm {
+                    if let Some(table) = tables.table_for(id).copied() {
+                        self.render_native_table(tables, table);
+                        return;
+                    }
+                }
                 if !tight {
                     self.cr();
                     self.out.push_str("<p>");
@@ -1255,7 +1347,15 @@ impl<'a> Renderer<'a> {
             // the item falls back to its built-in rendering.
         }
         self.cr();
-        self.out.push_str("<li>");
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        let open_tag = match self.native_gfm.map_or(0, |tables| tables.task_state(id)) {
+            1 => "<li><input type=\"checkbox\" disabled=\"\" /> ",
+            2 => "<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> ",
+            _ => "<li>",
+        };
+        #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+        let open_tag = "<li>";
+        self.out.push_str(open_tag);
         stack.push(Step::Static("</li>\n"));
         self.push_children(id, tight, stack);
     }
@@ -1361,6 +1461,98 @@ impl<'a> Renderer<'a> {
         self.out.push_str("\" />");
     }
 
+    /// Streams one native GFM table directly from `tables` into `self.out`
+    /// with zero per-row or per-cell allocations (decision 0097).
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn render_native_table(
+        &mut self,
+        tables: &'a crate::native_gfm::TableStore,
+        table: crate::native_gfm::NativeTable,
+    ) {
+        const TH_OPEN: [&str; 4] = [
+            "<th>",
+            "<th align=\"left\">",
+            "<th align=\"center\">",
+            "<th align=\"right\">",
+        ];
+        const TD_OPEN: [&str; 4] = [
+            "<td>",
+            "<td align=\"left\">",
+            "<td align=\"center\">",
+            "<td align=\"right\">",
+        ];
+        const TD_EMPTY: [&str; 4] = [
+            "<td></td>",
+            "<td align=\"left\"></td>",
+            "<td align=\"center\"></td>",
+            "<td align=\"right\"></td>",
+        ];
+
+        let Some(fused) = self.fused.take() else {
+            return;
+        };
+        let columns = table.columns as usize;
+        let row_start = table.row_start as usize;
+        let row_len = table.row_len as usize;
+
+        self.cr();
+        self.out.push_str("<table>\n<thead>\n<tr>\n");
+        let head = tables.rows[row_start];
+        let head_start = head.cell_start as usize;
+        let head_len = (head.cell_len as usize).min(columns);
+        for col in 0..columns {
+            if col > 0 {
+                self.out.push('\n');
+            }
+            self.out.push_str(TH_OPEN[tables.align_of(&table, col)]);
+            if col < head_len {
+                let text = tables.cell_str(self.source, tables.cells[head_start + col]);
+                crate::inline::render_inlines_native_gfm(
+                    fused.session,
+                    text,
+                    fused.link_defs,
+                    self,
+                );
+            }
+            self.out.push_str("</th>");
+        }
+        self.out.push_str("\n</tr>\n</thead>");
+        if row_len > 1 {
+            self.out.push_str("\n<tbody>");
+            for r in 1..row_len {
+                let row = tables.rows[row_start + r];
+                let cell_start = row.cell_start as usize;
+                let actual = (row.cell_len as usize).min(columns);
+                self.out.push_str("\n<tr>\n");
+                for col in 0..actual {
+                    if col > 0 {
+                        self.out.push('\n');
+                    }
+                    self.out.push_str(TD_OPEN[tables.align_of(&table, col)]);
+                    let text = tables.cell_str(self.source, tables.cells[cell_start + col]);
+                    crate::inline::render_inlines_native_gfm(
+                        fused.session,
+                        text,
+                        fused.link_defs,
+                        self,
+                    );
+                    self.out.push_str("</td>");
+                }
+                for col in actual..columns {
+                    if col > 0 {
+                        self.out.push('\n');
+                    }
+                    self.out.push_str(TD_EMPTY[tables.align_of(&table, col)]);
+                }
+                self.out.push_str("\n</tr>");
+            }
+            self.out.push_str("\n</tbody>\n</table>\n");
+        } else {
+            self.out.push_str("\n</table>\n");
+        }
+        self.fused = Some(fused);
+    }
+
     /// Renders a leaf block's inline content: its inline nodes, or on
     /// the one-call HTML path its text, parsed as it renders.
     fn leaf_inlines(&mut self, id: NodeId, stack: &mut Vec<Step>) {
@@ -1388,6 +1580,12 @@ impl<'a> Renderer<'a> {
             }
         };
         let mut marked = false;
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        if self.native_gfm.is_some() {
+            crate::inline::render_inlines_native_gfm(fused.session, text, fused.link_defs, self);
+            self.fused = Some(fused);
+            return;
+        }
         let links_text = !self.linkers.is_empty();
         match crate::inline::plain_run(text, fused.dispatch, &mut marked) {
             Some(len) if marked && links_text => self.linked_text(&text[..len]),
@@ -1591,6 +1789,19 @@ impl crate::inline::InlineSink for Renderer<'_> {
         escape_html_into(&mut self.out, text);
     }
 
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[inline]
+    fn plain_text(&mut self, text: &str) {
+        debug_assert!(
+            !text
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'&' | b'<' | b'>' | b'"')),
+            "plain_text called with HTML-special byte in {text:?}"
+        );
+        self.out.push_str(text);
+    }
+
     fn code(&mut self, text: &str) {
         self.code_span(text);
     }
@@ -1621,6 +1832,28 @@ impl crate::inline::InlineSink for Renderer<'_> {
 
     fn strong_close(&mut self) {
         self.out.push_str("</strong>");
+    }
+
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn strike_open(&mut self) {
+        self.out.push_str("<del>");
+    }
+
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn strike_close(&mut self) {
+        self.out.push_str("</del>");
+    }
+
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn email_link(&mut self, addr: &str, auto_mailto: bool) {
+        self.out.push_str("<a href=\"");
+        if auto_mailto {
+            self.out.push_str("mailto:");
+        }
+        escape_href_into(&mut self.out, addr);
+        self.out.push_str("\">");
+        escape_html_into(&mut self.out, addr);
+        self.out.push_str("</a>");
     }
 
     fn link_open(&mut self, link: &crate::node::LinkData<'_>) {
@@ -1865,7 +2098,7 @@ pub fn escape_html(text: &str) -> String {
 /// parser trims the string by. A character reference can stand for a
 /// line ending or a form feed, which HTML reads as the end of a class
 /// name, so the word ends there and not only at a space or a tab.
-fn language_word(info: &str) -> &str {
+pub(crate) fn language_word(info: &str) -> &str {
     let end = info
         .bytes()
         .position(|byte| matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r'))

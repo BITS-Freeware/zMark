@@ -836,3 +836,325 @@ fn entity_encoded_email_autolinks_match_tree_path() {
     }
     assert_same(&inputs, &options);
 }
+
+#[test]
+fn native_gfm_promotion_predicate_and_heavy_workloads() {
+    use zmark_core::extension::CodeHighlighter;
+
+    struct DummyHighlighter;
+    impl CodeHighlighter for DummyHighlighter {
+        fn highlight(&self, code: &str, _lang: &str) -> Option<String> {
+            Some(format!("<b>{code}</b>"))
+        }
+    }
+
+    struct SpoofTables;
+    impl Extension for SpoofTables {
+        fn name(&self) -> &str {
+            "tables"
+        }
+        fn inline_from_scan(&self) -> bool {
+            true
+        }
+    }
+
+    /// Wraps the canonical `tables()` extension and forwards all public
+    /// metadata hooks — including `native_gfm_token()` — while omitting
+    /// table parsing hooks. Non-delegable receiver-bound identity
+    /// verification must reject promotion and preserve the wrapper's
+    /// non-table output.
+    struct SpoofDelegateTables(Arc<dyn Extension>);
+    impl Extension for SpoofDelegateTables {
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken> {
+            self.0.native_gfm_token()
+        }
+        fn name(&self) -> &str {
+            self.0.name()
+        }
+        fn kinds(&self) -> Vec<zmark_core::extension::KindDecl> {
+            self.0.kinds()
+        }
+        fn block_start_bytes(&self) -> Option<&[u8]> {
+            self.0.block_start_bytes()
+        }
+        fn inline_from_scan(&self) -> bool {
+            self.0.inline_from_scan()
+        }
+        fn stream_kinds(&self) -> Vec<String> {
+            self.0.stream_kinds()
+        }
+        fn incremental(&self) -> zmark_core::extension::Incremental {
+            self.0.incremental()
+        }
+    }
+
+    let sample = "| h1 | h2 | h3 | h4 |\n| --- | :--- | :---: | ---: |\n| ~~strike~~ | a&#64;example.com | www.example.com | <script>x</script> |\n| a\\|b | a\\\\|b | |\n\n- [ ] open\n- [x] done\n- [ ] [x] quirky\n\n> - [x] quoted\n";
+
+    // 1. Canonical GFM via `by_name("gfm")` and via individual constructors.
+    let mut manual = Options::new();
+    manual
+        .extension(zmark_ext::tables())
+        .extension(zmark_ext::strikethrough())
+        .extension(zmark_ext::autolink())
+        .extension(zmark_ext::tasklist())
+        .extension(zmark_ext::tagfilter());
+
+    let mut session = Session::new();
+    for options in [gfm(), manual] {
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        let before = session.native_gfm_call_count();
+        let html = session.to_html(sample, &options).expect("no limit");
+        assert_eq!(html, tree_html(sample, &options));
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        assert!(
+            session.native_gfm_call_count() > before,
+            "canonical GFM must execute the promoted native path"
+        );
+    }
+
+    // 2. Non-canonical registries must NOT activate the native path, yet
+    // still match the tree path byte for byte.
+    let mut reordered = Options::new();
+    reordered
+        .extension(zmark_ext::strikethrough())
+        .extension(zmark_ext::tables())
+        .extension(zmark_ext::autolink())
+        .extension(zmark_ext::tasklist())
+        .extension(zmark_ext::tagfilter());
+
+    let mut subset = Options::new();
+    subset
+        .extension(zmark_ext::tables())
+        .extension(zmark_ext::strikethrough())
+        .extension(zmark_ext::autolink())
+        .extension(zmark_ext::tasklist());
+
+    let mut duplicate = gfm();
+    duplicate.extension(zmark_ext::tagfilter());
+
+    let mut spoofed = Options::new();
+    spoofed
+        .extension(Arc::new(SpoofTables))
+        .extension(zmark_ext::strikethrough())
+        .extension(zmark_ext::autolink())
+        .extension(zmark_ext::tasklist())
+        .extension(zmark_ext::tagfilter());
+
+    let mut spoof_delegate = Options::new();
+    spoof_delegate
+        .extension(Arc::new(SpoofDelegateTables(zmark_ext::tables())))
+        .extension(zmark_ext::strikethrough())
+        .extension(zmark_ext::autolink())
+        .extension(zmark_ext::tasklist())
+        .extension(zmark_ext::tagfilter());
+
+    let mut concrete_struct = Options::new();
+    concrete_struct
+        .extension(Arc::new(zmark_ext::tables::Tables))
+        .extension(zmark_ext::strikethrough())
+        .extension(zmark_ext::autolink())
+        .extension(zmark_ext::tasklist())
+        .extension(zmark_ext::tagfilter());
+
+    let mut all = Options::new();
+    for ext in zmark_ext::by_name("all").expect("all") {
+        all.extension(ext);
+    }
+
+    // Adding a highlighter AFTER `Prepared` is already warmed must still
+    // bypass the native path and invoke the highlighter.
+    let mut highlighted = gfm();
+    let _ = session.to_html("warm\n", &highlighted).expect("warm");
+    highlighted.highlighter(Arc::new(DummyHighlighter));
+
+    let mut ref_memo = gfm();
+    ref_memo.reference_code_span_memo(true);
+
+    for (label, opts) in [
+        ("reordered", reordered),
+        ("subset", subset),
+        ("duplicate", duplicate),
+        ("spoofed", spoofed),
+        ("spoof_delegate", spoof_delegate),
+        ("concrete_struct", concrete_struct),
+        ("all", all),
+        ("highlighted", highlighted),
+        ("ref_memo", ref_memo),
+    ] {
+        let doc = "```rust\nlet x = 1;\n```\n\n| a |\n| - |\n| ~~b~~ |\n";
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        let before = session.native_gfm_call_count();
+        let html = session.to_html(doc, &opts).expect("no limit");
+        assert_eq!(html, tree_html(doc, &opts), "{label}");
+        if label == "spoof_delegate" {
+            assert!(
+                !html.contains("<table>"),
+                "delegating spoof wrapper must run its own non-table behavior: {html:?}"
+            );
+        }
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        assert_eq!(
+            session.native_gfm_call_count(),
+            before,
+            "{label} must not activate native GFM"
+        );
+    }
+
+    // 3. Limits (`max_input_bytes`, `max_nesting`, `Options::safe()`) and
+    // table padding-cap boundary (`padded > padding_limit(bytes)`).
+    let mut capped = gfm();
+    capped.max_input_bytes(5);
+    assert!(session.to_html("123456", &capped).is_err());
+
+    let mut safe_gfm = Options::safe();
+    for ext in zmark_ext::by_name("gfm").expect("gfm") {
+        safe_gfm.extension(ext);
+    }
+    let deep_nested = format!(
+        "{}| a |\n{}| - |\n{}| b |\n",
+        "> ".repeat(40),
+        "> ".repeat(40),
+        "> ".repeat(40)
+    );
+    assert_eq!(
+        session.to_html(&deep_nested, &safe_gfm).expect("ok"),
+        tree_html(&deep_nested, &safe_gfm)
+    );
+
+    // Table padding-cap edge case: 200 columns over 100 one-cell rows
+    // exceeds `PADDING_FLOOR` (16,384) and triggers table close mid-input.
+    let cols = 200usize;
+    let mut padded_table = String::new();
+    for i in 0..cols {
+        padded_table.push_str(&format!("| h{i} "));
+    }
+    padded_table.push_str("|\n");
+    for _ in 0..cols {
+        padded_table.push_str("| - ");
+    }
+    padded_table.push_str("|\n");
+    for i in 0..100 {
+        padded_table.push_str(&format!("| r{i} |\n"));
+    }
+    assert_eq!(
+        session.to_html(&padded_table, &safe_gfm).expect("ok"),
+        tree_html(&padded_table, &safe_gfm)
+    );
+
+    // 4. Synthetic `tables_64k`, `prose_64k`, and `gfm_mark_100pct` parity.
+    let mut tables_64k =
+        String::from("| col0 | col1 | col2 | col3 |\n| --- | :--- | :---: | ---: |\n");
+    while tables_64k.len() < 64 * 1024 {
+        tables_64k.push_str("| alpha | beta\\|gamma | *emph* | a@example.com |\n");
+    }
+    let mut prose_64k = String::new();
+    while prose_64k.len() < 64 * 1024 {
+        prose_64k.push_str("Writing words with w and colons: wvw, what, when, where, why: see https://example.com/a and www.example.com.\n\n");
+    }
+    let mut gfm_mark_100pct = String::new();
+    while gfm_mark_100pct.len() < 32 * 1024 {
+        gfm_mark_100pct.push_str("Contact alice@example.com or a&#64;example.com with ~~deleted~~ and ~single~ and [skip@example.com](/u) and ![alt@example.com](/i.png).\n\n");
+    }
+    let opts = gfm();
+    for (name, doc) in [
+        ("tables_64k", &tables_64k),
+        ("prose_64k", &prose_64k),
+        ("gfm_mark_100pct", &gfm_mark_100pct),
+    ] {
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        let before = session.native_gfm_call_count();
+        let html = session.to_html(doc, &opts).expect("ok");
+        assert_eq!(html, tree_html(doc, &opts), "{name}");
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        assert!(session.native_gfm_call_count() > before, "{name}");
+    }
+}
+
+#[test]
+fn native_gfm_matches_pr61_link_and_info_string_and_mixed_m31_autolink() {
+    // PR #61 behavior fixes: link-in-link-after-bracket and
+    // info-string-word-ends-at-any-whitespace.
+    let inputs = strings(&[
+        "[[a](b)[x]](c)\n",
+        "[[a](b)[x]][r]\n\n[r]: /c\n",
+        "```a&#10;b\ncode\n```\n",
+        "```a&#12;b\ncode\n```\n",
+        "```a\x0Cb\ncode\n```\n",
+        "```a&NewLine;b\ncode\n```\n",
+        "| h |\n| - |\n| [[a](b)[x]](c) |\n",
+    ]);
+    let options = gfm();
+    assert_same(&inputs, &options);
+    assert_eq!(
+        tree_html("[[a](b)[x]](c)\n", &options),
+        "<p>[<a href=\"b\">a</a>[x]](c)</p>\n"
+    );
+    assert_eq!(
+        tree_html("```a&#10;b\ncode\n```\n", &options),
+        "<pre><code class=\"language-a\">code\n</code></pre>\n"
+    );
+
+    // Mixed M31-eligible registry (gfm + highlight): CanonicalAutolink must
+    // still advertise link_from_scan() / text_links() cleanly.
+    let mut mixed = gfm();
+    for ext in zmark_ext::by_name("highlight").expect("highlight built-in") {
+        mixed.extension(ext);
+    }
+    let mixed_inputs = strings(&[
+        "contact alice@example.com and ==marked== ~~strike~~\n",
+        "entity alice&#64;example.com and ==marked==\n",
+        "www.example.com and https://example.com/a\n",
+        "| a | b |\n| - | - |\n| alice@example.com | ==hi== |\n",
+    ]);
+    assert_same(&mixed_inputs, &mixed);
+}
+
+#[test]
+fn clean_cell_intraword_underscore_simple_leaf_and_swar_table_edge_cases() {
+    let mut inputs = strings(&[
+        // Intraword ASCII underscores (short < 16 B and long >= 16 B) vs flanking underscores.
+        "mod_0_0\n\nregion_0_0\n\nfoo__bar\n\na_b_c_d_e_f_g_h_i_j_k_l_m\n",
+        "_foo_\n\na_b_\n\n_a_b\n\na_ b_\n\na._b_c\n\ncaf\u{e9}_bar_baz\n\n_a_b_c_d_e_f_g_h_i_\n",
+        "a_b *c*\n\na_b ~~c~~\n\na_b@example.com\n\na_b www.example.com\n\na_b > c\n\na_b \"q\"\n",
+        // Whole-leaf single-construct fast paths (code spans, emphasis, strong, strike, links).
+        "`mod_0_0`\n\n` a `\n\n`  `\n\n`a < b & c > \"d\"`\n\n``a``\n\n`a` `b`\n\n`a\nb`\n\n`alice@example.com`\n",
+        "*active*\n\n**bold**\n\n~~gone~~\n\n*a_b*\n\n*a > b*\n\n*a \"b\"*\n\n*a* *b*\n\n***both***\n\n~~~triple~~~\n",
+        "* a *\n\n*alice@example.com*\n\n*www.example.com*\n\n*https://example.com*\n\n**a*b**\n",
+        "[ref](https://example.com/t0/r0)\n\n[]()\n\n[a]()\n\n[](https://example.com)\n\n[a_b](/u)\n\n[a > \"b\"](/u)\n",
+        "[alice@example.com](https://example.com)\n\n[www.example.com](https://example.com)\n\n[a&#64;example.com](https://example.com)\n",
+        "[x](javascript:alert(1))\n\n[x](data:text/html,hi)\n\n[x](data:image/png;base64,AA)\n",
+        "[x](/a'b)\n\n[x](/a&amp;b)\n\n[x](/a(b)c)\n\n[x](<a b>)\n\n[x](/a \"title\")\n\n[a](b) [c](d)\n\n[*em*](/u)\n",
+        // Table cell edge cases: intraword `_`, single-construct cells, trailing \x0B/\x0C,
+        // empty cells, escaped pipes across 8/16/64-byte boundaries, and 16-byte row-end regression.
+        "| h1 | h2 | h3 | h4 | h5 | h6 |\n|:---|:---:|---:|---:|:---|:---|\n\
+         | mod_0_0 | `mod_0_0` | *active* | **strong** | ~~gone~~ | [ref](https://example.com/r0) |\n\
+         | _emph_ | a_b_ | [alice@example.com](/u) | a > \"b\" | a&#64;example.com | region_0_0\x0B |\n\
+         | a\\|b | c\\\\|d | \\|lead | trail\\| | | |\n\
+         |\x0Bfoo|\x0Cbar| baz\x0C | qux\x0B | | |\n",
+        " <plaintext>a | b\n-|-\n",
+        "| | | | | | |\n|-|-|-|-|-|-|\n| | | | | | |\n",
+        "para line 1\n| a | b |\n| - | - |\n| c | d |\n",
+        "| a | b |   \n| - | - |\n| x | y |   \n",
+    ]);
+
+    // Sweep escaped pipes and row lengths across every 8-, 16-, and 64-byte chunk boundary.
+    for pad in [
+        0usize, 1, 5, 6, 7, 8, 9, 14, 15, 16, 17, 31, 32, 62, 63, 64, 65, 80,
+    ] {
+        let prefix = "a".repeat(pad);
+        inputs.push(format!(
+            "| h0 | h1 |\n| - | - |\n| {prefix}\\|tail | {prefix} |\n"
+        ));
+        inputs.push(format!(
+            "| h0 | h1 |\n| - | - |\n| {prefix}\\\\|tail | {prefix}_x |\n"
+        ));
+        inputs.push(format!("{prefix} | b\n-|-\n{prefix} | d\n"));
+    }
+
+    for policy in [RawHtml::Allow, RawHtml::Escape, RawHtml::Omit] {
+        let mut opts = gfm();
+        opts.raw_html(policy);
+        assert_same(&inputs, &opts);
+    }
+}
