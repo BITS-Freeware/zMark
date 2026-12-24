@@ -1182,8 +1182,7 @@ impl<'a> Renderer<'a> {
                         if !info.starts_with("language-") {
                             self.out.push_str("language-");
                         }
-                        let word_end = info.find([' ', '\t']).unwrap_or(info.len());
-                        escape_html_into(&mut self.out, &info[..word_end]);
+                        escape_html_into(&mut self.out, language_word(info));
                         self.out.push('"');
                     }
                 }
@@ -1198,10 +1197,7 @@ impl<'a> Renderer<'a> {
                     .highlight_limit
                     .is_none_or(|limit| data.literal.len() <= limit);
                 let highlighted = if data.fenced && within_budget {
-                    let language = data.info.as_ref().map(|info| {
-                        let word_end = info.find([' ', '\t']).unwrap_or(info.len());
-                        &info[..word_end]
-                    });
+                    let language = data.info.as_ref().map(|info| language_word(info));
                     match (&self.highlighter, language) {
                         (Some(hook), Some(language)) if !language.is_empty() => {
                             hook.highlight(&data.literal, language)
@@ -1862,6 +1858,19 @@ pub fn escape_html(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     escape_html_into(&mut out, text);
     out
+}
+
+/// The language of a code block: its info string up to the first
+/// whitespace, which is the reference's whitespace and the one the
+/// parser trims the string by. A character reference can stand for a
+/// line ending or a form feed, which HTML reads as the end of a class
+/// name, so the word ends there and not only at a space or a tab.
+fn language_word(info: &str) -> &str {
+    let end = info
+        .bytes()
+        .position(|byte| matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r'))
+        .unwrap_or(info.len());
+    &info[..end]
 }
 
 /// Appends `text` to `out` with `&`, `<`, `>` and `"` escaped, as
