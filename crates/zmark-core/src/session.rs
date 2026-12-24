@@ -36,6 +36,10 @@ pub struct Session {
     parse: crate::parser::Scratch,
     render: crate::basic_html::Scratch,
     out: String,
+    /// Whether the session converts one document and ends, as the
+    /// one-off [`to_html`] uses it: what that document leaves is
+    /// dropped, where a session keeps it for the next one.
+    one_off: bool,
 }
 
 impl std::fmt::Debug for Session {
@@ -58,6 +62,7 @@ impl Session {
             parse: crate::parser::Scratch::default(),
             render: crate::basic_html::Scratch::default(),
             out: String::new(),
+            one_off: false,
         }
     }
 
@@ -142,7 +147,7 @@ impl Session {
                         parsing: &parsing,
                         inline: &mut *inline,
                         join,
-                        deferred: some_in_tree.then_some(deferred),
+                        deferred: deferred.filter(|_| some_in_tree),
                     },
                 );
                 // The tree's leaves took from the reference budget
@@ -151,17 +156,28 @@ impl Session {
                 // order, and the HTML is a parse's; otherwise the
                 // document goes through the tree.
                 let capped = some_in_tree && inline.reference_expansion().is_none();
-                self.recycle(document);
                 if !capped {
+                    self.finish(document);
                     return Ok(&self.out);
                 }
+                self.recycle(document);
             }
         }
         let document = self.try_parse(src, options)?;
         self.out.clear();
         crate::basic_html::render_reusing(&document, options, &mut self.render, &mut self.out);
-        self.recycle(document);
+        self.finish(document);
         Ok(&self.out)
+    }
+
+    /// Ends with a converted document: recycles it, or in a one-off
+    /// session, which keeps nothing for a next document, drops it.
+    fn finish(&mut self, document: Document<'_>) {
+        if self.one_off {
+            drop(document);
+        } else {
+            self.recycle(document);
+        }
     }
 }
 
@@ -186,7 +202,10 @@ impl Session {
 /// [`InputTooLarge`] when the source is longer than the options' input
 /// limit; nothing is parsed then.
 pub fn to_html(src: &str, options: &Options) -> Result<String, InputTooLarge> {
-    let mut session = Session::new();
+    let mut session = Session {
+        one_off: true,
+        ..Session::new()
+    };
     session.to_html(src, options)?;
     Ok(session.out)
 }

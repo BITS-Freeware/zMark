@@ -583,6 +583,10 @@ pub(crate) struct Scratch {
     /// The leaf blocks the last one-call parse with extensions left for
     /// the renderer to scan, one bit per node id (decision 0089).
     deferred: Vec<u64>,
+    /// Whether the last one-call parse left every leaf block for the
+    /// renderer to scan, which `deferred` then does not list (decision
+    /// 0097).
+    every_leaf_deferred: bool,
     /// Whether the last one-call parse left leaves to the scan that an
     /// extension linking from the scan would have had to meet in the
     /// tree: its pass, given no marked leaves, reads every text node,
@@ -592,12 +596,17 @@ pub(crate) struct Scratch {
 
 impl Scratch {
     /// The inline parser's buffers, the join buffer, and the leaves left
-    /// to scan, for the one-call HTML path to parse each leaf's inline
-    /// content as it renders it.
+    /// to scan, `None` when they are all of them, for the one-call HTML
+    /// path to parse each leaf's inline content as it renders it.
     pub(crate) fn inline_parts(
         &mut self,
-    ) -> (&mut crate::inline::InlineSession, &mut String, &[u64]) {
-        (&mut self.inline, &mut self.join, &self.deferred)
+    ) -> (
+        &mut crate::inline::InlineSession,
+        &mut String,
+        Option<&[u64]>,
+    ) {
+        let deferred = (!self.every_leaf_deferred).then_some(self.deferred.as_slice());
+        (&mut self.inline, &mut self.join, deferred)
     }
 
     /// The last parse's marked leaf blocks, when it vouches for them
@@ -608,7 +617,7 @@ impl Scratch {
 
     /// Whether the last one-call parse left any leaf to the scan.
     fn defers_any(&self) -> bool {
-        self.deferred.iter().any(|&word| word != 0)
+        self.every_leaf_deferred || self.deferred.iter().any(|&word| word != 0)
     }
 
     /// Whether the last one-call parse's document must go through the
@@ -944,13 +953,8 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             Some(map) => SpanMap::Anchors(map),
             None => SpanMap::Linear(frame.start_offset),
         };
-        self.parser.arena.set_kind(
-            frame.id,
-            Node::Extension(Box::new(crate::extension::ExtNode {
-                kind,
-                attrs: Vec::new(),
-            })),
-        );
+        let node = self.parser.arena.extension_node(kind, Vec::new());
+        self.parser.arena.set_kind(frame.id, node);
         if pre_len > text.len() {
             pre_len = 0;
         }
@@ -1048,13 +1052,10 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         // the containers it is in.
         let start = self.line_start_offset();
         let parent = self.parser.open.last().unwrap().id;
-        let id = self.parser.arena.alloc(
-            Node::Extension(Box::new(crate::extension::ExtNode {
-                kind,
-                attrs: Vec::new(),
-            })),
-            Span::empty(start),
-        );
+        let id = self
+            .parser
+            .arena
+            .alloc_extension(kind, Vec::new(), Span::empty(start));
         self.parser.arena.push_child(parent, id);
         self.parser.extension_frames.push(self.parser.open.len());
         self.parser.open.push(Frame {
@@ -1180,14 +1181,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // The byte order mark, when one preceded the opener,
                 // is not part of the prologue's own text.
                 let raw = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-                let node = self.arena.alloc(
-                    crate::node::Node::Extension(Box::new(crate::extension::ExtNode {
-                        kind: crate::extension::Name::from_static("front_matter"),
-                        attrs: vec![(
-                            crate::extension::Name::from_static("source"),
-                            crate::extension::AttrValue::Str(raw.to_owned()),
-                        )],
-                    })),
+                let node = self.arena.alloc_extension(
+                    crate::extension::Name::from_static("front_matter"),
+                    vec![(
+                        crate::extension::Name::from_static("source"),
+                        crate::extension::AttrValue::Str(raw.to_owned()),
+                    )],
                     crate::span::Span::new(0, end),
                 );
                 self.arena.insert_child(self.open[0].id, 0, node);
@@ -1280,6 +1279,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // the budget and memo rule a parse here would have set.
                 scratch.inline.begin_parse(self.src.len());
                 scratch.inline.reference_memo = self.reference_code_span_memo;
+            }
+            (true, Some(_), Some(tree_bytes)) if prepared.scans_every_leaf => {
+                // No byte sends a leaf through the tree, so each leaf
+                // parses as it renders, as with no extensions, unless a
+                // hook built one the scan cannot read (decision 0097).
+                scratch.inline.begin_parse(self.src.len());
+                scratch.inline.reference_memo = self.reference_code_span_memo;
+                self.defer_every_leaf(root, scratch, tree_bytes);
             }
             (true, Some(_), Some(tree_bytes)) => {
                 // The leaves that need the tree parse here; the others
@@ -2426,6 +2433,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch: &mut Scratch,
         scan: Option<&crate::prepared::TreeBytes>,
     ) {
+        scratch.every_leaf_deferred = false;
         let session = &mut scratch.inline;
         // The extensions' dispatch tables belong to this parse's options.
         session.begin_parse(self.src.len());
@@ -2567,6 +2575,49 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
         }
         scratch.marks_vouched = vouched;
+    }
+
+    /// Leaves every leaf block's inline content for the one-call
+    /// renderer to scan, as [`Self::parse_all_inlines`] does with a scan
+    /// whose bytes send no leaf through the tree, in one pass over the
+    /// arena in place of its walk (decision 0097). The block parser
+    /// builds leaves that hold only text, and text only in leaves; when
+    /// no extension's block hook claimed a node, put anything but text
+    /// in a leaf, or put text with a mark outside every leaf, no leaf
+    /// parses, none is marked, and the marks are vouched for. Otherwise
+    /// the walk runs.
+    fn defer_every_leaf(
+        &mut self,
+        root: NodeId,
+        scratch: &mut Scratch,
+        tree_bytes: &crate::prepared::TreeBytes,
+    ) {
+        let prepared = self.prepared;
+        let dispatch = &prepared.dispatch;
+        let arena = &self.arena;
+        let is_leaf = |id: NodeId| match arena.kind(id) {
+            Node::Paragraph | Node::Heading(_) => true,
+            Node::Extension(ext) => prepared.is_inline_kind(&ext.kind),
+            _ => false,
+        };
+        // A node in no child list is in no document: the walk would
+        // not reach it. Text whose parent is in none is taken as out of
+        // every leaf, which at worst runs the walk for nothing.
+        let built = !arena.claims_any()
+            && arena.parents().all(|(kind, parent)| match (kind, parent) {
+                (_, None) => true,
+                (Node::Text(text), Some(parent)) => {
+                    is_leaf(parent) || !dispatch.holds_mark(text.as_bytes())
+                }
+                (_, Some(parent)) => !is_leaf(parent),
+            });
+        if !built {
+            self.parse_all_inlines(root, scratch, Some(tree_bytes));
+            return;
+        }
+        scratch.every_leaf_deferred = true;
+        scratch.marked.clear();
+        scratch.marks_vouched = dispatch.marking;
     }
 
     /// Converts the open paragraph into a setext heading of `level`, first

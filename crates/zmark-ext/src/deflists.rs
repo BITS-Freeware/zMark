@@ -306,13 +306,9 @@ impl Extension for DescriptionLists {
                 Node::Paragraph => {
                     // The term keeps the paragraph's span, which may
                     // sit before a blank line ahead of the marker.
-                    let term = arena.alloc(
-                        Node::Extension(Box::new(ExtNode {
-                            kind: Name::from_static(KIND_TERM),
-                            attrs: Vec::new(),
-                        })),
-                        arena.span(prev),
-                    );
+                    let span = arena.span(prev);
+                    let term =
+                        arena.alloc_extension(Name::from_static(KIND_TERM), Vec::new(), span);
                     let mut moved = Vec::new();
                     while let Some(child) = arena.pop_child(prev) {
                         moved.push(child);
@@ -340,15 +336,13 @@ impl Extension for DescriptionLists {
 
         // The item's definition blocks gather under one definition
         // node, tight or loose by how the item began.
-        let details = arena.alloc(
-            Node::Extension(Box::new(ExtNode {
-                kind: Name::from_static(if tight {
-                    KIND_DETAILS
-                } else {
-                    KIND_DETAILS_LOOSE
-                }),
-                attrs: Vec::new(),
-            })),
+        let details = arena.alloc_extension(
+            Name::from_static(if tight {
+                KIND_DETAILS
+            } else {
+                KIND_DETAILS_LOOSE
+            }),
+            Vec::new(),
             Span::new(start, ctx.end_offset),
         );
         let mut moved = Vec::new();
@@ -389,13 +383,7 @@ impl Extension for DescriptionLists {
             arena.push_child(list, item);
             arena.extend_span(list, item_span);
         } else {
-            let list = arena.alloc(
-                Node::Extension(Box::new(ExtNode {
-                    kind: Name::from_static(KIND_LIST),
-                    attrs: Vec::new(),
-                })),
-                item_span,
-            );
+            let list = arena.alloc_extension(Name::from_static(KIND_LIST), Vec::new(), item_span);
             arena.insert_child(parent, index, list);
             arena.remove_child(parent, index + 1);
             arena.push_child(list, item);

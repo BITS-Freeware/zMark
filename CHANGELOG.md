@@ -10,6 +10,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Arena::extension_node` and `Arena::alloc_extension` (decision 0097)
+  make an extension node. In a session they take the storage of one an
+  earlier document dropped instead of allocating; the built-in
+  extensions make their nodes with them.
 - `Extension::link_from_scan`, `Extension::text_links` and `TextLink`
   (decision 0092): an extension whose pass over a leaf's text only
   links stretches of it says so, and finds the links in each run of
@@ -230,6 +234,15 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Less work for each leaf block and table cell (decision 0097). With
+  GFM, one-call HTML no longer walks the tree to find the leaves the
+  scan renders when one pass over the nodes shows that it renders them
+  all; table rows scan into one list of cells; a session reuses its
+  extension nodes' storage; and each leaf's inline parse works in the
+  session's buffers in place instead of moving them out and back.
+  Output is unchanged. Through a session, a 256 KiB README document
+  takes 4.4% fewer instructions with GFM and 1.3% fewer in CommonMark,
+  and a 3,000-row table 15.5% fewer.
 - One-call HTML with GFM renders strikethrough and email addresses
   straight from the inline scan (decision 0092): an extension's nodes
   stream from the scan when every kind it declares streams, holds

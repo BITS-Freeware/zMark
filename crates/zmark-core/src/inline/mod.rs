@@ -264,12 +264,12 @@ struct Parser<'defs, 'a, 'ext> {
     /// The fields of the pool's link cells, by the number each cell
     /// holds.
     links: Vec<crate::node::LinkData<'a>>,
-    /// The text of the pool's owned text cells, each a range of it (see
-    /// [`Txt::Owned`]).
-    owned: String,
-    /// The nodes of the pool's extension cells, by the number each cell
-    /// holds; a node leaves when its cell is attached.
-    exts: Vec<Option<Box<crate::extension::ExtNode>>>,
+    /// The session whose buffers this parse works in, in place: the
+    /// owned text and extension nodes of the pool's cells, the
+    /// delimiter and bracket stacks, the backtick memo and the label
+    /// buffer, which borrow nothing from the text, so they stay where
+    /// they are rather than move out for each leaf block and back.
+    session: &'defs mut InlineSession,
     /// Whether any cell was made outside the output list: a container
     /// or a child of one. Until then the pool is one flat list, and
     /// no container's range needs widening over its children.
@@ -277,8 +277,6 @@ struct Parser<'defs, 'a, 'ext> {
     /// The first and last nodes of the output list.
     head: Option<u32>,
     tail: Option<u32>,
-    delims: DelimList,
-    brackets: Vec<Bracket>,
     /// How many brackets, from the bottom of the stack, stand before a
     /// link that has closed. None of them opens a link again, because
     /// no link holds another at any depth; an image bracket among them
@@ -297,32 +295,16 @@ struct Parser<'defs, 'a, 'ext> {
     extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
     /// The extensions' trigger and skip bytes, built once per parse.
     dispatch: &'defs Dispatch,
-    /// The furthest position of each length of backtick run seen while
-    /// scanning for code-span closers, as in the reference parser's memo
-    /// table (which keeps the latest instead; see the scanner), with the
-    /// recording call's generation in the high bits. Entries persist
-    /// across scans, including successful ones that exited early, which
-    /// is what the reference implementation does; the generation makes
-    /// entries from earlier subjects read as "never seen" without
-    /// re-zeroing the table.
-    backticks_memo: Vec<u64>,
+    /// This leaf block's generation in the session's backtick memo.
     memo_gen: u64,
     /// Whether a code-span scan has run to the end of this subject
     /// without finding a closer; only then do memo entries prove
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
-    /// What is left of the parse's reference expansion budget; taken
-    /// from the session and given back, so the leaf blocks share it.
-    reference_budget: usize,
-    /// Whether this text passed a reference over at the limit.
-    reference_capped: bool,
     /// How many bytes of bracket groups this text may still offer the
     /// extensions' hooks (see [`BRACKET_OFFERS`]).
     bracket_budget: usize,
-    /// Reusable buffer for normalized link-label lookups; taken from the
-    /// session so one document's lookups share its capacity.
-    label_scratch: String,
     /// The span of the leaf block whose inline text this is; the span
     /// recorded for problems found at inline level, since inline nodes
     /// keep no spans of their own.
@@ -340,12 +322,6 @@ struct Parser<'defs, 'a, 'ext> {
     /// the line made a long line full of triggers quadratic; a binary
     /// search over these keeps it linear.
     line_breaks: std::cell::OnceCell<Vec<usize>>,
-    /// Literal-span scans that found no closer: for each trigger byte,
-    /// run length and rule set, the position after which no closer
-    /// exists. The closer test does not depend on the opener, so any
-    /// later opener of the same key fails at once, which keeps a
-    /// paragraph of unclosed openers linear (see `literal_span`).
-    literal_failed: Vec<(u32, usize)>,
     /// Whether code spans follow cmark 0.31.2's backtick memo.
     reference_memo: bool,
     /// Whether a text node of the block may hold one of the dispatch's
@@ -405,10 +381,26 @@ pub(crate) struct InlineSession {
     pool: Vec<Cell<'static>>,
     delims: DelimList,
     brackets: Vec<Bracket>,
+    /// The furthest position of each length of backtick run seen while
+    /// scanning for code-span closers, as in the reference parser's memo
+    /// table (which keeps the latest instead; see the scanner), with the
+    /// recording call's generation in the high bits. Entries persist
+    /// across scans, including successful ones that exited early, which
+    /// is what the reference implementation does; the generation makes
+    /// entries from earlier subjects read as "never seen" without
+    /// re-zeroing the table.
     backticks_memo: Vec<u64>,
+    /// The generation of the leaf block parsed last.
     memo_gen: u64,
     /// Scratch buffer reused for normalized link-label lookups.
     label_scratch: String,
+    /// Literal-span scans of the leaf block being parsed that found no
+    /// closer: for each trigger byte, run length and rule set, the
+    /// position after which no closer exists. The closer test does not
+    /// depend on the opener, so any later opener of the same key fails
+    /// at once, which keeps a paragraph of unclosed openers linear (see
+    /// `literal_span`).
+    literal_failed: Vec<(u32, usize)>,
     /// The attach walk's stack, reused across leaf blocks.
     attach: Vec<AttachFrame>,
     /// The attach walk's nodes made for lists not yet ended, reused
@@ -422,9 +414,11 @@ pub(crate) struct InlineSession {
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
     links: Vec<crate::node::LinkData<'static>>,
-    /// The owned text and extension nodes of the pool's cells, empty
-    /// between leaf blocks likewise.
+    /// The text of the pool's owned text cells, each a range of it (see
+    /// [`Txt::Owned`]).
     owned: String,
+    /// The nodes of the pool's extension cells, by the number each cell
+    /// holds; a node leaves when its cell is attached.
     exts: Vec<Option<Box<crate::extension::ExtNode>>>,
     /// How many bytes of link destinations and titles the parse's
     /// reference links may still take from their definitions (see
@@ -544,8 +538,8 @@ pub(crate) fn parse_inlines_into<'a>(
     attach_pool(
         &parser.pool,
         &mut parser.links,
-        &parser.owned,
-        &mut parser.exts,
+        &parser.session.owned,
+        &mut parser.session.exts,
         parser.head,
         parser.nested,
         text,
@@ -554,11 +548,11 @@ pub(crate) fn parse_inlines_into<'a>(
         parent,
         spare,
         span_map,
-        &mut session.attach,
-        &mut session.made,
+        &mut parser.session.attach,
+        &mut parser.session.made,
     );
     let marked = parser.marked;
-    parser.give_back(session);
+    parser.give_back();
     #[cfg(debug_assertions)]
     if dispatch.marking && !marked {
         dispatch.assert_unmarked(arena, parent);
@@ -647,12 +641,12 @@ pub(crate) fn render_inlines(
     let pool = Pool {
         cells: &parser.pool,
         links: &parser.links,
-        owned: &parser.owned,
-        exts: &parser.exts,
+        owned: &parser.session.owned,
+        exts: &parser.session.exts,
     };
-    let run = (links_text && parser.marked).then_some(&mut session.run);
-    walk_pool(&pool, parser.head, &mut session.walk, run, sink);
-    parser.give_back(session);
+    let run = (links_text && parser.marked).then_some(&mut parser.session.run);
+    walk_pool(&pool, parser.head, &mut parser.session.walk, run, sink);
+    parser.give_back();
 }
 
 /// What a leaf's parse leaves for the one-call walk to read.
@@ -1485,7 +1479,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
         let next = self.parser.pool[self.opener_node as usize].next?;
         match self.parser.pool[next as usize].kind {
             crate::inline::Kind::Text(t) | crate::inline::Kind::Html(t) => {
-                Some(t.get(&self.parser.owned))
+                Some(t.get(&self.parser.session.owned))
             }
             _ => None,
         }
@@ -1511,7 +1505,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
         while let Some(cur) = id {
             match self.parser.pool[cur as usize].kind {
                 crate::inline::Kind::Text(t) | crate::inline::Kind::Html(t) => {
-                    text.push_str(t.get(&self.parser.owned));
+                    text.push_str(t.get(&self.parser.session.owned));
                 }
                 _ => {
                     ok = false;
@@ -1713,7 +1707,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             .any(|text| dispatch.holds_mark(text.as_bytes()));
         self.inner.parser.pool[node as usize].kind = Kind::Text(Txt::Slice(unmatched));
         if run.can_open || run.can_close {
-            self.inner.parser.delims.push(DelimCell {
+            self.inner.parser.session.delims.push(DelimCell {
                 alive: true,
                 ch: self.inner.byte,
                 can_open: run.can_open,
@@ -1739,7 +1733,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let end = self.inner.parser.char_end(start.saturating_add(take));
         self.inner.parser.pos = end;
         self.inner.parser.marked |= self.inner.parser.dispatch.holds_mark(text.as_bytes());
-        let text = keep_owned(&mut self.inner.parser.owned, &text);
+        let text = keep_owned(&mut self.inner.parser.session.owned, &text);
         self.inner.parser.push_spanned(Kind::Text(text), start, end);
     }
 
@@ -1802,18 +1796,18 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             end,
         );
         parser.pos = end;
-        if let Some(last) = parser.brackets.last_mut() {
+        if let Some(last) = parser.session.brackets.last_mut() {
             last.bracket_after = true;
         }
-        parser.dead_link_openers = parser.dead_link_openers.min(parser.brackets.len());
-        parser.brackets.push(Bracket {
+        parser.dead_link_openers = parser.dead_link_openers.min(parser.session.brackets.len());
+        parser.session.brackets.push(Bracket {
             image: false,
             node,
             bang: None,
             position: end,
             bracket_after: false,
             rescued: false,
-            linkish: parser.brackets.last().is_some_and(|b| b.linkish),
+            linkish: parser.session.brackets.last().is_some_and(|b| b.linkish),
             ext: Some(Box::new(ExtBracket {
                 kind: kind.into(),
                 attrs,
@@ -1862,6 +1856,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
             | (u32::from(escapes) << 1)
             | u32::from(space_guard);
         if parser
+            .session
             .literal_failed
             .iter()
             .any(|&(k, from)| k == key && from <= start)
@@ -1893,9 +1888,14 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
                 });
             }
         }
-        match parser.literal_failed.iter_mut().find(|(k, _)| *k == key) {
+        match parser
+            .session
+            .literal_failed
+            .iter_mut()
+            .find(|(k, _)| *k == key)
+        {
             Some(entry) => entry.1 = entry.1.min(start),
-            None => parser.literal_failed.push((key, start)),
+            None => parser.session.literal_failed.push((key, start)),
         }
         None
     }
@@ -1918,7 +1918,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
         let Some((node, position)) = self.inner.pending.take() else {
             panic!("push_delim without a pending scan_run");
         };
-        self.inner.parser.delims.push(DelimCell {
+        self.inner.parser.session.delims.push(DelimCell {
             alive: true,
             ch: self.inner.byte,
             can_open: run.can_open,
@@ -2008,6 +2008,7 @@ impl<'p, 'defs, 'a, 'ext> crate::extension::InlineTriggerCtx<'p, 'defs, 'a, 'ext
     pub fn in_extension_bracket(&self) -> bool {
         self.inner
             .parser
+            .session
             .brackets
             .last()
             .is_some_and(|bracket| bracket.ext.is_some())
@@ -2079,7 +2080,11 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
     /// in-bracket flags accumulate over the whole bracket stack, and
     /// both match kinds decline when either is set.
     fn in_bracket(&self) -> bool {
-        self.parser.brackets.last().is_some_and(|b| b.linkish)
+        self.parser
+            .session
+            .brackets
+            .last()
+            .is_some_and(|b| b.linkish)
     }
 
     /// Unwrites `n` bytes of trailing text, walking back over text
@@ -2095,8 +2100,8 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
             // The text of a delimiter run or a bracket that may still
             // match belongs to that match, which counts its bytes. The
             // walk meets the latest of each first.
-            if parser.delims.last_node() == Some(id)
-                || parser.brackets.last().map(|bracket| bracket.node) == Some(id)
+            if parser.session.delims.last_node() == Some(id)
+                || parser.session.brackets.last().map(|bracket| bracket.node) == Some(id)
             {
                 break;
             }
@@ -2111,7 +2116,7 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
                 cell.end = cell.start;
                 cursor = cell.prev;
             } else {
-                let chars = text.get(&parser.owned);
+                let chars = text.get(&parser.session.owned);
                 let mut keep = chars.len() - n;
                 while !chars.is_char_boundary(keep) {
                     keep -= 1;
@@ -2180,35 +2185,48 @@ impl<'p, 'defs, 'a, 'ext> TriggerInner<'p, 'defs, 'a, 'ext> {
 
 impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// A parser for one leaf block's inline text, `text`, working in the
-    /// buffers `session` kept from the leaf blocks before it.
+    /// buffers `session` kept from the leaf blocks before it. The
+    /// buffers are emptied here rather than when the parser is done, so
+    /// a parse that never gave its pool back leaves nothing behind for
+    /// the next one to read.
     fn begin(
-        session: &mut InlineSession,
+        session: &'defs mut InlineSession,
         text: &'a str,
         link_defs: &'defs HashMap<String, LinkDef<'a>>,
         extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
         dispatch: &'defs Dispatch,
         block_span: crate::span::Span,
     ) -> Self {
-        let parser = Parser {
+        // An entry keeps the generation's low bits only; when they
+        // wrap, the entries of the generation they wrap back to would
+        // read as this one's, so the memo starts empty, as a fresh one
+        // reads.
+        let memo_gen = session.memo_gen.wrapping_add(1);
+        if memo_gen & MEMO_GEN_MASK == 0 {
+            session.backticks_memo.clear();
+        }
+        session.memo_gen = memo_gen;
+        session.owned.clear();
+        session.exts.clear();
+        session.delims.cells.clear();
+        session.delims.last = None;
+        session.brackets.clear();
+        session.literal_failed.clear();
+        let mut pool = crate::session::reuse(std::mem::take(&mut session.pool));
+        // About one cell for every eight bytes of text, so a block's
+        // cells fit in one allocation rather than a chain of doublings.
+        pool.reserve(text.len() / 8 + 8);
+        Parser {
             input: text,
             bytes: text.as_bytes(),
             pos: 0,
-            pool: {
-                let mut pool = crate::session::reuse(std::mem::take(&mut session.pool));
-                // About one cell for every eight bytes of text, so a
-                // block's cells fit in one allocation rather than a
-                // chain of doublings.
-                pool.reserve(text.len() / 8 + 8);
-                pool
-            },
+            pool,
             links: crate::session::reuse(std::mem::take(&mut session.links)),
-            owned: std::mem::take(&mut session.owned),
-            exts: std::mem::take(&mut session.exts),
+            reference_memo: session.reference_memo,
+            session,
             nested: false,
             head: None,
             tail: None,
-            delims: std::mem::take(&mut session.delims),
-            brackets: std::mem::take(&mut session.brackets),
             dead_link_openers: 0,
             skip_comment: false,
             skip_cdata: false,
@@ -2216,63 +2234,30 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             skip_pi: false,
             extensions,
             dispatch,
-            backticks_memo: {
-                // An entry keeps the generation's low bits only; when
-                // they wrap, the entries of the generation they wrap
-                // back to would read as this one's, so the memo starts
-                // empty, as a fresh one reads.
-                let mut memo = std::mem::take(&mut session.backticks_memo);
-                if session.memo_gen.wrapping_add(1) & MEMO_GEN_MASK == 0 {
-                    memo.clear();
-                }
-                memo
-            },
-            memo_gen: session.memo_gen.wrapping_add(1),
+            memo_gen,
             scanned_for_backticks: false,
             link_defs,
-            reference_budget: session.reference_budget,
             bracket_budget: text
                 .len()
                 .saturating_mul(BRACKET_OFFERS)
                 .saturating_add(BRACKET_OFFER_FLOOR),
-            reference_capped: false,
-            label_scratch: std::mem::take(&mut session.label_scratch),
             block_span,
             problems: Vec::new(),
             rescue_position: None,
             line_breaks: std::cell::OnceCell::new(),
-            literal_failed: Vec::new(),
-            reference_memo: session.reference_memo,
             marked: false,
             transparent: (0, 0),
-        };
-        session.memo_gen = parser.memo_gen;
-        parser
+        }
     }
 
-    /// Gives the grown buffers back to the session, so the next leaf
-    /// block reuses their capacity instead of allocating from scratch,
-    /// with what is left of the reference budget.
-    fn give_back(self, session: &mut InlineSession) {
-        session.pool = crate::session::reuse(self.pool);
-        session.links = crate::session::reuse(self.links);
-        let mut owned = self.owned;
-        owned.clear();
-        session.owned = owned;
-        let mut exts = self.exts;
-        exts.clear();
-        session.exts = exts;
-        let mut delims = self.delims;
-        delims.cells.clear();
-        delims.last = None;
-        session.delims = delims;
-        let mut brackets = self.brackets;
-        brackets.clear();
-        session.brackets = brackets;
-        session.backticks_memo = self.backticks_memo;
-        session.reference_budget = self.reference_budget;
-        session.reference_capped |= self.reference_capped;
-        session.label_scratch = self.label_scratch;
+    /// Gives the pool's grown storage back to the session, so the next
+    /// leaf block reuses its capacity instead of allocating from
+    /// scratch; the other buffers never left it. It borrows the parser
+    /// rather than take it, which would copy the whole parser to pass
+    /// it.
+    fn give_back(&mut self) {
+        self.session.pool = crate::session::reuse(std::mem::take(&mut self.pool));
+        self.session.links = crate::session::reuse(std::mem::take(&mut self.links));
     }
 
     /// `at` kept within the subject and moved forward to the end of
@@ -2431,14 +2416,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn keep(&mut self, text: Cow<'a, str>) -> Txt<'a> {
         match text {
             Cow::Borrowed(text) => Txt::Slice(text),
-            Cow::Owned(text) => keep_owned(&mut self.owned, &text),
+            Cow::Owned(text) => keep_owned(&mut self.session.owned, &text),
         }
     }
 
     /// Keeps an extension's node for a cell to name (see [`Kind::Ext`]).
     fn keep_ext(&mut self, node: crate::extension::ExtNode) -> u32 {
-        let at = self.exts.len() as u32;
-        self.exts.push(Some(Box::new(node)));
+        let at = self.session.exts.len() as u32;
+        self.session.exts.push(Some(Box::new(node)));
         at
     }
 
@@ -2519,23 +2504,23 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// the reference parser cleans up when a bracket group is claimed:
     /// the runs inside the group never pair with anything after it.
     fn remove_delimiters_since(&mut self, position: usize) {
-        let mut id = self.delims.last;
+        let mut id = self.session.delims.last;
         while let Some(cur) = id {
             let (prev, cell_position) = {
-                let cell = &self.delims.cells[cur as usize];
+                let cell = &self.session.delims.cells[cur as usize];
                 (cell.prev, cell.position)
             };
             if cell_position <= position {
                 break;
             }
-            self.delims.remove(cur);
+            self.session.delims.remove(cur);
             id = prev;
         }
     }
 
     /// Pushes a bracket onto the bracket stack.
     fn push_bracket(&mut self, image: bool, node: u32, bang: Option<u32>) {
-        if let Some(last) = self.brackets.last_mut() {
+        if let Some(last) = self.session.brackets.last_mut() {
             last.bracket_after = true;
         }
         // A bracket opening exactly where a failed attempt rewound is
@@ -2546,8 +2531,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let rescued = self.rescue_position.take() == Some(self.pos - 1);
         // The brackets a link closed after are those still on the
         // stack below this one.
-        self.dead_link_openers = self.dead_link_openers.min(self.brackets.len());
-        self.brackets.push(Bracket {
+        self.dead_link_openers = self.dead_link_openers.min(self.session.brackets.len());
+        self.session.brackets.push(Bracket {
             image,
             node,
             bang,
@@ -2697,7 +2682,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // The generation makes entries from earlier subjects read as
         // zero — the fresh-table state — without re-zeroing the buffer.
         let optimistic_fail = if self.scanned_for_backticks && numticks <= MAXBACKTICKS {
-            let entry = self.backticks_memo.get(numticks).copied().unwrap_or(0);
+            let entry = self
+                .session
+                .backticks_memo
+                .get(numticks)
+                .copied()
+                .unwrap_or(0);
             let last_seen = if entry >> 40 == self.memo_gen & MEMO_GEN_MASK {
                 (entry & MEMO_POS_MASK) as usize
             } else {
@@ -2752,8 +2742,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 }
                 let numticks = pos - run_start;
                 if numticks <= MAXBACKTICKS {
-                    if self.backticks_memo.len() <= numticks {
-                        self.backticks_memo.resize(numticks + 1, 0);
+                    if self.session.backticks_memo.len() <= numticks {
+                        self.session.backticks_memo.resize(numticks + 1, 0);
                     }
                     // Keep the furthest run of each length. A scan that
                     // starts after an earlier full scan sees only runs
@@ -2763,7 +2753,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     // left the second span literal), which the reference
                     // parser does too, though the specification and
                     // commonmark.js do not.
-                    let slot = &mut self.backticks_memo[numticks];
+                    let slot = &mut self.session.backticks_memo[numticks];
                     let current = if *slot >> 40 == self.memo_gen & MEMO_GEN_MASK {
                         (*slot & MEMO_POS_MASK) as usize
                     } else {
@@ -2807,7 +2797,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let text = Txt::Slice(&self.input[self.pos - numdelims..self.pos]);
         let id = self.push_spanned(Kind::Text(text), self.pos - numdelims, self.pos);
         if can_open || can_close {
-            self.delims.push(DelimCell {
+            self.session.delims.push(DelimCell {
                 alive: true,
                 ch,
                 can_open,
@@ -2969,7 +2959,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// spans the marker through the `]`. No link is looked for, and the
     /// brackets before it stay as they were.
     fn close_ext_bracket(&mut self, opener_index: usize, end: usize) {
-        let bracket = self.brackets.pop().expect("the opener is on the stack");
+        let bracket = self
+            .session
+            .brackets
+            .pop()
+            .expect("the opener is on the stack");
         let ExtBracket {
             kind,
             attrs,
@@ -2977,7 +2971,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         } = *bracket.ext.expect("an extension bracket");
         let opener_node = bracket.node;
         let opener_position = bracket.position;
-        debug_assert_eq!(opener_index, self.brackets.len());
+        debug_assert_eq!(opener_index, self.session.brackets.len());
         let ext = self.keep_ext(crate::extension::ExtNode { kind, attrs });
         let ext_id = self.alloc(Kind::Ext(ext));
         {
@@ -3012,17 +3006,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn handle_close_bracket(&mut self) {
         self.pos += 1;
         let initial_pos = self.pos;
-        let Some(opener_index) = (self.brackets.len()).checked_sub(1) else {
+        let Some(opener_index) = (self.session.brackets.len()).checked_sub(1) else {
             self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
             return;
         };
-        if self.brackets[opener_index].ext.is_some() {
+        if self.session.brackets[opener_index].ext.is_some() {
             self.close_ext_bracket(opener_index, initial_pos);
             return;
         }
-        let is_image = self.brackets[opener_index].image;
+        let is_image = self.session.brackets[opener_index].image;
         if !is_image && opener_index < self.dead_link_openers {
-            self.brackets.pop();
+            self.session.brackets.pop();
             self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
             return;
         }
@@ -3081,27 +3075,27 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.pos = initial_pos;
             }
             let shortcut = scanned_label.is_none_or(str::is_empty)
-                && !self.brackets[opener_index].bracket_after;
+                && !self.session.brackets[opener_index].bracket_after;
             let mut raw_label = scanned_label;
             if shortcut {
                 // The link text itself becomes the label.
-                let text_start = self.brackets[opener_index].position;
+                let text_start = self.session.brackets[opener_index].position;
                 raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
             if let Some(label) = raw_label {
-                self.label_scratch.clear();
-                crate::parser::normalize_label_into(label, &mut self.label_scratch);
-                let found = self.link_defs.get(self.label_scratch.as_str());
+                self.session.label_scratch.clear();
+                crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
+                let found = self.link_defs.get(self.session.label_scratch.as_str());
                 // A reference spends its definition's destination and
                 // title from the budget; one the budget cannot pay for
                 // is no reference, and its brackets stay text.
                 let cost = found.map_or(0, |def| {
                     def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
                 });
-                over_budget = cost > self.reference_budget;
-                self.reference_capped |= over_budget;
+                over_budget = cost > self.session.reference_budget;
+                self.session.reference_capped |= over_budget;
                 if let Some(def) = found.filter(|_| !over_budget) {
-                    self.reference_budget -= cost;
+                    self.session.reference_budget -= cost;
                     matched = Some((def.destination.clone(), def.title.clone()));
                     // The scanned label decides the form: a non-empty
                     // one is a full reference, an empty one a collapsed
@@ -3122,8 +3116,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
         match matched {
             Some((url, title)) => {
-                let opener_node = self.brackets[opener_index].node;
-                let opener_position = self.brackets[opener_index].position;
+                let opener_node = self.session.brackets[opener_index].node;
+                let opener_position = self.session.brackets[opener_index].position;
                 let kind = self.link_kind(crate::node::LinkData {
                     url,
                     title,
@@ -3167,13 +3161,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 self.insert_before(link_id, opener_node);
                 self.kill(opener_node);
                 // A matched image takes its marker with it.
-                if let Some(bang) = self.brackets[opener_index].bang {
+                if let Some(bang) = self.session.brackets[opener_index].bang {
                     self.kill(bang);
                 }
                 self.process_emphasis(opener_position);
-                self.brackets.pop();
+                self.session.brackets.pop();
                 if !is_image {
-                    self.dead_link_openers = self.brackets.len();
+                    self.dead_link_openers = self.session.brackets.len();
                 }
             }
             None => {
@@ -3181,8 +3175,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 // The hooks materialize the group's text lazily —
                 // through content_starts_with first — so the plain
                 // path and bracket-heavy input stay linear.
-                let opener_node = self.brackets[opener_index].node;
-                let opener_position = self.brackets[opener_index].position;
+                let opener_node = self.session.brackets[opener_index].node;
+                let opener_position = self.session.brackets[opener_index].position;
                 let mut claimed: Option<BracketClaim> = None;
                 if let Some(extensions) = self.extensions {
                     let inner = BracketInner {
@@ -3209,7 +3203,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     // real end arrives from the walk below; this
                     // stays zero-width until then.
                     {
-                        let group_start = if self.brackets[opener_index].image {
+                        let group_start = if self.session.brackets[opener_index].image {
                             opener_position.saturating_sub(2)
                         } else {
                             opener_position.saturating_sub(1)
@@ -3292,7 +3286,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                                 // literal after the node.
                                 let (head, rest, cut) = {
                                     let cell = &self.pool[cur as usize];
-                                    let chars = text.get(&self.owned);
+                                    let chars = text.get(&self.session.owned);
                                     let exact = self
                                         .input
                                         .as_bytes()
@@ -3380,14 +3374,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         }
                     }
                     self.remove_delimiters_since(opener_position);
-                    self.brackets.pop();
+                    self.session.brackets.pop();
                 } else {
                     // A retried group — the parser's own re-scan after
                     // the rewind below — has already had its author
                     // mistake reported by the attempt it retries; its
                     // failure records nothing new.
-                    let retried = self.brackets[opener_index].rescued;
-                    self.brackets.pop();
+                    let retried = self.session.brackets[opener_index].rescued;
+                    self.session.brackets.pop();
                     self.pos = initial_pos;
                     self.push_spanned(Kind::Text(Txt::Slice("]")), initial_pos - 1, initial_pos);
                     if !retried {
@@ -3440,9 +3434,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         // Move back to the first relevant delimiter: the last one whose
         // position is at or after the stack bottom.
         let mut closer: Option<u32> = None;
-        let mut candidate = self.delims.last;
+        let mut candidate = self.session.delims.last;
         while let Some(id) = candidate {
-            let cell = &self.delims.cells[id as usize];
+            let cell = &self.session.delims.cells[id as usize];
             if cell.position < stack_bottom {
                 break;
             }
@@ -3451,7 +3445,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         }
         // Now move forward, looking for closers and handling each.
         while let Some(closer_id) = closer {
-            let closer_cell = &self.delims.cells[closer_id as usize];
+            let closer_cell = &self.session.delims.cells[closer_id as usize];
             let (closer_can_close, closer_ch, closer_can_open, closer_len, closer_position) = (
                 closer_cell.can_close,
                 closer_cell.ch,
@@ -3461,7 +3455,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             );
             let closer_ext_kind = closer_cell.ext_kind.clone();
             let closer_quote = closer_cell.quote;
-            let next_of = |parser: &Self, id: u32| parser.delims.cells[id as usize].next;
+            let next_of = |parser: &Self, id: u32| parser.session.delims.cells[id as usize].next;
             if !closer_can_close {
                 closer = next_of(self, closer_id);
                 continue;
@@ -3484,11 +3478,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 stack_bottom
             };
             // Look backwards for the first matching opener.
-            let mut opener = self.delims.cells[closer_id as usize].prev;
+            let mut opener = self.session.delims.cells[closer_id as usize].prev;
             let mut opener_found = false;
             let mut opener_id = None;
             while let Some(o) = opener {
-                let cell = &self.delims.cells[o as usize];
+                let cell = &self.session.delims.cells[o as usize];
                 let bottom = if is_ext {
                     ext_bottom
                 } else {
@@ -3515,14 +3509,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             if let Some((open, close)) = closer_quote {
                 // A closing quote takes its closing text whether or not
                 // it found an opener; a pair also turns the opener's.
-                let closer_node = self.delims.cells[closer_id as usize].node;
+                let closer_node = self.session.delims.cells[closer_id as usize].node;
                 self.pool[closer_node as usize].kind = Kind::Text(Txt::Slice(close));
                 closer = next_of(self, closer_id);
                 if let Some(opener_id) = opener_id {
-                    let opener_node = self.delims.cells[opener_id as usize].node;
+                    let opener_node = self.session.delims.cells[opener_id as usize].node;
                     self.pool[opener_node as usize].kind = Kind::Text(Txt::Slice(open));
-                    self.delims.remove(opener_id);
-                    self.delims.remove(closer_id);
+                    self.session.delims.remove(opener_id);
+                    self.session.delims.remove(closer_id);
                 }
             } else if let Some(kind) = closer_ext_kind {
                 if opener_found {
@@ -3556,16 +3550,16 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     openers_bottom[openers_bottom_index] = closer_position;
                 }
                 if !closer_can_open {
-                    self.delims.remove(old_closer);
+                    self.session.delims.remove(old_closer);
                 }
             }
         }
         // Free all delimiters from stack_bottom on.
-        while let Some(id) = self.delims.last {
-            if self.delims.cells[id as usize].position < stack_bottom {
+        while let Some(id) = self.session.delims.last {
+            if self.session.delims.cells[id as usize].position < stack_bottom {
                 break;
             }
-            self.delims.remove(id);
+            self.session.delims.remove(id);
         }
     }
 
@@ -3583,25 +3577,25 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         closer: u32,
         kind: crate::extension::Name,
     ) -> Option<u32> {
-        let opener_cell = &self.delims.cells[opener as usize];
+        let opener_cell = &self.session.delims.cells[opener as usize];
         let opener_node = opener_cell.node;
-        let closer_node = self.delims.cells[closer as usize].node;
+        let closer_node = self.session.delims.cells[closer as usize].node;
         let opener_len = self.text_len(opener_node);
         let closer_len = self.text_len(closer_node);
         // The container covers the whole matched range, delimiters
         // included, captured before the closer's node is freed.
         let ext_start = self.pool[opener_node as usize].start;
         let ext_end = self.pool[closer_node as usize].end;
-        let next_after_closer = self.delims.cells[closer as usize].next;
+        let next_after_closer = self.session.delims.cells[closer as usize].next;
         if opener_len == closer_len {
             // Remove the delimiters between opener and closer.
-            let mut between = self.delims.cells[closer as usize].prev;
+            let mut between = self.session.delims.cells[closer as usize].prev;
             while let Some(id) = between {
                 if id == opener {
                     break;
                 }
-                between = self.delims.cells[id as usize].prev;
-                self.delims.remove(id);
+                between = self.session.delims.cells[id as usize].prev;
+                self.session.delims.remove(id);
             }
             // The opener's text node becomes the extension container.
             self.nested = true;
@@ -3642,8 +3636,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             self.pool[opener_node as usize].next = Some(closer_node);
             self.pool[closer_node as usize].prev = Some(opener_node);
             self.kill(closer_node);
-            self.delims.remove(opener);
-            self.delims.remove(closer);
+            self.session.delims.remove(opener);
+            self.session.delims.remove(closer);
         } else {
             // A failed match still clears the whole range, as in the
             // reference implementations.
@@ -3652,10 +3646,10 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 if id == opener {
                     break;
                 }
-                delim = self.delims.cells[id as usize].prev;
-                self.delims.remove(id);
+                delim = self.session.delims.cells[id as usize].prev;
+                self.session.delims.remove(id);
             }
-            self.delims.remove(opener);
+            self.session.delims.remove(opener);
         }
         next_after_closer
     }
@@ -3663,8 +3657,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Splices one emphasis or strong node between an opener and a closer.
     /// Returns the delimiter to continue from.
     fn insert_emphasis(&mut self, opener: u32, closer: u32) -> Option<u32> {
-        let opener_node = self.delims.cells[opener as usize].node;
-        let closer_node = self.delims.cells[closer as usize].node;
+        let opener_node = self.session.delims.cells[opener as usize].node;
+        let closer_node = self.session.delims.cells[closer as usize].node;
         let opener_len = self.text_len(opener_node);
         let closer_len = self.text_len(closer_node);
         let use_delims = if closer_len >= 2 && opener_len >= 2 {
@@ -3694,13 +3688,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             cell.start += use_delims as u32;
         }
         // Free the delimiters between opener and closer.
-        let mut between = self.delims.cells[closer as usize].prev;
+        let mut between = self.session.delims.cells[closer as usize].prev;
         while let Some(id) = between {
             if id == opener {
                 break;
             }
-            between = self.delims.cells[id as usize].prev;
-            self.delims.remove(id);
+            between = self.session.delims.cells[id as usize].prev;
+            self.session.delims.remove(id);
         }
         let emph = self.alloc(if use_delims == 1 {
             Kind::Emph
@@ -3747,12 +3741,12 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         }
         if new_opener_len == 0 {
             self.kill(opener_node);
-            self.delims.remove(opener);
+            self.session.delims.remove(opener);
         }
         if new_closer_len == 0 {
-            let next = self.delims.cells[closer as usize].next;
+            let next = self.session.delims.cells[closer as usize].next;
             self.kill(closer_node);
-            self.delims.remove(closer);
+            self.session.delims.remove(closer);
             return next;
         }
         Some(closer)
@@ -4492,7 +4486,7 @@ mod memo_generation_tests {
                     .pool
                     .iter()
                     .any(|cell| matches!(cell.kind, Kind::Code(text) if text.get("") == "y"));
-                parser.give_back(&mut session);
+                parser.give_back();
                 assert!(code, "no code span after generation {}", session.memo_gen);
             }
         }

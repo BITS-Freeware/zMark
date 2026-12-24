@@ -56,6 +56,10 @@ pub(crate) struct Prepared {
     /// of their marks, in registration order (see
     /// `Extension::link_from_scan`); empty when `scan` is `None`.
     pub(crate) linkers: Vec<usize>,
+    /// Whether, with `scan`, every leaf renders from the scan: no byte
+    /// sends a leaf through the tree, and every kind with inline text
+    /// scans (decision 0097).
+    pub(crate) scans_every_leaf: bool,
 }
 
 /// The declarations of no extensions, which options without any use
@@ -72,6 +76,7 @@ pub(crate) static PLAIN: Prepared = Prepared {
     option_values: Vec::new(),
     scan: Some(TreeBytes::NONE),
     linkers: Vec::new(),
+    scans_every_leaf: true,
 };
 
 impl Prepared {
@@ -110,6 +115,8 @@ impl Prepared {
             Some((bytes, linkers)) => (Some(bytes), linkers),
             None => (None, Vec::new()),
         };
+        let scans_every_leaf = scan.as_ref().is_some_and(TreeBytes::is_empty)
+            && inline_kinds.iter().all(|kind| kind_scans(&kinds, kind));
         Prepared {
             start_bytes,
             dispatch,
@@ -127,6 +134,7 @@ impl Prepared {
                 .collect(),
             scan,
             linkers,
+            scans_every_leaf,
         }
     }
 
@@ -140,10 +148,16 @@ impl Prepared {
     /// `render_kind`, so its children render one after another, as a
     /// paragraph's do.
     pub(crate) fn scans_kind(&self, kind: &str) -> bool {
-        self.kinds.iter().any(|(listed, entry)| {
-            listed == kind && entry.inline && entry.stream.is_some() && entry.hooks.is_none()
-        })
+        kind_scans(&self.kinds, kind)
     }
+}
+
+/// Whether `kinds` lets a leaf of `kind` render from the inline scan
+/// (see [`Prepared::scans_kind`]).
+fn kind_scans(kinds: &[(String, KindEntry)], kind: &str) -> bool {
+    kinds.iter().any(|(listed, entry)| {
+        listed == kind && entry.inline && entry.stream.is_some() && entry.hooks.is_none()
+    })
 }
 
 /// What the renderer reads about one kind (see [`Prepared::kinds`]).
@@ -282,6 +296,12 @@ impl TreeBytes {
             #[cfg(feature = "simd")]
             set,
         }
+    }
+
+    /// Whether there are no bytes, so no leaf's text sends it through
+    /// the tree.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
     }
 
     /// Whether `text` holds one of the bytes.

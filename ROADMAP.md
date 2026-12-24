@@ -835,3 +835,23 @@ on English prose. A session converts the 120 timed READMEs about 3%
 faster with GFM. A search that skipped a `w` or `:` not followed by
 its pair cut mispredictions further but cost more instructions and
 time, and was dropped.
+
+### M32: Less for each leaf block and table cell
+
+- One pass over the nodes, where it shows that the scan renders every
+  leaf, stands in for the walk that chose the leaves; table rows scan
+  into one list of cells; a session reuses its extension nodes'
+  storage; and each leaf's inline parse works in the session's buffers
+  where they are.
+
+**Done when:** one-call HTML with GFM takes fewer instructions on every
+measured document, the 3,000-row table at least 10% fewer, and output
+is unchanged.
+
+Built after M31 (decision 0097). One-call HTML from a session takes
+4.4% fewer instructions with GFM on the 256 KiB document, where GFM
+now costs 1.15 times CommonMark (from 1.19), and 1.3% fewer in
+CommonMark, which the leaf parse's setup was costing too; the 3,000-row
+table takes 15.5% fewer. A session converts the 120 timed READMEs 4%
+faster with GFM, level with pulldown-cmark on this machine; CommonMark
+stays level within the machine's noise.
