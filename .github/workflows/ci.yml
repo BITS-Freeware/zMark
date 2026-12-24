@@ -233,11 +233,12 @@ jobs:
   miri-handles:
     # zmark-ffi holds the other `unsafe` code: the C interface, and the
     # documents that own the source they borrow (decision 0028). Miri
-    # runs the suites that reach it. The crate builds without the
-    # highlighter, whose syntax pack an interpreter takes minutes to
-    # load, and three tests stay out: one that measures time, and two
-    # that compare hundreds of documents. `c_host.rs` leaks what a C
-    # host would keep for the life of its process.
+    # runs the suites that reach it (including `soundness.rs`). The crate
+    # builds without the highlighter, whose syntax pack an interpreter
+    # takes minutes to load, and five slow tests stay out: timing,
+    # unit-conversion, size-limit, and large one-shot comparisons.
+    # `c_host.rs` leaks what a C host would keep for the life of its
+    # process.
     name: Miri (C interface)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -251,10 +252,13 @@ jobs:
           MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-disable-isolation
         run: >
           cargo +nightly miri test -p zmark-ffi --no-default-features --features c-abi
-          --test ffi --test c_host --test update --test shared_options
+          --lib --test ffi --test c_host --test update --test shared_options
           --test outputs --test safe --test host_extension --test host_decisions
+          --test soundness
           --
           --skip spans_in_other_units_take_linear_time
+          --skip every_offset_converts_to_the_units_before_it
+          --skip only_a_source_up_to_the_limit_uses_the_session
           --skip the_one_shot_path_renders_each_document_as_a_fresh_parse_does
           --skip the_one_shot_path_shares_its_options_between_threads
 

@@ -153,9 +153,9 @@ impl HostHighlighter {
         };
         let ctx = HostCtx(highlighter.ctx);
         let call = move |code: &str, language: &str| -> Result<Option<String>, String> {
-            let mut slot = std::mem::MaybeUninit::<ZMarkSpan>::uninit();
+            let mut slot = std::mem::MaybeUninit::<ZMarkSpan>::zeroed();
             // SAFETY: the host contract; a return of 1 means the hook
-            // wrote the span.
+            // wrote the span (unused fields stay zeroed).
             let status = unsafe {
                 hook(
                     ctx.ptr(),
@@ -174,8 +174,8 @@ impl HostHighlighter {
             if status == 0 {
                 return Ok(None);
             }
-            // SAFETY: the hook returned 1, so it wrote the span, whose
-            // bytes are read before this call returns.
+            // SAFETY: `slot` was zero-initialized and the hook returned 1,
+            // so every field is initialized.
             let span = unsafe { slot.assume_init() };
             if span.len == 0 {
                 return Ok(Some(String::new()));
@@ -183,7 +183,12 @@ impl HostHighlighter {
             if span.data.is_null() {
                 return Err("a highlighted span with a length must carry a pointer".to_string());
             }
-            // SAFETY: the contract — `len` bytes are valid reads.
+            if span.len > isize::MAX as usize {
+                return Err(
+                    "a highlighted span length exceeds the maximum addressable size".to_string(),
+                );
+            }
+            // SAFETY: the contract — `len` bytes are valid reads and fit in `isize::MAX`.
             let bytes = unsafe { std::slice::from_raw_parts(span.data, span.len) };
             std::str::from_utf8(bytes)
                 .map(|html| Some(html.to_owned()))

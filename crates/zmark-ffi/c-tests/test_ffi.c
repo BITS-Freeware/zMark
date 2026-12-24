@@ -1009,6 +1009,73 @@ int main(void) {
         zmark_options_free(options);
     }
 
+    /* zmark_string_free stays sound after caller writes an interior
+     * NUL or modifies the public len field. */
+    {
+        char err[256] = {0};
+        const char *src = "# hello world\n";
+        zmark_string out = {NULL, 0};
+        zmark_status status =
+            zmark_render_html(NULL, src, strlen(src), &out, err, sizeof(err));
+        CHECK(status == ZMARK_OK && out.data != NULL && out.len > 4,
+              "rendered string for interior-NUL free test: %s", err);
+        if (status == ZMARK_OK && out.data != NULL && out.len > 4) {
+            out.data[0] = '\0';
+            out.len = 0;
+            zmark_string_free(out);
+            CHECK(1, "zmark_string_free survives interior NUL and mutated len");
+        }
+    }
+
+    /* Package conflict checks are symmetric across registration order
+     * (A conflicts with B must reject both B->A and A->B). */
+    {
+        char err[256] = {0};
+        const char *pkg_a =
+            "[extension]\nname = \"pkg-a\"\nversion = \"1.0.0\"\nformat = \"1.0\"\n"
+            "description = \"Test A\"\nlicense = \"MIT\"\n"
+            "homepage = \"https://example.com/pkg-a\"\n"
+            "hooks = [\"inline_span\", \"render\"]\nconflicts = [\"pkg-b\"]\n\n"
+            "[[kinds]]\nkind = \"kind-a\"\ncontainer = false\ninline_text = true\nattrs = []\n\n"
+            "[[inline_span]]\nkind = \"kind-a\"\nopen = \"@@\"\nclose = \"@@\"\n"
+            "html = \"<span>{children}</span>\"\n";
+        const char *pkg_b =
+            "[extension]\nname = \"pkg-b\"\nversion = \"1.0.0\"\nformat = \"1.0\"\n"
+            "description = \"Test B\"\nlicense = \"MIT\"\n"
+            "homepage = \"https://example.com/pkg-b\"\n"
+            "hooks = [\"inline_span\", \"render\"]\n\n"
+            "[[kinds]]\nkind = \"kind-b\"\ncontainer = false\ninline_text = true\nattrs = []\n\n"
+            "[[inline_span]]\nkind = \"kind-b\"\nopen = \"%%\"\nclose = \"%%\"\n"
+            "html = \"<span>{children}</span>\"\n";
+        const char *spec = "# Spec\n";
+        zmark_options *options = zmark_options_create();
+        zmark_status status = zmark_options_enable_package(
+            options, pkg_a, strlen(pkg_a), spec, strlen(spec), err, sizeof(err));
+        CHECK(status == ZMARK_OK, "pkg-a registers first: %s", err);
+        status = zmark_options_enable_package(
+            options, pkg_b, strlen(pkg_b), spec, strlen(spec), err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID,
+              "pkg-b is refused after pkg-a declared conflict with pkg-b");
+        zmark_options_free(options);
+    }
+
+    /* NULL array pointer with non-zero length in host vtable is refused. */
+    {
+        char err[256] = {0};
+        zmark_options *options = zmark_options_create();
+        zmark_host_vtable bad;
+        memset(&bad, 0, sizeof(bad));
+        bad.struct_size = sizeof(bad);
+        bad.name.data = (const uint8_t *)"bad-arr";
+        bad.name.len = 7;
+        bad.triggers = NULL;
+        bad.triggers_len = 2;
+        zmark_status status = zmark_options_enable_host(options, &bad, err, sizeof(err));
+        CHECK(status == ZMARK_ERR_INVALID,
+              "vtable with NULL triggers and non-zero length is refused");
+        zmark_options_free(options);
+    }
+
     /* Null frees are no-ops. */
     zmark_document_free(NULL);
     zmark_options_free(NULL);

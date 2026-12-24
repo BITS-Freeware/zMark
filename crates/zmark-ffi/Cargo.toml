@@ -85,6 +85,10 @@ required-features = ["exporters"]
 name = "incremental_loaded"
 required-features = ["incremental", "packages"]
 
+[[test]]
+name = "soundness"
+required-features = ["c-abi"]
+
 [[bin]]
 name = "cross_reference"
 required-features = ["cross-reference"]
