@@ -1065,7 +1065,9 @@ fn scans_leaf(
             .children(id)
             .iter()
             .all(|&child| match arena.kind(child) {
-                Node::Text(text) => !tree_bytes.held_in(text.as_bytes()),
+                Node::Text(text) => {
+                    !tree_bytes.held_in(text.as_bytes()) && !tree_bytes.may_refer_in(text)
+                }
                 _ => false,
             })
 }

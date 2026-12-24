@@ -234,3 +234,60 @@ fn the_reference_code_span_memo_loses_the_later_spans() {
     let html = zmark_core::to_html(source, &options).unwrap();
     assert_eq!(html, "<p>a ```b <code>c</code> `d`</p>\n");
 }
+
+/// Writes every `@` of the text as `(at)` in a pass after the parse,
+/// in the leaf blocks listed for its mark, or in every block when
+/// there is no list. It makes no links, so one-call HTML must put the
+/// leaves it reads into the tree.
+struct SpellsAt;
+
+impl zmark_core::extension::Extension for SpellsAt {
+    fn name(&self) -> &str {
+        "spells-at"
+    }
+
+    fn text_marks(&self) -> &[u8] {
+        b"@"
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        true
+    }
+
+    fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+        let mut stack = match ctx.marked_leaves() {
+            Some(leaves) => leaves.to_vec(),
+            None => vec![ctx.root],
+        };
+        while let Some(id) = stack.pop() {
+            if let zmark_core::node::Node::Text(text) = ctx.arena.kind(id) {
+                if text.contains('@') {
+                    let spelled = text.replace('@', "(at)");
+                    ctx.arena
+                        .set_kind(id, zmark_core::node::Node::Text(spelled.into()));
+                }
+            }
+            stack.extend_from_slice(ctx.arena.children(id));
+        }
+    }
+}
+
+#[test]
+fn a_mark_written_as_a_character_reference_takes_the_tree() {
+    // A pass reads a leaf's text with its character references
+    // decoded, so a mark written as one counts as a typed one does.
+    // The leaf once rendered from the scan, because its source holds
+    // no `@`, and one-call HTML alone left it as it was.
+    let mut options = Options::new();
+    options.extension(Arc::new(SpellsAt));
+    let inputs = strings(&[
+        "a@b\n",
+        "a&#64;b\n",
+        "a&#x40;b and c&commat;d and e&#0064;f\n",
+        "- a&#64;b\n- plain &amp; &#35; &copy; text\n\n# c&#X40;d\n",
+        "no reference: a&#64b, a&#6 4;b, a&commat b, a&;b, a&\n",
+        "&\n\n&#\n\n&#x\n\n&#64\n\na&#64;b&",
+    ]);
+    assert_eq!(tree_html(&inputs[1], &options), "<p>a(at)b</p>\n");
+    assert_same(&inputs, &options);
+}
