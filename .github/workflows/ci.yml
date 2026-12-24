@@ -230,6 +230,34 @@ jobs:
           RUSTDOCFLAGS: ${{ matrix.flags }}
         run: cargo +nightly miri test -p zmark-simd --target ${{ matrix.target }}
 
+  miri-handles:
+    # zmark-ffi holds the other `unsafe` code: the C interface, and the
+    # documents that own the source they borrow (decision 0028). Miri
+    # runs the suites that reach it. The crate builds without the
+    # highlighter, whose syntax pack an interpreter takes minutes to
+    # load, and three tests stay out: one that measures time, and two
+    # that compare hundreds of documents. `c_host.rs` leaks what a C
+    # host would keep for the life of its process.
+    name: Miri (C interface)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Install Rust nightly with Miri
+        # `+nightly` below is needed: rust-toolchain.toml pins `stable`.
+        run: rustup toolchain install nightly --profile minimal --component miri,rust-src --no-self-update
+      - name: Run zmark-ffi's tests under Miri
+        env:
+          MIRIFLAGS: -Zmiri-ignore-leaks -Zmiri-disable-isolation
+        run: >
+          cargo +nightly miri test -p zmark-ffi --no-default-features --features c-abi
+          --test ffi --test c_host --test update --test shared_options
+          --test outputs --test safe --test host_extension --test host_decisions
+          --
+          --skip spans_in_other_units_take_linear_time
+          --skip the_one_shot_path_renders_each_document_as_a_fresh_parse_does
+          --skip the_one_shot_path_shares_its_options_between_threads
+
   semver:
     name: Rust API semver
     runs-on: ubuntu-latest
