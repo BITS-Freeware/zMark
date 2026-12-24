@@ -1932,16 +1932,19 @@ pub mod safe {
             .unwrap_or(0)
     }
 
+    #[cfg(any(feature = "c-abi", feature = "packages"))]
     #[inline(never)]
     fn duplicate_name_msg(name: &str) -> String {
         format!("extension: the name \"{name}\" is already registered")
     }
 
+    #[cfg(any(feature = "c-abi", feature = "packages"))]
     #[inline(never)]
     fn conflict_msg(owner: &str, other: &str) -> String {
         format!("extension \"{owner}\" conflicts with the registered extension \"{other}\"")
     }
 
+    #[cfg(any(feature = "c-abi", feature = "packages"))]
     #[inline(never)]
     fn taken_kind_msg(kind: &str) -> String {
         format!("kinds: \"{kind}\" is already declared by a registered extension")
@@ -1984,6 +1987,7 @@ pub mod safe {
                 .any(|ext| ext.kinds().iter().any(|decl| decl.kind == kind))
         }
 
+        #[cfg(feature = "c-abi")]
         #[inline(never)]
         fn check_builtin_conflicts(&self, added: &[Arc<dyn Extension>]) -> Result<(), String> {
             for extension in added {
@@ -2007,6 +2011,28 @@ pub mod safe {
             Ok(())
         }
 
+        #[cfg(not(feature = "c-abi"))]
+        #[inline(never)]
+        fn check_builtin_conflicts(&self, added: &[Arc<dyn Extension>]) -> Result<(), ()> {
+            for extension in added {
+                let ext_name = extension.name();
+                let bit = builtin_bit(ext_name);
+                if bit != 0 && (self.enabled_builtins & bit) != 0 {
+                    continue;
+                }
+                if self.inner.by_name(ext_name).is_some()
+                    || self.conflicting_package(ext_name).is_some()
+                    || extension
+                        .kinds()
+                        .iter()
+                        .any(|decl| self.has_kind(&decl.kind))
+                {
+                    return Err(());
+                }
+            }
+            Ok(())
+        }
+
         pub(crate) fn try_enable_builtin(&mut self, name: &str) -> Result<(), BuiltinEnableError> {
             let Some(added) = super::builtin_by_name(name) else {
                 return Err(BuiltinEnableError::Unknown);
@@ -2014,12 +2040,12 @@ pub mod safe {
             // Validate the whole bundle atomically before mutating `self.inner`
             // whenever any non-builtin extension is registered.
             if self.has_custom {
-                if let Err(message) = self.check_builtin_conflicts(&added) {
+                if let Err(err) = self.check_builtin_conflicts(&added) {
                     #[cfg(feature = "c-abi")]
-                    return Err(BuiltinEnableError::Conflict(message));
+                    return Err(BuiltinEnableError::Conflict(err));
                     #[cfg(not(feature = "c-abi"))]
                     {
-                        let _ = message;
+                        let () = err;
                         return Err(BuiltinEnableError::Conflict);
                     }
                 }

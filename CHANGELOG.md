@@ -533,8 +533,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   consistently.
 - `zmark-wasm` reuses indexed JavaScript callback slots, scopes the
   trigger-line decoder cache per hook with 4 KiB line clipping, and
-  compacts checked-in bundle size (full 1,032,942 bytes raw / 435,890
-  named-file gzip; HTML 451,196 / 196,160).
+  compacts checked-in bundle size (full 1,032,238 bytes raw / 435,587
+  named-file gzip; HTML 448,181 / 194,196).
 - `zmark-simd` gates vector backends on little-endian targets and
   enabled target features.
 - A link no longer forms around a link when a bracket stands between

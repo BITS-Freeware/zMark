@@ -27,7 +27,14 @@ out=$1
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 cargo_home=${CARGO_HOME:-$HOME/.cargo}
-rustflags="--remap-path-prefix=$cargo_home/registry/src/=/cargo/ --remap-path-prefix=$root/="
+if command -v cygpath >/dev/null 2>&1; then
+    remap_root="$(cygpath -w "$root")\\"
+    remap_cargo="$(cygpath -w "$cargo_home/registry/src")\\"
+else
+    remap_root="$root/"
+    remap_cargo="$cargo_home/registry/src/"
+fi
+rustflags="--remap-path-prefix=$remap_cargo=/cargo/ --remap-path-prefix=$remap_root="
 wasm=target/wasm32-unknown-unknown/release/zmark_wasm.wasm
 
 build() {
