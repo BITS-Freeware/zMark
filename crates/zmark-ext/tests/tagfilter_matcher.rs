@@ -132,16 +132,25 @@ fn agrees_with_the_reference_matcher() {
         b"", b" ", b"\t", b"\r", b"\n", b"\x0b", b"\x0c", b">", b"/", b"/>", b"x", b"_", b"> y",
     ];
     let mut checked = 0;
+    let factory = zmark_ext::tagfilter::tagfilter();
     for stem in &stems {
         for slash in ["", "/"] {
             for end in ends {
                 let mut literal = format!("<{slash}{stem}").into_bytes();
                 literal.extend_from_slice(end);
+                let expected = !reference_filters(&literal);
                 assert_eq!(
                     keeps(&literal),
-                    !reference_filters(&literal),
+                    expected,
                     "{:?}",
                     String::from_utf8_lossy(&literal)
+                );
+                assert_eq!(
+                    factory.html_filter(&literal),
+                    expected,
+                    "factory {:?} (native-gfm={})",
+                    String::from_utf8_lossy(&literal),
+                    cfg!(all(feature = "native-gfm", not(target_family = "wasm")))
                 );
                 checked += 1;
             }
