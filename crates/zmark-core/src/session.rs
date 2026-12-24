@@ -126,29 +126,35 @@ impl Session {
             crate::parser::check_input(src, options)?;
             let parsing = options.begin_parse();
             let document = crate::parser::parse_blocks_reusing(src, &parsing, &mut self.parse);
-            self.out.clear();
-            let some_in_tree = !options.is_empty();
-            let (inline, join, deferred) = self.parse.inline_parts();
-            crate::basic_html::render_fused(
-                &document,
-                options,
-                &mut self.render,
-                &mut self.out,
-                crate::basic_html::LeafScan {
-                    parsing: &parsing,
-                    inline: &mut *inline,
-                    join,
-                    deferred: some_in_tree.then_some(deferred),
-                },
-            );
-            // The tree's leaves took from the reference budget before
-            // the leaves before them did. Unless one went without, every
-            // reference took the same in either order, and the HTML is
-            // a parse's; otherwise the document goes through the tree.
-            let capped = some_in_tree && inline.reference_expansion().is_none();
-            self.recycle(document);
-            if !capped {
-                return Ok(&self.out);
+            if self.parse.needs_tree() {
+                // A pass met the tree where the scan would not have.
+                self.recycle(document);
+            } else {
+                self.out.clear();
+                let some_in_tree = !options.is_empty();
+                let (inline, join, deferred) = self.parse.inline_parts();
+                crate::basic_html::render_fused(
+                    &document,
+                    options,
+                    &mut self.render,
+                    &mut self.out,
+                    crate::basic_html::LeafScan {
+                        parsing: &parsing,
+                        inline: &mut *inline,
+                        join,
+                        deferred: some_in_tree.then_some(deferred),
+                    },
+                );
+                // The tree's leaves took from the reference budget
+                // before the leaves before them did. Unless one went
+                // without, every reference took the same in either
+                // order, and the HTML is a parse's; otherwise the
+                // document goes through the tree.
+                let capped = some_in_tree && inline.reference_expansion().is_none();
+                self.recycle(document);
+                if !capped {
+                    return Ok(&self.out);
+                }
             }
         }
         let document = self.try_parse(src, options)?;
