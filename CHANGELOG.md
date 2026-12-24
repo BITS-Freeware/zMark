@@ -234,6 +234,17 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Fewer steps for raw HTML, table cells, and every line (decision
+  0098). With GFM, raw HTML goes through the tag filter in whole
+  stretches; a line inside a top-level HTML block goes straight to the
+  block; a line's first byte names the extensions asked to start a
+  block; a table cell the inline scan renders takes no work steps of
+  its own; each line's end is found with one test for most words where
+  it took three; and URLs are escaped eight bytes at a time. Output is
+  unchanged. Per document over 120 timed READMEs, one-call HTML through
+  a session takes 5.3% fewer instructions in CommonMark and 5.8% fewer
+  with GFM, and converts 3% faster in CommonMark and 5% faster with
+  GFM.
 - The GFM tag filter rules out most raw HTML tags by the first letter
   of their name and compares a listed name only as far as it agrees,
   where since the security review it compared all nine listed names in
