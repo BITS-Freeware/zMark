@@ -126,9 +126,10 @@ struct Cx<'a> {
     slots: RefCell<usize>,
     /// What [`Cx::list_end`] needs; computed on first use.
     marks: RefCell<Option<QuoteMarks>>,
-    /// Every link reference definition grouped by its home container,
-    /// in document order; computed on first use.
-    homes: RefCell<Option<std::collections::HashMap<NodeId, Vec<&'a SpannedDef<'a>>>>>,
+    /// Every link reference definition paired with its home container
+    /// and document-order index, sorted by `(home, index)`; computed on
+    /// first use.
+    homes: RefCell<Option<Vec<(NodeId, usize)>>>,
 }
 
 /// Which lines hold only block quote marks, and which of them each list
@@ -229,18 +230,58 @@ impl<'a> Cx<'a> {
     /// deepest one that encloses the definition's span. Every
     /// definition's home is found once, on the first call.
     fn defs_homed_at(&self, id: NodeId) -> Vec<&'a SpannedDef<'a>> {
+        if self.doc.defs.is_empty() {
+            return Vec::new();
+        }
         let mut homes = self.homes.borrow_mut();
-        let homes = homes.get_or_insert_with(|| {
-            let mut grouped: std::collections::HashMap<NodeId, Vec<&'a SpannedDef<'a>>> =
-                std::collections::HashMap::new();
+        let entries = homes.get_or_insert_with(|| {
+            let mut pairs: Vec<(NodeId, usize)> = Vec::with_capacity(self.doc.defs.len());
             let mut home = self.doc.root;
-            for def in &self.doc.defs {
+            for (index, def) in self.doc.defs.iter().enumerate() {
                 home = self.def_home(def, home);
-                grouped.entry(home).or_default().push(def);
+                pairs.push((home, index));
             }
-            grouped
+            // In-place O(n log n) heapsort by `(home.index(), def_index)`:
+            // avoids pulling `HashMap` and `slice::sort` into wasm.
+            let key = |pair: (NodeId, usize)| (pair.0.index(), pair.1);
+            let sift = |slice: &mut [(NodeId, usize)], mut root: usize, len: usize| {
+                loop {
+                    let left = root * 2 + 1;
+                    if left >= len {
+                        break;
+                    }
+                    let mut best = left;
+                    let right = left + 1;
+                    if right < len && key(slice[right]) > key(slice[left]) {
+                        best = right;
+                    }
+                    if key(slice[root]) >= key(slice[best]) {
+                        break;
+                    }
+                    slice.swap(root, best);
+                    root = best;
+                }
+            };
+            let len = pairs.len();
+            for start in (0..len / 2).rev() {
+                sift(&mut pairs, start, len);
+            }
+            for end in (1..len).rev() {
+                pairs.swap(0, end);
+                sift(&mut pairs, 0, end);
+            }
+            pairs
         });
-        homes.get(&id).cloned().unwrap_or_default()
+        let target = id.index();
+        let start = entries.partition_point(|&(home, _)| home.index() < target);
+        let mut out = Vec::new();
+        for &(home, index) in &entries[start..] {
+            if home.index() != target {
+                break;
+            }
+            out.push(&self.doc.defs[index]);
+        }
+        out
     }
 
     /// The container a definition belongs under, walking down through the

@@ -24,9 +24,9 @@ use std::sync::Arc;
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
     AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
-    LookCtx, Name, Options, RenderedChild, TreeCtx,
+    LookCtx, Name, Options, RawHtml, RenderedChild, TreeCtx,
 };
-use zmark_core::node::Node;
+use zmark_core::node::{HtmlBlockData, Node};
 use zmark_core::parser::parse_with;
 
 use crate::types::{AttributeList, Behavior, Manifest, Replace};
@@ -79,50 +79,36 @@ struct ContainerState {
 pub struct BlockTier {
     /// The compiled container entries, in declaration order.
     containers: Vec<ContainerRule>,
-    /// Sanitized render options (raw HTML policy, nesting limit, and
-    /// active HTML filters only) captured for the active render.
-    info_options: Option<Options>,
 }
 
-/// Forwards only an extension's raw-HTML filter to info-string
-/// rendering without recursively invoking block, inline, or tree hooks.
-struct HtmlFilterOnly(Arc<dyn Extension>);
-
-impl Extension for HtmlFilterOnly {
-    fn name(&self) -> &str {
-        self.0.name()
-    }
-
-    fn filters_html(&self) -> bool {
-        true
-    }
-
-    fn html_filter(&self, literal: &[u8]) -> bool {
-        self.0.html_filter(literal)
-    }
+/// Active render policy captured for container `info_html` rendering:
+/// raw HTML policy, nesting limit, and any active HTML filters, without
+/// recursively invoking full extensions or adding a wrapper `Extension`
+/// vtable.
+pub(crate) struct InfoRenderPolicy {
+    raw_html: RawHtml,
+    max_nesting: Option<usize>,
+    filters: Vec<Arc<dyn Extension>>,
 }
 
-/// Builds the safe sub-document options for rendering a container's
-/// info string under the active render policy without recursively
-/// invoking full extensions.
-fn info_options_from(options: &Options) -> Options {
-    let mut sub = Options::new();
-    sub.raw_html(options.raw_html_policy());
-    if let Some(depth) = options.nesting_limit() {
-        sub.max_nesting(depth);
-    }
-    if let Some(bytes) = options.input_limit() {
-        sub.max_input_bytes(bytes);
-    }
-    if let Some(bytes) = options.highlight_limit() {
-        sub.max_highlight_bytes(bytes);
-    }
-    for ext in options.extensions() {
-        if ext.filters_html() {
-            sub.extension(Arc::new(HtmlFilterOnly(Arc::clone(ext))));
+impl InfoRenderPolicy {
+    pub(crate) fn from_options(options: &Options) -> Self {
+        let filters = if options.raw_html_policy() == RawHtml::Allow {
+            options
+                .extensions()
+                .iter()
+                .filter(|ext| ext.filters_html())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            raw_html: options.raw_html_policy(),
+            max_nesting: options.nesting_limit(),
+            filters,
         }
     }
-    sub
 }
 
 impl BlockTier {
@@ -151,10 +137,7 @@ impl BlockTier {
                 _ => None,
             })
             .collect();
-        Self {
-            containers,
-            info_options: None,
-        }
+        Self { containers }
     }
 
     /// Whether any container rule renders an `info_html` template.
@@ -163,16 +146,6 @@ impl BlockTier {
         self.containers
             .iter()
             .any(|rule| !rule.info_html.is_empty())
-    }
-
-    /// A clone bound to the active render's policy for rendering info
-    /// strings.
-    #[must_use]
-    pub fn with_render_options(&self, options: &Options) -> Self {
-        Self {
-            containers: self.containers.clone(),
-            info_options: Some(info_options_from(options)),
-        }
     }
 
     /// Whether the tier's containers hold blocks: while one is open,
@@ -323,6 +296,16 @@ impl BlockTier {
     /// policy — empty when the entry ignores the info or the container
     /// had none.
     pub fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
+        self.render_with_policy(node, children, out, None);
+    }
+
+    pub(crate) fn render_with_policy(
+        &self,
+        node: &ExtNode,
+        children: &[RenderedChild<'_>],
+        out: &mut String,
+        policy: Option<&InfoRenderPolicy>,
+    ) {
         let Some(rule) = self.containers.iter().find(|rule| rule.kind == node.kind) else {
             return;
         };
@@ -332,7 +315,7 @@ impl BlockTier {
         } else {
             ext_attr_str(node, "info")
                 .filter(|raw| !raw.is_empty())
-                .map(|raw| render_info(&raw, &rule.info_html, self.info_options.as_ref()))
+                .map(|raw| render_info(&raw, &rule.info_html, policy))
                 .unwrap_or_default()
         };
         out.push_str(&substitute(&rule.html, &|name| match name {
@@ -388,23 +371,82 @@ fn is_close_fence(marker: &[u8], line: &[u8]) -> bool {
         .all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-/// Renders the info string through `template` under `options` (or
-/// `Options::safe()` when no render options were attached): the info is
+/// Applies active raw-HTML filters to one HTML literal, escaping `<` to
+/// `&lt;` whenever any filter denies the tag starting there.
+fn filter_html_literal(literal: &str, filters: &[Arc<dyn Extension>]) -> Option<String> {
+    let bytes = literal.as_bytes();
+    let mut out = String::new();
+    let mut emitted = 0usize;
+    let mut scan = 0usize;
+    let mut changed = false;
+    while let Some(rel) = literal[scan..].find('<') {
+        let at = scan + rel;
+        if !filters.iter().all(|ext| ext.html_filter(&bytes[at..])) {
+            if !changed {
+                out.reserve(literal.len() + 3);
+                changed = true;
+            }
+            out.push_str(&literal[emitted..at]);
+            out.push_str("&lt;");
+            emitted = at + 1;
+        }
+        scan = at + 1;
+    }
+    if changed {
+        out.push_str(&literal[emitted..]);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Renders the info string through `template` under `policy` (or
+/// `Options::safe()` when no render policy was attached): the info is
 /// parsed as a one-off document — one line, so its content is inline —
 /// and the rendered paragraph HTML is unwrapped to the inline form the
 /// info line carries. An info shaped like a block start keeps its block
 /// rendering; the format leaves that one shape open.
-fn render_info(info: &str, template: &str, options: Option<&Options>) -> String {
-    let fallback;
-    let opts = match options {
-        Some(opts) => opts,
-        None => {
-            fallback = Options::safe();
-            &fallback
+fn render_info(info: &str, template: &str, policy: Option<&InfoRenderPolicy>) -> String {
+    let opts = match policy {
+        Some(policy) => {
+            let mut sub = Options::new();
+            sub.raw_html(policy.raw_html);
+            if let Some(depth) = policy.max_nesting {
+                sub.max_nesting(depth);
+            }
+            sub
         }
+        None => Options::safe(),
     };
-    let doc = parse_with(info, opts);
-    let rendered = zmark_core::basic_html::render_with(&doc, opts);
+    let mut doc = parse_with(info, &opts);
+    if let Some(policy) = policy.filter(|p| p.raw_html == RawHtml::Allow && !p.filters.is_empty()) {
+        let mut stack = vec![doc.root];
+        while let Some(id) = stack.pop() {
+            stack.extend(doc.arena.children(id).iter().copied());
+            match doc.arena.kind(id) {
+                Node::HtmlBlock(data) => {
+                    if let Some(filtered) = filter_html_literal(&data.literal, &policy.filters) {
+                        let kind = data.kind;
+                        doc.arena.set_kind(
+                            id,
+                            Node::HtmlBlock(Box::new(HtmlBlockData {
+                                kind,
+                                literal: Cow::Owned(filtered),
+                            })),
+                        );
+                    }
+                }
+                Node::InlineHtml(literal) => {
+                    if let Some(filtered) = filter_html_literal(literal, &policy.filters) {
+                        doc.arena
+                            .set_kind(id, Node::InlineHtml(Cow::Owned(filtered)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let rendered = zmark_core::basic_html::render_with(&doc, &opts);
     let trimmed = rendered.trim_end_matches('\n');
     let inline = match trimmed
         .strip_prefix("<p>")

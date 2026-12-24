@@ -1367,7 +1367,15 @@ fn validate_behavior(
 
     // The deserialized struct groups entries by pattern; sort them back
     // into source order so the behavior list is in declaration order.
-    entries.sort_by_key(|e| e.span().start);
+    // Bounded by `MAX_BEHAVIOR_ENTRIES` above; stable insertion sort
+    // keeps code size tiny in wasm builds.
+    for i in 1..entries.len() {
+        let mut j = i;
+        while j > 0 && entries[j - 1].span().start > entries[j].span().start {
+            entries.swap(j - 1, j);
+            j -= 1;
+        }
+    }
 
     let kind_index: HashMap<&str, usize> = kinds
         .iter()

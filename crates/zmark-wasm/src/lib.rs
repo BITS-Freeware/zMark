@@ -143,11 +143,11 @@ impl Options {
     /// the document's problems report the error.
     #[wasm_bindgen(js_name = setHighlighter)]
     pub fn set_highlighter(&mut self, highlight: &Function) {
-        let index = table_index(highlight);
+        let hook = JsHook::new(highlight);
         self.inner
             .set_highlighter(Box::new(move |code: &str, language: &str| {
-                let hook = table_call(index);
                 let answer = hook
+                    .get()
                     .call2(
                         &JsValue::UNDEFINED,
                         &JsValue::from(code),
@@ -687,32 +687,134 @@ fn render_source(
 // ---------------------------------------------------------------------------
 // The callback table: JavaScript functions the engine calls back, shared
 // by the highlighter and, in the full module, the host extensions.
+// Each registration owns a non-Copy `JsHook` handle whose `Drop` clears
+// the slot (and any per-hook trigger-line cache) to `None` so future
+// registrations can reuse the empty entry; replaced highlighters,
+// failed `enableHost` calls, and freed `Options`/`Document` objects
+// never leak JS callbacks.
 // ---------------------------------------------------------------------------
 
 use std::cell::RefCell;
 
+#[cfg(feature = "full")]
+/// Per-hook cached JS string for the last trigger line window: the
+/// window's `line_id`, its decoded JS string, and the last byte offset
+/// with its UTF-16 code-unit count. Keeping one cache per registered
+/// hook prevents alternating trigger hooks on the same line from
+/// evicting each other.
+pub(crate) struct TriggerLineCache {
+    pub(crate) line_id: u64,
+    pub(crate) text: JsValue,
+    pub(crate) byte: usize,
+    pub(crate) units: u32,
+}
+
+struct HookSlot {
+    func: Function,
+    #[cfg(feature = "full")]
+    line: Option<TriggerLineCache>,
+}
+
 thread_local! {
-    /// The JavaScript callbacks host extensions registered, indexed by
-    /// table position. The hook closures capture only their indices,
-    /// which keeps them `Send` and `Sync` the way the shared hooks
-    /// shape requires; on WebAssembly the runtime is single-threaded,
-    /// so the per-thread table is the one table.
-    static JS_HOOKS: RefCell<Vec<Function>> = RefCell::new(Vec::new());
-
+    /// The JavaScript callbacks registered by highlighters and host
+    /// extensions, indexed by table position. The hook closures own a
+    /// `JsHook` handle (wrapping only its `usize` index), keeping them
+    /// `Send` and `Sync` as the shared hooks shape requires; on
+    /// WebAssembly the runtime is single-threaded, so the per-thread
+    /// table is the one table.
+    static JS_HOOKS: RefCell<Vec<Option<HookSlot>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Registers one callback in the table and returns its index.
-fn table_index(function: &Function) -> usize {
+/// Owned handle to one registered JS callback slot. Non-`Copy` so the
+/// closure that captures it releases the slot when dropped.
+pub(crate) struct JsHook(usize);
+
+impl JsHook {
+    /// Registers `function` in a free or new slot and returns its
+    /// owning handle.
+    #[inline(never)]
+    pub(crate) fn new(function: &Function) -> Self {
+        let slot = HookSlot {
+            func: function.clone(),
+            #[cfg(feature = "full")]
+            line: None,
+        };
+        JS_HOOKS.with(|table| {
+            let mut slots = table.borrow_mut();
+            let index = if let Some(index) = slots.iter().position(Option::is_none) {
+                slots[index] = Some(slot);
+                index
+            } else {
+                let index = slots.len();
+                slots.push(Some(slot));
+                index
+            };
+            JsHook(index)
+        })
+    }
+
+    /// Clones the registered JS callback out of the table without
+    /// holding a `RefCell` borrow across JS execution.
+    #[inline(never)]
+    pub(crate) fn get(&self) -> Function {
+        JS_HOOKS.with(|table| {
+            table.borrow()[self.0]
+                .as_ref()
+                .expect("live JsHook")
+                .func
+                .clone()
+        })
+    }
+
+    #[cfg(feature = "full")]
+    /// Fetches or updates this hook's cached JS string for `(line_id, text)`
+    /// and returns `(js_string, utf16_offset_of_at)`. Drops the mutable
+    /// table borrow before returning so re-entrant JS hooks stay safe.
+    #[inline(never)]
+    pub(crate) fn trigger_line(&self, line_id: u64, text: &str, at: usize) -> (JsValue, u32) {
+        JS_HOOKS.with(|table| {
+            let mut slots = table.borrow_mut();
+            let slot = slots[self.0].as_mut().expect("live JsHook");
+            let fresh = !matches!(&slot.line, Some(c) if c.line_id == line_id);
+            if fresh {
+                slot.line = Some(TriggerLineCache {
+                    line_id,
+                    text: JsValue::from(text),
+                    byte: 0,
+                    units: 0,
+                });
+            }
+            let entry = slot.line.as_mut().expect("filled above");
+            if at < entry.byte {
+                entry.byte = 0;
+                entry.units = 0;
+            }
+            let delta =
+                u32::try_from(text[entry.byte..at].encode_utf16().count()).unwrap_or(u32::MAX);
+            entry.units = entry.units.saturating_add(delta);
+            entry.byte = at;
+            (entry.text.clone(), entry.units)
+        })
+    }
+}
+
+/// Out-of-line slot release shared by every hook closure's `Drop` glue.
+#[inline(never)]
+fn release_hook_slot(index: usize) {
+    #[cfg(target_family = "wasm")]
     JS_HOOKS.with(|table| {
-        let mut table = table.borrow_mut();
-        table.push(function.clone());
-        table.len() - 1
-    })
+        table.borrow_mut()[index] = None;
+    });
+    #[cfg(not(target_family = "wasm"))]
+    let _ = JS_HOOKS.try_with(|table| {
+        table.borrow_mut()[index] = None;
+    });
 }
 
-/// Fetches the callback registered at `index`.
-fn table_call(index: usize) -> Function {
-    JS_HOOKS.with(|table| table.borrow()[index].clone())
+impl Drop for JsHook {
+    fn drop(&mut self) {
+        release_hook_slot(self.0);
+    }
 }
 
 /// Whether a hook declined: `null` or `undefined`.
