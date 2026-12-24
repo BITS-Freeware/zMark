@@ -59,9 +59,11 @@ fn search_words(bytes: &[u8], from: usize, skipped: u8, hits: impl Fn(u64) -> u6
             from + first_lane(found)
         };
     }
+    // Whole words from `from`, each read without a bounds check of its
+    // own.
     let mut at = from;
-    while at <= len - 8 {
-        let found = hits(word_at(at));
+    for word in bytes.get(from..).unwrap_or_default().chunks_exact(8) {
+        let found = hits(u64::from_le_bytes(word.try_into().expect("eight bytes")));
         if found != 0 {
             return at + first_lane(found);
         }
@@ -144,6 +146,29 @@ fn lanes_below(word: u64, limit: u8) -> u64 {
     word.wrapping_sub(LO * u64::from(limit)) & !word & HI
 }
 
+/// The position of the first byte at or after `from` that `marked`
+/// marks, or `bytes.len()` when none is: the search for a set too large
+/// for lane tests, such as the inline scan's stop bytes. Eight bytes
+/// are looked up together, without a branch between them, while none
+/// is marked.
+#[inline]
+pub(crate) fn find_marked(bytes: &[u8], from: usize, marked: &[bool; 256]) -> usize {
+    let mut at = from;
+    while let Some(chunk) = bytes.get(at..at + 8) {
+        if chunk
+            .iter()
+            .fold(false, |hit, &byte| hit | marked[usize::from(byte)])
+        {
+            break;
+        }
+        at += 8;
+    }
+    while at < bytes.len() && !marked[usize::from(bytes[at])] {
+        at += 1;
+    }
+    at
+}
+
 /// The position of the first line ending or NUL at or after `from`:
 /// the first `\n`, `\r` or zero byte, or `bytes.len()` when none is.
 #[inline]
@@ -155,10 +180,19 @@ pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
     find_line_end_in_words(bytes, from)
 }
 
-/// [`find_line_end`] eight bytes at a time.
+/// [`find_line_end`] eight bytes at a time. A line ending and a NUL
+/// are all below `\x0E`, so one test passes most words, which hold no
+/// byte that low; only a word that does, a line's last or one with a
+/// tab, is tested for each of the three.
 #[inline]
 fn find_line_end_in_words(bytes: &[u8], from: usize) -> usize {
-    find_any(bytes, from, [b'\n', b'\r', 0])
+    search_words(bytes, from, 0xFF, |word| {
+        if lanes_below(word, 0x0E) == 0 {
+            0
+        } else {
+            lanes_equal(word, b'\n') | lanes_equal(word, b'\r') | lanes_equal(word, 0)
+        }
+    })
 }
 
 /// The position of the first byte at or after `from` that HTML text
