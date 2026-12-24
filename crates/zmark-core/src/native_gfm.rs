@@ -1818,7 +1818,8 @@ struct TreeTableState {
     aligns: Vec<u8>,
     padded: usize,
     bytes: usize,
-    scanned: Option<(usize, usize, Vec<ScannedCell>)>,
+    scanned: Option<(usize, usize)>,
+    cells: Vec<ScannedCell>,
 }
 
 fn align_str(code: u8) -> Option<&'static str> {
@@ -1947,13 +1948,11 @@ impl Extension for CanonicalTables {
         if state.padded > padding_limit(state.bytes) {
             return ContinueOutcome::Close;
         }
-        let mut cells = Vec::new();
-        if scan_row_into(line, &mut cells).is_some() {
-            if let Some(state) = ctx.state::<TreeTableState>() {
-                state.scanned = Some((key.0, key.1, cells));
-            }
+        if scan_row_into(line, &mut state.cells).is_some() {
+            state.scanned = Some(key);
             ContinueOutcome::Continue
         } else {
+            state.scanned = None;
             ContinueOutcome::Close
         }
     }
@@ -2111,6 +2110,7 @@ impl CanonicalTables {
                 padded: 0,
                 bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
                 scanned: None,
+                cells: Vec::new(),
             }),
         );
         let mut cell_ids = Vec::with_capacity(header_cells.len());
@@ -2150,20 +2150,13 @@ impl CanonicalTables {
         let Some(table) = ctx.open_node() else {
             return;
         };
-        let scanned = ctx
-            .state::<TreeTableState>()
-            .and_then(|state| state.scanned.take())
-            .filter(|&(at, len, _)| (at, len) == key)
-            .map(|(_, _, cells)| cells);
-        let Some(cells) = scanned.or_else(|| {
-            let mut v = Vec::new();
-            scan_row_into(line, &mut v).map(|_| v)
-        }) else {
-            return;
-        };
         let Some(state) = ctx.state::<TreeTableState>() else {
             return;
         };
+        if state.scanned.take() != Some(key) && scan_row_into(line, &mut state.cells).is_none() {
+            return;
+        }
+        let mut cells = std::mem::take(&mut state.cells);
         let aligns = std::mem::take(&mut state.aligns);
         let columns = aligns.len();
         state.padded += columns.saturating_sub(cells.len());
@@ -2178,7 +2171,8 @@ impl CanonicalTables {
             }
         };
         let start = ctx.line_offset();
-        let source = holds_replacement(ctx.line()).then(|| ctx.line_source_offsets());
+        let source =
+            (source_line.is_none() && holds_replacement(line)).then(|| ctx.line_source_offsets());
         let map = |at: usize| source.as_ref().map_or(start + at, |source| source[at]);
         let row_span = Span::new(map(0), map(line_len));
         let verbatim = row_span.len() == line_len;
@@ -2187,9 +2181,9 @@ impl CanonicalTables {
         arena.push_child(table, row);
         arena.reserve_children(row, columns);
         let mut cell_offsets = Vec::new();
-        let mut cells = cells.into_iter();
+        let mut row_cells = cells.drain(..);
         for index in 0..columns {
-            let cell = cells.next();
+            let cell = row_cells.next();
             let span = match cell {
                 Some(cell) => Span::new(map(cell.start), map(cell.end)),
                 None => Span::empty(row_span.end),
@@ -2225,8 +2219,10 @@ impl CanonicalTables {
         for (cell_id, offsets) in cell_offsets {
             ctx.set_text_offsets(cell_id, offsets);
         }
+        drop(row_cells);
         if let Some(state) = ctx.state::<TreeTableState>() {
             state.aligns = aligns;
+            state.cells = cells;
         }
         ctx.absorb_line();
     }
