@@ -7,6 +7,12 @@ edition = "2024"
 [package.metadata]
 cargo-fuzz = true
 
+[features]
+default = ["simd", "native-gfm", "stage1"]
+simd = ["zmark-core/simd"]
+native-gfm = ["zmark-core/native-gfm", "zmark-ext/native-gfm"]
+stage1 = ["zmark-core/stage1"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 

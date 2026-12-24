@@ -23,6 +23,10 @@ simd = ["dep:zmark-simd"]
 # Off by default and excluded on WebAssembly so browser size budgets
 # are unaffected.
 native-gfm = []
+# Arena-free one-call HTML block-tape pipeline consuming 64-byte Stage-1
+# SIMD classifiers (decision 0098). Off by default and excluded on
+# WebAssembly so browser size budgets are unaffected.
+stage1 = []
 
 [dependencies]
 zmark-simd = { workspace = true, optional = true }

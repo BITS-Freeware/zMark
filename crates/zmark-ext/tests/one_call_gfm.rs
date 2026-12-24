@@ -1136,6 +1136,16 @@ fn clean_cell_intraword_underscore_simple_leaf_and_swar_table_edge_cases() {
         "| | | | | | |\n|-|-|-|-|-|-|\n| | | | | | |\n",
         "para line 1\n| a | b |\n| - | - |\n| c | d |\n",
         "| a | b |   \n| - | - |\n| x | y |   \n",
+        // Single-strike GFM marked-paragraph fast path & conservative fallback cases.
+        "Marked paragraph contacting alice@example.com with ~~deprecated~~ paths across prose.\n",
+        "Plain prefix ~~deprecated~~ plain suffix.\n",
+        "Prefix > \"quoted\" alice@example.com ~~inner > \"q\" bob@example.com~~ suffix > \"end\".\n",
+        "Prefix with www.example.com and ~~deprecated~~ and https://example.com/a.\n",
+        "Prefix ~~one~~ middle ~~two~~ suffix.\n",
+        "Prefix ~~~triple~~~ suffix and ~~mismatch~~~ and a~~adj~~b and ~~ a ~~.\n",
+        "Prefix mod_0_0 ~~foo_bar~~ region_0_0 suffix.\n",
+        // Unresolved reference links (tests diagnostics-suppressed one-call parity + recovery).
+        "[missing] and [missing][ref] and [a [b] c] and [ok](/u) and [still-missing][]\n",
     ]);
 
     // Sweep escaped pipes and row lengths across every 8-, 16-, and 64-byte chunk boundary.

@@ -305,7 +305,12 @@ struct Parser<'defs, 'a, 'ext> {
     /// without finding a closer; only then do memo entries prove
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    link_defs: LinkDefsSource<'defs, 'a>,
+    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    external_budget: Option<&'ext dyn ReferenceBudget>,
     /// How many bytes of bracket groups this text may still offer the
     /// extensions' hooks (see [`BRACKET_OFFERS`]).
     bracket_budget: usize,
@@ -316,6 +321,12 @@ struct Parser<'defs, 'a, 'ext> {
     /// Problems noticed while parsing this block's inline content,
     /// drained by the caller after `run`.
     problems: Vec<crate::problems::Problem>,
+    /// Whether unresolved references format and push diagnostic entries
+    /// into `problems`. Disabled on one-call HTML paths where problems
+    /// are discarded, while keeping bracket recovery and reference
+    /// budgets identical.
+    #[cfg(not(target_family = "wasm"))]
+    collect_problems: bool,
     /// Where a failed bracket attempt rewound to, so the bracket the
     /// re-scan opens there is recognized as the parser's own retry —
     /// the same author mistake seen twice — and stays silent.
@@ -449,6 +460,65 @@ pub(crate) struct InlineSession {
     email_buf: String,
 }
 
+/// Thread-independent reference-expansion budget hook used by external
+/// callers (such as `zmark-parallel`) to perform pre-expansion atomic
+/// reservations without adding threading primitives to `zmark-core`.
+#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+pub trait ReferenceBudget {
+    /// Attempts to reserve `cost` bytes from the shared document budget
+    /// BEFORE expanding a reference link. Returns `true` if reserved, or
+    /// `false` if the remaining budget cannot cover `cost`.
+    fn try_reserve(&self, cost: usize) -> bool;
+
+    /// Returns the currently remaining budget, in bytes.
+    fn remaining(&self) -> usize;
+}
+
+/// Source of link reference definitions for [`Parser`] on the `stage1`
+/// non-WebAssembly build (zero overhead on default and `wasm32` builds).
+#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+enum LinkDefsSource<'defs, 'a> {
+    Map(&'defs HashMap<String, LinkDef<'a>>),
+    Tape {
+        defs: &'defs crate::stage1::parallel_seam::TapeLinkDefs,
+        src: &'a str,
+    },
+}
+
+#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
+    #[inline]
+    fn is_empty(&self) -> bool {
+        match self {
+            LinkDefsSource::Map(map) => map.is_empty(),
+            LinkDefsSource::Tape { defs, .. } => defs.is_empty(),
+        }
+    }
+
+    /// Returns the reference-expansion byte cost (`dest.len() + title.len()`)
+    /// without cloning any `String` or `Cow` payload.
+    #[inline]
+    fn get_cost(&self, key: &str) -> Option<usize> {
+        match self {
+            LinkDefsSource::Map(map) => map.get(key).map(|def| {
+                def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
+            }),
+            LinkDefsSource::Tape { defs, .. } => defs.get_cost(key),
+        }
+    }
+
+    /// Resolves `(destination, title)` ONLY after budget reservation succeeds.
+    #[inline]
+    fn get_parts(&self, key: &str) -> Option<(Cow<'a, str>, Option<Cow<'a, str>>)> {
+        match self {
+            LinkDefsSource::Map(map) => map
+                .get(key)
+                .map(|def| (def.destination.clone(), def.title.clone())),
+            LinkDefsSource::Tape { defs, src } => defs.get_cow(key, src),
+        }
+    }
+}
+
 /// The least a document's reference links may expand to, in bytes of
 /// destination and title; a document larger than this may expand to
 /// its own size. One long definition and many short references to it
@@ -466,10 +536,35 @@ impl InlineSession {
         self.reference_capped = false;
     }
 
+    /// Readies the session with an exact remaining budget (WITHOUT
+    /// applying [`REFERENCE_EXPANSION_FLOOR`]), used when replaying a
+    /// suffix after a committed prefix already spent part of the
+    /// document's budget.
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    pub(crate) fn begin_parse_with_exact_budget(&mut self, exact_budget: usize) {
+        self.reference_limit = exact_budget;
+        self.reference_budget = exact_budget;
+        self.reference_capped = false;
+    }
+
     /// How many bytes the parse's reference links took from the budget,
     /// or `None` when one was passed over at the limit.
     pub(crate) fn reference_expansion(&self) -> Option<usize> {
         (!self.reference_capped).then(|| self.reference_limit - self.reference_budget)
+    }
+
+    /// Exact bytes spent by this session since the last `begin_parse*`
+    /// call, regardless of whether a later reference was capped.
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    pub(crate) fn reference_spent(&self) -> usize {
+        self.reference_limit.saturating_sub(self.reference_budget)
+    }
+
+    /// Whether any reference link was denied by the budget since the
+    /// last `begin_parse*` call.
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    pub(crate) fn reference_was_capped(&self) -> bool {
+        self.reference_capped
     }
 }
 
@@ -545,7 +640,11 @@ pub(crate) fn parse_inlines_into<'a>(
 ) -> bool {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
-    let mut parser = Parser::begin(session, text, link_defs, extensions, dispatch, block_span);
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    let defs_src = LinkDefsSource::Map(link_defs);
+    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    let defs_src = link_defs;
+    let mut parser = Parser::begin(session, text, defs_src, extensions, dispatch, block_span);
     parser.run();
     problems.append(&mut parser.problems);
     // Move the surviving cells straight into the arena: no intermediate
@@ -589,7 +688,10 @@ pub(crate) trait InlineSink {
     fn text(&mut self, text: &str);
     /// Literal text provably free of HTML-special bytes (`&`, `<`, `>`,
     /// `"`), written verbatim without rescanning for escapes.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        any(feature = "native-gfm", feature = "stage1"),
+        not(target_family = "wasm")
+    ))]
     #[inline]
     fn plain_text(&mut self, text: &str) {
         self.text(text);
@@ -641,6 +743,45 @@ pub(crate) enum Walk {
     ExtClose(u32),
 }
 
+/// Full inline parser fallback for [`render_inlines`], kept out of line
+/// so whole-leaf shortcuts do not reserve `Parser`'s stack frame.
+#[cfg(not(target_family = "wasm"))]
+#[inline(never)]
+fn render_inlines_parse(
+    session: &mut InlineSession,
+    text: &str,
+    link_defs: &HashMap<String, LinkDef<'_>>,
+    extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
+    dispatch: &Dispatch,
+    links_text: bool,
+    sink: &mut impl InlineSink,
+) {
+    let text = &text[..rtrimmed_len(text)];
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    let defs_src = LinkDefsSource::Map(link_defs);
+    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    let defs_src = link_defs;
+    let mut parser = Parser::begin(
+        session,
+        text,
+        defs_src,
+        extensions,
+        dispatch,
+        crate::span::Span::default(),
+    );
+    parser.collect_problems = false;
+    parser.run();
+    let pool = Pool {
+        cells: &parser.pool,
+        links: &parser.links,
+        owned: &parser.session.owned,
+        exts: &parser.session.exts,
+    };
+    let run = (links_text && parser.marked).then_some(&mut parser.session.run);
+    walk_pool(&pool, parser.head, &mut parser.session.walk, run, sink);
+    parser.give_back();
+}
+
 /// Parses one leaf block's inline content and writes it into `sink`,
 /// without building tree nodes: the one-call HTML path (decision 0088).
 /// The sink gets what the attached tree gives the renderer, in the same
@@ -650,6 +791,39 @@ pub(crate) enum Walk {
 /// they could make nodes the scan cannot render in never comes here
 /// (decision 0089). With `links_text`, the runs of text of a leaf that
 /// holds a mark byte go to the sink to link.
+#[cfg(not(target_family = "wasm"))]
+#[inline]
+pub(crate) fn render_inlines(
+    session: &mut InlineSession,
+    text: &str,
+    link_defs: &HashMap<String, LinkDef<'_>>,
+    extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
+    dispatch: &Dispatch,
+    links_text: bool,
+    sink: &mut impl InlineSink,
+) {
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
+    if extensions.is_none() && !links_text {
+        let len = rtrimmed_len_fast(text);
+        if len == 0 {
+            return;
+        }
+        let trimmed = &text[..len];
+        let b0 = trimmed.as_bytes()[0];
+        if (LEAF_SHORT_CLASS[usize::from(b0)] & LEAF_BIT_CM_STOP) != 0
+            && try_render_simple_construct::<false, _>(trimmed, sink)
+        {
+            return;
+        }
+    }
+    render_inlines_parse(
+        session, text, link_defs, extensions, dispatch, links_text, sink,
+    );
+}
+
+/// Parses one leaf block's inline content and writes it into `sink`,
+/// without building tree nodes (compact WebAssembly build).
+#[cfg(target_family = "wasm")]
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
     text: &str,
@@ -660,10 +834,14 @@ pub(crate) fn render_inlines(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    let defs_src = LinkDefsSource::Map(link_defs);
+    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
         text,
-        link_defs,
+        defs_src,
         extensions,
         dispatch,
         crate::span::Span::default(),
@@ -716,44 +894,144 @@ impl Pool<'_, '_> {
     }
 }
 
-/// Single-byte classification flags for the native GFM fast clean-leaf
-/// and clean-cell classifier.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const GFM_BIT_STOP: u8 = 1 << 0;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const GFM_BIT_USCORE: u8 = 1 << 1;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const GFM_BIT_HTML: u8 = 1 << 2;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const GFM_BIT_AT: u8 = 1 << 3;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const GFM_BIT_BIGRAM: u8 = 1 << 4;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const GFM_BIT_AMP: u8 = 1 << 5;
+/// Variant of [`render_inlines`] resolving reference definitions against
+/// a `'static` [`TapeLinkDefs`] table and optional thread-independent
+/// [`ReferenceBudget`].
+#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[inline]
+pub(crate) fn render_inlines_with_tape_defs<'a>(
+    session: &mut InlineSession,
+    text: &'a str,
+    defs: &crate::stage1::parallel_seam::TapeLinkDefs,
+    src: &'a str,
+    dispatch: &Dispatch,
+    budget: Option<&dyn ReferenceBudget>,
+    sink: &mut impl InlineSink,
+) {
+    let len = rtrimmed_len_fast(text);
+    if len == 0 {
+        return;
+    }
+    let trimmed = &text[..len];
+    let b0 = trimmed.as_bytes()[0];
+    if (LEAF_SHORT_CLASS[usize::from(b0)] & LEAF_BIT_CM_STOP) != 0
+        && try_render_simple_construct::<false, _>(trimmed, sink)
+    {
+        return;
+    }
+    render_inlines_parse_tape(session, trimmed, defs, src, dispatch, budget, sink);
+}
 
-/// Branchless 256-byte lookup table for single-pass native GFM
+#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[inline(never)]
+fn render_inlines_parse_tape<'a>(
+    session: &mut InlineSession,
+    text: &'a str,
+    defs: &crate::stage1::parallel_seam::TapeLinkDefs,
+    src: &'a str,
+    dispatch: &Dispatch,
+    budget: Option<&dyn ReferenceBudget>,
+    sink: &mut impl InlineSink,
+) {
+    let mut parser = Parser::begin(
+        session,
+        text,
+        LinkDefsSource::Tape { defs, src },
+        None,
+        dispatch,
+        crate::span::Span::default(),
+    );
+    parser.external_budget = budget;
+    parser.collect_problems = false;
+    parser.run();
+    let pool = Pool {
+        cells: &parser.pool,
+        links: &parser.links,
+        owned: &parser.session.owned,
+        exts: &parser.session.exts,
+    };
+    walk_pool(&pool, parser.head, &mut parser.session.walk, None, sink);
+    parser.give_back();
+}
+
+/// Single-byte classification flags for the shared CommonMark / GFM
+/// fast clean-leaf and simple-construct classifiers.
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_CM_STOP: u8 = 1 << 0;
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_USCORE: u8 = 1 << 1;
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_HTML: u8 = 1 << 2;
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_TILDE: u8 = 1 << 3;
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_AT: u8 = 1 << 4;
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_BIGRAM: u8 = 1 << 5;
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_BIT_AMP: u8 = 1 << 6;
+
+/// Branchless 256-byte lookup table for single-pass CommonMark / GFM
 /// classification on short leaves, table cells, and non-SIMD targets.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-const NATIVE_GFM_SHORT_CLASS: [u8; 256] = {
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+const LEAF_SHORT_CLASS: [u8; 256] = {
     let mut table = [0u8; 256];
-    table[b'\n' as usize] = GFM_BIT_STOP;
-    table[b'\r' as usize] = GFM_BIT_STOP;
-    table[b'!' as usize] = GFM_BIT_STOP;
-    table[b'&' as usize] = GFM_BIT_STOP | GFM_BIT_AMP;
-    table[b'*' as usize] = GFM_BIT_STOP;
-    table[b'<' as usize] = GFM_BIT_STOP;
-    table[b'[' as usize] = GFM_BIT_STOP;
-    table[b'\\' as usize] = GFM_BIT_STOP;
-    table[b']' as usize] = GFM_BIT_STOP;
-    table[b'`' as usize] = GFM_BIT_STOP;
-    table[b'~' as usize] = GFM_BIT_STOP;
-    table[b'_' as usize] = GFM_BIT_USCORE;
-    table[b'>' as usize] = GFM_BIT_HTML;
-    table[b'"' as usize] = GFM_BIT_HTML;
-    table[b'@' as usize] = GFM_BIT_AT;
-    table[b'w' as usize] = GFM_BIT_BIGRAM;
-    table[b':' as usize] = GFM_BIT_BIGRAM;
+    table[b'\n' as usize] = LEAF_BIT_CM_STOP;
+    table[b'\r' as usize] = LEAF_BIT_CM_STOP;
+    table[b'!' as usize] = LEAF_BIT_CM_STOP;
+    table[b'&' as usize] = LEAF_BIT_CM_STOP | LEAF_BIT_AMP;
+    table[b'*' as usize] = LEAF_BIT_CM_STOP;
+    table[b'<' as usize] = LEAF_BIT_CM_STOP;
+    table[b'[' as usize] = LEAF_BIT_CM_STOP;
+    table[b'\\' as usize] = LEAF_BIT_CM_STOP;
+    table[b']' as usize] = LEAF_BIT_CM_STOP;
+    table[b'`' as usize] = LEAF_BIT_CM_STOP;
+    table[b'_' as usize] = LEAF_BIT_USCORE;
+    table[b'>' as usize] = LEAF_BIT_HTML;
+    table[b'"' as usize] = LEAF_BIT_HTML;
+    table[b'~' as usize] = LEAF_BIT_TILDE;
+    table[b'@' as usize] = LEAF_BIT_AT;
+    table[b'w' as usize] = LEAF_BIT_BIGRAM;
+    table[b':' as usize] = LEAF_BIT_BIGRAM;
     table
+};
+
+/// Combined byte set for vector clean-leaf detection on CommonMark:
+/// `SPECIAL_CHARS ∪ {'>', '"'}` (6 high-nibble groups <= 8).
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    feature = "simd",
+    not(target_family = "wasm")
+))]
+static CM_CLEAN_SET: zmark_simd::ByteSet = {
+    let mut table = SPECIAL_CHARS;
+    table[b'>' as usize] = true;
+    table[b'"' as usize] = true;
+    zmark_simd::ByteSet::new(&table)
 };
 
 /// Combined byte set for vector clean-leaf detection on native GFM:
@@ -781,7 +1059,10 @@ static NATIVE_GFM_EMAIL_SET: zmark_simd::ByteSet = {
 
 /// Fast trailing-whitespace trim matching [`rtrimmed_len`]: every
 /// trimmable byte (` `, `\t`, `\x0B`, `\x0C`, `\r`, `\n`) is `<= b' '`.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
 #[inline(always)]
 fn rtrimmed_len_fast(text: &str) -> usize {
     let bytes = text.as_bytes();
@@ -800,7 +1081,10 @@ fn rtrimmed_len_fast(text: &str) -> usize {
 /// and right-flanking with neither adjacent character being punctuation,
 /// so `can_open == false` and `can_close == false`: it can never open
 /// or close emphasis.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
 #[inline]
 fn all_underscores_intraword(bytes: &[u8], from: usize) -> bool {
     let len = bytes.len();
@@ -825,23 +1109,28 @@ fn all_underscores_intraword(bytes: &[u8], from: usize) -> bool {
     true
 }
 
-/// Fast path for a whole leaf (typically a table cell or short heading)
-/// that consists of a single CommonMark/GFM inline construct with a
-/// provably clean interior:
+/// Fast path for a whole trimmed leaf consisting of a single CommonMark
+/// or GFM inline construct with a provably clean interior:
 /// - single backtick code span: `` `...` ``
-/// - single emphasis/strong/strikethrough: `*...*`, `**...**`, `~~...~~`
-/// - single simple inline link: `[label](url)`
-///
-/// Every case checks exact CommonMark/GFM flanking and destination
-/// invariants and falls back to the full inline parser on any edge case.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+/// - single emphasis/strong: `*...*`, `**...**`
+/// - single strikethrough (when `GFM` is `true` and `native-gfm` is on): `~~...~~`
+/// - single simple inline link: `[label](url)` (via `sink.link_open`)
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
 #[inline(never)]
-fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> bool {
+fn try_render_simple_construct<const GFM: bool, S: InlineSink>(text: &str, sink: &mut S) -> bool {
     let bytes = text.as_bytes();
     let len = bytes.len();
     if len < 3 {
         return false;
     }
+    let stop_mask = if GFM {
+        LEAF_BIT_CM_STOP | LEAF_BIT_TILDE | LEAF_BIT_AT
+    } else {
+        LEAF_BIT_CM_STOP
+    };
     match bytes[0] {
         // Single backtick code span: `` `interior` `` with no interior backtick.
         b'`' if bytes[len - 1] == b'`' && bytes[1] != b'`' && bytes[len - 2] != b'`' => {
@@ -871,17 +1160,19 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
             let inner = &bytes[inner_start..inner_end];
             let mut flags = 0u8;
             for &b in inner {
-                flags |= NATIVE_GFM_SHORT_CLASS[usize::from(b)];
+                flags |= LEAF_SHORT_CLASS[usize::from(b)];
             }
-            if (flags & (GFM_BIT_STOP | GFM_BIT_AT)) != 0 {
+            if (flags & stop_mask) != 0 {
                 return false;
             }
-            if (flags & GFM_BIT_BIGRAM) != 0
+            #[cfg(feature = "native-gfm")]
+            if GFM
+                && (flags & LEAF_BIT_BIGRAM) != 0
                 && crate::native_gfm::find_gfm_autolink_bigram(inner, 0) < inner.len()
             {
                 return false;
             }
-            if (flags & GFM_BIT_USCORE) != 0 && !all_underscores_intraword(inner, 0) {
+            if (flags & LEAF_BIT_USCORE) != 0 && !all_underscores_intraword(inner, 0) {
                 return false;
             }
             let inner_str = &text[inner_start..inner_end];
@@ -890,7 +1181,7 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
             } else {
                 sink.emph_open();
             }
-            if (flags & GFM_BIT_HTML) != 0 {
+            if (flags & LEAF_BIT_HTML) != 0 {
                 sink.text(inner_str);
             } else {
                 sink.plain_text(inner_str);
@@ -903,7 +1194,9 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
             true
         }
         // Single `~~strike~~` with ASCII alphanumeric endpoints and clean interior.
-        b'~' if len >= 5
+        #[cfg(feature = "native-gfm")]
+        b'~' if GFM
+            && len >= 5
             && bytes[1] == b'~'
             && bytes[len - 2] == b'~'
             && bytes[len - 1] == b'~' =>
@@ -914,22 +1207,22 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
             let inner = &bytes[2..len - 2];
             let mut flags = 0u8;
             for &b in inner {
-                flags |= NATIVE_GFM_SHORT_CLASS[usize::from(b)];
+                flags |= LEAF_SHORT_CLASS[usize::from(b)];
             }
-            if (flags & (GFM_BIT_STOP | GFM_BIT_AT)) != 0 {
+            if (flags & stop_mask) != 0 {
                 return false;
             }
-            if (flags & GFM_BIT_BIGRAM) != 0
+            if (flags & LEAF_BIT_BIGRAM) != 0
                 && crate::native_gfm::find_gfm_autolink_bigram(inner, 0) < inner.len()
             {
                 return false;
             }
-            if (flags & GFM_BIT_USCORE) != 0 && !all_underscores_intraword(inner, 0) {
+            if (flags & LEAF_BIT_USCORE) != 0 && !all_underscores_intraword(inner, 0) {
                 return false;
             }
             let inner_str = &text[2..len - 2];
             sink.strike_open();
-            if (flags & GFM_BIT_HTML) != 0 {
+            if (flags & LEAF_BIT_HTML) != 0 {
                 sink.text(inner_str);
             } else {
                 sink.plain_text(inner_str);
@@ -940,6 +1233,11 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
         // Single simple inline link `[label](url)` with clean label (GFM
         // autolinks are disabled inside links) and simple ASCII URL destination.
         b'[' if len >= 4 && bytes[len - 1] == b')' => {
+            let label_stop = if GFM {
+                LEAF_BIT_CM_STOP | LEAF_BIT_TILDE
+            } else {
+                LEAF_BIT_CM_STOP
+            };
             let mut label_flags = 0u8;
             let mut mid = 1usize;
             while mid < len - 1 {
@@ -947,8 +1245,8 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
                 if b == b']' {
                     break;
                 }
-                let f = NATIVE_GFM_SHORT_CLASS[usize::from(b)];
-                if (f & GFM_BIT_STOP) != 0 {
+                let f = LEAF_SHORT_CLASS[usize::from(b)];
+                if (f & label_stop) != 0 {
                     return false;
                 }
                 label_flags |= f;
@@ -957,7 +1255,7 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
             if mid + 1 >= len - 1 || bytes[mid] != b']' || bytes[mid + 1] != b'(' {
                 return false;
             }
-            if (label_flags & GFM_BIT_USCORE) != 0 && !all_underscores_intraword(&bytes[1..mid], 0)
+            if (label_flags & LEAF_BIT_USCORE) != 0 && !all_underscores_intraword(&bytes[1..mid], 0)
             {
                 return false;
             }
@@ -979,7 +1277,7 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
             sink.link_open(&link);
             let label = &text[1..mid];
             if !label.is_empty() {
-                if (label_flags & GFM_BIT_HTML) != 0 {
+                if (label_flags & LEAF_BIT_HTML) != 0 {
                     sink.text(label);
                 } else {
                     sink.plain_text(label);
@@ -990,6 +1288,282 @@ fn try_render_simple_native_gfm_leaf(text: &str, sink: &mut impl InlineSink) -> 
         }
         _ => false,
     }
+}
+
+/// Shared whole-leaf shortcut for CommonMark (`GFM = false`) and native
+/// GFM (`GFM = true`). Right-trims `text` and returns `true` when the
+/// entire leaf was rendered into `sink` (empty, clean text including
+/// CommonMark §6.2 intraword ASCII `_`, single backtick code span,
+/// `*em*`/`**strong**`, GFM `~~strike~~`, or simple `[label](url)`), or
+/// `false` when the caller must run the full inline parser.
+#[cfg(all(
+    any(feature = "native-gfm", feature = "stage1"),
+    not(target_family = "wasm")
+))]
+#[inline]
+pub(crate) fn try_render_simple_leaf<const GFM: bool, S: InlineSink>(
+    text: &str,
+    sink: &mut S,
+) -> bool {
+    let len = rtrimmed_len_fast(text);
+    if len == 0 {
+        return true;
+    }
+    let text = &text[..len];
+    let bytes = text.as_bytes();
+    let stop_mask = if GFM {
+        LEAF_BIT_CM_STOP | LEAF_BIT_TILDE
+    } else {
+        LEAF_BIT_CM_STOP
+    };
+    if (LEAF_SHORT_CLASS[usize::from(bytes[0])] & stop_mask) != 0
+        && try_render_simple_construct::<GFM, S>(text, sink)
+    {
+        return true;
+    }
+    if !GFM {
+        #[cfg(feature = "simd")]
+        if zmark_simd::VECTORS && len >= 16 {
+            let mut at = CM_CLEAN_SET.find(bytes, 0);
+            let mut has_html = false;
+            while at < len {
+                match bytes[at] {
+                    b'>' | b'"' => {
+                        has_html = true;
+                        at = CM_CLEAN_SET.find(bytes, at + 1);
+                    }
+                    b'_' => {
+                        if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
+                            return false;
+                        }
+                        let mut end = at + 1;
+                        while end < len && bytes[end] == b'_' {
+                            end += 1;
+                        }
+                        if end >= len || !bytes[end].is_ascii_alphanumeric() {
+                            return false;
+                        }
+                        at = CM_CLEAN_SET.find(bytes, end + 1);
+                    }
+                    _ => return false,
+                }
+            }
+            if has_html {
+                sink.text(text);
+            } else {
+                sink.plain_text(text);
+            }
+            return true;
+        }
+        let mut flags = 0u8;
+        for &b in bytes {
+            flags |= LEAF_SHORT_CLASS[usize::from(b)];
+        }
+        if (flags & LEAF_BIT_CM_STOP) != 0 {
+            return false;
+        }
+        if (flags & LEAF_BIT_USCORE) != 0 && !all_underscores_intraword(bytes, 0) {
+            return false;
+        }
+        if (flags & LEAF_BIT_HTML) != 0 {
+            sink.text(text);
+        } else {
+            sink.plain_text(text);
+        }
+        return true;
+    }
+
+    #[cfg(feature = "native-gfm")]
+    {
+        #[cfg(feature = "simd")]
+        if zmark_simd::VECTORS && len >= 16 {
+            let (at, has_html, has_at) = scan_clean_gfm_simd(bytes, 0);
+            if at == len && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len {
+                emit_clean_gfm_run(text, has_html, has_at, sink);
+                return true;
+            }
+            return false;
+        }
+        let mut flags = 0u8;
+        for &b in bytes {
+            flags |= LEAF_SHORT_CLASS[usize::from(b)];
+        }
+        if flags == 0 {
+            sink.plain_text(text);
+            return true;
+        }
+        if (flags & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) == 0 {
+            let no_bigram = (flags & LEAF_BIT_BIGRAM) == 0
+                || crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len;
+            let uscore_ok = (flags & LEAF_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
+            if no_bigram && uscore_ok {
+                emit_clean_gfm_run(
+                    text,
+                    (flags & LEAF_BIT_HTML) != 0,
+                    (flags & LEAF_BIT_AT) != 0,
+                    sink,
+                );
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(feature = "native-gfm"))]
+    false
+}
+
+/// Emits a clean GFM text run (no inline stops, no `ww`/`:/`, all `_`
+/// intraword) into `sink`, avoiding `escape_html_into` when `!has_html`.
+#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[inline]
+fn emit_clean_gfm_run(text: &str, has_html: bool, has_at: bool, sink: &mut impl InlineSink) {
+    if text.is_empty() {
+        return;
+    }
+    if has_at {
+        if has_html {
+            crate::native_gfm::emit_text_with_emails_opt::<false>(text, sink);
+        } else {
+            crate::native_gfm::emit_text_with_emails_opt::<true>(text, sink);
+        }
+    } else if has_html {
+        sink.text(text);
+    } else {
+        sink.plain_text(text);
+    }
+}
+
+/// Scans `bytes[from..]` with `NATIVE_GFM_CLEAN_SET`, stepping over
+/// HTML-only specials (`>`, `"`), `@`, and CommonMark §6.2 intraword
+/// ASCII `_` runs. Returns `(stop_index, has_html, has_at)`.
+#[cfg(all(feature = "native-gfm", feature = "simd", not(target_family = "wasm")))]
+#[inline]
+fn scan_clean_gfm_simd(bytes: &[u8], from: usize) -> (usize, bool, bool) {
+    let len = bytes.len();
+    let mut at = NATIVE_GFM_CLEAN_SET.find(bytes, from);
+    let mut has_html = false;
+    let mut has_at = false;
+    while at < len {
+        match bytes[at] {
+            b'>' | b'"' => {
+                has_html = true;
+                at = NATIVE_GFM_CLEAN_SET.find(bytes, at + 1);
+            }
+            b'@' => {
+                has_at = true;
+                at = NATIVE_GFM_CLEAN_SET.find(bytes, at + 1);
+            }
+            b'_' => {
+                if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
+                    break;
+                }
+                let mut end = at + 1;
+                while end < len && bytes[end] == b'_' {
+                    end += 1;
+                }
+                if end >= len || !bytes[end].is_ascii_alphanumeric() {
+                    break;
+                }
+                at = NATIVE_GFM_CLEAN_SET.find(bytes, end + 1);
+            }
+            _ => break,
+        }
+    }
+    (at, has_html, has_at)
+}
+
+/// Scalar counterpart of [`scan_clean_gfm_simd`] for short slices and
+/// non-SIMD targets.
+#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[inline]
+fn scan_clean_gfm_segment(bytes: &[u8], from: usize) -> (usize, bool, bool) {
+    #[cfg(feature = "simd")]
+    if zmark_simd::VECTORS && bytes.len() >= 16 {
+        return scan_clean_gfm_simd(bytes, from);
+    }
+    let len = bytes.len();
+    let mut i = from;
+    let mut has_html = false;
+    let mut has_at = false;
+    while i < len {
+        let f = LEAF_SHORT_CLASS[usize::from(bytes[i])];
+        if f != 0 {
+            if (f & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) != 0 {
+                return (i, has_html, has_at);
+            }
+            if (f & LEAF_BIT_HTML) != 0 {
+                has_html = true;
+            } else if (f & LEAF_BIT_AT) != 0 {
+                has_at = true;
+            } else if (f & LEAF_BIT_USCORE) != 0 {
+                if i == 0 || !bytes[i - 1].is_ascii_alphanumeric() {
+                    return (i, has_html, has_at);
+                }
+                let mut end = i + 1;
+                while end < len && bytes[end] == b'_' {
+                    end += 1;
+                }
+                if end >= len || !bytes[end].is_ascii_alphanumeric() {
+                    return (i, has_html, has_at);
+                }
+                i = end + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    (len, has_html, has_at)
+}
+
+/// Conservative direct path for a GFM leaf containing clean text
+/// (optionally with email autolinks and/or HTML-only specials) around a
+/// single unambiguous `~~strike~~` pair and no `ww`/`:/` bigrams.
+#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[inline(never)]
+fn try_render_single_strike_gfm_leaf(
+    text: &str,
+    open: usize,
+    prefix_has_html: bool,
+    prefix_has_at: bool,
+    sink: &mut impl InlineSink,
+) -> bool {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    // Require unambiguous `~~` opener: preceded by start-of-leaf or space,
+    // followed immediately by an ASCII alphanumeric (strictly left-flanking).
+    if open + 4 >= len
+        || bytes[open] != b'~'
+        || bytes[open + 1] != b'~'
+        || !bytes[open + 2].is_ascii_alphanumeric()
+        || (open > 0 && bytes[open - 1] != b' ')
+    {
+        return false;
+    }
+    let (close, inner_has_html, inner_has_at) = scan_clean_gfm_segment(bytes, open + 2);
+    // Require unambiguous `~~` closer: preceded by ASCII alphanumeric,
+    // followed by end-of-leaf or space (strictly right-flanking, not `~~~`).
+    if close <= open + 2
+        || close + 1 >= len
+        || bytes[close] != b'~'
+        || bytes[close + 1] != b'~'
+        || !bytes[close - 1].is_ascii_alphanumeric()
+        || (close + 2 < len && bytes[close + 2] != b' ')
+    {
+        return false;
+    }
+    let (end, suffix_has_html, suffix_has_at) = scan_clean_gfm_segment(bytes, close + 2);
+    if end != len {
+        return false;
+    }
+    if crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) < len {
+        return false;
+    }
+    emit_clean_gfm_run(&text[..open], prefix_has_html, prefix_has_at, sink);
+    sink.strike_open();
+    emit_clean_gfm_run(&text[open + 2..close], inner_has_html, inner_has_at, sink);
+    sink.strike_close();
+    emit_clean_gfm_run(&text[close + 2..], suffix_has_html, suffix_has_at, sink);
+    true
 }
 
 /// Full inline parser fallback for [`render_inlines_native_gfm`], kept
@@ -1005,14 +1579,19 @@ fn render_inlines_native_gfm_parse(
     may_have_bigram: bool,
     sink: &mut impl InlineSink,
 ) {
+    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    let defs_src = LinkDefsSource::Map(link_defs);
+    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
         text,
-        link_defs,
+        defs_src,
         None,
         &NATIVE_GFM_DISPATCH,
         crate::span::Span::default(),
     );
+    parser.collect_problems = false;
     parser.native_has_bigram = may_have_bigram;
     parser.run();
     if may_have_email {
@@ -1059,8 +1638,8 @@ pub(crate) fn render_inlines_native_gfm(
     // Fast path for single-construct leaves (code spans, emphasis/strong,
     // strikethrough, simple inline links) before scanning the whole slice:
     // a single table lookup skips this for all ordinary starting bytes.
-    if (NATIVE_GFM_SHORT_CLASS[usize::from(bytes[0])] & GFM_BIT_STOP) != 0
-        && try_render_simple_native_gfm_leaf(text, sink)
+    if (LEAF_SHORT_CLASS[usize::from(bytes[0])] & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) != 0
+        && try_render_simple_construct::<true, _>(text, sink)
     {
         return;
     }
@@ -1068,43 +1647,15 @@ pub(crate) fn render_inlines_native_gfm(
     let (may_have_email, may_have_bigram) = {
         #[cfg(feature = "simd")]
         if zmark_simd::VECTORS && len >= 16 {
-            let mut at = NATIVE_GFM_CLEAN_SET.find(bytes, 0);
-            let mut has_html = false;
-            let mut has_at = false;
-            while at < len {
-                match bytes[at] {
-                    b'>' | b'"' => {
-                        has_html = true;
-                        at = NATIVE_GFM_CLEAN_SET.find(bytes, at + 1);
-                    }
-                    b'@' => {
-                        has_at = true;
-                        at = NATIVE_GFM_CLEAN_SET.find(bytes, at + 1);
-                    }
-                    b'_' => {
-                        if at == 0 || !bytes[at - 1].is_ascii_alphanumeric() {
-                            break;
-                        }
-                        let mut end = at + 1;
-                        while end < len && bytes[end] == b'_' {
-                            end += 1;
-                        }
-                        if end >= len || !bytes[end].is_ascii_alphanumeric() {
-                            break;
-                        }
-                        at = NATIVE_GFM_CLEAN_SET.find(bytes, end + 1);
-                    }
-                    _ => break,
-                }
-            }
+            let (at, has_html, has_at) = scan_clean_gfm_simd(bytes, 0);
             if at == len && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len {
-                if has_at {
-                    crate::native_gfm::emit_text_with_emails(text, sink);
-                } else if has_html {
-                    sink.text(text);
-                } else {
-                    sink.plain_text(text);
-                }
+                emit_clean_gfm_run(text, has_html, has_at, sink);
+                return;
+            }
+            if at < len
+                && bytes[at] == b'~'
+                && try_render_single_strike_gfm_leaf(text, at, has_html, has_at, sink)
+            {
                 return;
             }
             let email = has_at
@@ -1114,62 +1665,76 @@ pub(crate) fn render_inlines_native_gfm(
         } else {
             let mut flags = 0u8;
             for &b in bytes {
-                flags |= NATIVE_GFM_SHORT_CLASS[usize::from(b)];
+                flags |= LEAF_SHORT_CLASS[usize::from(b)];
             }
             if flags == 0 {
                 sink.plain_text(text);
                 return;
             }
-            if (flags & GFM_BIT_STOP) == 0 {
-                let no_bigram = (flags & GFM_BIT_BIGRAM) == 0
+            if (flags & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) == 0 {
+                let no_bigram = (flags & LEAF_BIT_BIGRAM) == 0
                     || crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len;
                 let uscore_ok =
-                    (flags & GFM_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
+                    (flags & LEAF_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
                 if no_bigram && uscore_ok {
-                    if (flags & GFM_BIT_AT) != 0 {
-                        crate::native_gfm::emit_text_with_emails(text, sink);
-                    } else if (flags & GFM_BIT_HTML) != 0 {
-                        sink.text(text);
-                    } else {
-                        sink.plain_text(text);
-                    }
+                    emit_clean_gfm_run(
+                        text,
+                        (flags & LEAF_BIT_HTML) != 0,
+                        (flags & LEAF_BIT_AT) != 0,
+                        sink,
+                    );
+                    return;
+                }
+            } else if (flags & LEAF_BIT_CM_STOP) == 0 && (flags & LEAF_BIT_TILDE) != 0 {
+                let (at, has_html, has_at) = scan_clean_gfm_segment(bytes, 0);
+                if at < len
+                    && bytes[at] == b'~'
+                    && try_render_single_strike_gfm_leaf(text, at, has_html, has_at, sink)
+                {
                     return;
                 }
             }
             (
-                (flags & (GFM_BIT_AT | GFM_BIT_AMP)) != 0,
-                (flags & GFM_BIT_BIGRAM) != 0,
+                (flags & (LEAF_BIT_AT | LEAF_BIT_AMP)) != 0,
+                (flags & LEAF_BIT_BIGRAM) != 0,
             )
         }
         #[cfg(not(feature = "simd"))]
         {
             let mut flags = 0u8;
             for &b in bytes {
-                flags |= NATIVE_GFM_SHORT_CLASS[usize::from(b)];
+                flags |= LEAF_SHORT_CLASS[usize::from(b)];
             }
             if flags == 0 {
                 sink.plain_text(text);
                 return;
             }
-            if (flags & GFM_BIT_STOP) == 0 {
-                let no_bigram = (flags & GFM_BIT_BIGRAM) == 0
+            if (flags & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) == 0 {
+                let no_bigram = (flags & LEAF_BIT_BIGRAM) == 0
                     || crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len;
                 let uscore_ok =
-                    (flags & GFM_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
+                    (flags & LEAF_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
                 if no_bigram && uscore_ok {
-                    if (flags & GFM_BIT_AT) != 0 {
-                        crate::native_gfm::emit_text_with_emails(text, sink);
-                    } else if (flags & GFM_BIT_HTML) != 0 {
-                        sink.text(text);
-                    } else {
-                        sink.plain_text(text);
-                    }
+                    emit_clean_gfm_run(
+                        text,
+                        (flags & LEAF_BIT_HTML) != 0,
+                        (flags & LEAF_BIT_AT) != 0,
+                        sink,
+                    );
+                    return;
+                }
+            } else if (flags & LEAF_BIT_CM_STOP) == 0 && (flags & LEAF_BIT_TILDE) != 0 {
+                let (at, has_html, has_at) = scan_clean_gfm_segment(bytes, 0);
+                if at < len
+                    && bytes[at] == b'~'
+                    && try_render_single_strike_gfm_leaf(text, at, has_html, has_at, sink)
+                {
                     return;
                 }
             }
             (
-                (flags & (GFM_BIT_AT | GFM_BIT_AMP)) != 0,
-                (flags & GFM_BIT_BIGRAM) != 0,
+                (flags & (LEAF_BIT_AT | LEAF_BIT_AMP)) != 0,
+                (flags & LEAF_BIT_BIGRAM) != 0,
             )
         }
     };
@@ -1182,6 +1747,194 @@ pub(crate) fn render_inlines_native_gfm(
         may_have_bigram,
         sink,
     );
+}
+
+/// Variant of [`render_inlines_native_gfm`] resolving reference
+/// definitions against a `'static` [`TapeLinkDefs`] table and optional
+/// thread-independent [`ReferenceBudget`].
+#[cfg(all(
+    feature = "stage1",
+    feature = "native-gfm",
+    not(target_family = "wasm")
+))]
+#[inline]
+pub(crate) fn render_inlines_native_gfm_with_tape_defs<'a>(
+    session: &mut InlineSession,
+    text: &'a str,
+    defs: &crate::stage1::parallel_seam::TapeLinkDefs,
+    src: &'a str,
+    budget: Option<&dyn ReferenceBudget>,
+    sink: &mut impl InlineSink,
+) {
+    let len = rtrimmed_len_fast(text);
+    if len == 0 {
+        return;
+    }
+    let text = &text[..len];
+    let bytes = text.as_bytes();
+
+    if (LEAF_SHORT_CLASS[usize::from(bytes[0])] & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) != 0
+        && try_render_simple_construct::<true, _>(text, sink)
+    {
+        return;
+    }
+
+    let (may_have_email, may_have_bigram) = {
+        #[cfg(feature = "simd")]
+        if zmark_simd::VECTORS && len >= 16 {
+            let (at, has_html, has_at) = scan_clean_gfm_simd(bytes, 0);
+            if at == len && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len {
+                emit_clean_gfm_run(text, has_html, has_at, sink);
+                return;
+            }
+            if at < len
+                && bytes[at] == b'~'
+                && try_render_single_strike_gfm_leaf(text, at, has_html, has_at, sink)
+            {
+                return;
+            }
+            let email = has_at
+                || (at < len
+                    && (bytes[at] == b'&' || NATIVE_GFM_EMAIL_SET.find(bytes, at + 1) < len));
+            (email, true)
+        } else {
+            let mut flags = 0u8;
+            for &b in bytes {
+                flags |= LEAF_SHORT_CLASS[usize::from(b)];
+            }
+            if flags == 0 {
+                sink.plain_text(text);
+                return;
+            }
+            if (flags & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) == 0 {
+                let no_bigram = (flags & LEAF_BIT_BIGRAM) == 0
+                    || crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len;
+                let uscore_ok =
+                    (flags & LEAF_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
+                if no_bigram && uscore_ok {
+                    emit_clean_gfm_run(
+                        text,
+                        (flags & LEAF_BIT_HTML) != 0,
+                        (flags & LEAF_BIT_AT) != 0,
+                        sink,
+                    );
+                    return;
+                }
+            } else if (flags & LEAF_BIT_CM_STOP) == 0 && (flags & LEAF_BIT_TILDE) != 0 {
+                let (at, has_html, has_at) = scan_clean_gfm_segment(bytes, 0);
+                if at < len
+                    && bytes[at] == b'~'
+                    && try_render_single_strike_gfm_leaf(text, at, has_html, has_at, sink)
+                {
+                    return;
+                }
+            }
+            (
+                (flags & (LEAF_BIT_AT | LEAF_BIT_AMP)) != 0,
+                (flags & LEAF_BIT_BIGRAM) != 0,
+            )
+        }
+        #[cfg(not(feature = "simd"))]
+        {
+            let mut flags = 0u8;
+            for &b in bytes {
+                flags |= LEAF_SHORT_CLASS[usize::from(b)];
+            }
+            if flags == 0 {
+                sink.plain_text(text);
+                return;
+            }
+            if (flags & (LEAF_BIT_CM_STOP | LEAF_BIT_TILDE)) == 0 {
+                let no_bigram = (flags & LEAF_BIT_BIGRAM) == 0
+                    || crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) == len;
+                let uscore_ok =
+                    (flags & LEAF_BIT_USCORE) == 0 || all_underscores_intraword(bytes, 0);
+                if no_bigram && uscore_ok {
+                    emit_clean_gfm_run(
+                        text,
+                        (flags & LEAF_BIT_HTML) != 0,
+                        (flags & LEAF_BIT_AT) != 0,
+                        sink,
+                    );
+                    return;
+                }
+            } else if (flags & LEAF_BIT_CM_STOP) == 0 && (flags & LEAF_BIT_TILDE) != 0 {
+                let (at, has_html, has_at) = scan_clean_gfm_segment(bytes, 0);
+                if at < len
+                    && bytes[at] == b'~'
+                    && try_render_single_strike_gfm_leaf(text, at, has_html, has_at, sink)
+                {
+                    return;
+                }
+            }
+            (
+                (flags & (LEAF_BIT_AT | LEAF_BIT_AMP)) != 0,
+                (flags & LEAF_BIT_BIGRAM) != 0,
+            )
+        }
+    };
+
+    render_inlines_native_gfm_parse_tape(
+        session,
+        text,
+        defs,
+        src,
+        may_have_email,
+        may_have_bigram,
+        budget,
+        sink,
+    );
+}
+
+#[cfg(all(
+    feature = "stage1",
+    feature = "native-gfm",
+    not(target_family = "wasm")
+))]
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn render_inlines_native_gfm_parse_tape<'a>(
+    session: &mut InlineSession,
+    text: &'a str,
+    defs: &crate::stage1::parallel_seam::TapeLinkDefs,
+    src: &'a str,
+    may_have_email: bool,
+    may_have_bigram: bool,
+    budget: Option<&dyn ReferenceBudget>,
+    sink: &mut impl InlineSink,
+) {
+    let mut parser = Parser::begin(
+        session,
+        text,
+        LinkDefsSource::Tape { defs, src },
+        None,
+        &NATIVE_GFM_DISPATCH,
+        crate::span::Span::default(),
+    );
+    parser.external_budget = budget;
+    parser.collect_problems = false;
+    parser.native_has_bigram = may_have_bigram;
+    parser.run();
+    if may_have_email {
+        walk_pool_gfm(
+            &parser.pool,
+            &parser.links,
+            &parser.session.owned,
+            parser.head,
+            &mut parser.session.walk,
+            &mut parser.session.email_buf,
+            sink,
+        );
+    } else {
+        let pool = Pool {
+            cells: &parser.pool,
+            links: &parser.links,
+            owned: &parser.session.owned,
+            exts: &parser.session.exts,
+        };
+        walk_pool(&pool, parser.head, &mut parser.session.walk, None, sink);
+    }
+    parser.give_back();
 }
 
 /// Like [`walk_pool`], but also handles [`Kind::Strike`] and runs GFM
@@ -2904,7 +3657,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn begin(
         session: &'defs mut InlineSession,
         text: &'a str,
-        link_defs: &'defs HashMap<String, LinkDef<'a>>,
+        #[cfg(all(feature = "stage1", not(target_family = "wasm")))] link_defs: LinkDefsSource<
+            'defs,
+            'a,
+        >,
+        #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))] link_defs: &'defs HashMap<
+            String,
+            LinkDef<'a>,
+        >,
         extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
         dispatch: &'defs Dispatch,
         block_span: crate::span::Span,
@@ -2949,12 +3709,16 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             memo_gen,
             scanned_for_backticks: false,
             link_defs,
+            #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+            external_budget: None,
             bracket_budget: text
                 .len()
                 .saturating_mul(BRACKET_OFFERS)
                 .saturating_add(BRACKET_OFFER_FLOOR),
             block_span,
             problems: Vec::new(),
+            #[cfg(not(target_family = "wasm"))]
+            collect_problems: true,
             rescue_position: None,
             line_breaks: std::cell::OnceCell::new(),
             marked: false,
@@ -3974,33 +4738,73 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 let text_start = self.session.brackets[opener_index].position;
                 raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
-            if let Some(label) = raw_label {
+            #[cfg(not(target_family = "wasm"))]
+            let lookup_label = raw_label.filter(|_| !self.link_defs.is_empty());
+            #[cfg(target_family = "wasm")]
+            let lookup_label = raw_label;
+            if let Some(label) = lookup_label {
                 self.session.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
-                let found = self.link_defs.get(self.session.label_scratch.as_str());
-                // A reference spends its definition's destination and
-                // title from the budget; one the budget cannot pay for
-                // is no reference, and its brackets stay text.
-                let cost = found.map_or(0, |def| {
+                // Compute reference cost WITHOUT cloning any destination/title;
+                // only resolve/clone payloads AFTER budget reservation succeeds.
+                #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                let found_cost = self.link_defs.get_cost(self.session.label_scratch.as_str());
+                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                let found_def = self.link_defs.get(self.session.label_scratch.as_str());
+                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                let found_cost = found_def.map(|def| {
                     def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
                 });
-                over_budget = cost > self.session.reference_budget;
-                self.session.reference_capped |= over_budget;
-                if let Some(def) = found.filter(|_| !over_budget) {
+
+                let cost = found_cost.unwrap_or(0);
+                #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                let reserved = if let Some(ext) = self.external_budget {
+                    if cost == 0 {
+                        true
+                    } else if ext.try_reserve(cost) {
+                        self.session.reference_budget =
+                            self.session.reference_budget.saturating_sub(cost);
+                        true
+                    } else {
+                        false
+                    }
+                } else if cost > self.session.reference_budget {
+                    false
+                } else {
                     self.session.reference_budget -= cost;
-                    matched = Some((def.destination.clone(), def.title.clone()));
-                    // The scanned label decides the form: a non-empty
-                    // one is a full reference, an empty one a collapsed
-                    // reference, none a shortcut reference.
-                    let kind = match scanned_label {
-                        Some(label) if !label.is_empty() => crate::node::LinkRefKind::Full,
-                        Some(_) => crate::node::LinkRefKind::Collapsed,
-                        None => crate::node::LinkRefKind::Shortcut,
-                    };
-                    reference = Some(crate::node::LinkRef {
-                        label: Cow::Borrowed(label),
-                        kind,
-                    });
+                    true
+                };
+                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                let reserved = if cost > self.session.reference_budget {
+                    false
+                } else {
+                    self.session.reference_budget -= cost;
+                    true
+                };
+                over_budget = !reserved;
+                self.session.reference_capped |= over_budget;
+                if found_cost.is_some() && !over_budget {
+                    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                    let parts = self
+                        .link_defs
+                        .get_parts(self.session.label_scratch.as_str());
+                    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                    let parts = found_def.map(|def| (def.destination.clone(), def.title.clone()));
+                    if let Some((dest, title)) = parts {
+                        matched = Some((dest, title));
+                        // The scanned label decides the form: a non-empty
+                        // one is a full reference, an empty one a collapsed
+                        // reference, none a shortcut reference.
+                        let kind = match scanned_label {
+                            Some(label) if !label.is_empty() => crate::node::LinkRefKind::Full,
+                            Some(_) => crate::node::LinkRefKind::Collapsed,
+                            None => crate::node::LinkRefKind::Shortcut,
+                        };
+                        reference = Some(crate::node::LinkRef {
+                            label: Cow::Borrowed(label),
+                            kind,
+                        });
+                    }
                 }
             }
             broken_label = raw_label;
@@ -4289,20 +5093,26 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // silent, while anything further away is
                         // reported as the fresh mistake it is.
                         self.rescue_position = Some(initial_pos);
-                        let message = match broken_label.filter(|label| !label.is_empty()) {
-                            Some(label) if over_budget => format!(
-                                "the link reference '{label}' is left as text: the \
-                                 document's references passed the expansion limit"
-                            ),
-                            Some(label) => {
-                                format!("no link reference definition for '{label}'")
-                            }
-                            None => {
-                                String::from("no link reference definition for the bracket group")
-                            }
-                        };
-                        self.problems
-                            .push(crate::problems::Problem::new(message, self.block_span));
+                        #[cfg(not(target_family = "wasm"))]
+                        let emit_problem = self.collect_problems;
+                        #[cfg(target_family = "wasm")]
+                        let emit_problem = true;
+                        if emit_problem {
+                            let message = match broken_label.filter(|label| !label.is_empty()) {
+                                Some(label) if over_budget => format!(
+                                    "the link reference '{label}' is left as text: the \
+                                     document's references passed the expansion limit"
+                                ),
+                                Some(label) => {
+                                    format!("no link reference definition for '{label}'")
+                                }
+                                None => String::from(
+                                    "no link reference definition for the bracket group",
+                                ),
+                            };
+                            self.problems
+                                .push(crate::problems::Problem::new(message, self.block_span));
+                        }
                     }
                 }
             }
@@ -5395,10 +6205,14 @@ mod memo_generation_tests {
             for _ in 0..6 {
                 // The unclosed run scans to the end and fills the memo;
                 // the single backticks after it must still pair.
+                #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                let defs_src = super::LinkDefsSource::Map(&defs);
+                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                let defs_src = &defs;
                 let mut parser = Parser::begin(
                     &mut session,
                     "``` x `y`",
-                    &defs,
+                    defs_src,
                     None,
                     &dispatch,
                     crate::span::Span::default(),

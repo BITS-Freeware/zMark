@@ -599,6 +599,7 @@ pub(crate) fn scan_row_into(input: &[u8], out: &mut Vec<ScannedCell>) -> Option<
                     let next = stop_pos + 1;
                     if next == len {
                         at = len;
+                        cell_start = len;
                         break;
                     }
                     paragraph_offset = next;
@@ -629,6 +630,7 @@ pub(crate) fn scan_row_into(input: &[u8], out: &mut Vec<ScannedCell>) -> Option<
                 }
                 at += 1;
                 if at == len {
+                    cell_start = len;
                     break;
                 }
                 paragraph_offset = at;
@@ -932,11 +934,25 @@ fn validate_protocol(protocol: &[u8], before: &[u8]) -> bool {
 /// Streams a decoded text run into `sink`, turning GFM email addresses
 /// into links in place with zero heap allocation.
 pub(crate) fn emit_text_with_emails(text: &str, sink: &mut impl crate::inline::InlineSink) {
+    emit_text_with_emails_opt::<false>(text, sink);
+}
+
+/// Like [`emit_text_with_emails`], but when `HTML_CLEAN` is `true` the
+/// caller has already proven `text` contains no `&`, `<`, `>`, or `"`,
+/// so surrounding literal runs write directly via `sink.plain_text`.
+pub(crate) fn emit_text_with_emails_opt<const HTML_CLEAN: bool>(
+    text: &str,
+    sink: &mut impl crate::inline::InlineSink,
+) {
     let content = text.as_bytes();
     let total = content.len();
     let mut next_at = find_at(content, 0);
     if next_at == total {
-        sink.text(text);
+        if HTML_CLEAN {
+            sink.plain_text(text);
+        } else {
+            sink.text(text);
+        }
         return;
     }
     let mut emitted = 0usize;
@@ -1022,7 +1038,11 @@ pub(crate) fn emit_text_with_emails(text: &str, sink: &mut impl crate::inline::I
             let begin = at - rewind;
             let end = at + trimmed;
             if begin > emitted {
-                sink.text(&text[emitted..begin]);
+                if HTML_CLEAN {
+                    sink.plain_text(&text[emitted..begin]);
+                } else {
+                    sink.text(&text[emitted..begin]);
+                }
             }
             sink.email_link(&text[begin..end], auto_mailto);
             emitted = end;
@@ -1034,7 +1054,11 @@ pub(crate) fn emit_text_with_emails(text: &str, sink: &mut impl crate::inline::I
     }
 
     if emitted < total {
-        sink.text(&text[emitted..]);
+        if HTML_CLEAN {
+            sink.plain_text(&text[emitted..]);
+        } else {
+            sink.text(&text[emitted..]);
+        }
     }
 }
 
@@ -2266,6 +2290,9 @@ mod tests {
                 "\\\\||b",
                 "x\ny|z",
                 " | b | c |",
+                "\n",
+                "|b\n",
+                "|b|\n",
             ] {
                 let row = format!("{prefix}{suffix}");
                 let bytes = row.as_bytes();

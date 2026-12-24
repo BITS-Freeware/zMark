@@ -25,6 +25,9 @@ pub mod problems;
 mod scan;
 pub mod session;
 pub mod span;
+#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[doc(hidden)]
+pub mod stage1;
 
 /// Unicode classification for extension scanners, the same classes the
 /// inline phase uses: `is_space` covers Unicode Zs, Zl and Zp plus
