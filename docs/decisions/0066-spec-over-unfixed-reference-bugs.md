@@ -110,6 +110,9 @@ drops `[ ]` as a collapsed reference, while commonmark.js 0.31.2 treats
 zMark follows the specification prose: only a literal `[]` forms a
 collapsed reference, while whitespace-only brackets leave the cursor
 before `[` so the preceding link resolves as `LinkRefKind::Shortcut` and
-the literal brackets remain intact. The core differential accepts this
-difference only when re-rendering with whitespace-only trailing brackets
-collapsed matches cmark 0.31.2 byte for byte.
+the literal brackets remain intact. Because neither cmark 0.31.2 nor
+commonmark.js 0.31.2 follows that prose here, `crates/zmark-core/tests/differential.rs`
+accepts this difference when the input has a whitespace-only bracket
+pair and stripping literal whitespace-only `[...]` immediately after
+`</a>` or ` />` from zMark's HTML (`without_collapsed_ws_brackets`)
+matches cmark 0.31.2 byte for byte.

@@ -34,7 +34,12 @@ read that promise against the code and found three ways around it:
   source bytes of output. Guest-produced HTML (`children` in `render`),
   attributes, and repeated lookahead or sliding-window slices earn no
   byte-proportional credit, so a component cannot amplify its own
-  document budget by nesting containers. Instantiation runs under the
+  document budget by nesting containers. In `post_process`, the adapter
+  tracks a per-document allowance initialized from `ctx.source.len()`
+  and grants byte-proportional credit (`post_process_with_credit`) only
+  for text nodes whose bytes still match their slice of `ctx.source`,
+  so text rewritten or expanded by an earlier `post_process` extension
+  earns zero proportional credit. Instantiation runs under the
   extension's effective `[wasm] fuel` limit and charges its startup fuel
   against the document budget. A hook that looks at its line and answers
   uses less than its call adds, so a long document never runs out by its
