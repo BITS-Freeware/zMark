@@ -14,7 +14,7 @@
 
 use std::borrow::Cow;
 use zmark_core::arena::NodeId;
-use zmark_core::extension::{Extension, InlineTriggerCtx, TreeCtx};
+use zmark_core::extension::{Extension, InlineTriggerCtx, TextLink, TreeCtx};
 use zmark_core::node::{LinkData, Node};
 use zmark_core::span::Span;
 use zmark_core::unicode::{is_punct_or_symbol, is_space};
@@ -720,8 +720,20 @@ impl Extension for Autolink {
     fn inline_from_scan(&self) -> bool {
         // The triggers act on the text they are given and keep
         // nothing; the pass reads only the leaves whose text holds the
-        // `@` it marks, which parse into the tree.
+        // `@` it marks.
         true
+    }
+
+    fn link_from_scan(&self) -> bool {
+        // All the pass does to a leaf is link the email addresses in
+        // its runs of text, which `text_links` finds the same way.
+        true
+    }
+
+    fn text_links(&self, text: &str, links: &mut Vec<TextLink>) {
+        for email in scan_emails(text.as_bytes()) {
+            links.push(TextLink::new(email.start..email.end, email.url));
+        }
     }
 
     fn name(&self) -> &str {

@@ -10,6 +10,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `Extension::link_from_scan`, `Extension::text_links` and `TextLink`
+  (decision 0092): an extension whose pass over a leaf's text only
+  links stretches of it says so, and finds the links in each run of
+  text outside a link, so one-call HTML renders the leaves holding its
+  text marks straight from the inline scan. The autolink extension
+  declares it for email addresses.
 - `Extension::parse_instance`, `Extension::render_instance`, and
   `CodeHighlighter::instance` (decision 0093): an extension that keeps
   something from one hook to the next answers with an instance for one
@@ -224,6 +230,17 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- One-call HTML with GFM renders strikethrough and email addresses
+  straight from the inline scan (decision 0092): an extension's nodes
+  stream from the scan when every kind it declares streams, holds
+  inline text or nothing, and has no `render_kind` hook, so a leaf
+  holding a `~` or an `@` no longer goes through the tree. Output is
+  unchanged. With GFM, a session converts a 256 KiB README document
+  with 4.3% fewer instructions and 4.3% fewer mispredicted branches,
+  and the battery's 120 timed READMEs about 3% faster. An extension
+  that declares `inline_from_scan` now also promises that its inline
+  trigger makes nodes of its own kinds only. The full WebAssembly
+  module's raw budget rises to 1,088 KiB (decision 0029).
 - Inline cells own nothing (decision 0091): a cell's text is a slice
   of the leaf's text or a range of one string the parser keeps for
   decoded and replaced text, and an extension's node waits beside the

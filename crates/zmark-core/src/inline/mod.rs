@@ -410,6 +410,9 @@ pub(crate) struct InlineSession {
     made: Vec<crate::arena::NodeId>,
     /// The one-call HTML path's walk stack, reused likewise.
     walk: Vec<Walk>,
+    /// A run of adjacent text the one-call walk hands its sink to
+    /// link, joined (decision 0092).
+    run: String,
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
     links: Vec<crate::node::LinkData<'static>>,
@@ -586,6 +589,14 @@ pub(crate) trait InlineSink {
     /// A break in an image's description.
     fn alt_space(&mut self);
     fn image_close(&mut self, link: &crate::node::LinkData<'_>);
+    /// The opening of an extension's node, before its content.
+    fn ext_open(&mut self, node: &crate::extension::ExtNode);
+    /// The closing of an extension's node, after its content.
+    fn ext_close(&mut self, node: &crate::extension::ExtNode);
+    /// A run of adjacent text outside any link, joined, in a leaf whose
+    /// text holds a mark of an extension that links from the scan: the
+    /// sink writes it with the links those extensions find in it.
+    fn linked_text(&mut self, text: &str);
 }
 
 /// One step the pool walk has put off: where a container's list goes on
@@ -596,6 +607,7 @@ pub(crate) enum Walk {
     StrongClose,
     LinkClose,
     ImageClose(u32),
+    ExtClose(u32),
 }
 
 /// Parses one leaf block's inline content and writes it into `sink`,
@@ -603,14 +615,17 @@ pub(crate) enum Walk {
 /// The sink gets what the attached tree gives the renderer, in the same
 /// order; text the tree would join into one node comes in its pieces,
 /// which escape to the same HTML. The extensions' hooks run as in a
-/// parse; a leaf they could make nodes of their own in never comes here
-/// (decision 0089).
+/// parse; their nodes come as they stream (decision 0092), and a leaf
+/// they could make nodes the scan cannot render in never comes here
+/// (decision 0089). With `links_text`, the runs of text of a leaf that
+/// holds a mark byte go to the sink to link.
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
     text: &str,
     link_defs: &HashMap<String, LinkDef<'_>>,
     extensions: Option<&[std::sync::Arc<dyn crate::extension::Extension>]>,
     dispatch: &Dispatch,
+    links_text: bool,
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
@@ -623,15 +638,51 @@ pub(crate) fn render_inlines(
         crate::span::Span::default(),
     );
     parser.run();
-    walk_pool(
-        &parser.pool,
-        &parser.links,
-        &parser.owned,
-        parser.head,
-        &mut session.walk,
-        sink,
-    );
+    let pool = Pool {
+        cells: &parser.pool,
+        links: &parser.links,
+        owned: &parser.owned,
+        exts: &parser.exts,
+    };
+    let run = (links_text && parser.marked).then_some(&mut session.run);
+    walk_pool(&pool, parser.head, &mut session.walk, run, sink);
     parser.give_back(session);
+}
+
+/// What a leaf's parse leaves for the one-call walk to read.
+struct Pool<'p, 'a> {
+    cells: &'p [Cell<'a>],
+    links: &'p [crate::node::LinkData<'a>],
+    owned: &'p str,
+    exts: &'p [Option<Box<crate::extension::ExtNode>>],
+}
+
+impl Pool<'_, '_> {
+    /// Joins the run of adjacent text from the cell `first` on into
+    /// `run`, as the tree holds it in adjacent text nodes: text cells
+    /// and escaped characters' wrappers, with dead cells holding
+    /// nothing. Returns the cell after the run.
+    fn join_run(&self, first: u32, run: &mut String) -> Option<u32> {
+        run.clear();
+        let mut at = Some(first);
+        while let Some(id) = at {
+            let cell = &self.cells[id as usize];
+            if cell.alive {
+                // An escaped character's only child is the character as
+                // text.
+                let text = match (cell.kind, cell.first_child) {
+                    (Kind::Escaped, Some(child)) => self.cells[child as usize].kind,
+                    (kind, _) => kind,
+                };
+                let Kind::Text(text) = text else {
+                    break;
+                };
+                run.push_str(text.get(self.owned));
+            }
+            at = cell.next;
+        }
+        at
+    }
 }
 
 /// Writes the alive cells from `head` on into `sink`, as
@@ -639,17 +690,24 @@ pub(crate) fn render_inlines(
 /// 10,000-deep emphasis tree cannot overflow the call stack. Dead cells
 /// are skipped with their content, and an escaped character's wrapper
 /// gives its content in its place, as the attach walk does.
+///
+/// With `run`, text outside links and images goes to the sink a run at
+/// a time, joined there, for the sink to link (decision 0092); a link's
+/// or an image's text is never linked, and alt text renders the same
+/// either way.
 fn walk_pool(
-    pool: &[Cell<'_>],
-    links: &[crate::node::LinkData<'_>],
-    owned: &str,
+    pool: &Pool<'_, '_>,
     head: Option<u32>,
     stack: &mut Vec<Walk>,
+    mut run: Option<&mut String>,
     sink: &mut impl InlineSink,
 ) {
+    let (cells, links, owned) = (pool.cells, pool.links, pool.owned);
     stack.clear();
     // How many images the walk is inside: their content is alt text.
     let mut images = 0usize;
+    // How many links: their text is never linked again.
+    let mut in_links = 0usize;
     let mut next = head;
     loop {
         let Some(id) = next else {
@@ -658,22 +716,36 @@ fn walk_pool(
                 Some(Walk::Resume(at)) => next = at,
                 Some(Walk::EmphClose) => sink.emph_close(),
                 Some(Walk::StrongClose) => sink.strong_close(),
-                Some(Walk::LinkClose) => sink.link_close(),
+                Some(Walk::LinkClose) => {
+                    in_links -= 1;
+                    sink.link_close();
+                }
                 Some(Walk::ImageClose(index)) => {
                     images -= 1;
                     sink.image_close(&links[index as usize]);
                 }
+                Some(Walk::ExtClose(index)) => {
+                    if let Some(node) = &pool.exts[index as usize] {
+                        sink.ext_close(node);
+                    }
+                }
             }
             continue;
         };
-        let cell = &pool[id as usize];
+        let cell = &cells[id as usize];
         next = cell.next;
         if !cell.alive {
             continue;
         }
         let close = match cell.kind {
             Kind::Text(text) => {
-                sink.text(text.get(owned));
+                match run.as_deref_mut() {
+                    Some(run) if images == 0 && in_links == 0 => {
+                        next = pool.join_run(id, run);
+                        sink.linked_text(run);
+                    }
+                    _ => sink.text(text.get(owned)),
+                }
                 continue;
             }
             Kind::Code(text) if images > 0 => {
@@ -707,7 +779,14 @@ fn walk_pool(
             // In alt text a container gives only its content; so does
             // an escaped character's wrapper anywhere.
             _ if images > 0 => None,
-            Kind::Escaped => None,
+            Kind::Escaped => match run.as_deref_mut() {
+                Some(run) if in_links == 0 => {
+                    next = pool.join_run(id, run);
+                    sink.linked_text(run);
+                    continue;
+                }
+                _ => None,
+            },
             Kind::Emph => {
                 sink.emph_open();
                 Some(Walk::EmphClose)
@@ -723,16 +802,23 @@ fn walk_pool(
                     sink.image_open(link);
                     Some(Walk::ImageClose(index))
                 } else {
+                    in_links += 1;
                     sink.link_open(link);
                     Some(Walk::LinkClose)
                 }
             }
-            // An extension that makes nodes of its own sends every leaf
-            // holding one of its trigger bytes through the tree.
-            Kind::Ext(_) => {
-                debug_assert!(false, "an extension node in a scanned leaf");
-                None
-            }
+            // Only an extension whose kinds stream makes nodes in a
+            // scanned leaf (decision 0092).
+            Kind::Ext(index) => match &pool.exts[index as usize] {
+                Some(node) => {
+                    sink.ext_open(node);
+                    Some(Walk::ExtClose(index))
+                }
+                None => {
+                    debug_assert!(false, "an extension cell without its node");
+                    None
+                }
+            },
         };
         stack.push(Walk::Resume(next));
         if let Some(close) = close {

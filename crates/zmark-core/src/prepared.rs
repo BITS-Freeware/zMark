@@ -52,6 +52,10 @@ pub(crate) struct Prepared {
     /// straight from the inline scan, or `None` when the extensions
     /// rule that path out (see `Extension::inline_from_scan`).
     pub(crate) scan: Option<TreeBytes>,
+    /// The extensions that link the text of scanned leaves holding one
+    /// of their marks, in registration order (see
+    /// `Extension::link_from_scan`); empty when `scan` is `None`.
+    pub(crate) linkers: Vec<usize>,
 }
 
 /// The declarations of no extensions, which options without any use
@@ -67,6 +71,7 @@ pub(crate) static PLAIN: Prepared = Prepared {
     filters: Vec::new(),
     option_values: Vec::new(),
     scan: Some(TreeBytes::NONE),
+    linkers: Vec::new(),
 };
 
 impl Prepared {
@@ -100,10 +105,14 @@ impl Prepared {
         let kind_hooks = listed_kinds(extensions, |extension| extension.render_kinds());
         let kinds = kind_entries(&inline_kinds, &stream_kinds, &kind_hooks);
         let core_hooks = KIND_NAMES.map(|name| place(&kind_hooks, name));
-        let scan = scan_bytes(extensions, &core_hooks);
+        let dispatch = crate::inline::Dispatch::new(Some(extensions));
+        let (scan, linkers) = match scan_bytes(extensions, &core_hooks, &kinds, dispatch.marking) {
+            Some((bytes, linkers)) => (Some(bytes), linkers),
+            None => (None, Vec::new()),
+        };
         Prepared {
             start_bytes,
-            dispatch: crate::inline::Dispatch::new(Some(extensions)),
+            dispatch,
             inline_kinds,
             stream_kinds,
             kind_hooks,
@@ -117,6 +126,7 @@ impl Prepared {
                 .map(|extension| options.resolved_values(extension.as_ref()))
                 .collect(),
             scan,
+            linkers,
         }
     }
 
@@ -172,13 +182,18 @@ const LEAF_READERS: [&str; 10] = [
 
 /// What one-call HTML needs to render leaf blocks from the inline scan
 /// with these extensions (see [`Prepared::scan`]): every extension
-/// allows it, none renders a leaf or inline core kind, and a leaf whose
-/// text holds a text mark or a trigger byte of an extension that makes
-/// nodes of its own goes through the tree (decision 0089).
+/// allows it and none renders a leaf or inline core kind. A leaf goes
+/// through the tree when its text holds a trigger byte of an extension
+/// with a kind the scan cannot stream, or a text mark of an extension
+/// that does not link from the scan (decisions 0089 and 0092). Also
+/// returns the extensions that link from the scan; a mark links from
+/// it only where the inline parser notes marks (`marking`).
 fn scan_bytes(
     extensions: &[Arc<dyn Extension>],
     core_hooks: &[Option<u32>; KIND_NAMES.len()],
-) -> Option<TreeBytes> {
+    kinds: &[(String, KindEntry)],
+    marking: bool,
+) -> Option<(TreeBytes, Vec<usize>)> {
     if !extensions
         .iter()
         .all(|extension| extension.inline_from_scan())
@@ -192,21 +207,35 @@ fn scan_bytes(
     if reads_leaves {
         return None;
     }
+    // A kind the scan renders: streamed, with inline text or no
+    // children, and through no `render_kind` hook.
+    let streams = |decl: &crate::extension::KindDecl| {
+        (decl.inline_text || !decl.container)
+            && kinds.iter().any(|(kind, entry)| {
+                *kind == decl.kind && entry.stream.is_some() && entry.hooks.is_none()
+            })
+    };
     let mut bytes: Vec<u8> = Vec::new();
-    for extension in extensions {
-        let makes_nodes = !extension.kinds().is_empty();
-        let triggers = if makes_nodes {
-            extension.inline_triggers()
-        } else {
+    let mut linkers = Vec::new();
+    for (index, extension) in extensions.iter().enumerate() {
+        let scanned = extension.kinds().iter().all(streams);
+        let triggers = if scanned {
             &[]
+        } else {
+            extension.inline_triggers()
         };
-        for &byte in extension.text_marks().iter().chain(triggers) {
+        let links = marking && extension.link_from_scan();
+        if links {
+            linkers.push(index);
+        }
+        let marks = if links { &[] } else { extension.text_marks() };
+        for &byte in marks.iter().chain(triggers) {
             if !bytes.contains(&byte) {
                 bytes.push(byte);
             }
         }
     }
-    Some(TreeBytes::new(bytes))
+    Some((TreeBytes::new(bytes), linkers))
 }
 
 /// The bytes whose presence in a leaf block's text sends the leaf
