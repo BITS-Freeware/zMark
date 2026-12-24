@@ -267,9 +267,9 @@ jobs:
         run: |
           lock=$(python3 -c "import re;s=open('Cargo.lock').read();m=re.search(r'name = \"iai-callgrind\"\\nversion = \"([^\"]+)\"',s);print(m.group(1))")
           echo "iai-callgrind in Cargo.lock: $lock"
-          [ "$lock" = "0.16.1" ] || { echo "the runner is pinned to 0.16.1; update both together"; exit 1; }
+          [ "$lock" = "0.16.2" ] || { echo "the runner is pinned to 0.16.2; update both together"; exit 1; }
       - name: Install iai-callgrind-runner
-        run: cargo install --locked iai-callgrind-runner@0.16.1
+        run: cargo install --locked iai-callgrind-runner@0.16.2
       - name: Run the instruction-count benchmarks
         # -j 2: runs at the default parallelism were killed mid-compile.
         run: |

@@ -499,6 +499,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- The Swift XCFramework works on Intel Macs and in the iOS simulator on
+  them. Its lists named the architectures `arm64`, `x86`, and `64`, so
+  Swift found no library for `x86_64`, and the Intel simulator's library
+  sat in the slice for devices.
 - An incremental update after whole blocks were deleted reparses nothing
   after them. It had reparsed to the end of the document, or the whole
   document when it held definitions and brackets.

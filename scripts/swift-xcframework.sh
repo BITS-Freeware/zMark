@@ -10,7 +10,9 @@
 # writes OUT_DIR/CZMark.xcframework.zip and OUT_DIR/checksum.txt. It
 # then lays out a package the way the release manifest does, with the
 # binary target unpacked from the zip, and builds and runs an app that
-# depends on it, so the archive is proven before a release attaches it.
+# depends on it, for Apple silicon and for Intel, so the archive is
+# proven before a release attaches it. The app for the machine it is on
+# also runs.
 set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
@@ -68,5 +70,13 @@ guard html == "<p><em>hi</em></p>\n" else {
 }
 print("zmark \(zmarkVersion()) renders through the release package")
 EOF
-(cd "$work/app" && swift run --configuration release App)
+(
+    cd "$work/app"
+    for arch in arm64 x86_64; do
+        echo "building the app for $arch"
+        swift build --configuration release --arch "$arch"
+    done
+    echo 'running the app'
+    swift run --configuration release App
+)
 cd "$root"
