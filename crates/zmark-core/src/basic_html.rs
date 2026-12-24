@@ -491,22 +491,24 @@ impl<'a> Renderer<'a> {
             self.out.push_str(literal);
             return;
         }
+        // The literal goes out in the stretches between the `<`s the
+        // filters reject, so one that keeps every `<` is one copy.
         let bytes = literal.as_bytes();
-        let mut start = 0;
-        while start < bytes.len() {
-            let at = crate::scan::find_any(bytes, start, *b"<");
-            if at == bytes.len() {
-                self.out.push_str(&literal[start..]);
-                break;
-            }
-            self.out.push_str(&literal[start..at]);
+        let mut written = 0;
+        let mut at = crate::scan::find_any(bytes, 0, *b"<");
+        while at < bytes.len() {
             let allowed = self
                 .filters
                 .iter()
                 .all(|&index| self.extensions[index].html_filter(&bytes[at..]));
-            self.out.push_str(if allowed { "<" } else { "&lt;" });
-            start = at + 1;
+            if !allowed {
+                self.out.push_str(&literal[written..at]);
+                self.out.push_str("&lt;");
+                written = at + 1;
+            }
+            at = crate::scan::find_any(bytes, at + 1, *b"<");
         }
+        self.out.push_str(&literal[written..]);
     }
 
     /// What the extensions declared about an extension kind: whether
