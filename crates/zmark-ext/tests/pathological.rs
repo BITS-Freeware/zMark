@@ -106,6 +106,16 @@ fn tables_scale_linearly() {
             needle: "<td>",
             expected: 2 * (10 * N - 2),
         },
+        Family {
+            // Mismatched-column delimiter lines decline and mark each
+            // paragraph visited; visited state must stay O(1) per
+            // paragraph rather than growing a document-wide list.
+            name: "many mismatched table headers",
+            builtin: "tables",
+            build: |n| "a\n|-|-|\n\n".repeat(n),
+            needle: "<p>",
+            expected: 10 * N,
+        },
     ]);
 }
 

@@ -220,6 +220,112 @@ fn multiline_paragraph_span_mapping_scales_linearly() {
     );
 }
 
+/// Nested emphasis spanning thousands of lines in a quoted or CRLF
+/// paragraph exercises `TextMap::map_span` with spans that cross many
+/// anchors (under `Options::safe()`, which caps block nesting, not
+/// inline emphasis). Fast-checking the first two lines and binary
+/// searching the rest keeps this linear.
+#[test]
+fn multiline_nested_emphasis_span_mapping_scales_linearly() {
+    let safe = zmark_core::extension::Options::safe();
+    for (name, build) in [
+        (
+            "quoted nested emphasis spans",
+            (|n: usize| format!("{}{}", "> *a\n".repeat(n), "> a*\n".repeat(n)))
+                as fn(usize) -> String,
+        ),
+        (
+            "crlf nested emphasis spans",
+            (|n: usize| format!("{}{}", "*a\r\n".repeat(n), "a*\r\n".repeat(n)))
+                as fn(usize) -> String,
+        ),
+    ] {
+        let small = build(500);
+        let big = build(5_000);
+        let out = zmark_core::basic_html::render_with(
+            &zmark_core::parser::parse_with(&big, &safe),
+            &safe,
+        );
+        assert_eq!(out.matches("<em>").count(), 5_000, "{name}");
+        zmark_testing::assert_linear(
+            name,
+            || {
+                drop(zmark_core::basic_html::render_with(
+                    &zmark_core::parser::parse_with(&small, &safe),
+                    &safe,
+                ))
+            },
+            || {
+                drop(zmark_core::basic_html::render_with(
+                    &zmark_core::parser::parse_with(&big, &safe),
+                    &safe,
+                ))
+            },
+        );
+    }
+}
+
+/// Checking `max_nesting` on every container open must not walk the
+/// open stack each time: deep container stacks with a nesting limit set
+/// scale linearly, and enforce the exact limit on quotes, list items,
+/// and lazy continuation checks.
+#[test]
+fn max_nesting_deep_containers_scale_linearly() {
+    let mut exact = zmark_core::extension::Options::new();
+    exact.max_nesting(4);
+    let out = zmark_core::basic_html::render_with(
+        &zmark_core::parser::parse_with("> > > > > > a\n", &exact),
+        &exact,
+    );
+    assert_eq!(out.matches("<blockquote>").count(), 4);
+    assert!(out.contains("&gt; &gt; a"));
+    let list_out = zmark_core::basic_html::render_with(
+        &zmark_core::parser::parse_with("- - - - - - a\n", &exact),
+        &exact,
+    );
+    assert_eq!(list_out.matches("<li>").count(), 4);
+    // Lazy continuation failing at shallow depth still honors the limit
+    // at that depth: inside 2 quotes (below limit 4), a 3rd `>` breaks
+    // the lazy continuation; inside 4 quotes (at limit 4), a 5th `>`
+    // cannot open a container so it continues lazily.
+    let lazy_under = zmark_core::basic_html::render_with(
+        &zmark_core::parser::parse_with("> > a\n> > > b\n", &exact),
+        &exact,
+    );
+    assert_eq!(lazy_under.matches("<blockquote>").count(), 3);
+    let lazy_at = zmark_core::basic_html::render_with(
+        &zmark_core::parser::parse_with("> > > > a\n> > > > > b\n", &exact),
+        &exact,
+    );
+    assert_eq!(lazy_at.matches("<blockquote>").count(), 4);
+    assert!(lazy_at.contains("&gt; b"));
+
+    let mut limited = zmark_core::extension::Options::new();
+    limited.max_nesting(4_000);
+    let small = format!("{}a\n", "> ".repeat(200));
+    let big = format!("{}a\n", "> ".repeat(2_000));
+    let out = zmark_core::basic_html::render_with(
+        &zmark_core::parser::parse_with(&big, &limited),
+        &limited,
+    );
+    assert_eq!(out.matches("<blockquote>").count(), 2_000);
+    zmark_testing::assert_linear(
+        "max_nesting deep containers",
+        || {
+            drop(zmark_core::basic_html::render_with(
+                &zmark_core::parser::parse_with(&small, &limited),
+                &limited,
+            ))
+        },
+        || {
+            drop(zmark_core::basic_html::render_with(
+                &zmark_core::parser::parse_with(&big, &limited),
+                &limited,
+            ))
+        },
+    );
+}
+
 /// A line of nested list markers: each marker could also start a
 /// thematic break, and scanning the rest of the line for one at every
 /// marker was quadratic. The scanner now remembers the stretch of the

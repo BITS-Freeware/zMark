@@ -91,3 +91,25 @@ both bugs.
   was needed for that.
 - Should cmark fix either bug, the explanation only accepts and never
   requires a difference, so nothing fails until it is removed.
+
+## Amendment — Whitespace-only brackets after a shortcut reference
+
+CommonMark 0.31.2 requires a link label to contain at least one
+non-whitespace character and defines a collapsed reference link with a
+literal empty `[]` pair. When a shortcut link or image is followed by
+whitespace-only brackets such as `[a][ ]`, `[a][\t]`, `[a][\n]`, or
+`![a][ ]`, the specification resolves `[a]` as a shortcut reference and
+leaves the following bracketed whitespace as literal text (or lets it
+begin a subsequent inline link such as `[a][ ](u)`).
+
+Both reference implementations depart from that prose in opposite ways:
+cmark 0.31.2 trims the bracket content before checking for `[]` and
+drops `[ ]` as a collapsed reference, while commonmark.js 0.31.2 treats
+`[ ]` as a failed full-reference label and suppresses the link entirely.
+
+zMark follows the specification prose: only a literal `[]` forms a
+collapsed reference, while whitespace-only brackets leave the cursor
+before `[` so the preceding link resolves as `LinkRefKind::Shortcut` and
+the literal brackets remain intact. The core differential accepts this
+difference only when re-rendering with whitespace-only trailing brackets
+collapsed matches cmark 0.31.2 byte for byte.

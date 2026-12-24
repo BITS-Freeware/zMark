@@ -342,6 +342,73 @@ fn defines_in_an_item(input: &str) -> bool {
     })
 }
 
+/// Whether `input` contains a `]` immediately followed by brackets that
+/// hold only whitespace (at least one ASCII whitespace byte, allowing
+/// `>` prefixes inside block quotes). cmark 0.31.2 trims those brackets
+/// to empty and treats them as a collapsed reference `[]`, dropping them.
+fn has_whitespace_bracket_pair(input: &str) -> bool {
+    let bytes = input.as_bytes();
+    let mut i = 0;
+    while i + 2 < bytes.len() {
+        if bytes[i] == b']' && bytes[i + 1] == b'[' {
+            let mut j = i + 2;
+            let mut has_ws = false;
+            while j < bytes.len() && (bytes[j].is_ascii_whitespace() || bytes[j] == b'>') {
+                has_ws |= bytes[j].is_ascii_whitespace();
+                j += 1;
+            }
+            if has_ws && bytes.get(j) == Some(&b']') {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// `html` with any literal whitespace-only `[...]` (including a `<br />\n`
+/// from trailing spaces before a newline) stripped immediately after a
+/// link (`</a>`) or image (` />`), matching what cmark 0.31.2 drops when
+/// it misreads `[a][ ]` as collapsed `[a][]`.
+fn without_collapsed_ws_brackets(html: &str) -> String {
+    let mut out = String::with_capacity(html.len());
+    let mut rest = html;
+    while let Some((at, marker_len)) = ["</a>[", " />["]
+        .iter()
+        .filter_map(|marker| rest.find(marker).map(|at| (at, marker.len())))
+        .min_by_key(|&(at, _)| at)
+    {
+        let bracket = at + marker_len - 1;
+        out.push_str(&rest[..bracket]);
+        let inside = &rest[bracket + 1..];
+        if let Some(close) = inside.find(']') {
+            let body = &inside[..close];
+            let only_ws = !body.is_empty() && {
+                let mut cur = body;
+                loop {
+                    if let Some(next) = cur.strip_prefix("<br />\n") {
+                        cur = next;
+                    } else if let Some(first) = cur.as_bytes().first()
+                        && first.is_ascii_whitespace()
+                    {
+                        cur = &cur[1..];
+                    } else {
+                        break cur.is_empty();
+                    }
+                }
+            };
+            if only_ws {
+                rest = &inside[close + 1..];
+                continue;
+            }
+        }
+        out.push('[');
+        rest = inside;
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `html` without paragraph tags and the line endings around them, so a
 /// loose list and a tight one with the same items read alike.
 fn without_looseness(html: &str) -> String {
@@ -437,10 +504,22 @@ fn without_link_tags(html: &str) -> String {
 ///   a link in a link that zMark's has not, and what it reads apart
 ///   from link tags must be in zMark's, in order, among the brackets
 ///   and destinations zMark leaves as text.
+/// - A shortcut reference link or image is followed by whitespace-only
+///   brackets (`[a][ ]`, `[a][\t]`, `[a][\n]`, `![a][ ]`). By CommonMark
+///   0.31.2, whitespace-only brackets are neither a link label nor the
+///   literal `[]` of a collapsed reference link, so `[a]` resolves as a
+///   shortcut reference and `[ ]` stays literal; cmark 0.31.2 trims the
+///   label before checking emptiness and drops `[ ]`.
 fn explained(input: &str, ours: &str, theirs: &str) -> bool {
     if let Some(respelled) = respelled(input) {
         let (ours, theirs) = (ours_html(&respelled), reference_html(&respelled));
         return ours == theirs || explained(&respelled, &ours, &theirs);
+    }
+    if has_whitespace_bracket_pair(input)
+        && ours.len() > theirs.len()
+        && without_collapsed_ws_brackets(ours) == theirs
+    {
+        return true;
     }
     if input.contains('<') && without_url_edges(ours) == without_url_edges(theirs) {
         return true;
@@ -554,7 +633,12 @@ fn omit_policy_against_reference_safe_mode() {
             &zmark_core::parser::parse_with(&input, &options),
             &options,
         );
-        if ours != theirs && !code_span_memo(&input, &theirs, true) {
+        if ours != theirs
+            && !code_span_memo(&input, &theirs, true)
+            && !(has_whitespace_bracket_pair(&input)
+                && ours.len() > theirs.len()
+                && without_collapsed_ws_brackets(&ours) == theirs)
+        {
             failures += 1;
             if first_difference.is_none() {
                 first_difference = Some((input, ours, theirs));
@@ -667,4 +751,32 @@ fn a_link_in_a_link_explains_the_outer_brackets_alone() {
     if reference_available() {
         assert_eq!(reference_html(input), nested);
     }
+}
+
+#[test]
+fn whitespace_brackets_after_shortcut_link_explain_cmark_collapse_alone() {
+    for (input, cmark_out) in [
+        ("[a]: /u\n\n[a][ ]\n", "<p><a href=\"/u\">a</a></p>\n"),
+        ("[a]: /u\n\n[a][\t]\n", "<p><a href=\"/u\">a</a></p>\n"),
+        ("[a]: /u\n\n[a][\n]\n", "<p><a href=\"/u\">a</a></p>\n"),
+        (
+            "[a]: /u\n\n![a][ ]\n",
+            "<p><img src=\"/u\" alt=\"a\" /></p>\n",
+        ),
+        ("[a]: /u\n\n[a][  \n]\n", "<p><a href=\"/u\">a</a></p>\n"),
+    ] {
+        let ours = ours_html(input);
+        assert_ne!(ours, cmark_out, "{input:?}");
+        assert!(explained(input, &ours, cmark_out), "{input:?}");
+        assert!(
+            !explained(input, &ours, &cmark_out.replace("/u", "/v")),
+            "unrelated difference must not be explained: {input:?}"
+        );
+    }
+    let spaced = "[a]: /u\n\n[a] [ ]\n";
+    assert!(!explained(
+        spaced,
+        &ours_html(spaced),
+        "<p><a href=\"/u\">a</a></p>\n"
+    ));
 }

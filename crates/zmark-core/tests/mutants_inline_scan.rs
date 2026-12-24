@@ -459,3 +459,53 @@ fn a_paragraph_of_whitespace_alone_holds_no_text() {
     let doc = parse_with("\u{b}", &Options::new());
     assert!(doc.arena.children(paragraph(&doc)).is_empty());
 }
+
+#[test]
+fn whitespace_only_second_brackets_leave_shortcut_links() {
+    use zmark_core::node::LinkRefKind;
+
+    for (src, expected_html) in [
+        ("[a]: /u\n\n[a][ ]\n", "<p><a href=\"/u\">a</a>[ ]</p>\n"),
+        ("[a]: /u\n\n[a][\t]\n", "<p><a href=\"/u\">a</a>[\t]</p>\n"),
+        ("[a]: /u\n\n[a][\n]\n", "<p><a href=\"/u\">a</a>[\n]</p>\n"),
+        (
+            "[a]: /u\n\n[a][ \t\n ]\n",
+            "<p><a href=\"/u\">a</a>[\n]</p>\n",
+        ),
+        (
+            "[a]: /u\n\n![a][ ]\n",
+            "<p><img src=\"/u\" alt=\"a\" />[ ]</p>\n",
+        ),
+        (
+            "[a]: /u\n\n[a][ ](u)\n",
+            "<p><a href=\"/u\">a</a><a href=\"u\"> </a></p>\n",
+        ),
+    ] {
+        assert_eq!(html_of(src), expected_html, "{src:?}");
+        let doc = parse_with(src, &Options::new());
+        let para = paragraph(&doc);
+        let first = doc.arena.children(para)[0];
+        let Node::Link(data) = doc.arena.kind(first) else {
+            panic!("expected link node for {src:?}");
+        };
+        let reference = data.reference.as_ref().expect("reference metadata");
+        assert_eq!(reference.kind, LinkRefKind::Shortcut, "{src:?}");
+        assert_eq!(reference.label, "a", "{src:?}");
+    }
+
+    // Unresolved `[x][ ]` stays literal.
+    assert_eq!(html_of("[x][ ]\n"), "<p>[x][ ]</p>\n");
+
+    // Literal empty `[]` stays a collapsed reference link.
+    let collapsed = "[a]: /u\n\n[a][]\n";
+    assert_eq!(html_of(collapsed), "<p><a href=\"/u\">a</a></p>\n");
+    let doc = parse_with(collapsed, &Options::new());
+    let para = paragraph(&doc);
+    let first = doc.arena.children(para)[0];
+    let Node::Link(data) = doc.arena.kind(first) else {
+        panic!("expected link node for collapsed");
+    };
+    let reference = data.reference.as_ref().expect("reference metadata");
+    assert_eq!(reference.kind, LinkRefKind::Collapsed);
+    assert_eq!(reference.label, "a");
+}

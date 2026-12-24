@@ -133,15 +133,23 @@ impl TextMap {
         }
         let first = self.line_of(start);
         // The last byte sits on the first byte's line or a later one,
-        // most often the same or the next: step forward from there.
-        let mut last = first;
-        while self
+        // most often the same or the next: fast-check those two, then
+        // binary-search the tail so multi-line spans stay logarithmic.
+        let last = if self
             .anchors
-            .get(last + 1)
-            .is_some_and(|next| next.buf_start < end)
+            .get(first + 1)
+            .is_none_or(|next| next.buf_start >= end)
         {
-            last += 1;
-        }
+            first
+        } else if self
+            .anchors
+            .get(first + 2)
+            .is_none_or(|next| next.buf_start >= end)
+        {
+            first + 1
+        } else {
+            first + 2 + Self::line_of_in(&self.anchors[first + 2..], end - 1)
+        };
         Span::new(self.map_on(first, start), self.map_on(last, end - 1) + 1)
     }
 
@@ -176,7 +184,13 @@ impl TextMap {
     /// The index of the anchor of the line that holds buffer byte `o`;
     /// the anchors must not be empty.
     fn line_of(&self, o: usize) -> usize {
-        match self.anchors.partition_point(|anchor| anchor.buf_start <= o) {
+        Self::line_of_in(&self.anchors, o)
+    }
+
+    /// The index within `anchors` of the line that holds buffer byte `o`;
+    /// `anchors` must not be empty.
+    fn line_of_in(anchors: &[LineAnchor], o: usize) -> usize {
+        match anchors.partition_point(|anchor| anchor.buf_start <= o) {
             0 => 0,
             i => i - 1,
         }
@@ -343,5 +357,32 @@ mod tests {
         map.record(0, LineAnchor::whole_line(0, 8));
         map.record(8, LineAnchor::whole_line(8, 13));
         assert_eq!(map.map_span(8, 12), Span::new(8, 12));
+    }
+
+    #[test]
+    fn map_span_matches_linear_lookup_across_many_lines() {
+        let mut map = TextMap::default();
+        // 32 quoted lines, each 4 bytes in buffer (3 content + join)
+        // and 6 bytes in source (`> abc\n`).
+        for line in 0..32usize {
+            let buf_start = line * 4;
+            let src_start = line * 6 + 2;
+            let src_end = (line + 1) * 6;
+            map.record(buf_start, LineAnchor::whole_line(src_start, src_end));
+        }
+        let total = 32 * 4 - 1;
+        for start in 0..total {
+            for end in [
+                start + 1,
+                (start + 2).min(total),
+                (start + 4).min(total),
+                (start + 8).min(total),
+                (start + 12).min(total),
+                total,
+            ] {
+                let expected = Span::new(map.map_byte(start), map.map_byte(end - 1) + 1);
+                assert_eq!(map.map_span(start, end), expected, "{start}..{end}");
+            }
+        }
     }
 }

@@ -2779,10 +2779,20 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         self.pos += 1;
         let amp = self.pos - 1;
         match entities::scan_entity(&self.input[self.pos..]) {
-            Some((text, len)) => {
+            Some((entity, len)) => {
                 self.pos += len;
-                self.marked |= self.dispatch.holds_mark(text.as_bytes());
-                let text = self.keep(text);
+                let text = match entity {
+                    entities::Entity::Named(text) => {
+                        self.marked |= self.dispatch.holds_mark(text.as_bytes());
+                        Txt::Slice(text)
+                    }
+                    entities::Entity::Numeric(ch) => {
+                        let mut buf = [0u8; 4];
+                        let text = ch.encode_utf8(&mut buf);
+                        self.marked |= self.dispatch.holds_mark(text.as_bytes());
+                        keep_owned(&mut self.session.owned, text)
+                    }
+                };
                 self.push_spanned(Kind::Text(text), amp, self.pos);
             }
             None => {
@@ -3069,8 +3079,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             self.pos = after_link_text_pos;
             let mut scanned_label: Option<&'a str> = None;
             if let Some((label, len)) = scan_link_label(self.input, self.pos) {
-                self.pos += len;
-                scanned_label = Some(label);
+                if label.is_empty() && len > 2 {
+                    // Whitespace-only brackets (`[ ]`, `[\t]`, `[\n]`) are
+                    // neither a link label nor the literal `[]` of a
+                    // collapsed reference link (CommonMark 0.31.2): leave
+                    // the brackets unconsumed so the first group can
+                    // resolve as a shortcut reference.
+                    self.pos = initial_pos;
+                } else {
+                    self.pos += len;
+                    scanned_label = Some(label);
+                }
             } else {
                 self.pos = initial_pos;
             }
