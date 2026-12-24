@@ -499,6 +499,26 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- A link no longer forms around a link when a bracket stands between
+  the inner link and the outer closer: `[[a](b)[x]](c)` is the text
+  `[`, the link `a`, and the text `[x]](c)`, as the specification and
+  commonmark.js have it. cmark 0.31.2 nests the two (decision 0096,
+  amended).
+- One-call HTML with a registered extension that rewrites text at a mark
+  and does not link from the scan gives the tree path's HTML when the
+  mark is written as a character reference, such as `&#64;` for `@`. It
+  had looked for the mark in the source bytes alone and rendered the
+  leaf without the extension's pass.
+- The CommonMark writer writes a link whose text is its own address as
+  an autolink when the text is several text nodes, as an escaped
+  character makes it. With GFM,
+  `[a\-b@example.com](mailto:a-b@example.com)` came back as a bracketed
+  link, and a second pass wrote the bare address; the first pass now
+  does.
+- The C interface and the safe wrapper pass Miri (decision 0028,
+  amended): a problem table's messages stand in one buffer instead of a
+  box each, moved after pointers into them were taken, and an owned
+  document may be dropped by a function that takes it by value.
 - The Swift XCFramework works on Intel Macs and in the iOS simulator on
   them. Its lists named the architectures `arm64`, `x86`, and `64`, so
   Swift found no library for `x86_64`, and the Intel simulator's library
@@ -720,6 +740,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Security
 
+- A fenced code block's language ends at any whitespace (decision 0096,
+  amended). It had ended at a space or a tab, so a line ending or a form
+  feed written as a character reference, as in `` ```a&#10;b ``, stayed
+  inside the `class` attribute, where HTML reads it as the start of a
+  second class name: an author could give a code block any class a
+  page's style sheet or scripts act on.
 - Inputs that took quadratic time no longer do: many lines in many
   extension containers, nested brackets under a bracket hook, long lines
   of a host's or component's trigger bytes, highlight and strikethrough

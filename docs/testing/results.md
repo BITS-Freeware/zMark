@@ -234,6 +234,69 @@ The final hour of each found nothing. On the way, `round_trip` and `edit_sequenc
   (`parse_document`), one per coverage edge; all 962 pass the
   differential test.
 
+## Past the Suites
+
+### 2026-12-24: other engines' inputs, every short document, real documents, and Miri
+
+Run on main at `6b95a2c` with the fixes of decisions 0096 and 0028 as amended, by tools kept outside the repository: they link pulldown-cmark 0.13.6, comrak 1.4.0, markdown-rs 1.0.0, cmark 0.31.2, and cmark-gfm 0.29.0.gfm.13 beside zMark. Where zMark differed from a reference, commonmark.js 0.31.2 and micromark judged a question of the core rules, and `tools/cmark-gfm/triage.py` named a difference from cmark-gfm.
+
+What the runs found, all fixed: a link around a link after a bracket, a code block's language that ended at a space or tab only, one-call HTML that missed a text mark written as a character reference, and a writer that wrote an escaped email address two ways (decision 0096, amended). Every other difference below is on a list of known differences, or is one where commonmark.js agrees with zMark and cmark does not.
+
+**zMark against itself.** One-call HTML, a session's HTML, the tree's HTML, the writer's output written twice, and an incremental update from each prefix and each suffix must agree:
+
+| Inputs | Documents | Findings |
+| --- | --- | --- |
+| Other engines' test inputs, in CommonMark, GFM, GFM with footnotes, and every built-in extension | 14,142, four ways | 0 |
+| Project descriptions from the Python package index, the same four ways | 5,095, four ways | 0 |
+| Every document of up to six pieces over nine alphabets (five for the bare-link alphabet) | 15.4 million | 0 |
+
+Before the fixes, the first row found the one-call and writer faults.
+
+**Other engines' test inputs.** 14,142 distinct inputs from the test suites of 18 engines (cmark, cmark-gfm, commonmark.js, commonmark-hs, commonmark-java, commonmarker, comrak, goldmark, league/commonmark, Markdig, markdown-it, markdown-rs, marked, md4c, mdast-util-from-markdown, micromark, pulldown-cmark, and Redcarpet; two of them held no input that another did not). Inputs only: what each engine expects is not used.
+
+| Compared with | zMark differs | commonmark.js agrees with zMark | Known difference |
+| --- | --- | --- | --- |
+| cmark 0.31.2 | 89 | 65 | 24: an emptied dangerous URL (decision 0010), `---` after definitions (decision 0071) |
+| pulldown-cmark, comrak, and markdown-rs where the three agree | 25 | 4 | 21: the same two |
+| cmark-gfm | 208 | 156 | 52: the groups of `tests/cmark-gfm/differences.json`, and the same two |
+| cmark-gfm with footnotes | 231 | 157 | 74: the same, and an empty footnote (decision 0018) |
+
+**Real documents.** The Markdown descriptions of 5,095 of the most downloaded Python packages, none in any corpus here:
+
+| Compared with | zMark differs | commonmark.js agrees with zMark | Known difference |
+| --- | --- | --- | --- |
+| cmark 0.31.2 | 5 | 5 | 0 |
+| pulldown-cmark, comrak, and markdown-rs where the three agree | 0 | | |
+| cmark-gfm | 17 | 8 | 9: a tag alone on a lazy line, code spans after an unmatched run, a strong in a strong, an empty title, a fence indented by a tab |
+| comrak and markdown-rs where the two agree, with GFM | 4 | 2 | 2: a tag alone on a lazy line, where both end the list item |
+
+**Every short document.** Every document of up to the given number of pieces, against the reference, and against the other engines where they agree with each other. `␠` is a space, `⏎` a line feed, `␍` a carriage return, `⇥` a tab:
+
+| Alphabet | Pieces | Reference | Up to | Documents, millions | Differ | Others, up to | Documents, millions | zMark alone |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Strikethrough | `~` `a` `␠` `⏎` `*` `_` `\` `` ` `` `[` `]` | cmark-gfm | 8 | 111.1 | 5,016 | 7 | 11.1 | 0 |
+| Email addresses | `a` `.` `@` `-` `_` `+` `&#64;` `\` `␠` `⏎` `*` `~` | cmark-gfm | 6 | 3.3 | 70 | 6 | 3.3 | 2,596 |
+| Bare links | `www.` `http://` `a` `.` `@` `<` `>` `(` `)` `&` `;` `~` `_` `-` `␠` `/` | cmark-gfm | 6 | 17.9 | 25 | 6 | 17.9 | 8,602 |
+| Tables | `\|` `-` `:` `a` `␠` `⏎` `\` `` ` `` `>` `*` | cmark-gfm | 7 | 11.1 | 3,111 | 7 | 11.1 | 87 |
+| Footnotes | `[^` `]` `:` `a` `␠` `⏎` `[` `^` `1` `␠␠␠␠` `>` `-` | cmark-gfm | 6 | 3.3 | 20,482 | 6 | 3.3 | 0 |
+| Emphasis and links | `*` `_` `a` `␠` `⏎` `` ` `` `[` `]` `(` `)` `!` `\` | cmark | 7 | 39.1 | 276 | 6 | 3.3 | 1 |
+| Quotes and lists | `>` `-` `1.` `␠` `⏎` `a` `⇥` `#` `+` `2.` | cmark | 8 | 111.1 | 9,268 | 7 | 11.1 | 0 |
+| Task lists | `-` `␠` `[` `]` `x` `X` `⏎` `a` `1.` `>` `⇥` | cmark-gfm | 7 | 21.4 | 368 | 6 | 1.9 | 0 |
+| Bare links, schemes | `www.` `https://` `a` `.` `@` `+` `:` `?` `!` `'` `"` `*` `mailto:` `xmpp:` `&amp;` `⏎` | cmark-gfm | 6 | 17.9 | 70 | 5 | 1.1 | 0 |
+| Definitions | `[` `]` `:` `a` `␠` `⏎` `"` `(` `)` `<` `>` `\` | cmark | 7 | 39.1 | 4,440 | 6 | 3.3 | 0 |
+| Fences and headings | `` ` `` `~` `=` `-` `#` `␠` `⏎` `a` `*` `_` | cmark | 8 | 111.1 | 1,576 | 7 | 11.1 | 26 |
+| Raw HTML | `<div>` `</div>` `<pre>` `</pre>` `<!--` `-->` `<?` `?>` `<a>` `</a>` `⏎` `␠` `a` `>` `-` `*` | cmark | 6 | 17.9 | 35,170 | 5 | 1.1 | 58 |
+| Tabs | `⇥` `␠` `␠␠` `-` `>` `a` `⏎` `1.` | cmark | 8 | 19.2 | 7,352 | 7 | 2.4 | 0 |
+| Line endings | `␍` `⏎` `a` `-` `>` `␠` `` ` `` `#` `\` | cmark | 8 | 48.4 | 47,535 | 7 | 5.4 | 12 |
+| Character references | `&` `#` `x` `1` `;` `a` `\` `⏎` `amp` `0` `X` `` ` `` `<` `>` | cmark | 7 | 113.5 | 1 | 6 | 8.1 | 0 |
+| Tables, escapes and tabs | `\|` `-` `:` `a` `␠` `⏎` `\\` `` ` `` `⇥` `[` | cmark-gfm | 7 | 11.1 | 231 | 6 | 1.1 | 100 |
+
+793 million comparisons. The documents that differ were sorted by their pair of outputs, one of each kind. Every kind that differs from cmark is one where commonmark.js agrees with zMark: the line endings, raw HTML, quotes, and tabs are decisions 0065, 0066, and 0096 many times over. Every kind that differs from cmark-gfm involves no extension and has commonmark.js on zMark's side, but for 511: 490 in the emphasis-search group, 20 in email-restart, and 1 lazy line after a hard break. Where zMark stands alone against comrak and markdown-rs, or against those two and pulldown-cmark, cmark-gfm or commonmark.js agrees with zMark every time.
+
+**Cost against length.** Every pattern of up to three pieces, and every pair with one piece on one side and up to two on the other as `open` × n then `close` × n, repeated to 16 KiB and to 64 KiB with every built-in extension: 16,452 patterns over three alphabets (inline marks, block marks, and the extensions' marks), each timed through one-call HTML, the writer, the mdast export, and an incremental update of one byte typed in the middle. None costs more than in proportion to its length: the largest ratios were measured again with more runs and at sizes up to 1 MiB, and stayed near 4 for each step of 4.
+
+**Miri.** The suites of the C interface and its safe wrapper (`ffi.rs`, `c_host.rs`, `update.rs`, `shared_options.rs`, `outputs.rs`, `safe.rs`, `host_extension.rs`, `host_decisions.rs`) ran under Miri for the first time: two violations of the Stacked Borrows rules, both fixed (decision 0028, amended), and none after. CI runs them now.
+
 ## Line Coverage
 
 ### 2026-12-23: before 1.0.0
