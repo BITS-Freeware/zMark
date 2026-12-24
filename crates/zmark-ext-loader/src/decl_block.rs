@@ -555,67 +555,81 @@ enum AttrItem {
 
 /// Applies the replacement entries to every text node under `root`,
 /// in order, each on the result of the previous. Growth is bounded
-/// before allocation against the original document source: each text
-/// node is capped at `MAX_REPLACE_EXPANSION` times its original source
-/// span length and total text across all `Node::Text` nodes under
-/// `root` is capped at `MAX_REPLACE_EXPANSION` times `source.len()`,
-/// so chained rules cannot expand exponentially within one package or
-/// across multiple declarative packages.
+/// before allocation against each top-level block's original source
+/// span: each text node is capped at `MAX_REPLACE_EXPANSION` times its
+/// original source span length and total text across all `Node::Text`
+/// nodes in each top-level block is capped at `MAX_REPLACE_EXPANSION`
+/// times that block's source span length. Keeping the cap strictly
+/// block-local prevents exponential expansion within one package or
+/// across composed packages (even after an intermediate pass splits
+/// text nodes) while preserving `Incremental::BlockLocalPass` parity.
 fn apply_replaces(arena: &mut Arena<'_>, root: NodeId, source: &str, rules: &[Replace]) {
-    let nodes = walk_all(arena, root);
-    let doc_cap = source.len().saturating_mul(MAX_REPLACE_EXPANSION);
-    let mut total_text_bytes: usize = nodes
-        .iter()
-        .filter_map(|&id| match arena.kind(id) {
-            Node::Text(cow) => Some(cow.len()),
-            _ => None,
-        })
-        .fold(0usize, usize::saturating_add);
-    for id in nodes {
-        let Node::Text(cow) = arena.kind(id) else {
-            continue;
-        };
-        let mut text = cow.to_string();
-        let original = text.clone();
-        let span = arena.span(id);
-        let span_len = span.end.saturating_sub(span.start).min(source.len());
-        let node_cap = if span_len > 0 {
-            span_len.saturating_mul(MAX_REPLACE_EXPANSION)
-        } else {
-            doc_cap
-        };
-        for rule in rules {
-            if rule.from.is_empty() {
+    let top_blocks: Vec<NodeId> = arena.children(root).to_vec();
+    for block_id in top_blocks {
+        let block_span = arena.span(block_id);
+        let block_span_len = block_span
+            .end
+            .min(source.len())
+            .saturating_sub(block_span.start.min(source.len()));
+        let block_cap = block_span_len.saturating_mul(MAX_REPLACE_EXPANSION);
+        let nodes = walk_all(arena, block_id);
+        let mut block_text_bytes: usize = nodes
+            .iter()
+            .filter_map(|&id| match arena.kind(id) {
+                Node::Text(cow) => Some(cow.len()),
+                _ => None,
+            })
+            .fold(0usize, usize::saturating_add);
+        for id in nodes {
+            let Node::Text(cow) = arena.kind(id) else {
                 continue;
-            }
-            let growth = rule.to.len().saturating_sub(rule.from.len());
-            if growth > 0 {
-                let count = if rule.once {
-                    usize::from(text.contains(&rule.from))
-                } else {
-                    text.matches(&rule.from).count()
-                };
-                let added = count.saturating_mul(growth);
-                let new_len = text.len().saturating_add(added);
-                let new_total = total_text_bytes.saturating_add(added);
-                if new_len > node_cap || new_total > doc_cap {
-                    break;
-                }
-            }
-            let prev_len = text.len();
-            if rule.once {
-                if let Some(at) = text.find(&rule.from) {
-                    text.replace_range(at..at + rule.from.len(), &rule.to);
-                }
+            };
+            let mut text = cow.to_string();
+            let original = text.clone();
+            let span = arena.span(id);
+            let span_len = span
+                .end
+                .min(source.len())
+                .saturating_sub(span.start.min(source.len()))
+                .min(block_span_len);
+            let node_cap = if span_len > 0 {
+                span_len.saturating_mul(MAX_REPLACE_EXPANSION)
             } else {
-                text = text.replace(&rule.from, &rule.to);
+                block_cap
+            };
+            for rule in rules {
+                if rule.from.is_empty() {
+                    continue;
+                }
+                let growth = rule.to.len().saturating_sub(rule.from.len());
+                if growth > 0 {
+                    let count = if rule.once {
+                        usize::from(text.contains(&rule.from))
+                    } else {
+                        text.matches(&rule.from).count()
+                    };
+                    let added = count.saturating_mul(growth);
+                    let new_len = text.len().saturating_add(added);
+                    let new_block_total = block_text_bytes.saturating_add(added);
+                    if new_len > node_cap || new_block_total > block_cap {
+                        break;
+                    }
+                }
+                let prev_len = text.len();
+                if rule.once {
+                    if let Some(at) = text.find(&rule.from) {
+                        text.replace_range(at..at + rule.from.len(), &rule.to);
+                    }
+                } else {
+                    text = text.replace(&rule.from, &rule.to);
+                }
+                block_text_bytes = block_text_bytes
+                    .saturating_sub(prev_len)
+                    .saturating_add(text.len());
             }
-            total_text_bytes = total_text_bytes
-                .saturating_sub(prev_len)
-                .saturating_add(text.len());
-        }
-        if text != original {
-            arena.set_kind(id, Node::Text(Cow::Owned(text)));
+            if text != original {
+                arena.set_kind(id, Node::Text(Cow::Owned(text)));
+            }
         }
     }
 }

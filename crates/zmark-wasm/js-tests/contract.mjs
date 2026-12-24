@@ -1105,6 +1105,50 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       JSON.stringify({ fbUpdateSpans, fbInPlaceSpans }),
     );
 
+    // Block-local declarative [[replace]] expansion cap stays identical across
+    // fresh parse, update, and updateInPlace even with an intermediate autolink pass.
+    const chainOpts = new Options();
+    const makeReplacePkg = (name, from, to) =>
+      `[extension]\nname = "${name}"\nversion = "1.0.0"\nformat = "1.0"\n` +
+      `description = "test"\nlicense = "MIT"\n[[replace]]\n` +
+      `from = "${from}"\nto = "${to}"\nonce = false\n`;
+    chainOpts.enablePackage(
+      makeReplacePkg("chain-r1", "Z", "b@example.com ".repeat(8)),
+      "# Spec\n",
+    );
+    chainOpts.enableBuiltin("autolink");
+    chainOpts.enablePackage(
+      makeReplacePkg("chain-r2", "b", "x".repeat(100)),
+      "# Spec\n",
+    );
+    const longPrefix = "long initial paragraph\n\nmiddle\n\n";
+    const shrinkBefore = `${longPrefix}Z`;
+    const shrinkAfter = "a\n\nZ";
+    const shrinkFresh = Document.parseWith(shrinkAfter, chainOpts);
+    const shrinkPrev = Document.parseWith(shrinkBefore, chainOpts);
+    const shrinkUpd = shrinkPrev.update(shrinkAfter);
+    shrinkPrev.updateInPlace(shrinkAfter);
+    const editPrev = Document.parseWith(`${longPrefix}A`, chainOpts);
+    const editFresh = Document.parseWith(`${longPrefix}Z`, chainOpts);
+    const editUpd = editPrev.update(`${longPrefix}Z`);
+    editPrev.updateInPlace(`${longPrefix}Z`);
+    check(
+      "block-local replace expansion cap matches fresh parse across incremental updates",
+      shrinkUpd.html() === shrinkFresh.html() &&
+        shrinkPrev.html() === shrinkFresh.html() &&
+        editUpd.html() === editFresh.html() &&
+        editPrev.html() === editFresh.html() &&
+        shrinkFresh.html().length < 512,
+      JSON.stringify({
+        shrinkUpd: shrinkUpd.html().length,
+        shrinkInPlace: shrinkPrev.html().length,
+        shrinkFresh: shrinkFresh.html().length,
+        editUpd: editUpd.html().length,
+        editInPlace: editPrev.html().length,
+        editFresh: editFresh.html().length,
+      }),
+    );
+
     // Symmetric package conflict refusal (A conflicts with B in A -> B order).
     const pkgA =
       '[extension]\nname = "pkg-a"\nversion = "1.0.0"\nformat = "1.0"\n' +
