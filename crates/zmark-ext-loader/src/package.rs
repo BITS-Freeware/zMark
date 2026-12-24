@@ -2,12 +2,16 @@
 //! the manifest, validate it, check the package shape, and compile the
 //! extension.
 
-use std::path::{Path, PathBuf};
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use zmark_core::extension::Extension;
 
 use crate::error::LoadError;
+
+/// `extension.toml` is at most 64 KiB, matching `manifest::MAX_MANIFEST_BYTES`.
+const MAX_MANIFEST_BYTES: usize = 64 * 1024;
 
 /// `spec.md` is at most 4 MiB.
 const MAX_SPEC_BYTES: usize = 4 * 1024 * 1024;
@@ -47,6 +51,121 @@ impl Package {
     pub fn root(&self) -> Option<&Path> {
         self.root.as_deref()
     }
+
+    /// Reads the package's `spec.md` from its directory, verifying
+    /// containment inside the package root and enforcing the 4 MiB cap
+    /// before UTF-8 decoding.
+    ///
+    /// # Errors
+    /// Returns a [`LoadError`] if the package was loaded from memory,
+    /// `spec.md` escapes the package directory via symlink, cannot be
+    /// read, exceeds 4 MiB, or is not valid UTF-8.
+    pub fn read_spec(&self) -> Result<String, LoadError> {
+        let Some(dir) = self.root.as_deref() else {
+            return Err(LoadError::new("package has no directory root"));
+        };
+        read_spec_from_dir(dir)
+    }
+}
+
+/// Resolves `rel` inside `dir` (whose canonical path is `canon_root`),
+/// checking every path component so no symlink escapes `canon_root`.
+fn resolve_inside(
+    dir: &Path,
+    canon_root: &Path,
+    rel: &Path,
+    label: &str,
+) -> Result<Result<PathBuf, std::io::Error>, LoadError> {
+    let mut cur = dir.to_path_buf();
+    for component in rel.components() {
+        let Component::Normal(part) = component else {
+            return Err(LoadError::new(format!(
+                "{label}: path escapes the package directory"
+            )));
+        };
+        cur.push(part);
+        let meta = match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => meta,
+            Err(error) => return Ok(Err(error)),
+        };
+        if meta.file_type().is_symlink() || meta.is_dir() {
+            let resolved = match std::fs::canonicalize(&cur) {
+                Ok(path) => path,
+                Err(error) => return Ok(Err(error)),
+            };
+            if !resolved.starts_with(canon_root) {
+                return Err(LoadError::new(format!(
+                    "{label}: path escapes the package directory"
+                )));
+            }
+        }
+    }
+    let canon = match std::fs::canonicalize(&cur) {
+        Ok(path) => path,
+        Err(error) => return Ok(Err(error)),
+    };
+    if !canon.starts_with(canon_root) {
+        return Err(LoadError::new(format!(
+            "{label}: path escapes the package directory"
+        )));
+    }
+    Ok(Ok(canon))
+}
+
+/// Reads at most `limit + 1` bytes from `path`. Returns `Ok(Ok(bytes))`
+/// when within `limit`, or `Ok(Err(reported_size))` when over `limit`.
+fn read_bounded_bytes(path: &Path, limit: usize) -> Result<Result<Vec<u8>, u64>, std::io::Error> {
+    let file = std::fs::File::open(path)?;
+    let mut bytes = Vec::new();
+    (&file)
+        .take((limit as u64).saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        let reported = file
+            .metadata()
+            .map(|meta| meta.len().max(bytes.len() as u64))
+            .unwrap_or(bytes.len() as u64);
+        return Ok(Err(reported));
+    }
+    Ok(Ok(bytes))
+}
+
+/// Reads `spec.md` from `dir` with symlink-containment and 4 MiB bounds.
+fn read_spec_from_dir(dir: &Path) -> Result<String, LoadError> {
+    let canon_root = std::fs::canonicalize(dir).map_err(|error| {
+        LoadError::new(format!(
+            "cannot read {}: {}",
+            dir.join("spec.md").display(),
+            crate::error::io_message(&error)
+        ))
+    })?;
+    let spec_path = dir.join("spec.md");
+    let canon_spec = match resolve_inside(dir, &canon_root, Path::new("spec.md"), "spec.md")? {
+        Ok(path) => path,
+        Err(error) => {
+            return Err(LoadError::new(format!(
+                "cannot read {}: {}",
+                spec_path.display(),
+                crate::error::io_message(&error)
+            )));
+        }
+    };
+    let bytes = match read_bounded_bytes(&canon_spec, MAX_SPEC_BYTES) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(size)) => {
+            check_spec_size(usize::try_from(size).unwrap_or(usize::MAX))?;
+            unreachable!("size exceeded MAX_SPEC_BYTES")
+        }
+        Err(error) => {
+            return Err(LoadError::new(format!(
+                "cannot read {}: {}",
+                spec_path.display(),
+                crate::error::io_message(&error)
+            )));
+        }
+    };
+    String::from_utf8(bytes)
+        .map_err(|error| LoadError::new(format!("cannot read {}: {error}", spec_path.display())))
 }
 
 /// Builds the package's extension object: a tier-2 manifest loads its
@@ -58,16 +177,17 @@ impl Package {
 fn build_extension(
     manifest: &crate::types::Manifest,
     dir: &Path,
+    canon_root: &Path,
 ) -> Result<Arc<dyn Extension>, LoadError> {
     match &manifest.wasm {
         Some(wasm) => {
             #[cfg(feature = "sandbox")]
             {
-                load_wasm_extension(manifest, wasm, dir)
+                load_wasm_extension(manifest, wasm, dir, canon_root)
             }
             #[cfg(not(feature = "sandbox"))]
             {
-                let _ = (wasm, dir);
+                let _ = (wasm, dir, canon_root);
                 Err(LoadError::new(
                     "wasm.path: the package declares a tier-2 WebAssembly component, but \
                      this build was compiled without the `sandbox` feature; rebuild the \
@@ -87,8 +207,18 @@ fn load_wasm_extension(
     manifest: &crate::types::Manifest,
     wasm: &crate::types::Wasm,
     dir: &Path,
+    canon_root: &Path,
 ) -> Result<Arc<dyn Extension>, LoadError> {
-    let component_path = dir.join(&wasm.path);
+    let component_path = match resolve_inside(dir, canon_root, Path::new(&wasm.path), "wasm.path")?
+    {
+        Ok(path) => path,
+        Err(error) => {
+            return Err(LoadError::new(format!(
+                "sandbox extension hook `load`: cannot read component: {}",
+                crate::error::io_message(&error)
+            )));
+        }
+    };
     let extension =
         crate::sandbox::SandboxExtension::load(&component_path, wasm.fuel, wasm.memory_pages)
             .map_err(|error| LoadError::new(error.to_string()))?;
@@ -109,32 +239,98 @@ fn load_wasm_extension(
 ///
 /// # Errors
 /// A missing or unreadable manifest, a manifest that fails validation,
-/// a missing or oversized `spec.md`, or (with the sandbox feature) a missing,
-/// unloadable or failed-check component all return a [`LoadError`]
-/// describing the first problem in validation order.
+/// a missing or oversized `spec.md`, a symlink escaping the package
+/// directory, or (with the sandbox feature) a missing, unloadable or
+/// failed-check component all return a [`LoadError`] describing the
+/// first problem in validation order.
 pub fn load(dir: &Path) -> Result<Package, LoadError> {
     let manifest_path = dir.join("extension.toml");
-    let source = std::fs::read_to_string(&manifest_path).map_err(|error| {
+    let canon_root = std::fs::canonicalize(dir).map_err(|error| {
         LoadError::new(format!(
             "cannot read {}: {}",
             manifest_path.display(),
             crate::error::io_message(&error)
         ))
     })?;
+    let canon_manifest = match resolve_inside(
+        dir,
+        &canon_root,
+        Path::new("extension.toml"),
+        "extension.toml",
+    )? {
+        Ok(path) => path,
+        Err(error) => {
+            return Err(LoadError::new(format!(
+                "cannot read {}: {}",
+                manifest_path.display(),
+                crate::error::io_message(&error)
+            )));
+        }
+    };
+    let manifest_bytes = match read_bounded_bytes(&canon_manifest, MAX_MANIFEST_BYTES) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(size)) => {
+            return Err(LoadError::new(format!(
+                "manifest: {size} bytes exceeds the limit of {MAX_MANIFEST_BYTES} bytes (64 KiB)"
+            )));
+        }
+        Err(error) => {
+            return Err(LoadError::new(format!(
+                "cannot read {}: {}",
+                manifest_path.display(),
+                crate::error::io_message(&error)
+            )));
+        }
+    };
+    let source = String::from_utf8(manifest_bytes).map_err(|error| {
+        LoadError::new(format!("cannot read {}: {error}", manifest_path.display()))
+    })?;
     let manifest = crate::manifest::parse(&source)?;
 
-    let spec = dir.join("spec.md");
-    if !spec.is_file() {
-        return Err(LoadError::new(format!(
-            "package {}: spec.md is missing; every package ships its \
-             conformance examples",
-            dir.display()
-        )));
+    let canon_spec = match resolve_inside(dir, &canon_root, Path::new("spec.md"), "spec.md")? {
+        Ok(path) if path.is_file() => path,
+        Ok(_) => {
+            return Err(LoadError::new(format!(
+                "package {}: spec.md is missing; every package ships its \
+                 conformance examples",
+                dir.display()
+            )));
+        }
+        Err(_) => {
+            return Err(LoadError::new(format!(
+                "package {}: spec.md is missing; every package ships its \
+                 conformance examples",
+                dir.display()
+            )));
+        }
+    };
+    let spec_file = std::fs::File::open(&canon_spec).map_err(|error| {
+        LoadError::new(format!(
+            "cannot read {}: {}",
+            dir.join("spec.md").display(),
+            crate::error::io_message(&error)
+        ))
+    })?;
+    let read = std::io::copy(
+        &mut (&spec_file).take((MAX_SPEC_BYTES as u64).saturating_add(1)),
+        &mut std::io::sink(),
+    )
+    .map_err(|error| {
+        LoadError::new(format!(
+            "cannot read {}: {}",
+            dir.join("spec.md").display(),
+            crate::error::io_message(&error)
+        ))
+    })?;
+    if read > MAX_SPEC_BYTES as u64 {
+        let reported = spec_file
+            .metadata()
+            .map(|meta| meta.len().max(read))
+            .unwrap_or(read);
+        check_spec_size(usize::try_from(reported).unwrap_or(usize::MAX))?;
     }
-    let bytes = std::fs::metadata(&spec).map_or(0, |metadata| metadata.len());
-    check_spec_size(usize::try_from(bytes).unwrap_or(usize::MAX))?;
 
-    let extension = build_extension(&manifest, dir)?;
+    let extension = build_extension(&manifest, dir, &canon_root)?;
     Ok(Package {
         manifest,
         extension,

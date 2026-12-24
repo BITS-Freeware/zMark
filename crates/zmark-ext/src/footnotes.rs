@@ -416,7 +416,10 @@ impl Extension for Footnotes {
             ctx.arena.set_kind(after, Node::Extension(ext.clone()));
         }
         for &(id, _) in &new.refs {
-            ctx.arena.clear_children(id);
+            let discarded = ctx.arena.take_children(id);
+            if !discarded.is_empty() {
+                ctx.arena.release_subtrees(&discarded);
+            }
         }
         true
     }
@@ -868,7 +871,10 @@ fn set_literal(arena: &mut Arena<'_>, id: NodeId, label: Option<&str>) {
     if settled {
         return;
     }
-    arena.clear_children(id);
+    let discarded = arena.take_children(id);
+    if !discarded.is_empty() {
+        arena.release_subtrees(&discarded);
+    }
     if let Some(label) = label {
         let text = arena.alloc(Node::Text(format!("[^{label}]").into()), span);
         arena.push_child(id, text);

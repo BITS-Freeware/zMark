@@ -687,6 +687,26 @@ fn render_refuses_a_file_over_the_size_limit() {
 }
 
 #[test]
+fn render_refuses_oversized_file_before_utf8_decoding() {
+    // 10 valid ASCII bytes followed by invalid UTF-8 bytes past the limit:
+    // streaming Read::take(limit + 1) must reject the size limit before
+    // attempting UTF-8 decoding on the rest of the file.
+    let temp = TempDir::new("oversized-non-utf8");
+    let file = temp.path().join("big.md");
+    let mut bytes = b"0123456789".to_vec();
+    bytes.extend_from_slice(&[0xff; 4096]);
+    std::fs::write(&file, &bytes).expect("write oversized binary file");
+    let output = run_cli(["render", file.to_str().unwrap(), "--max-input-bytes", "10"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert_eq!(stdout_of(&output), "");
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("over the limit of 10 bytes"),
+        "expected size-limit error before UTF-8 decode: {stderr}"
+    );
+}
+
+#[test]
 fn the_highlight_budget_leaves_a_longer_block_plain() {
     // "let x = 1;\n" is 11 bytes.
     let source = "```rust\nlet x = 1;\n```\n";

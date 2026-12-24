@@ -68,6 +68,10 @@ const MEMORY_PAGES_CAP: u32 = 256;
 /// A WebAssembly page's size in bytes.
 const PAGE_SIZE: u64 = 65_536;
 
+/// The largest component binary the sandbox reads or compiles, in bytes
+/// (16 MiB, matching the memory cap).
+const MAX_COMPONENT_BYTES: usize = 16 * 1024 * 1024;
+
 /// How many of a component's memories, tables, and core instances one
 /// store may hold. A component from the usual tools has one memory, a
 /// table or two, and a handful of instances; each costs the host some
@@ -387,12 +391,28 @@ impl SandboxExtension {
         fuel: Option<u64>,
         memory_pages: Option<u32>,
     ) -> Result<Self, SandboxError> {
-        let bytes = std::fs::read(path).map_err(|err| {
+        use std::io::Read;
+        let file = std::fs::File::open(path).map_err(|err| {
             SandboxError::new(
                 "load",
                 format!("cannot read component: {}", crate::error::io_message(&err)),
             )
         })?;
+        let mut bytes = Vec::new();
+        file.take(MAX_COMPONENT_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|err| {
+                SandboxError::new(
+                    "load",
+                    format!("cannot read component: {}", crate::error::io_message(&err)),
+                )
+            })?;
+        if bytes.len() > MAX_COMPONENT_BYTES {
+            return Err(SandboxError::new(
+                "load",
+                format!("component exceeds the limit of {MAX_COMPONENT_BYTES} bytes (16 MiB)"),
+            ));
+        }
         Self::from_bytes(&bytes, fuel, memory_pages)
     }
 
@@ -406,6 +426,12 @@ impl SandboxExtension {
         fuel: Option<u64>,
         memory_pages: Option<u32>,
     ) -> Result<Self, SandboxError> {
+        if bytes.len() > MAX_COMPONENT_BYTES {
+            return Err(SandboxError::new(
+                "load",
+                format!("component exceeds the limit of {MAX_COMPONENT_BYTES} bytes (16 MiB)"),
+            ));
+        }
         let engine = Self::engine()?;
         let component = Component::from_binary(&engine, bytes)
             .map_err(|err| SandboxError::new("load", format!("invalid component: {err}")))?;
@@ -440,25 +466,25 @@ impl SandboxExtension {
         instance.init(&[], &[])
     }
 
-    /// Starts a parse: a fresh instance of the component, with its own
-    /// memory and state, under this extension's limits. The caller
+    /// Starts a parse or render: a fresh instance of the component, with
+    /// its own memory and state, under this extension's limits. The caller
     /// holds the instance across a document's hook calls and drops it
     /// after, per the format's per-parse state rule.
     ///
-    /// Instantiation itself runs under the loader's full fuel budget,
-    /// not the per-call limit: a component's setup cost is fixed at
-    /// load time, while the manifest's fuel bounds each hook call.
+    /// Instantiation runs under the extension's effective fuel limit and
+    /// charges the fuel it consumes against the instance's document budget.
     pub fn instantiate(&self) -> Result<SandboxInstance, SandboxError> {
         let memory = self.memory_bytes();
         let mut store = Store::new(&self.engine, State { left: memory });
         store.limiter(|state| state);
         store
-            .set_fuel(FUEL_CAP)
+            .set_fuel(self.fuel)
             .map_err(|err| SandboxError::new("instantiate", err.to_string()))?;
         let linker: Linker<State> = Linker::new(&self.engine);
         let instance = linker
             .instantiate(&mut store, &self.component)
             .map_err(|err| SandboxError::from_call("instantiate", err))?;
+        let used = self.fuel.saturating_sub(store.get_fuel().unwrap_or(0));
         let funcs = self.hooks.resolve(&instance, &mut store)?;
         Ok(SandboxInstance {
             guest: Guest {
@@ -466,7 +492,7 @@ impl SandboxExtension {
                 fuel: self.fuel,
                 memory,
                 budget: Budget {
-                    fuel: self.fuel.saturating_mul(RUN_CALLS),
+                    fuel: self.fuel.saturating_mul(RUN_CALLS).saturating_sub(used),
                     output: memory.saturating_mul(RUN_OUTPUTS),
                 },
             },
@@ -664,12 +690,19 @@ struct Guest {
 }
 
 impl Guest {
-    /// Calls one hook with `params` under the limits, mapping traps
-    /// onto [`SandboxError`], and returns its result, whose shape each
-    /// hook's method then reads.
-    fn call(&mut self, name: &str, hook: &Hook, params: &[Val]) -> Result<Val, SandboxError> {
-        let input = params.iter().map(val_bytes).sum::<usize>();
-        let earned = u64::try_from(input)
+    /// Calls one hook with `params` under the limits, crediting the
+    /// document budget only for `credit_bytes` of original source bytes
+    /// (never guest-produced HTML, attributes, or repeated sliding
+    /// windows), mapping traps onto [`SandboxError`], and returning its
+    /// result.
+    fn call(
+        &mut self,
+        name: &str,
+        hook: &Hook,
+        params: &[Val],
+        credit_bytes: usize,
+    ) -> Result<Val, SandboxError> {
+        let earned = u64::try_from(credit_bytes)
             .unwrap_or(u64::MAX)
             .saturating_mul(CALL_FUEL_PER_BYTE)
             .saturating_add(CALL_FUEL);
@@ -677,7 +710,7 @@ impl Guest {
         self.budget.output = self
             .budget
             .output
-            .saturating_add(input.saturating_mul(CALL_OUTPUT_PER_BYTE))
+            .saturating_add(credit_bytes.saturating_mul(CALL_OUTPUT_PER_BYTE))
             .saturating_add(CALL_OUTPUT);
         let fuel = self.fuel.min(self.budget.fuel);
         let output = self.memory.min(self.budget.output);
@@ -767,7 +800,7 @@ impl SandboxInstance {
         );
         let result = self
             .guest
-            .call("init", &self.funcs.init, &[kinds, options])?;
+            .call("init", &self.funcs.init, &[kinds, options], 0)?;
         match result_result_unit(result, "init")? {
             Ok(()) => Ok(()),
             Err(reason) => Err(SandboxError::new("init", reason)),
@@ -793,6 +826,7 @@ impl SandboxInstance {
                 Val::Bool(indented),
                 Val::U32(column),
             ],
+            0,
         )?;
         result_bool(result, "block-start-look")
     }
@@ -821,6 +855,7 @@ impl SandboxInstance {
                 Val::U32(column),
                 Val::Option(container_kind.map(|kind| Box::new(Val::String(kind.to_owned())))),
             ],
+            line.len(),
         )?;
         let option = result_option(result, "block-start")?;
         option
@@ -856,6 +891,7 @@ impl SandboxInstance {
                 Val::U32(column),
                 Val::Bool(blank),
             ],
+            line.len(),
         )?;
         let option = result_option(result, "block-continue")?;
         option
@@ -882,7 +918,7 @@ impl SandboxInstance {
     /// renders.
     pub fn block_close(&mut self) -> Result<Option<RenderedBlock>, SandboxError> {
         let hook = &self.funcs.block_close;
-        let result = self.guest.call("block-close", hook, &[])?;
+        let result = self.guest.call("block-close", hook, &[], 0)?;
         let option = result_option(result, "block-close")?;
         option
             .map(|block| {
@@ -908,6 +944,7 @@ impl SandboxInstance {
             "inline-trigger",
             hook,
             &[Val::String(line.to_owned()), Val::U32(pos)],
+            1,
         )?;
         result_inline_action(result, "inline-trigger")
     }
@@ -919,9 +956,12 @@ impl SandboxInstance {
     /// literal text, exactly as without the hook.
     pub fn inline_bracket(&mut self, content: &str) -> Result<Option<InlineAction>, SandboxError> {
         let hook = &self.funcs.inline_bracket;
-        let result = self
-            .guest
-            .call("inline-bracket", hook, &[Val::String(content.to_owned())])?;
+        let result = self.guest.call(
+            "inline-bracket",
+            hook,
+            &[Val::String(content.to_owned())],
+            content.len(),
+        )?;
         result_inline_action(result, "inline-bracket")
     }
 
@@ -929,10 +969,25 @@ impl SandboxInstance {
     /// replacement does: the engine replaces the node's text with what
     /// this returns.
     pub fn post_process(&mut self, text: &str) -> Result<String, SandboxError> {
+        self.post_process_with_credit(text, text.len())
+    }
+
+    /// Like [`post_process`](Self::post_process), but credits the
+    /// document budget only for `credit_bytes` proven to originate from
+    /// the original document source rather than text rewritten or
+    /// expanded by an earlier `post_process` extension.
+    pub(crate) fn post_process_with_credit(
+        &mut self,
+        text: &str,
+        credit_bytes: usize,
+    ) -> Result<String, SandboxError> {
         let hook = &self.funcs.post_process;
-        let result = self
-            .guest
-            .call("post-process", hook, &[Val::String(text.to_owned())])?;
+        let result = self.guest.call(
+            "post-process",
+            hook,
+            &[Val::String(text.to_owned())],
+            credit_bytes,
+        )?;
         result_string(result, "post-process")
     }
 
@@ -954,6 +1009,7 @@ impl SandboxInstance {
                 attrs_val(attrs),
                 Val::String(children.to_owned()),
             ],
+            0,
         )?;
         match result_result_string(result, "render")? {
             Ok(html) => Ok(html),

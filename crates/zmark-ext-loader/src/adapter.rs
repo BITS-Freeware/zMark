@@ -583,22 +583,40 @@ impl zmark_core::extension::Extension for WasmExtension {
     /// as the world asks. An error latches and ends the walk; every
     /// later call declines anyway.
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+        // Track a per-document allowance derived strictly from the original
+        // source length and grant proportional byte credit only for text
+        // nodes whose bytes still match their original source slice. Text
+        // rewritten or expanded by an earlier post-processing extension
+        // receives zero proportional credit.
+        let mut remaining_source_bytes = ctx.source.len();
         let mut stack: Vec<NodeId> = vec![ctx.root];
         while let Some(id) = stack.pop() {
-            let text = match ctx.arena.kind(id) {
-                Node::Text(text) => text.to_string(),
+            let (text, credit_bytes) = match ctx.arena.kind(id) {
+                Node::Text(text) => {
+                    let span = ctx.arena.span(id);
+                    let credit = if ctx.source.get(span.start..span.end) == Some(text.as_ref()) {
+                        let granted = text.len().min(remaining_source_bytes);
+                        remaining_source_bytes -= granted;
+                        granted
+                    } else {
+                        0
+                    };
+                    (text.to_string(), credit)
+                }
                 _ => {
-                    stack.extend(ctx.arena.children(id).iter().copied());
+                    stack.extend(ctx.arena.children(id).iter().copied().rev());
                     continue;
                 }
             };
-            let Some(rewritten) = self.call(|instance| instance.post_process(&text)) else {
+            let Some(rewritten) =
+                self.call(|instance| instance.post_process_with_credit(&text, credit_bytes))
+            else {
                 return;
             };
             if rewritten != text {
                 ctx.arena.set_kind(id, Node::Text(Cow::Owned(rewritten)));
             }
-            stack.extend(ctx.arena.children(id).iter().copied());
+            stack.extend(ctx.arena.children(id).iter().copied().rev());
         }
     }
 

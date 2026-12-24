@@ -809,6 +809,20 @@ pub trait Extension: Send + Sync {
         None
     }
 
+    /// Like [`render_instance`](Self::render_instance), with the active
+    /// render [`Options`] (raw HTML policy, nesting limit, and HTML
+    /// filters) so a render hook that renders inline sub-documents can
+    /// apply the render's policy. Not part of the stable API.
+    #[doc(hidden)]
+    fn render_instance_with_options(
+        &self,
+        values: &[(String, OptionValue)],
+        options: &Options,
+    ) -> Option<Arc<dyn Extension>> {
+        let _ = options;
+        self.render_instance(values)
+    }
+
     /// Runs when a parse of a document with this extension registered
     /// begins, before the first line is processed, once per parse in
     /// registration order. Per-parse state belongs in a
@@ -2092,7 +2106,9 @@ impl Options {
         if self.extensions.is_empty() {
             return Cow::Borrowed(self);
         }
-        let run = self.with_instances(|extension, values| extension.render_instance(values));
+        let run = self.with_instances(|extension, values| {
+            extension.render_instance_with_options(values, self)
+        });
         for extension in &run.extensions {
             extension.begin_render();
         }

@@ -19,16 +19,21 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
-    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, LookCtx, Name,
-    RenderedChild, TreeCtx,
+    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
+    LookCtx, Name, Options, RenderedChild, TreeCtx,
 };
 use zmark_core::node::Node;
-use zmark_core::parse_document;
+use zmark_core::parser::parse_with;
 
 use crate::types::{AttributeList, Behavior, Manifest, Replace};
+
+/// The maximum cumulative length factor `apply_replaces` allows per text
+/// node across all chained rules (matches `MAX_REPLACE_TO = 128`).
+const MAX_REPLACE_EXPANSION: usize = 128;
 
 /// One compiled `[[block_container]]` entry.
 #[derive(Debug, Clone)]
@@ -74,6 +79,50 @@ struct ContainerState {
 pub struct BlockTier {
     /// The compiled container entries, in declaration order.
     containers: Vec<ContainerRule>,
+    /// Sanitized render options (raw HTML policy, nesting limit, and
+    /// active HTML filters only) captured for the active render.
+    info_options: Option<Options>,
+}
+
+/// Forwards only an extension's raw-HTML filter to info-string
+/// rendering without recursively invoking block, inline, or tree hooks.
+struct HtmlFilterOnly(Arc<dyn Extension>);
+
+impl Extension for HtmlFilterOnly {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn filters_html(&self) -> bool {
+        true
+    }
+
+    fn html_filter(&self, literal: &[u8]) -> bool {
+        self.0.html_filter(literal)
+    }
+}
+
+/// Builds the safe sub-document options for rendering a container's
+/// info string under the active render policy without recursively
+/// invoking full extensions.
+fn info_options_from(options: &Options) -> Options {
+    let mut sub = Options::new();
+    sub.raw_html(options.raw_html_policy());
+    if let Some(depth) = options.nesting_limit() {
+        sub.max_nesting(depth);
+    }
+    if let Some(bytes) = options.input_limit() {
+        sub.max_input_bytes(bytes);
+    }
+    if let Some(bytes) = options.highlight_limit() {
+        sub.max_highlight_bytes(bytes);
+    }
+    for ext in options.extensions() {
+        if ext.filters_html() {
+            sub.extension(Arc::new(HtmlFilterOnly(Arc::clone(ext))));
+        }
+    }
+    sub
 }
 
 impl BlockTier {
@@ -102,7 +151,28 @@ impl BlockTier {
                 _ => None,
             })
             .collect();
-        Self { containers }
+        Self {
+            containers,
+            info_options: None,
+        }
+    }
+
+    /// Whether any container rule renders an `info_html` template.
+    #[must_use]
+    pub fn has_info_html(&self) -> bool {
+        self.containers
+            .iter()
+            .any(|rule| !rule.info_html.is_empty())
+    }
+
+    /// A clone bound to the active render's policy for rendering info
+    /// strings.
+    #[must_use]
+    pub fn with_render_options(&self, options: &Options) -> Self {
+        Self {
+            containers: self.containers.clone(),
+            info_options: Some(info_options_from(options)),
+        }
     }
 
     /// Whether the tier's containers hold blocks: while one is open,
@@ -221,13 +291,11 @@ impl BlockTier {
         ContinueOutcome::Continue
     }
 
-    /// The block-close hook: renders the info string and records an
-    /// unclosed container the format calls an error.
+    /// The block-close hook: stores the raw info string for render-time
+    /// rendering under the active render policy, and records an unclosed
+    /// container the format calls an error.
     ///
-    /// The info string is inline-parsed as a one-off document and
-    /// rendered through the entry's `info_html` template; the result is
-    /// stored as the node's `info` attribute for the render hook. With
-    /// `unclosed_ok = false`, a container the document end closed
+    /// With `unclosed_ok = false`, a container the document end closed
     /// carries a `parse_problem` attribute; the node's span already
     /// starts at the open fence line, which is the span the format
     /// asks the error to carry.
@@ -237,10 +305,7 @@ impl BlockTier {
         };
         let rule = &self.containers[state.rule];
         if !state.info.is_empty() && !rule.info_html.is_empty() {
-            let rendered = render_info(&state.info, &rule.info_html);
-            if !rendered.is_empty() {
-                set_ext_attr(ctx.arena, ctx.node, "info", rendered);
-            }
+            set_ext_attr(ctx.arena, ctx.node, "info", state.info.clone());
         }
         if !state.closed_by_fence && !rule.unclosed_ok {
             set_ext_attr(
@@ -254,14 +319,22 @@ impl BlockTier {
 
     /// Renders one of the tier's container nodes: the entry's `html`
     /// template with `{children}` replaced by the children's block HTML
-    /// and `{info}` by the rendered info stored at close — empty when
-    /// the entry ignores the info or the container had none.
+    /// and `{info}` by the info string rendered under the active render
+    /// policy — empty when the entry ignores the info or the container
+    /// had none.
     pub fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
         let Some(rule) = self.containers.iter().find(|rule| rule.kind == node.kind) else {
             return;
         };
         let children_html: String = children.iter().map(|child| child.html.as_str()).collect();
-        let info = ext_attr_str(node, "info").unwrap_or_default();
+        let info = if rule.info_html.is_empty() {
+            String::new()
+        } else {
+            ext_attr_str(node, "info")
+                .filter(|raw| !raw.is_empty())
+                .map(|raw| render_info(&raw, &rule.info_html, self.info_options.as_ref()))
+                .unwrap_or_default()
+        };
         out.push_str(&substitute(&rule.html, &|name| match name {
             "children" => Some(children_html.clone()),
             "info" => Some(info.clone()),
@@ -315,14 +388,23 @@ fn is_close_fence(marker: &[u8], line: &[u8]) -> bool {
         .all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-/// Renders the info string through `template`: the info is parsed as a
-/// one-off document — one line, so its content is inline — and the
-/// rendered paragraph HTML is unwrapped to the inline form the info
-/// line carries. An info shaped like a block start keeps its block
+/// Renders the info string through `template` under `options` (or
+/// `Options::safe()` when no render options were attached): the info is
+/// parsed as a one-off document — one line, so its content is inline —
+/// and the rendered paragraph HTML is unwrapped to the inline form the
+/// info line carries. An info shaped like a block start keeps its block
 /// rendering; the format leaves that one shape open.
-fn render_info(info: &str, template: &str) -> String {
-    let doc = parse_document(info);
-    let rendered = zmark_core::basic_html::render(&doc);
+fn render_info(info: &str, template: &str, options: Option<&Options>) -> String {
+    let fallback;
+    let opts = match options {
+        Some(opts) => opts,
+        None => {
+            fallback = Options::safe();
+            &fallback
+        }
+    };
+    let doc = parse_with(info, opts);
+    let rendered = zmark_core::basic_html::render_with(&doc, opts);
     let trimmed = rendered.trim_end_matches('\n');
     let inline = match trimmed
         .strip_prefix("<p>")
@@ -332,7 +414,7 @@ fn render_info(info: &str, template: &str) -> String {
         None => trimmed.to_owned(),
     };
     substitute(template, &|name| {
-        if name == "children" {
+        if name == "info" {
             Some(inline.clone())
         } else {
             None
@@ -430,7 +512,9 @@ enum AttrItem {
 }
 
 /// Applies the replacement entries to every text node under `root`,
-/// in order, each on the result of the previous.
+/// in order, each on the result of the previous. Cumulative growth per
+/// text node is bounded before allocation so chained rules cannot
+/// expand exponentially.
 fn apply_replaces(arena: &mut Arena<'_>, root: NodeId, rules: &[Replace]) {
     for id in walk_all(arena, root) {
         let Node::Text(cow) = arena.kind(id) else {
@@ -438,9 +522,22 @@ fn apply_replaces(arena: &mut Arena<'_>, root: NodeId, rules: &[Replace]) {
         };
         let mut text = cow.to_string();
         let original = text.clone();
+        let cap = original.len().saturating_mul(MAX_REPLACE_EXPANSION);
         for rule in rules {
             if rule.from.is_empty() {
                 continue;
+            }
+            let growth = rule.to.len().saturating_sub(rule.from.len());
+            if growth > 0 {
+                let count = if rule.once {
+                    usize::from(text.contains(&rule.from))
+                } else {
+                    text.matches(&rule.from).count()
+                };
+                let new_len = text.len().saturating_add(count.saturating_mul(growth));
+                if new_len > cap {
+                    break;
+                }
             }
             if rule.once {
                 if let Some(at) = text.find(&rule.from) {
@@ -801,6 +898,7 @@ fn merge_attributes(arena: &mut Arena<'_>, target: NodeId, items: &[AttrItem]) {
     if items.is_empty() {
         return;
     }
+    let is_ext = matches!(arena.kind(target), Node::Extension(_));
     let mut attrs = match arena.kind(target) {
         Node::Extension(ext) => ext.attrs.clone(),
         _ => arena.attrs(target).to_vec(),
@@ -816,6 +914,9 @@ fn merge_attributes(arena: &mut Arena<'_>, target: NodeId, items: &[AttrItem]) {
             AttrItem::Pair(key, value) => (key.as_str(), value.as_str()),
             AttrItem::Flag(key) => (key.as_str(), ""),
         };
+        if is_ext && matches!(name, "info" | "parse_problem") {
+            continue;
+        }
         let Some(&at) = places.get(name) else {
             places.insert(name.to_owned(), attrs.len());
             attrs.push((name.into(), AttrValue::Str(value.to_owned())));

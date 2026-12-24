@@ -38,16 +38,10 @@ pub(crate) fn run(path: &Path, extra: &[PathBuf]) -> ExitCode {
     }
 
     let tested = &packages[0];
-    // Packages on the command line load from their directories, so
-    // every one has a root.
-    let spec_path = tested
-        .root()
-        .expect("a package loaded from a directory has a root")
-        .join("spec.md");
-    let spec = match std::fs::read_to_string(&spec_path) {
+    let spec = match tested.read_spec() {
         Ok(spec) => spec,
         Err(error) => {
-            eprintln!("cannot read {}: {error}", spec_path.display());
+            eprintln!("{error}");
             return ExitCode::from(2);
         }
     };

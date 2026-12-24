@@ -182,7 +182,7 @@ fn block_manifest() -> Manifest {
             QUOTE,
             "+++",
             "quote",
-            "<span class=\"info\">{children}</span>",
+            "<span class=\"info\">{info}</span>",
             true,
         )),
     ])
@@ -317,10 +317,8 @@ fn a_fence_ends_the_paragraph_of_a_quote_before_it() {
     let document = parsed("> a\n+++quote b\nc\n+++\n", &block_manifest());
     let id = find_extension(&document, QUOTE).expect("the container opens");
     assert_eq!(document.arena.parent(id), Some(document.root));
-    assert_eq!(
-        attr(&document, id, "info"),
-        Some("<span class=\"info\">b</span>")
-    );
+    assert_eq!(attr(&document, id, "info"), Some("b"));
+    assert!(rendered(&document, &block_manifest()).contains("<span class=\"info\">b</span>"));
 }
 
 #[test]
@@ -557,7 +555,7 @@ fn attribute_list_attaches_to_container_node() {
 
 /// A container with an info line, and attribute lists.
 fn manifest_of_quote_and_lists() -> Manifest {
-    let quote = container(QUOTE, "+++", "quote", "<i>{children}</i>", true);
+    let quote = container(QUOTE, "+++", "quote", "<i>{info}</i>", true);
     manifest(vec![
         Behavior::BlockContainer(quote),
         Behavior::AttributeList(attr_list()),
@@ -674,4 +672,238 @@ fn many_attribute_lists_scale_linearly() {
         let work = |source: &str| drop(html(source, &manifest));
         zmark_testing::assert_linear(name, || work(&small), || work(&big));
     }
+}
+
+#[test]
+fn attribute_list_cannot_overwrite_internal_info_or_parse_problem() {
+    let manifest = manifest(vec![
+        Behavior::BlockContainer(BlockContainer {
+            kind: NOTE.to_owned(),
+            marker: ":::".to_owned(),
+            name: "box".to_owned(),
+            info_html: "<p class=\"title\">{info}</p>".to_owned(),
+            html: "<div class=\"box\">{info}{children}</div>".to_owned(),
+            unclosed_ok: true,
+        }),
+        Behavior::AttributeList(attr_list()),
+    ]);
+    let mut options = Options::safe();
+    options.extension(compile(manifest));
+    let src = "::: box\nbody\n:::\n{: info=\"&lt;script&gt;alert(1)&lt;/script&gt;\" parse_problem=\"fake\"}\n";
+    let document = parse_with(src, &options);
+    let id = find_extension(&document, NOTE).expect("container opens");
+    assert!(
+        attr(&document, id, "parse_problem").is_none(),
+        "attribute list must not set internal parse_problem"
+    );
+    let out = render_with(&document, &options);
+    assert!(
+        !out.contains("<script>"),
+        "attribute list must not inject raw HTML via info: {out}"
+    );
+}
+
+#[test]
+fn info_html_from_parsed_manifest_substitutes_info_and_respects_render_options() {
+    let toml = r#"[extension]
+name = "callout"
+version = "1.0.0"
+format = "1.0"
+description = "callout with info"
+license = "MIT"
+
+[[kinds]]
+kind = "box"
+container = true
+inline_text = false
+attrs = []
+
+[[block_container]]
+kind = "box"
+marker = ":::"
+name = "box"
+info_html = '<p class="title">{info}</p>'
+html = '<div class="box">{info}{children}</div>'
+"#;
+    let parsed_manifest = crate::manifest::parse(toml).expect("valid manifest");
+    let ext = compile(parsed_manifest);
+
+    // 1. Validated `{info}` slot renders inline Markdown, not literal `{info}`.
+    let mut plain = Options::new();
+    plain.extension(ext.clone());
+    let doc = parse_with("::: box See *this*\nbody\n:::\n", &plain);
+    let out = render_with(&doc, &plain);
+    assert_eq!(
+        out,
+        "<div class=\"box\"><p class=\"title\">See <em>this</em></p><p>body</p>\n</div>"
+    );
+
+    // 2. Parse with Allow, render with safe (Omit): raw HTML in info is omitted.
+    let doc_xss = parse_with("::: box <script>alert(1)</script>\nbody\n:::\n", &plain);
+    let mut safe = Options::safe();
+    safe.extension(ext.clone());
+    let safe_out = render_with(&doc_xss, &safe);
+    assert!(
+        !safe_out.contains("<script>"),
+        "render with Options::safe() must omit raw HTML in info: {safe_out}"
+    );
+    assert!(
+        safe_out.contains("<!-- raw HTML omitted -->"),
+        "expected omitted marker: {safe_out}"
+    );
+
+    // 3. Render with RawHtml::Escape: raw HTML in info is escaped.
+    let mut esc = Options::new();
+    esc.raw_html(zmark_core::extension::RawHtml::Escape);
+    esc.extension(ext.clone());
+    let esc_out = render_with(&doc_xss, &esc);
+    assert!(
+        !esc_out.contains("<script>"),
+        "render with Escape must not emit raw script tag: {esc_out}"
+    );
+    assert!(
+        esc_out.contains("&lt;script&gt;"),
+        "expected escaped script tag: {esc_out}"
+    );
+
+    // 4. Render with an HTML filter denying `script`: filters info HTML too.
+    let filter_toml = r#"[extension]
+name = "no-script"
+version = "1.0.0"
+format = "1.0"
+description = "filter"
+license = "MIT"
+
+[[html_filter]]
+deny = ["script"]
+"#;
+    let filter_ext = compile(crate::manifest::parse(filter_toml).expect("filter manifest"));
+    let mut filtered = Options::new();
+    filtered.extension(ext.clone());
+    filtered.extension(filter_ext);
+    let filtered_out = render_with(&doc_xss, &filtered);
+    assert!(
+        !filtered_out.contains("<script>"),
+        "active html_filter must filter info HTML: {filtered_out}"
+    );
+
+    // 5. Active max_nesting applies to info parsing.
+    let mut shallow = Options::new();
+    shallow.max_nesting(1);
+    shallow.extension(ext);
+    let nested_doc = parse_with("::: box > > deep\nbody\n:::\n", &shallow);
+    let nested_out = render_with(&nested_doc, &shallow);
+    assert_eq!(
+        nested_out.matches("<blockquote>").count(),
+        1,
+        "max_nesting must bound info block nesting: {nested_out}"
+    );
+}
+
+#[test]
+fn info_html_filter_preserves_allowed_tags_before_denied_tag() {
+    let callout_toml = r#"[extension]
+name = "callout"
+version = "1.0.0"
+format = "1.0"
+description = "callout with info"
+license = "MIT"
+
+[[kinds]]
+kind = "box"
+container = true
+inline_text = false
+attrs = []
+
+[[block_container]]
+kind = "box"
+marker = ":::"
+name = "box"
+info_html = '<p class="title">{info}</p>'
+html = '<div class="box">{info}{children}</div>'
+"#;
+    let filter_toml = r#"[extension]
+name = "no-script"
+version = "1.0.0"
+format = "1.0"
+description = "filter"
+license = "MIT"
+
+[[html_filter]]
+deny = ["script"]
+"#;
+    let callout = compile(crate::manifest::parse(callout_toml).expect("callout manifest"));
+    let filter = compile(crate::manifest::parse(filter_toml).expect("filter manifest"));
+
+    let mut allow_filtered = Options::new();
+    allow_filtered.extension(callout.clone());
+    allow_filtered.extension(filter);
+
+    // Allowed tag followed by denied tag (both single HTML block and inline HTML).
+    let cases = [
+        (
+            "::: box <div>kept<script>x</script></div>\nbody\n:::\n",
+            "<div class=\"box\"><p class=\"title\"><div>kept&lt;script>x&lt;/script></div></p><p>body</p>\n</div>",
+        ),
+        (
+            "::: box a <span><b>ok</b></span><script>y</script>\nbody\n:::\n",
+            "<div class=\"box\"><p class=\"title\">a <span><b>ok</b></span>&lt;script>y&lt;/script></p><p>body</p>\n</div>",
+        ),
+        (
+            "::: box <script>a</script><b>ok</b>\nbody\n:::\n",
+            "<div class=\"box\"><p class=\"title\">&lt;script>a&lt;/script><b>ok</b></p><p>body</p>\n</div>",
+        ),
+        (
+            "::: box <div><em>ok</em></div>\nbody\n:::\n",
+            "<div class=\"box\"><p class=\"title\"><div><em>ok</em></div></p><p>body</p>\n</div>",
+        ),
+    ];
+    for (src, expected) in cases {
+        let doc = parse_with(src, &allow_filtered);
+        assert_eq!(render_with(&doc, &allow_filtered), expected, "input: {src}");
+    }
+
+    // Same mixed input under Escape and Omit.
+    let mixed = "::: box <div>kept<script>x</script></div>\nbody\n:::\n";
+    let mut esc = Options::new();
+    esc.raw_html(zmark_core::extension::RawHtml::Escape);
+    esc.extension(callout.clone());
+    let esc_doc = parse_with(mixed, &esc);
+    let esc_out = render_with(&esc_doc, &esc);
+    assert!(
+        esc_out.contains("&lt;div&gt;kept&lt;script&gt;x&lt;/script&gt;&lt;/div&gt;"),
+        "expected fully escaped mixed info HTML: {esc_out}"
+    );
+
+    let mut omit = Options::new();
+    omit.raw_html(zmark_core::extension::RawHtml::Omit);
+    omit.extension(callout);
+    let omit_doc = parse_with(mixed, &omit);
+    let omit_out = render_with(&omit_doc, &omit);
+    assert!(
+        !omit_out.contains("<div>") && !omit_out.contains("<script>"),
+        "expected omitted mixed info HTML: {omit_out}"
+    );
+    assert!(
+        omit_out.contains("<!-- raw HTML omitted -->"),
+        "expected omission marker: {omit_out}"
+    );
+}
+
+#[test]
+fn chained_replace_rules_do_not_explode_exponentially() {
+    let manifest = manifest(vec![
+        Behavior::Replace(replace("a", &"b".repeat(128), false)),
+        Behavior::Replace(replace("b", &"c".repeat(128), false)),
+        Behavior::Replace(replace("c", &"d".repeat(128), false)),
+    ]);
+    let mut options = Options::safe();
+    options.extension(compile(manifest));
+    let doc = parse_with("a\n", &options);
+    let out = render_with(&doc, &options);
+    assert!(
+        out.len() <= 512,
+        "chained replace rules must stay linearly bounded, got {} bytes",
+        out.len()
+    );
 }

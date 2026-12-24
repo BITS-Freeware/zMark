@@ -280,3 +280,175 @@ fn an_update_agrees_with_a_full_parse_at_the_reference_expansion_limit() {
     // And back up: the budget grows, and the links resolve again.
     same_tree(&new, &old);
 }
+
+/// When an extension latches a parse error during an
+/// incremental fragment parse or pass, both `update` and `update_owned`
+/// must fall back to a full parse so the tree, changed spans, and
+/// latched error agree with a fresh `parse_with`.
+#[test]
+fn incremental_falls_back_when_extension_latches_error() {
+    use std::borrow::Cow;
+    use std::sync::{Arc, Mutex};
+    use zmark_core::extension::{Extension, Incremental, Options, TreeCtx};
+    use zmark_core::node::Node;
+
+    struct FailingPass {
+        use_instance: bool,
+        error: Arc<Mutex<Option<String>>>,
+        origin: Option<Arc<Mutex<Option<String>>>>,
+    }
+
+    impl FailingPass {
+        fn new(use_instance: bool) -> Self {
+            Self {
+                use_instance,
+                error: Arc::new(Mutex::new(None)),
+                origin: None,
+            }
+        }
+
+        fn latch(&self, msg: &str) {
+            for slot in std::iter::once(&self.error).chain(&self.origin) {
+                slot.lock().unwrap().get_or_insert_with(|| msg.to_owned());
+            }
+        }
+    }
+
+    impl Extension for FailingPass {
+        fn name(&self) -> &str {
+            "tz-fail"
+        }
+
+        fn incremental(&self) -> Incremental {
+            Incremental::BlockLocalPass
+        }
+
+        fn parse_instance(&self) -> Option<Arc<dyn Extension>> {
+            if !self.use_instance {
+                return None;
+            }
+            Some(Arc::new(Self {
+                use_instance: true,
+                error: Arc::new(Mutex::new(None)),
+                origin: Some(Arc::clone(&self.error)),
+            }))
+        }
+
+        fn take_error(&self) -> Option<String> {
+            self.error.lock().unwrap().take()
+        }
+
+        fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+            // Mirror LIFO abort: hitting "fail" latches and stops before visiting "GMT".
+            let mut stack = vec![ctx.root];
+            while let Some(id) = stack.pop() {
+                match ctx.arena.kind(id) {
+                    Node::Text(text) => {
+                        let s = text.to_string();
+                        if s.contains("fail") {
+                            self.latch("boom");
+                            return;
+                        }
+                        if s.contains("GMT") {
+                            ctx.arena
+                                .set_kind(id, Node::Text(Cow::Owned(s.replace("GMT", "UTC"))));
+                        }
+                    }
+                    _ => stack.extend(ctx.arena.children(id).iter().copied()),
+                }
+            }
+        }
+    }
+
+    let before = "GMT\n\nplain\n\nok\n";
+    let after = "GMT\n\nplain\n\nfail\n";
+
+    for use_instance in [false, true] {
+        let ext = Arc::new(FailingPass::new(use_instance));
+        let mut options = Options::new();
+        options.extension(ext.clone());
+        let editor = Editor::new(options.clone());
+
+        let fresh = zmark_core::parser::parse_with(after, &options);
+        let fresh_html = zmark_core::basic_html::render_with(&fresh, &options);
+        let fresh_err = ext.take_error();
+        assert_eq!(fresh_err.as_deref(), Some("boom"));
+
+        // Shared update
+        let prev = zmark_core::parser::parse_with(before, &options);
+        assert!(ext.take_error().is_none());
+        let (updated, spans) = editor.update(&prev, before, after);
+        assert_eq!(
+            zmark_core::basic_html::render_with(&updated, &options),
+            fresh_html,
+            "update must match fresh parse (use_instance={use_instance})"
+        );
+        assert_eq!(
+            spans,
+            vec![zmark_core::span::Span::new(0, after.len())],
+            "fallback must report whole document changed"
+        );
+        assert_eq!(ext.take_error().as_deref(), Some("boom"));
+
+        // Owned update
+        let prev_owned = zmark_core::parser::parse_with(before, &options);
+        assert!(ext.take_error().is_none());
+        let (owned, owned_spans) = editor.update_owned(prev_owned, before, after);
+        assert_eq!(
+            zmark_core::basic_html::render_with(&owned, &options),
+            fresh_html,
+            "update_owned must match fresh parse (use_instance={use_instance})"
+        );
+        assert_eq!(
+            owned_spans,
+            vec![zmark_core::span::Span::new(0, after.len())],
+            "fallback must report whole document changed"
+        );
+        assert_eq!(ext.take_error().as_deref(), Some("boom"));
+    }
+}
+
+/// Toggling a footnote definition label across many
+/// `update_owned` edits must release discarded literal children and keep
+/// arena size bounded instead of leaking detached nodes every cycle.
+#[test]
+fn owned_footnote_label_toggle_keeps_arena_bounded() {
+    let mut options = zmark_core::extension::Options::new();
+    for ext in zmark_ext::by_name("footnotes").expect("footnotes built-in") {
+        options.extension(ext);
+    }
+    let editor = Editor::new(options.clone());
+
+    let mut body = String::new();
+    for i in 0..64 {
+        body.push_str(&format!("Paragraph {i} cites [^n].\n\n"));
+    }
+    let resolved = format!("{body}[^n]: definition body A\n");
+    let broken = format!("{body}[^m]: definition body A\n");
+
+    let mut current_src = resolved.as_str();
+    let mut doc = zmark_core::parser::parse_with(current_src, &options);
+    let initial_len = doc.arena.len();
+
+    for step in 0..512 {
+        let next_src = if step % 2 == 0 {
+            broken.as_str()
+        } else {
+            resolved.as_str()
+        };
+        let (next_doc, _) = editor.update_owned(doc, current_src, next_src);
+        doc = next_doc;
+        current_src = next_src;
+    }
+
+    assert!(
+        doc.arena.len() <= initial_len * 3,
+        "arena grew unboundedly: initial={initial_len}, after 512 toggles={}",
+        doc.arena.len()
+    );
+    let fresh = zmark_core::parser::parse_with(current_src, &options);
+    assert_eq!(
+        zmark_core::basic_html::render_with(&doc, &options),
+        zmark_core::basic_html::render_with(&fresh, &options)
+    );
+}

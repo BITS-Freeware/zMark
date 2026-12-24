@@ -61,6 +61,7 @@ pub fn to_mdast(src: &str, doc: &Document<'_>) -> Mdast {
         let content = match request {
             Request::Blocks(id) => cx.block_children(id),
             Request::Inlines(id) => cx.inlines(id),
+            Request::Mixed(id) => cx.mixed_children(id),
         };
         if built.len() <= slot {
             built.resize_with(slot + 1, || None);
@@ -109,6 +110,8 @@ enum Request {
     Blocks(NodeId),
     /// A node's inline children.
     Inlines(NodeId),
+    /// An unknown extension node carrying both block and inline children.
+    Mixed(NodeId),
 }
 
 /// The source context of one export.
@@ -149,6 +152,12 @@ impl<'a> Cx<'a> {
     /// A placeholder for a node's inline children, built later.
     fn deferred_inlines(&self, id: NodeId) -> Vec<Mdast> {
         self.defer(Request::Inlines(id))
+    }
+
+    /// A placeholder for an unknown extension node's mixed block and
+    /// inline children, built later.
+    fn deferred_mixed(&self, id: NodeId) -> Vec<Mdast> {
+        self.defer(Request::Mixed(id))
     }
 
     fn defer(&self, request: Request) -> Vec<Mdast> {
@@ -636,8 +645,44 @@ impl<'a> Cx<'a> {
     /// merge into one `text` node, as the reference emits no soft-break
     /// node.
     fn inlines(&self, id: NodeId) -> Vec<Mdast> {
-        let mut nodes = Vec::new();
         let kids = self.inline_kids(id);
+        self.inlines_from(&kids)
+    }
+
+    /// Exports an unknown extension node whose children mix block and
+    /// inline nodes, grouping contiguous inline runs and dispatching
+    /// block children individually so no valid tree can panic.
+    fn mixed_children(&self, id: NodeId) -> Vec<Mdast> {
+        let kids = self.doc.arena.children(id);
+        let mut out = Vec::with_capacity(kids.len());
+        let mut run = Vec::new();
+        let flush = |run: &mut Vec<NodeId>, out: &mut Vec<Mdast>| {
+            if !run.is_empty() {
+                out.extend(self.inlines_from(run));
+                run.clear();
+            }
+        };
+        for &kid in kids {
+            let kind = self.kind(kid);
+            if ext::is_block_kind(kind) {
+                flush(&mut run, &mut out);
+                match kind {
+                    Node::Document => out.extend(self.deferred_blocks(kid)),
+                    Node::Extension(node) => out.extend(self.ext_block(kid, node)),
+                    _ => out.push(self.block_entry(kid)),
+                }
+            } else if ext::is_unresolved_reference(kind) {
+                run.extend_from_slice(self.doc.arena.children(kid));
+            } else {
+                run.push(kid);
+            }
+        }
+        flush(&mut run, &mut out);
+        out
+    }
+
+    fn inlines_from(&self, kids: &[NodeId]) -> Vec<Mdast> {
+        let mut nodes = Vec::new();
         let mut i = 0usize;
         while i < kids.len() {
             let kid = kids[i];

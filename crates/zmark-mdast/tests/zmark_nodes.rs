@@ -388,3 +388,76 @@ fn a_line_of_quote_marks_and_spaces_is_blank() {
         assert_eq!(found["children"][0]["spread"], item, "{source:?}");
     }
 }
+
+#[test]
+fn unknown_block_extension_starting_with_inline_extension_does_not_panic() {
+    use zmark_core::extension::{BlockStartCtx, Extension, KindDecl, LookCtx};
+    use zmark_core::node::Node;
+    use zmark_core::span::Span;
+
+    struct InlineTextBlock;
+    impl Extension for InlineTextBlock {
+        fn name(&self) -> &str {
+            "inline_text_block"
+        }
+
+        fn kinds(&self) -> Vec<KindDecl> {
+            vec![KindDecl {
+                kind: "callout_line".to_owned(),
+                container: false,
+                inline_text: true,
+                attrs: vec![],
+            }]
+        }
+
+        fn block_start_looks(&self, ctx: &LookCtx<'_, '_>) -> bool {
+            !ctx.indented && ctx.line.starts_with(b"@@ ")
+        }
+
+        fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+            if ctx.indented() || !ctx.line().starts_with(b"@@ ") {
+                return;
+            }
+            let text = String::from_utf8_lossy(&ctx.line()[3..]).into_owned();
+            let offset = ctx.line_offset() + 3;
+            let span = Span::new(offset, offset + text.len());
+            let node = ctx.open_extension("callout_line", Box::new(()));
+            let text_id = ctx.arena().alloc(Node::Text(text.into()), span);
+            ctx.arena().push_child(node, text_id);
+        }
+    }
+
+    let mut options = Options::new();
+    options.extension(Arc::new(InlineTextBlock));
+    for ext in zmark_ext::by_name("strikethrough").expect("strikethrough") {
+        options.extension(ext);
+    }
+
+    // Starts with an inline extension child followed by plain text: must not
+    // panic in `block_node`, and must export `strikethrough` as `delete`.
+    let both = shape(export("@@ ~~strike~~ plain\n", &options));
+    assert_eq!(
+        both["children"],
+        json!([{
+            "type": "callout_line",
+            "attributes": {},
+            "children": [
+                {"type": "delete", "children": [{"type": "text", "value": "strike"}]},
+                {"type": "text", "value": " plain"}
+            ]
+        }])
+    );
+
+    // Only child is an inline extension: still exports as `delete`.
+    let solo = shape(export("@@ ~~strike~~\n", &options));
+    assert_eq!(
+        solo["children"],
+        json!([{
+            "type": "callout_line",
+            "attributes": {},
+            "children": [
+                {"type": "delete", "children": [{"type": "text", "value": "strike"}]}
+            ]
+        }])
+    );
+}

@@ -319,7 +319,10 @@ impl Editor {
                 region,
             ) {
                 Some(window) => window,
-                None => return full(),
+                None => {
+                    clear_extension_errors(&self.options);
+                    return full();
+                }
             },
             // A multi-site edit is not split into regions yet.
             _ => return full(),
@@ -376,10 +379,13 @@ impl Editor {
     ) -> (Document<'new>, Vec<Span>) {
         match self.finish(&mut document, new_source, plan, window, previous, replaced) {
             Some(changed) => (document, changed),
-            None => (
-                parse_with(new_source, &self.options),
-                vec![whole(new_source)],
-            ),
+            None => {
+                clear_extension_errors(&self.options);
+                (
+                    parse_with(new_source, &self.options),
+                    vec![whole(new_source)],
+                )
+            }
         }
     }
 
@@ -573,6 +579,9 @@ impl Editor {
             let overlap_end = line_end(new_bytes, candidate_new);
             let overlap = &new_source[prefix_end..overlap_end];
             let (parsed, run) = self.fragment(overlap);
+            if has_extension_error(&run) {
+                return None;
+            }
             let boundary = candidate_new - prefix_end;
             if !closes_at(&parsed, boundary) {
                 continue;
@@ -593,6 +602,9 @@ impl Editor {
                     return None;
                 }
                 let (parsed, run) = self.fragment(rest);
+                if has_extension_error(&run) {
+                    return None;
+                }
                 (parsed, run, rest, rest.len(), None)
             }
         };
@@ -602,6 +614,9 @@ impl Editor {
             return None;
         }
         Self::run_passes(&run, &mut fragment, fragment_source, &plan.window_passes);
+        if has_extension_error(&run) {
+            return None;
+        }
         // The window's blocks: every top-level child before the
         // overlap line's block. Problems follow them; one straddling
         // the boundary would be neither kept nor dropped whole.
@@ -686,7 +701,11 @@ impl Editor {
                     previous,
                     replaced,
                 );
-                if !extensions[index].post_process_window(&mut ctx) {
+                let ok = extensions[index].post_process_window(&mut ctx);
+                if has_extension_error(&window.run) {
+                    return None;
+                }
+                if !ok {
                     break;
                 }
                 settled += 1;
@@ -708,6 +727,9 @@ impl Editor {
                 for &index in rest {
                     let problems = document.problems.len();
                     Self::run_passes(&window.run, document, new_source, &[index]);
+                    if has_extension_error(&window.run) {
+                        return None;
+                    }
                     if document.problems.len() != problems && !plan.document_passes.contains(&index)
                     {
                         return None;
@@ -815,6 +837,23 @@ fn first_changed_block(document: &Document<'_>, changes: &[NodeId], first: usize
 /// A span covering all of `source`.
 fn whole(source: &str) -> Span {
     Span::new(0, source.len())
+}
+
+/// Whether any extension in `options` latched an error during a
+/// speculative fragment parse or pass.
+fn has_extension_error(options: &Options) -> bool {
+    options
+        .extensions()
+        .iter()
+        .any(|extension| extension.take_error().is_some())
+}
+
+/// Clears any stale errors latched onto `options` by a discarded
+/// speculative fragment parse before running a clean full parse.
+fn clear_extension_errors(options: &Options) {
+    for extension in options.extensions() {
+        let _ = extension.take_error();
+    }
 }
 
 /// Whether a top-level block may continue across a blank line (a list,

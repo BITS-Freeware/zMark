@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, Incremental,
-    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl, RenderedChild, TreeCtx,
+    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl, OptionValue, Options,
+    RenderedChild, TreeCtx,
 };
 
 use crate::types::{Behavior, Manifest};
@@ -196,6 +197,25 @@ impl Extension for Compiled {
         } else if self.inline_kinds.iter().any(|kind| node.kind == *kind) {
             self.inline.render(node, children, out);
         }
+    }
+
+    fn render_instance_with_options(
+        &self,
+        _values: &[(String, OptionValue)],
+        options: &Options,
+    ) -> Option<Arc<dyn Extension>> {
+        if !self.block.has_info_html() {
+            return None;
+        }
+        Some(Arc::new(Compiled {
+            manifest: self.manifest.clone(),
+            inline: self.inline.clone(),
+            block: self.block.with_render_options(options),
+            post: self.post.clone(),
+            block_kinds: self.block_kinds.clone(),
+            inline_kinds: self.inline_kinds.clone(),
+            denied_tags: self.denied_tags.clone(),
+        }))
     }
 }
 
