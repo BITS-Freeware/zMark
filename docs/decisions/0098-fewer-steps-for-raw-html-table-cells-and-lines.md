@@ -86,8 +86,18 @@ setup stays out, showed where the work went:
   gets room for four, took 0.6% from the 3,000-row table and 0.1 KiB
   gzipped from the HTML module's budget, more than the rest of this
   work.
-- The WebAssembly modules grow by 1.4 KiB gzipped (full, 1,052,304
-  bytes raw and 441,771 gzipped, 0.6 KiB under its budget) and 0.4 KiB
-  (HTML, 452,560 raw and 196,566 gzipped, within 0.1 KiB of its
-  budget). The next change that grows the HTML module needs its
-  budget raised (decision 0075).
+- Built with Rust 1.100, the WebAssembly modules grow by 1.4 KiB
+  gzipped (full, 1,052,304 bytes raw and 441,771 gzipped, 0.6 KiB under
+  its budget) and 0.4 KiB (HTML, 452,560 raw and 196,566 gzipped,
+  within 0.1 KiB of its budget). Rust 1.101, which CI now uses and the
+  checked-in modules are built with, makes them 1,050,870 and 441,235,
+  and 451,856 and 196,060, 0.5 KiB under the HTML module's budget. A
+  change that grows the HTML module by more than that needs its budget
+  raised (decision 0075).
+- CI's Linux job had measured the modules with Ubuntu's binaryen 120,
+  whose wasm-opt makes the HTML module 1.1 KiB gzipped larger than the
+  version 133 the checked-in modules are built with, and so failed
+  this work's budget check on a module that does not ship. It now
+  downloads version 133, pinned to its published checksum, and
+  `scripts/build-wasm.sh` refuses an older wasm-opt (decision 0029's
+  amendment).
