@@ -213,6 +213,27 @@ Intel Core i7-4785T (x86-64 AVX2, pinned with `taskset -c 0`, `n = 5 × 2` round
 | `prose_64k` | GFM | 508.5 MiB/s | 1,912.5 MiB/s | 3.76x | 1.93x (992.0) |
 | `gfm_mark_100pct` | GFM | 140.4 MiB/s | 482.6 MiB/s | 3.44x (IQR 17.2%) | 1.53x (314.6) |
 
+AMD Ryzen 7 5800X3D (Zen 3, x86-64 AVX2, pinned with `taskset -c 8`, `cfa6a182` vs `beb1c340`, `n = 5 × 2` rounds):
+
+| workload | flavor | `beb1c340` `simd` | `cfa6a182` `+native-gfm,stage1` | ratio | vs `pulldown-cmark` (`simd`) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `corpus_41_geomean` | CommonMark | 361.7 MiB/s | 561.4 MiB/s | 1.55x | 1.67x (335.4) |
+| `note_1m` | CommonMark | 405.1 MiB/s | 676.0 MiB/s | 1.67x | 1.86x (363.5) |
+| `spec.txt` | CommonMark | 250.8 MiB/s | 400.4 MiB/s | 1.60x | 1.38x (291.1) |
+| `lists_quotes_64k` | CommonMark | 143.8 MiB/s | 234.6 MiB/s | 1.63x | 1.26x (186.1) |
+| `crlf_64k` | CommonMark | 207.9 MiB/s | 349.4 MiB/s | 1.68x | 1.38x (252.8) |
+| `corpus_41_geomean` | GFM | 327.2 MiB/s | 545.9 MiB/s | 1.67x | 1.65x (330.2) |
+| `note_1m` | GFM | 370.8 MiB/s | 652.1 MiB/s | 1.76x | 1.81x (360.1) |
+| `spec.txt` | GFM | 239.8 MiB/s | 376.8 MiB/s | 1.57x | 1.29x (292.4) |
+| `tables_64k` | GFM | 57.7 MiB/s | 422.8 MiB/s | 7.33x | 3.49x (121.1) |
+| `tables_plain_64k` | GFM | 44.7 MiB/s | 543.7 MiB/s | 12.16x | 4.11x (132.2) |
+| `table_240x6_aligned` | GFM | 31.7 MiB/s | 370.6 MiB/s | 11.69x | 4.38x (84.5) |
+| `table_240x6_sparse` | GFM | 8.2 MiB/s | 171.5 MiB/s | 20.85x | 4.06x (42.2) |
+| `prose_64k` | GFM | 941.3 MiB/s | 4,222.1 MiB/s | 4.49x | 2.27x (1,858.4) |
+| `gfm_mark_100pct` | GFM | 262.0 MiB/s | 1,013.4 MiB/s | 3.87x | 1.71x (592.8) |
+| `lists_quotes_64k` | GFM | 140.4 MiB/s | 222.6 MiB/s | 1.59x | 1.21x (184.1) |
+| `crlf_64k` | GFM | 201.9 MiB/s | 333.2 MiB/s | 1.65x | 1.33x (250.3) |
+
 In the Apple M4 Max warm `Session` allocation run on `2495ef41`,
 `spec.txt`, `comment_98b`, `tables_64k`, `tables_plain_64k`,
 `table_240x6_aligned`, `table_240x6_sparse`, `prose_64k`,
@@ -228,18 +249,31 @@ remained `0.96x–0.97x` on M4 Max and `0.94x` on i7-4785T on
 `2495ef41`; default `zmark-core` builds and WebAssembly compile none
 of `native-gfm` or `stage1`).
 
-Multi-core scaling (`zmark-parallel`, `2495ef41` vs `beb1c340` 1T
-`simd` and `2495ef41` 1T, direction-balanced sweeps passing 192 parity
-checks on M4 Max and 56 on i7-4785T; `to_html` / `to_html_chunks`):
+Multi-core scaling (`zmark-parallel`, `2495ef41` on M4 Max / i7-4785T and `cfa6a182` on Ryzen 7 5800X3D vs `beb1c340` 1T
+`simd` and opt 1T, direction-balanced sweeps passing 192 parity
+checks on M4 Max, 84 on Ryzen 7 5800X3D, and 56 on i7-4785T; `to_html` / `to_html_chunks`):
 
 | machine (ISA, swept workers) | `batch_410_docs` (CM / GFM) | `doc_4m` (CM / GFM) | `tables_1m` GFM | `prose_1m` GFM |
 | --- | --- | --- | --- | --- |
 | Apple M4 Max (NEON, 1–12 workers, `n = 7`) | 4.21 GiB/s @ 12T (7.01x opt, 10.40x base) / 4.02 GiB/s @ 12T (6.94x, 10.01x) | 3.81 (IQR 37.6%) / 2.91 GiB/s @ 12T / 3.62 / 2.79 GiB/s @ 12T (6.08x, 8.60x) | 3.11 (IQR 14.7%) / 3.44 GiB/s @ 10T (7.31x opt, 41.85x base) | 8.09 / 9.97 GiB/s @ 6T (2.26x opt, 7.21x base) |
+| AMD Ryzen 7 5800X3D (AVX2, 1–8 physical cores, `n = 5`) | 2.22 GiB/s @ 8T (5.42x opt, 8.22x base) / 2.09 GiB/s @ 8T (IQR 13.7%; 5.35x, 8.37x) | 1.88 (IQR 11.6%) / 2.24 GiB/s @ 8T (4.30x, 6.61x) / 1.83 (IQR 10.9%) / 2.15 GiB/s @ 8T (4.39x, 6.85x) | 1.60 @ 6T (IQR 42.1%) / 2.44 GiB/s @ 8T | 6.51 @ 4T / 8.83 GiB/s @ 6T (1.64x opt, 7.13x base) |
 | Intel Core i7-4785T (AVX2, 1–4 physical cores, `n = 5`) | 0.60 GiB/s @ 4T (IQR 15.0%; 2.78x, 4.11x) / 0.65 GiB/s @ 4T (3.18x, 4.97x) | 0.56 / 0.59 GiB/s @ 4T (2.44x, 3.67x) / 0.46 (IQR 31.7%) / 0.56 GiB/s @ 4T | 0.48 / 0.53 GiB/s @ 3T (2.16x opt, 22.42x base) | 2.27 / 2.90 GiB/s @ 3T (1.24x opt, 4.51x base) |
 
 On M4 Max, `batch_410_docs` and `doc_4m` both showed `6T -> 7T = 1.14x`
 across the two 6-core P-clusters (while `batch_41_docs` and GFM
-`prose_1m` measured `0.99x`).
+`prose_1m` measured `0.99x`). On the Ryzen 7 5800X3D (`Cpus_allowed_list: 8-15`,
+one hardware thread per physical core), oversubscribing 16 threads across
+those 8 cores regressed throughput to `0.18x–0.68x` of 8 threads.
+
+Bare-metal Linux `perf stat` hardware counters on AMD Ryzen 7 5800X3D
+(`beb1c340` 1T `simd` vs `cfa6a182` 1T and 8T `simd+native-gfm+stage1+parallel`):
+
+| workload (flavor, iters) | 1T instructions (vs `beb1c340`) | 1T branch-misses | 1T L1d load-misses | 1T cache-misses | 8T insn vs opt 1T |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `tables_1m` (GFM, 80) | -83.7% (22.95B → 3.74B, IPC 3.45 → 4.03) | -80.4% | -90.6% | -89.4% | +2.6% |
+| `doc_4m` (GFM, 25) | -32.5% (5.79B → 3.91B, IPC 2.86 → 2.88) | -20.5% | -28.9% | -36.7% | +3.5% |
+| `note_1m` (GFM, 80) | -38.9% (3.53B → 2.16B, IPC 3.45 → 3.58) | -9.0% | -34.7% | -52.3% | +36.6% |
+| `spec_205k` (CM, 200) | -36.3% (2.15B → 1.37B, IPC 2.93 → 2.85) | -16.2% | -25.4% | -46.6% | +18.5% |
 
 ### 2026-12-23 — historical pre-rebase opt-in native paths (`simd` + `native-gfm` + `stage1`, decisions 0098–0099)
 
