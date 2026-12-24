@@ -70,24 +70,40 @@ impl Extension for Tagfilter {
     }
 
     fn html_filter(&self, literal: &[u8]) -> bool {
-        BLACKLIST.iter().all(|tag| !starts_with_tag(literal, tag))
+        !starts_with_listed_tag(literal)
     }
 }
 
-/// Whether `literal` starts at a `<` that opens a raw tag named `tag`
-/// per the reference's `is_tag`.
-fn starts_with_tag(literal: &[u8], tag: &str) -> bool {
+/// Whether `literal` starts at a `<` that opens a raw tag on the
+/// blacklist per the reference's `is_tag`. This runs at every `<` of
+/// every raw HTML literal, so the name's first letter rules out most
+/// listed names before any is compared, and a name is compared only as
+/// far as it agrees.
+fn starts_with_listed_tag(literal: &[u8]) -> bool {
     let Some(rest) = literal.strip_prefix(b"<") else {
         return false;
     };
     let rest = rest.strip_prefix(b"/").unwrap_or(rest);
-    let Some((name, after)) = rest.split_at_checked(tag.len()) else {
+    let Some(&first) = rest.first() else {
         return false;
     };
-    // The byte after the name decides. A literal that ends right after
-    // the name has none and is not filtered.
-    name.eq_ignore_ascii_case(tag.as_bytes())
-        && match after {
+    let first = first.to_ascii_lowercase();
+    BLACKLIST
+        .iter()
+        .any(|tag| tag.as_bytes()[0] == first && names_tag(rest, tag.as_bytes()))
+}
+
+/// Whether `rest`, what follows a raw tag's `<` and optional `/`,
+/// starts with the name `tag`, in any case, and a byte that ends a
+/// name. A literal that ends right after the name has no such byte
+/// and is not filtered.
+fn names_tag(rest: &[u8], tag: &[u8]) -> bool {
+    rest.len() > tag.len()
+        && rest
+            .iter()
+            .zip(tag)
+            .all(|(have, want)| have.to_ascii_lowercase() == *want)
+        && match &rest[tag.len()..] {
             [b'/', b'>', ..] => true,
             [byte, ..] => *byte == b'>' || is_boundary_space(*byte),
             [] => false,

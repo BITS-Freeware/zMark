@@ -138,6 +138,16 @@ links the renderer writes over them, and the streamed nodes' hooks.
 The raw budget is amended to 1,088 KiB (1,114,112 bytes); the gzipped
 budget stays at 432 KiB, with 2,590 bytes to spare.
 
+Amended when GitHub's `ubuntu-latest` moved to Ubuntu 26.04 (decision
+0098): its binaryen package is version 120, older than the version 133
+the checked-in modules are built with, and its wasm-opt makes larger
+modules than the ones that ship, about 1.1 KiB gzipped larger for the
+HTML module, so CI measured modules nobody gets. CI's Linux job now
+downloads the version 133 release tarball, pinned to its published
+checksum as Windows does, and `scripts/build-wasm.sh` refuses a wasm-opt
+older than 133. macOS takes Homebrew's, the latest release. The budgets
+are unchanged.
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

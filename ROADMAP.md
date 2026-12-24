@@ -855,3 +855,23 @@ CommonMark, which the leaf parse's setup was costing too; the 3,000-row
 table takes 15.5% fewer. A session converts the 120 timed READMEs 4%
 faster with GFM, level with pulldown-cmark on this machine; CommonMark
 stays level within the machine's noise.
+
+### M33: Fewer steps for raw HTML, table cells, and every line
+
+- Raw HTML through the tag filter in whole stretches, lines inside a
+  top-level HTML block straight to the block, extension block starts
+  by the bits of the line's first byte, scanned table cells rendered in
+  place, one test a word for line ends, and URLs escaped eight bytes at
+  a time.
+
+**Done when:** one-call HTML takes fewer instructions per document on
+the 120 timed READMEs in both flavors, converts them faster than M32
+with the two taking turns on each document, and output is unchanged.
+
+Built after M32 and the tag filter's fix (decision 0098). Per document
+over the 120 timed READMEs, one-call HTML through a session takes 5.3%
+fewer instructions in CommonMark and 5.8% fewer with GFM, 0.89 and
+0.975 times pulldown-cmark's. Taking turns on each document, a session
+converts them 3% faster in CommonMark and 5% faster with GFM, ahead
+of pulldown-cmark on this machine in both: 338 MiB/s against 282 in
+CommonMark and 305 against 284 with GFM.

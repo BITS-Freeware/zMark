@@ -1,5 +1,5 @@
-//! Unit tests for the tagfilter matcher itself (`starts_with_tag` and
-//! its boundary class), exercised through the extension's public
+//! Unit tests for the tagfilter matcher itself (`starts_with_listed_tag`
+//! and its boundary class), exercised through the extension's public
 //! `html_filter` hook. The spec file (`spec/tagfilter.md`) pins the
 //! rendered output; these tests pin the matcher's branch decisions the
 //! spec examples do not reach.
@@ -62,6 +62,92 @@ fn every_blacklist_entry_matches_case_insensitively() {
             "{tag} with no boundary byte passes (the name-at-end rule)"
         );
     }
+}
+
+/// The reference's `is_tag` over the blacklist, written plainly: every
+/// listed name tried in turn, a byte at a time.
+fn reference_filters(literal: &[u8]) -> bool {
+    const LISTED: [&str; 9] = [
+        "title",
+        "textarea",
+        "style",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+        "script",
+        "plaintext",
+    ];
+    LISTED.iter().any(|tag| {
+        if literal.len() < 3 || literal[0] != b'<' {
+            return false;
+        }
+        let mut at = 1;
+        if literal[at] == b'/' {
+            at += 1;
+        }
+        for want in tag.bytes() {
+            match literal.get(at) {
+                Some(byte) if byte.to_ascii_lowercase() == want => at += 1,
+                _ => return false,
+            }
+        }
+        match literal.get(at) {
+            Some(b' ' | b'\t' | b'\r' | b'\n' | b'>') => true,
+            Some(b'/') => literal.get(at + 1) == Some(&b'>'),
+            _ => false,
+        }
+    })
+}
+
+/// The matcher agrees with the reference on every listed name, every
+/// prefix of one, and every other first letter, in either case, with
+/// and without the closing slash, before every kind of byte that may
+/// end a name or not.
+#[test]
+fn agrees_with_the_reference_matcher() {
+    let names = [
+        "title",
+        "textarea",
+        "style",
+        "xmp",
+        "iframe",
+        "noembed",
+        "noframes",
+        "script",
+        "plaintext",
+    ];
+    let mut stems: Vec<String> = Vec::new();
+    for name in names {
+        for len in 0..=name.len() {
+            stems.push(name[..len].to_owned());
+            stems.push(name[..len].to_ascii_uppercase());
+        }
+    }
+    for letter in (b'a'..=b'z').chain(b'A'..=b'Z').chain(*b"0!?") {
+        stems.push(format!("{}x", char::from(letter)));
+    }
+    stems.push("\u{e9}x".to_owned());
+    let ends: [&[u8]; 13] = [
+        b"", b" ", b"\t", b"\r", b"\n", b"\x0b", b"\x0c", b">", b"/", b"/>", b"x", b"_", b"> y",
+    ];
+    let mut checked = 0;
+    for stem in &stems {
+        for slash in ["", "/"] {
+            for end in ends {
+                let mut literal = format!("<{slash}{stem}").into_bytes();
+                literal.extend_from_slice(end);
+                assert_eq!(
+                    keeps(&literal),
+                    !reference_filters(&literal),
+                    "{:?}",
+                    String::from_utf8_lossy(&literal)
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 4_000, "only {checked} literals were compared");
 }
 
 /// A name that diverges from a blacklist entry passes: the mismatch
