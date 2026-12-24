@@ -286,10 +286,6 @@ enum Step {
     /// Ends the innermost capture: its buffer joins the captured
     /// children and the set-aside output is restored.
     EndCapture,
-    /// Renders a streamed extension leaf's inline content straight from
-    /// the inline scan, as if it began the output, as its children's
-    /// steps would (decision 0089).
-    ScanLeaf(NodeId),
     /// Renders one child of a streamed extension node straight into
     /// the output, as inline content or as a block, as if it began the
     /// output (see [`Renderer::fresh`]). The last field is the child's
@@ -491,22 +487,24 @@ impl<'a> Renderer<'a> {
             self.out.push_str(literal);
             return;
         }
+        // The literal goes out in the stretches between the `<`s the
+        // filters reject, so one that keeps every `<` is one copy.
         let bytes = literal.as_bytes();
-        let mut start = 0;
-        while start < bytes.len() {
-            let at = crate::scan::find_any(bytes, start, *b"<");
-            if at == bytes.len() {
-                self.out.push_str(&literal[start..]);
-                break;
-            }
-            self.out.push_str(&literal[start..at]);
+        let mut written = 0;
+        let mut at = crate::scan::find_any(bytes, 0, *b"<");
+        while at < bytes.len() {
             let allowed = self
                 .filters
                 .iter()
                 .all(|&index| self.extensions[index].html_filter(&bytes[at..]));
-            self.out.push_str(if allowed { "<" } else { "&lt;" });
-            start = at + 1;
+            if !allowed {
+                self.out.push_str(&literal[written..at]);
+                self.out.push_str("&lt;");
+                written = at + 1;
+            }
+            at = crate::scan::find_any(bytes, at + 1, *b"<");
         }
+        self.out.push_str(&literal[written..]);
     }
 
     /// What the extensions declared about an extension kind: whether
@@ -551,12 +549,17 @@ impl<'a> Renderer<'a> {
         };
         let inline = entry.inline;
         if let Some(entry) = entry.stream {
-            stack.push(Step::StreamClose(id, entry, wrapper));
             if inline && self.fused.as_ref().is_some_and(|fused| fused.scans(id)) {
-                stack.push(Step::ScanLeaf(id));
+                // A leaf the scan renders takes no steps of its own, so
+                // it opens, renders, and closes here, as the steps
+                // would one after another.
                 self.stream_hooks(id, entry, true);
+                self.fresh = Some((self.out.len(), self.depth()));
+                self.leaf_inlines(id, stack);
+                self.stream_close(id, entry, wrapper);
                 return;
             }
+            stack.push(Step::StreamClose(id, entry, wrapper));
             for (index, child) in self.arena.children(id).iter().enumerate().rev() {
                 // Positions fit: a node id, and so a child count, is 32 bits.
                 let index = u32::try_from(index).unwrap_or(u32::MAX);
@@ -975,10 +978,6 @@ impl<'a> Renderer<'a> {
             Step::Capture(child, inline) => self.capture(child, inline, stack),
             Step::EndCapture => self.end_capture(),
             Step::Stream(child, inline, index) => self.stream_child(child, inline, index, stack),
-            Step::ScanLeaf(id) => {
-                self.fresh = Some((self.out.len(), self.depth()));
-                self.leaf_inlines(id, stack);
-            }
             Step::StreamClose(id, entry, wrapper) => self.stream_close(id, entry, wrapper),
             Step::FinishExtension(finish) => self.finish_extension(&finish),
             Step::InlineKind(id) => {
@@ -1788,12 +1787,14 @@ pub fn escape_href(url: &str) -> String {
 /// Appends `url` to `out` escaped for an `href` or `src` attribute, as
 /// [`escape_href`] returns it, without a string of its own.
 pub fn escape_href_into(out: &mut String, url: &str) {
-    const HREF_SAFE: [bool; 256] = {
-        let mut table = [false; 256];
+    // The bytes that are written escaped: all but ASCII letters,
+    // digits, and the punctuation a URL keeps as it is.
+    const HREF_ESCAPED: [bool; 256] = {
+        let mut table = [true; 256];
         let mut i = 0usize;
         while i < 256 {
             let c = i as u8;
-            table[i] = c.is_ascii_alphanumeric()
+            table[i] = !(c.is_ascii_alphanumeric()
                 || matches!(
                     c,
                     b'-' | b'_'
@@ -1814,7 +1815,7 @@ pub fn escape_href_into(out: &mut String, url: &str) {
                         | b'/'
                         | b'$'
                         | b'~'
-                );
+                ));
             i += 1;
         }
         table
@@ -1823,10 +1824,9 @@ pub fn escape_href_into(out: &mut String, url: &str) {
     out.reserve(url.len());
     let bytes = url.as_bytes();
     let mut run = 0;
-    for (at, &byte) in bytes.iter().enumerate() {
-        if HREF_SAFE[usize::from(byte)] {
-            continue;
-        }
+    // The runs of bytes written as they are go by eight at a time.
+    let mut at = crate::scan::find_marked(bytes, 0, &HREF_ESCAPED);
+    while let Some(&byte) = bytes.get(at) {
         // A run of safe bytes is ASCII, so a nonempty one starts and
         // ends on character boundaries; an empty one may sit inside a
         // multi-byte character, between two encoded bytes.
@@ -1843,6 +1843,7 @@ pub fn escape_href_into(out: &mut String, url: &str) {
                 out.push(char::from(HEX[usize::from(byte & 0xF)]));
             }
         }
+        at = crate::scan::find_marked(bytes, run, &HREF_ESCAPED);
     }
     out.push_str(&url[run..]);
 }

@@ -24,6 +24,14 @@
 # later, and the wasm32-unknown-unknown target.
 set -eu
 out=$1
+# An older wasm-opt makes larger modules than the ones that ship, so the
+# size budgets would measure modules nobody gets.
+binaryen_version=$(wasm-opt --version | sed -n 's/^wasm-opt version \([0-9][0-9]*\).*/\1/p')
+[ "${binaryen_version:-0}" -ge 133 ] || {
+    echo "wasm-opt is $(wasm-opt --version); version 133 or later is needed:" >&2
+    echo "  https://github.com/WebAssembly/binaryen/releases" >&2
+    exit 1
+}
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 cargo_home=${CARGO_HOME:-$HOME/.cargo}

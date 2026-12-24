@@ -365,6 +365,9 @@ the same way:
 | decision 0097     | 1,053,736 | 441,844 |
 | decision 0097, Rust 1.100 | 1,049,564 | 440,256 |
 | decision 0096, amended | 1,049,531 | 440,370 |
+| tag filter by first letter | 1,049,596 | 440,386 |
+| decision 0098     | 1,052,304 | 441,771 |
+| decision 0098, Rust 1.101 | 1,050,870 | 441,235 |
 | budget            | 1,114,112 | 442,368 |
 | HTML module       |   409,469 | 177,863 |
 | decision 0076     |   414,370 | 179,277 |
@@ -376,6 +379,9 @@ the same way:
 | decision 0097     |   450,450 | 195,860 |
 | decision 0097, Rust 1.100 |   449,911 | 195,586 |
 | decision 0096, amended |   449,793 | 195,734 |
+| tag filter by first letter |   449,860 | 196,153 |
+| decision 0098     |   452,560 | 196,566 |
+| decision 0098, Rust 1.101 |   451,856 | 196,060 |
 | its budget        |   458,752 | 196,608 |
 
 The rows from "HTML module" on are the page-load module in
@@ -398,6 +404,17 @@ within a kilobyte of its gzipped budget. The rows from "Rust 1.100" on
 are built with that compiler, where those before them were built with
 Rust 1.97: the newer one takes 4 KiB raw from the full module, and the
 fixes of decision 0096's amendment leave both modules where they were.
+Ruling out tags by their first letter in the tag filter adds under
+0.1 KiB raw to each module and 0.4 KiB gzipped to the HTML module,
+which leaves it 0.4 KiB under its gzipped budget. Fewer steps for raw
+HTML, table cells, and every line (decision 0098) add 3 KiB raw to
+each module and 1.4 KiB gzipped to the full one and 0.4 KiB to the
+HTML one, which leaves the HTML module within 0.1 KiB of its gzipped
+budget. Rust 1.101 takes 1.4 KiB raw and 0.5 KiB gzipped from each
+module, so the checked-in HTML module, built with it, is 0.5 KiB under.
+Every row is measured with binaryen 133, the version the modules are
+built with; an older wasm-opt makes them larger (decision 0029's
+amendment).
 
 Packing the entity table into two strings and building the JSON and
 mdast exports without `serde` took the module to 992,633 raw / 414,440

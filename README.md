@@ -42,6 +42,7 @@ Every binding has the same surface: the four outputs (HTML, the JSON tree, mdast
 | `docs/decisions/` | Decision records, one per decision |
 | `docs/extensions/` | The extension format specification |
 | `docs/migration-guide.md` | Moving from markdown-it, marked, micromark/remark, python-markdown, league/commonmark or cmark |
+| `docs/web-pages.md` | Every public web page about zMark, checked at each release |
 
 ## License
 

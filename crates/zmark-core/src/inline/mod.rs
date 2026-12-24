@@ -475,27 +475,6 @@ fn rtrimmed_len(text: &str) -> usize {
     len
 }
 
-/// The position of the first byte at or after `from` that `stops`
-/// marks, or `bytes.len()` when none is. Eight bytes are looked up
-/// together, without a branch between them, while none stops.
-#[inline]
-fn find_stop(bytes: &[u8], from: usize, stops: &[bool; 256]) -> usize {
-    let mut at = from;
-    while let Some(chunk) = bytes.get(at..at + 8) {
-        if chunk
-            .iter()
-            .fold(false, |hit, &byte| hit | stops[usize::from(byte)])
-        {
-            break;
-        }
-        at += 8;
-    }
-    while at < bytes.len() && !stops[usize::from(bytes[at])] {
-        at += 1;
-    }
-    at
-}
-
 /// When a leaf block's inline `text` is one run of plain text (no
 /// byte in it can start an inline construct or call an extension, and
 /// something is left after the trailing whitespace goes), the length
@@ -1015,7 +994,7 @@ impl Dispatch {
         if zmark_simd::VECTORS && bytes.len() >= 16 {
             return self.stop_set.find(bytes, from);
         }
-        find_stop(bytes, from, &self.stops)
+        crate::scan::find_marked(bytes, from, &self.stops)
     }
 
     /// What the guarded byte at `at` is to a text run: a mark, a byte
@@ -3931,7 +3910,7 @@ pub fn normalize_code(content: &str) -> String {
 /// [`normalize_code`], borrowing `content` when it holds no line
 /// ending: the renderer's path, which then copies nothing.
 pub(crate) fn normalized_code(content: &str) -> std::borrow::Cow<'_, str> {
-    if !content.bytes().any(|byte| matches!(byte, b'\r' | b'\n')) {
+    if !crate::scan::holds_any(content.as_bytes(), b"\r\n", 0xFF) {
         let stripped = content.len() >= 2
             && content.starts_with(' ')
             && content.ends_with(' ')
@@ -4408,7 +4387,8 @@ const SPECIAL_CHARS: [bool; 256] = {
 
 #[cfg(test)]
 mod find_stop_tests {
-    use super::{SPECIAL_CHARS, find_stop};
+    use super::SPECIAL_CHARS;
+    use crate::scan::find_marked;
 
     /// Every placement of up to two stops in texts around the word
     /// size, from every start, against a byte-at-a-time search.
@@ -4440,7 +4420,7 @@ mod find_stop_tests {
                                     .find(|&at| stops[usize::from(bytes[at])])
                                     .unwrap_or(len);
                                 assert_eq!(
-                                    find_stop(&bytes, from, &stops),
+                                    find_marked(&bytes, from, &stops),
                                     naive,
                                     "{bytes:?} from {from}"
                                 );
