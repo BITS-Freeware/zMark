@@ -98,6 +98,8 @@ npm install @bits-freeware/zmark@beta
 
 On a Mac, make an empty package that depends on `https://github.com/BITS-Freeware/zMark` at the new version, `import ZMark`, and run it: Swift Package Manager downloads the XCFramework and checks its checksum. For the C library, unpack an archive and build against it with `PKG_CONFIG_PATH=<unpacked>/lib/pkgconfig pkg-config --cflags --libs zmark`.
 
+Open every page in [docs/web-pages.md](docs/web-pages.md) and bring any that still describes the version before up to date.
+
 Then note the release in `STATUS.md`'s log.
 
 ## The Swift Package Index, once
