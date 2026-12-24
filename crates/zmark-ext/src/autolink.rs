@@ -64,23 +64,14 @@ fn is_valid_hostchar(data: &[u8]) -> bool {
     }
 }
 
-/// Whether the URL starts with a safe scheme followed by a valid host
-/// character: http, https or ftp, compared case-insensitively as the
-/// reference's `strncasecmp` (`sd_autolink_issafe`).
-fn sd_autolink_issafe(url: &[u8]) -> bool {
-    for scheme in [
-        b"http://".as_slice(),
-        b"https://".as_slice(),
-        b"ftp://".as_slice(),
-    ] {
-        if url.len() > scheme.len()
-            && url[..scheme.len()].eq_ignore_ascii_case(scheme)
-            && is_valid_hostchar(&url[scheme.len()..])
-        {
-            return true;
-        }
-    }
-    false
+/// Whether `scheme` is a safe autolink scheme: http, https or ftp,
+/// compared case-insensitively as the reference's `strncasecmp`
+/// (`sd_autolink_issafe`).
+fn is_safe_scheme(scheme: &[u8]) -> bool {
+    matches!(scheme.len(), 3..=5)
+        && (scheme.eq_ignore_ascii_case(b"http")
+            || scheme.eq_ignore_ascii_case(b"https")
+            || scheme.eq_ignore_ascii_case(b"ftp"))
 }
 
 /// The reference's `check_domain`: how much of the slice's start is a
@@ -249,15 +240,8 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         rewind += 1;
     }
 
-    // The safety check reads the scheme, `://` and one character, so
-    // it needs at most the rewind plus a few bytes of the line; copying
-    // the whole rest of the line here made a long line of `://`
-    // candidates quadratic.
     let rewound = &before[max_rewind - rewind..];
-    let mut head = Vec::with_capacity(rewind + 8);
-    head.extend_from_slice(rewound);
-    head.extend_from_slice(&data[..data.len().min(8)]);
-    if !sd_autolink_issafe(&head) {
+    if !is_safe_scheme(rewound) || !is_valid_hostchar(&data[3..]) {
         return;
     }
 
@@ -275,10 +259,11 @@ fn url_match(ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
 
     link_end = autolink_delim(data, link_end, ctx.in_extension_bracket());
 
-    let mut full = Vec::with_capacity(rewind + link_end);
-    full.extend_from_slice(rewound);
-    full.extend_from_slice(&data[..link_end]);
-    let url = String::from_utf8_lossy(&full).into_owned();
+    let mut url = String::with_capacity(rewind + link_end);
+    for &byte in rewound {
+        url.push(char::from(byte));
+    }
+    url.push_str(&String::from_utf8_lossy(&data[..link_end]));
     ctx.emit_link(rewind, link_end, url);
 }
 

@@ -256,7 +256,8 @@ typedef int32_t zmark_status;
  * The document borrows its text from the input, so the handle keeps
  * a private copy of the input alive (decision 0028). Release with
  * `zmark_document_free`; every pointer borrowed from the handle —
- * the problem messages — is invalid afterwards.
+ * problem lists, problem messages, and changed spans — is invalid
+ * afterwards and after `zmark_update_in_place`.
  */
 typedef struct zmark_document zmark_document;
 
@@ -558,12 +559,14 @@ typedef struct zmark_inline_decision {
  * `inline-trigger`: called for the registered trigger bytes only.
  * Writes a `zmark_inline_decision` into `out` and returns `1`,
  * returns `0` to leave the byte as text, or returns negative on
- * failure. `pos` is the prefix's length: the line is the prefix
- * before the cursor joined with the rest of the line. `line_id` is
- * the same for every call on one line and never repeats for this
- * extension, so a host that copies the line into its own string type
- * can copy it once per line; the `line` pointer itself is valid for
- * the call only.
+ * failure. `line` is the active trigger window around the cursor (the
+ * whole line when short, or a UTF-8-aligned window of up to 4 KiB on
+ * each side on long lines), and `pos` is the cursor's byte offset in
+ * that window. `line_id` is the same for every call that shares the
+ * active window and never repeats for this extension once the window
+ * moves, so a host that copies `line` into its own string type can
+ * copy it once per window; the `line` pointer itself is valid for the
+ * call only.
  */
 typedef int32_t (*zmark_hook_trigger)(void *ctx,
                                       const uint8_t *line,
@@ -872,7 +875,8 @@ typedef struct zmark_string {
  * One problem the parse noticed in its source.
  *
  * `message` points into memory the document handle owns: it stays
- * valid until that handle is freed.
+ * valid until that handle is updated with `zmark_update_in_place` or
+ * freed.
  */
 typedef struct zmark_problem {
   /**
@@ -897,7 +901,8 @@ typedef struct zmark_problem {
  * A list of problems, borrowed from the document that produced it.
  *
  * `items` is null only when `len` is zero. The memory belongs to the
- * `zmark_document`; it stays valid until that handle is freed.
+ * `zmark_document`; it stays valid until that handle is updated with
+ * `zmark_update_in_place` or freed.
  */
 typedef struct zmark_problem_list {
   /**
@@ -930,8 +935,11 @@ typedef struct zmark_change {
  * produced.
  *
  * `items` is null only when `len` is zero. The memory belongs to the
- * `zmark_document`; it stays valid until that handle is freed. An
- * update whose sources were identical reports an empty list.
+ * `zmark_document`; it stays valid until that handle is updated with
+ * `zmark_update_in_place` or freed. An update whose sources were
+ * identical reports an empty list unless it fell back to a full parse
+ * (for example under `Incremental::FullParse` extensions or an
+ * exhausted reference budget).
  */
 typedef struct zmark_change_list {
   /**
@@ -1264,8 +1272,8 @@ struct zmark_document *zmark_parse(const struct zmark_options *options,
  * a second one. The changed spans, read with
  * `zmark_document_spans`, are byte ranges of the new source that were
  * reparsed or whose spans moved, for a renderer patching its output; a
- * full-parse fallback reports the whole source and identical sources
- * report nothing.
+ * full-parse fallback reports the whole source, and identical sources
+ * report nothing when no full-parse fallback applies.
  *
  * On failure null is returned, the error buffer explains why, and
  * nothing was consumed: `previous` stays live and may be updated
@@ -1292,9 +1300,11 @@ struct zmark_document *zmark_update(const struct zmark_document *previous,
  * keeps its options; its changed spans, read with
  * `zmark_document_spans`, become this update's.
  *
- * The update replaces what the handle held, so every list read from it
- * before the call (problems, changed spans) is invalid afterwards; read
- * them again. Strings it returned are the caller's and stay valid.
+ * The update replaces what the handle held, so every pointer and list
+ * read from it before the call (problem lists, problem messages,
+ * changed spans) is invalid afterwards, even if the call fails after
+ * validating its input; read them again. Strings it returned are the
+ * caller's and stay valid.
  *
  * On failure the error buffer explains why and the document keeps its
  * source: a source over the limit is refused before anything changes,
@@ -1337,8 +1347,9 @@ zmark_status zmark_document_html(const struct zmark_document *document,
  * Errors a host extension hook or a host highlighter latched while
  * rendering follow the parse problems, so read the list after the
  * render to see them. The list borrows from the document; it stays
- * valid until `zmark_document_free`, even after a later call returns
- * a longer list. An empty list means no problems, not a null pointer.
+ * valid until `zmark_update_in_place` or `zmark_document_free`, even
+ * after a later `zmark_document_problems` call returns a longer list.
+ * An empty list means no problems, not a null pointer.
  *
  * # Safety
  * `document` must be a live handle from `zmark_parse`; `out` must be
@@ -1354,9 +1365,10 @@ zmark_status zmark_document_problems(const struct zmark_document *document,
  * coordinates, in source order.
  *
  * The list borrows from the document; it stays valid until
- * `zmark_document_free`. An empty list means the update found the
- * sources identical — not a null pointer. A document from
- * `zmark_parse` reports an empty list.
+ * `zmark_update_in_place` or `zmark_document_free`. An empty list
+ * means the update found the sources identical without falling back
+ * to a full parse — not a null pointer. A document from `zmark_parse`
+ * reports an empty list.
  *
  * # Safety
  * `document` must be a live handle from `zmark_parse` or

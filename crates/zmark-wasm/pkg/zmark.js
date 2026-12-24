@@ -296,11 +296,13 @@ if (Symbol.dispose) Document.prototype[Symbol.dispose] = Document.prototype.free
  * attrs? }` to claim `take` characters from the cursor as one node,
  * or `{ kind, open, attrs? }` to take `open` characters ending with
  * `[` (such as `^[`) as a bracket whose content, up to the matching
- * `]` and across lines, becomes the node's children. Its `column`, a
- * claim's `take` and `open`, and a bracket claim's `end` count UTF-16
- * code units,
- * the way JS strings index, so `text.slice(column)` is the rest of
- * the line. `renderKind` sees the
+ * `]` and across lines, becomes the node's children. `inlineTrigger`
+ * receives a clipped window around the trigger byte (at most 4 KiB on
+ * each side in UTF-8 bytes, snapped to character boundaries) and the
+ * window-relative cursor `column`. Its `column`, a claim's `take` and
+ * `open`, and a bracket claim's `end` count UTF-16 code units, the way
+ * JS strings index, so `text.slice(column)` is the remainder of the
+ * clipped trigger window. `renderKind` sees the
  * node's data as attributes, its children as `[kind, html]` pairs and
  * its `[start, end]` span in the source, in UTF-16 code units (so
  * `source.slice(start, end)` is the node as written), and returns the
@@ -660,9 +662,10 @@ export class UpdatedDocument {
      * The changed byte ranges of the update that produced this
      * document, each as `[start, end]` bytes into the new source;
      * the reparse window extends to block boundaries and covers the
-     * whole source on any fallback, so the pairs are a superset of
-     * the real edit, never a minimal diff. An update whose source is
-     * identical reports an empty list.
+     * whole source on any full-parse fallback (including when the
+     * source is unchanged), so the pairs are a superset of the real
+     * edit, never a minimal diff. Otherwise, an update whose source
+     * is identical reports an empty list.
      * @returns {Uint32Array}
      */
     changedSpans() {

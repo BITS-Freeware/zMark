@@ -1,6 +1,7 @@
 //! `zmark render`: a document as HTML, the JSON tree format, mdast or
 //! normalized Markdown, and `zmark ast`: the tree as pretty JSON.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use zmark_core::extension::{Options, RawHtml, SAFE_MAX_NESTING};
@@ -123,12 +124,9 @@ pub(crate) fn run(
         options.highlighter(std::sync::Arc::new(zmark_highlight::SyntaxHighlighter));
     }
     safety.apply(&mut options);
-    let text = match std::fs::read_to_string(file) {
+    let text = match read_input(file, options.input_limit()) {
         Ok(text) => text,
-        Err(error) => {
-            eprintln!("cannot read {}: {error}", file.display());
-            return ExitCode::from(2);
-        }
+        Err(code) => return code,
     };
 
     let document = match try_parse_with(&text, &options) {
@@ -156,4 +154,43 @@ pub(crate) fn run(
     };
     println!("{output}");
     ExitCode::SUCCESS
+}
+
+/// Reads `file` as UTF-8 text, streaming at most `limit + 1` bytes
+/// before UTF-8 decoding when `--max-input-bytes` is active so an
+/// oversized file is rejected without reading it all into memory.
+fn read_input(file: &Path, limit: Option<usize>) -> Result<String, ExitCode> {
+    let Some(max) = limit else {
+        return std::fs::read_to_string(file).map_err(|error| {
+            eprintln!("cannot read {}: {error}", file.display());
+            ExitCode::from(2)
+        });
+    };
+    let opened = std::fs::File::open(file).map_err(|error| {
+        eprintln!("cannot read {}: {error}", file.display());
+        ExitCode::from(2)
+    })?;
+    let mut bytes = Vec::new();
+    (&opened)
+        .take((max as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|error| {
+            eprintln!("cannot read {}: {error}", file.display());
+            ExitCode::from(2)
+        })?;
+    if bytes.len() > max {
+        let size = opened
+            .metadata()
+            .map(|meta| meta.len().max(bytes.len() as u64))
+            .unwrap_or(bytes.len() as u64);
+        eprintln!(
+            "cannot render {}: the input is {size} bytes, over the limit of {max} bytes",
+            file.display()
+        );
+        return Err(ExitCode::from(2));
+    }
+    String::from_utf8(bytes).map_err(|error| {
+        eprintln!("cannot read {}: {error}", file.display());
+        ExitCode::from(2)
+    })
 }

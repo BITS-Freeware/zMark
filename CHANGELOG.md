@@ -234,6 +234,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- Whitespace-only brackets after a shortcut link or image (such as
+  `[a][ ]`) resolve `[a]` as a shortcut reference and leave the
+  trailing brackets literal, following CommonMark 0.31.2 prose
+  (decision 0066, amended).
 - Fewer steps for raw HTML, table cells, and every line (decision
   0098). With GFM, raw HTML goes through the tag filter in whole
   stretches; a line inside a top-level HTML block goes straight to the
@@ -529,6 +533,21 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- `TextMap::map_span` uses binary search instead of a linear scan,
+  paragraph visitation and `max_nesting` track state in O(1) per open
+  frame, `zmark check` resolves diagnostic line numbers in O(S + P log
+  P), and `spdx_expr` manifest validation runs iteratively.
+- Task lists guard fresh-item starts, non-ASCII `wiki_link` prefixes
+  stay valid on character boundaries, incremental updates preserve
+  latched errors on identical-source fallback and compact detached
+  footnotes, and `mdast` classifies unknown extension nodes
+  consistently.
+- `zmark-wasm` reuses indexed JavaScript callback slots, scopes the
+  trigger-line decoder cache per hook with 4 KiB line clipping, and
+  compacts checked-in bundle size (full 1,034,903 bytes raw / 436,470
+  named-file gzip; HTML 450,844 / 194,730).
+- `zmark-simd` gates vector backends on little-endian targets and
+  enabled target features.
 - A link no longer forms around a link when a bracket stands between
   the inner link and the outer closer: `[[a](b)[x]](c)` is the text
   `[`, the link `a`, and the text `[x]](c)`, as the specification and
@@ -774,6 +793,24 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Security
 
+- `zmark-ffi` hardens C string ownership with a private allocation
+  length prefix read by `zmark_string_free`, zero-initializes all
+  twelve C hook out-slots before calling host callbacks, tightens
+  slice/null/conflict checks, restores `update_in_place` parity with
+  `update` on identical input, and updates `include/zmark.h` lifetime
+  and span docs (together with Rust and TypeScript span docs), verified
+  under Miri (`crates/zmark-ffi/tests/soundness.rs`).
+- The Wasmtime component sandbox credits each call's document budget
+  for original source bytes only (never guest-produced HTML,
+  attributes, sliding windows, or `post_process` text rewritten by an
+  earlier extension) and runs instantiation under `[wasm] fuel` charged
+  to the document budget (decision 0095, amended).
+- The package loader enforces symlink-contained bounded reads on disk,
+  HTML-escapes and applies the configured raw-HTML policy and tagfilter
+  to declarative container `info` strings and `{info}` slots, and caps
+  `[[replace]]` expansion before allocation against the original source
+  both within and across declarative packages; `zmark-cli` bounds file
+  reads against `--max-input-bytes`.
 - A fenced code block's language ends at any whitespace (decision 0096,
   amended). It had ended at a space or a tab, so a line ending or a form
   feed written as a character reference, as in `` ```a&#10;b ``, stayed

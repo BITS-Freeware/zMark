@@ -646,3 +646,221 @@ fn a_long_document_of_ordinary_calls_never_spends_the_budget() {
         assert!(instance.post_process(line).expect("call").ends_with("bar"));
     }
 }
+
+#[test]
+fn children_html_cannot_bypass_the_document_output_budget() {
+    // `render` returns 40,000 bytes for `inner` (ignoring children) and
+    // echoes `children` verbatim for `outer`. Under 4 pages (256 KiB),
+    // the document output budget is 4 MiB; passing `inner`'s output as
+    // `children` to `outer` must NOT credit output budget from the
+    // guest-produced `children` string.
+    let component = text_component(
+        r#"(memory (export "mem2") 2)
+        (func (export "hook")
+            (param $kind_ptr i32) (param $kind_len i32)
+            (param $attrs_ptr i32) (param $attrs_len i32)
+            (param $ch_ptr i32) (param $ch_len i32)
+            (result i32)
+            (local $i i32)
+            ;; Tag 0 = Ok(string) at retptr 64
+            (i32.store (i32.const 64) (i32.const 0))
+            (if (i32.eq (local.get $ch_len) (i32.const 0))
+                (then
+                    ;; inner: fill 40,000 'x' bytes starting at 4096
+                    (local.set $i (i32.const 0))
+                    (loop $fill
+                        (i32.store8 (i32.add (i32.const 4096) (local.get $i)) (i32.const 120))
+                        (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                        (br_if $fill (i32.lt_u (local.get $i) (i32.const 40000))))
+                    (i32.store (i32.const 68) (i32.const 4096))
+                    (i32.store (i32.const 72) (i32.const 40000)))
+                (else
+                    ;; outer: echo children
+                    (i32.store (i32.const 68) (local.get $ch_ptr))
+                    (i32.store (i32.const 72) (local.get $ch_len))))
+            (i32.const 64))"#,
+        r#"(param "kind" string) (param "attrs" (list (tuple string string))) (param "children" string) (result (result string (error string)))"#,
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, None, Some(4)).expect("the component loads");
+    let mut instance = extension.instantiate().expect("instantiate");
+    let mut total_bytes = 0usize;
+    let mut exhausted = None;
+    for _ in 0..200 {
+        let inner = match instance.render("inner", &[], "") {
+            Ok(html) => html,
+            Err(err) => {
+                exhausted = Some(err);
+                break;
+            }
+        };
+        total_bytes += inner.len();
+        match instance.render("outer", &[], &inner) {
+            Ok(html) => total_bytes += html.len(),
+            Err(err) => {
+                exhausted = Some(err);
+                break;
+            }
+        }
+    }
+    let err = exhausted.expect("nested render calls must hit the document output budget");
+    assert_eq!(err.hook, "render");
+    assert_eq!(err.message, "output exhausted for the whole document");
+    assert!(
+        total_bytes < 6 * 1024 * 1024,
+        "output must stay bounded near 4 MiB, got {total_bytes}"
+    );
+}
+
+#[test]
+fn instantiate_obeys_declared_fuel_and_charges_budget() {
+    // A component whose `(start)` function burns ~1M fuel must fail
+    // instantiation when `[wasm] fuel` is 10_000, not run under FUEL_CAP.
+    let component = text_component(
+        r#"(func $burn
+            (local $left i32)
+            (local.set $left (i32.const 200000))
+            (loop $next
+                (local.set $left (i32.sub (local.get $left) (i32.const 1)))
+                (br_if $next (local.get $left))))
+        (start $burn)
+        (func (export "hook") (param i32 i32) (result i32) (i32.const 0))"#,
+        STRING_TO_STRING,
+    );
+    let extension =
+        SandboxExtension::from_bytes(&component, Some(10_000), None).expect("the component loads");
+    let err = match extension.instantiate() {
+        Ok(_) => panic!("startup loop must exhaust declared fuel"),
+        Err(err) => err,
+    };
+    assert_eq!(err.hook, "instantiate");
+    assert_eq!(err.message, "fuel exhausted");
+}
+
+#[test]
+fn oversized_component_bytes_are_refused() {
+    let huge = vec![0u8; 16 * 1024 * 1024 + 1];
+    let err = match SandboxExtension::from_bytes(&huge, None, None) {
+        Ok(_) => panic!("a component past the 16 MiB limit must not load"),
+        Err(err) => err,
+    };
+    assert_eq!(err.hook, "load");
+    assert!(err.message.contains("exceeds the limit"), "{err}");
+}
+
+#[test]
+fn sequential_post_process_expansion_does_not_credit_component_budget() {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+    use zmark_core::extension::{Extension, Options, TreeCtx};
+    use zmark_core::node::Node;
+    use zmark_ext_loader::adapter::WasmExtension;
+
+    /// Earlier extension that expands each 1-byte `"x"` text node into a
+    /// 50 KiB transformed string in the shared arena.
+    struct ExpandingPostProcess;
+
+    impl Extension for ExpandingPostProcess {
+        fn name(&self) -> &str {
+            "expander"
+        }
+
+        fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+            let mut stack = vec![ctx.root];
+            while let Some(id) = stack.pop() {
+                if let Node::Text(t) = ctx.arena.kind(id) {
+                    if t.as_ref() == "x" {
+                        ctx.arena
+                            .set_kind(id, Node::Text(Cow::Owned("a".repeat(50_000))));
+                    }
+                }
+                stack.extend(ctx.arena.children(id).iter().copied());
+            }
+        }
+    }
+
+    // Component whose `init` succeeds and whose `post-process` returns
+    // 60,000 bytes per call under a 1-page (64 KiB) limit (1 MiB base
+    // document output budget). If the expanded 50 KiB text from
+    // Extension 1 were credited as original source, 25 calls would earn
+    // > 5 MiB of extra output budget and never exhaust.
+    let component = wat::parse_str(
+        r#"(component
+            (core module $m
+                (memory (export "mem") 1)
+                (func (export "realloc") (param i32 i32 i32 i32) (result i32)
+                    (i32.const 1024))
+                (func (export "init") (param i32 i32 i32 i32) (result i32)
+                    (i32.const 0))
+                (func (export "block_start_look") (param i32 i32 i32 i32) (result i32)
+                    (i32.const 0))
+                (func (export "block_start") (param i32 i32 i32 i32 i32 i32 i32) (result i32)
+                    (i32.store (i32.const 0) (i32.const 0))
+                    (i32.const 0))
+                (func (export "post_process") (param i32 i32) (result i32)
+                    (i32.store (i32.const 0) (i32.const 64))
+                    (i32.store (i32.const 4) (i32.const 60000))
+                    (i32.const 0)))
+            (core instance $i (instantiate $m))
+            (func $init (param "kinds" (list u32)) (param "options" (list u32)) (result (result))
+                (canon lift (core func $i "init")
+                    (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
+            (func $block_start_look (param "line" string) (param "indented" bool) (param "column" u32) (result bool)
+                (canon lift (core func $i "block_start_look")
+                    (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
+            (func $block_start
+                (param "line" string) (param "indented" bool) (param "column" u32) (param "container-kind" (option string))
+                (result (option u32))
+                (canon lift (core func $i "block_start")
+                    (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
+            (func $post_process (param "text" string) (result string)
+                (canon lift (core func $i "post_process")
+                    (memory (core memory $i "mem")) (realloc (core func $i "realloc"))))
+            (instance $hooks
+                (export "init" (func $init))
+                (export "block-start-look" (func $block_start_look))
+                (export "block-start" (func $block_start))
+                (export "block-continue" (func $post_process))
+                (export "block-close" (func $post_process))
+                (export "inline-trigger" (func $post_process))
+                (export "inline-bracket" (func $post_process))
+                (export "post-process" (func $post_process))
+                (export "render" (func $post_process)))
+            (export "zmark:extension/hooks@1.0.0" (instance $hooks)))"#,
+    )
+    .expect("valid component");
+    let sandbox = SandboxExtension::from_bytes(&component, None, Some(1)).expect("component loads");
+    let manifest = zmark_ext_loader::manifest::parse(
+        r#"
+[extension]
+name = "budget-probe"
+version = "0.1.0"
+format = "1.0"
+description = "post-process budget probe"
+license = "MIT"
+
+[wasm]
+path = "probe.wasm"
+memory_pages = 1
+"#,
+    )
+    .expect("manifest parses");
+    let adapter = Arc::new(WasmExtension::new(manifest, sandbox));
+
+    let adapter_ext: Arc<dyn Extension> = Arc::clone(&adapter) as Arc<dyn Extension>;
+    let mut options = Options::new();
+    options.extension(Arc::new(ExpandingPostProcess));
+    options.extension(adapter_ext);
+
+    // 25 paragraphs of 1 byte each (~75 bytes of original source).
+    let src = "x\n\n".repeat(25);
+    let doc = zmark_core::parser::parse_with(&src, &options);
+    let err = adapter
+        .take_error()
+        .or_else(|| doc.problems.first().map(|p| p.message.clone()))
+        .expect("transformed text from earlier extension must exhaust component budget");
+    assert!(
+        err.contains("output exhausted for the whole document"),
+        "expected document output budget exhaustion, got: {err}"
+    );
+}

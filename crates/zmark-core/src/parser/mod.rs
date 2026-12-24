@@ -53,6 +53,9 @@ enum OpenKind<'a> {
         /// the one before in the source; until then the text is a
         /// stretch of the source and maps by its start.
         map: Option<MapId>,
+        /// Whether this paragraph already declined an extension block
+        /// start; hooks are not offered it again.
+        visited: bool,
     },
     /// A paragraph that became a setext heading; the node is finished and
     /// the frame only carries its span.
@@ -92,6 +95,10 @@ struct DefinitionTail {
 /// One entry in the stack of open blocks.
 struct Frame<'a> {
     id: NodeId,
+    /// How many container blocks (block quotes, list items, and
+    /// block-holding extension blocks) sit in `open[..=depth]`,
+    /// including this frame itself.
+    containers: u32,
     kind: OpenKind<'a>,
     /// The line number the block started on, counting from one.
     start_line: usize,
@@ -567,7 +574,6 @@ pub(crate) struct Scratch {
     loose_items: Vec<bool>,
     text_maps: TextMaps,
     extension_frames: Vec<usize>,
-    visited_paragraphs: Vec<NodeId>,
     defs: Vec<SpannedDef<'static>>,
     problems: Vec<crate::problems::Problem>,
     inline: crate::inline::InlineSession,
@@ -693,9 +699,6 @@ struct Parser<'a, 'ext> {
     /// path to parse as it renders them (decision 0088), rather than
     /// getting their inline nodes here.
     defer_inlines: bool,
-    /// Paragraphs that declined an extension block start; the hook is
-    /// not called with them again.
-    visited_paragraphs: Vec<NodeId>,
     /// The problems the parse noticed, drained from the inline phase
     /// and handed to the document.
     problems: Vec<crate::problems::Problem>,
@@ -928,12 +931,9 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
 
     /// Marks the open paragraph as having declined this hook.
     pub(crate) fn visit_paragraph(&mut self) {
-        let id = self.parser.open.last().unwrap().id;
-        if matches!(
-            self.parser.open.last().unwrap().kind,
-            OpenKind::Paragraph { .. }
-        ) {
-            self.parser.visited_paragraphs.push(id);
+        if let OpenKind::Paragraph { visited, .. } = &mut self.parser.open.last_mut().unwrap().kind
+        {
+            *visited = true;
         }
     }
 
@@ -948,7 +948,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
         let frame = self.parser.open.pop().expect("a paragraph frame is open");
-        let OpenKind::Paragraph { text, map } = &frame.kind else {
+        let OpenKind::Paragraph { text, map, .. } = &frame.kind else {
             panic!("convert_paragraph without an open paragraph");
         };
         let mut pre_len = pre_len;
@@ -1015,16 +1015,15 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         }
         self.parser.set_last_line_blank(frame.id, false);
         self.parser.extension_frames.push(self.parser.open.len());
-        self.parser.open.push(Frame {
-            id: frame.id,
-            kind: OpenKind::Extension {
+        self.parser.push_frame(
+            frame.id,
+            OpenKind::Extension {
                 index: self.extension,
                 state: Some(state),
             },
-            start_line: self.parser.line_number,
-            start_offset: block_start,
-            end_offset: self.line_stop,
-        });
+            block_start,
+            self.line_stop,
+        );
         self.parser.line_consumed = true;
         self.cursor.bump_all();
         self.fired = true;
@@ -1068,16 +1067,15 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             .alloc_extension(kind, Vec::new(), Span::empty(start));
         self.parser.arena.push_child(parent, id);
         self.parser.extension_frames.push(self.parser.open.len());
-        self.parser.open.push(Frame {
+        self.parser.push_frame(
             id,
-            kind: OpenKind::Extension {
+            OpenKind::Extension {
                 index: self.extension,
                 state: Some(state),
             },
-            start_line: self.parser.line_number,
-            start_offset: start,
-            end_offset: self.line_stop,
-        });
+            start,
+            self.line_stop,
+        );
         self.fired = true;
         self.fired_node = Some(id);
         id
@@ -1125,6 +1123,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let mut open: Vec<Frame<'a>> = crate::session::reuse(std::mem::take(&mut scratch.open));
         open.push(Frame {
             id: root,
+            containers: 0,
             kind: OpenKind::Document,
             start_line: 0,
             start_offset: 0,
@@ -1151,7 +1150,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             reference_code_span_memo: false,
             defer_inlines: false,
             extension_frames: std::mem::take(&mut scratch.extension_frames),
-            visited_paragraphs: std::mem::take(&mut scratch.visited_paragraphs),
             problems: std::mem::take(&mut scratch.problems),
             line_consumed: false,
             extension_opens: 0,
@@ -1319,8 +1317,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.text_maps = self.text_maps;
         self.extension_frames.clear();
         scratch.extension_frames = self.extension_frames;
-        self.visited_paragraphs.clear();
-        scratch.visited_paragraphs = self.visited_paragraphs;
         (self.arena, root, self.link_defs, self.problems, self.defs)
     }
 
@@ -1873,20 +1869,48 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             || (container_fits && self.item_start(&at, false).is_some())
     }
 
+    /// Whether `kind` counts toward `max_nesting`: block quotes, list
+    /// items and extension blocks that hold blocks. Lists themselves do
+    /// not count; their items do.
+    fn is_container(&self, kind: &OpenKind<'_>) -> bool {
+        match kind {
+            OpenKind::BlockQuote | OpenKind::Item { .. } => true,
+            OpenKind::Extension { index, .. } => self
+                .extensions
+                .is_some_and(|extensions| extensions[*index].contains_blocks()),
+            _ => false,
+        }
+    }
+
+    /// Pushes an open block frame onto the stack, keeping each frame's
+    /// cumulative container count up to date so `containers_in` runs in
+    /// constant time for any stack prefix.
+    fn push_frame(
+        &mut self,
+        id: NodeId,
+        kind: OpenKind<'a>,
+        start_offset: usize,
+        end_offset: usize,
+    ) {
+        let prev = self.open.last().map_or(0, |frame| frame.containers);
+        let containers = prev + u32::from(self.is_container(&kind));
+        self.open.push(Frame {
+            id,
+            containers,
+            kind,
+            start_line: self.line_number,
+            start_offset,
+            end_offset,
+        });
+    }
+
     /// The containers among the first `frames` open frames: block
     /// quotes, list items and extension blocks that hold blocks. Lists
     /// themselves do not count; their items do.
     fn containers_in(&self, frames: usize) -> usize {
-        self.open[..frames]
-            .iter()
-            .filter(|frame| match &frame.kind {
-                OpenKind::BlockQuote | OpenKind::Item { .. } => true,
-                OpenKind::Extension { index, .. } => self
-                    .extensions
-                    .is_some_and(|extensions| extensions[*index].contains_blocks()),
-                _ => false,
-            })
-            .count()
+        frames
+            .checked_sub(1)
+            .map_or(0, |last| self.open[last].containers as usize)
     }
 
     /// Whether a new container may open under the first `frames` open
@@ -2097,11 +2121,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         // A paragraph that already declined a hook is not offered to
         // hooks again.
-        if matches!(self.open.last().unwrap().kind, OpenKind::Paragraph { .. })
-            && self
-                .visited_paragraphs
-                .contains(&self.open.last().unwrap().id)
-        {
+        if matches!(
+            self.open.last().unwrap().kind,
+            OpenKind::Paragraph { visited: true, .. }
+        ) {
             return None;
         }
         let extensions = self.extensions.unwrap();
@@ -2303,9 +2326,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 Span::empty(line_offset),
             );
             self.arena.push_child(parent, list_id);
-            self.open.push(Frame {
-                id: list_id,
-                kind: OpenKind::List {
+            self.push_frame(
+                list_id,
+                OpenKind::List {
                     data: ListData {
                         ordered: marker.ordered,
                         marker: marker.char,
@@ -2314,10 +2337,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     },
                     blank_line: false,
                 },
-                start_line: self.line_number,
-                start_offset: line_offset,
-                end_offset: line_offset,
-            });
+                line_offset,
+                line_offset,
+            );
         }
         let list_id = self.open.last().unwrap().id;
         if !same_type {
@@ -2332,18 +2354,17 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             .arena
             .alloc(Node::Item(ItemData { padding: 0 }), Span::empty(at_marker));
         self.arena.push_child(list_id, id);
-        self.open.push(Frame {
+        self.push_frame(
             id,
-            kind: OpenKind::Item {
+            OpenKind::Item {
                 content_offset: indent + marker.width + padding,
                 held: false,
             },
-            start_line: self.line_number,
-            start_offset: at_marker,
+            at_marker,
             // The item takes its line to the end, so an empty item's
             // span covers its marker and all the padding after it.
-            end_offset: line_stop,
-        });
+            line_stop,
+        );
     }
 
     /// Gives a closing code block its data, in the box the block
@@ -2370,19 +2391,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::empty(at_indent),
         );
         self.arena.push_child(parent, id);
-        self.open.push(Frame {
+        self.push_frame(
             id,
-            kind: OpenKind::CodeBlock {
+            OpenKind::CodeBlock {
                 fenced: false,
                 fence_char: 0,
                 fence_len: 0,
                 fence_offset: 0,
                 literal: Gathered::default(),
             },
-            start_line: self.line_number,
-            start_offset: at_indent,
-            end_offset: at_indent,
-        });
+            at_indent,
+            at_indent,
+        );
         id
     }
 
@@ -2407,19 +2427,18 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::empty(at_fence),
         );
         self.arena.push_child(parent, id);
-        self.open.push(Frame {
+        self.push_frame(
             id,
-            kind: OpenKind::CodeBlock {
+            OpenKind::CodeBlock {
                 fenced: true,
                 fence_char: fence.ch,
                 fence_len: fence.len,
                 fence_offset,
                 literal: Gathered::default(),
             },
-            start_line: self.line_number,
-            start_offset: at_fence,
-            end_offset: at_fence,
-        });
+            at_fence,
+            at_fence,
+        );
         id
     }
 
@@ -2437,16 +2456,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Span::empty(at_start),
         );
         self.arena.push_child(parent, id);
-        self.open.push(Frame {
+        self.push_frame(
             id,
-            kind: OpenKind::HtmlBlock {
+            OpenKind::HtmlBlock {
                 kind,
                 literal: Gathered::default(),
             },
-            start_line: self.line_number,
-            start_offset: at_start,
-            end_offset: at_start,
-        });
+            at_start,
+            at_start,
+        );
         id
     }
 
@@ -2469,13 +2487,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(Node::BlockQuote, Span::empty(at_marker));
         self.arena.push_child(parent, id);
-        self.open.push(Frame {
-            id,
-            kind: OpenKind::BlockQuote,
-            start_line: self.line_number,
-            start_offset: at_marker,
-            end_offset: line_stop,
-        });
+        self.push_frame(id, OpenKind::BlockQuote, at_marker, line_stop);
         id
     }
 
@@ -2736,7 +2748,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn setext_heading_or_defs(&mut self, level: u8, line_stop: usize) -> SetextOutcome {
         let (frame_text, map_id, id, frame_start) = match self.open.last_mut() {
             Some(Frame {
-                kind: OpenKind::Paragraph { text, map },
+                kind: OpenKind::Paragraph { text, map, .. },
                 id,
                 start_offset,
                 ..
@@ -2891,16 +2903,16 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         let parent = self.open.last().unwrap().id;
         let id = self.arena.alloc(Node::Paragraph, Span::empty(line_offset));
         self.arena.push_child(parent, id);
-        self.open.push(Frame {
+        self.push_frame(
             id,
-            kind: OpenKind::Paragraph {
+            OpenKind::Paragraph {
                 text: Gathered::default(),
                 map: None,
+                visited: false,
             },
-            start_line: self.line_number,
-            start_offset: line_offset,
-            end_offset: line_stop,
-        });
+            line_offset,
+            line_stop,
+        );
         self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
         id
     }
@@ -2939,7 +2951,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             Some((piece, anchor))
         };
         let Some(Frame {
-            kind: OpenKind::Paragraph { text, map },
+            kind: OpenKind::Paragraph { text, map, .. },
             start_offset,
             ..
         }) = self.open.last_mut()
@@ -3178,7 +3190,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         let end = frame.end_offset;
         match &mut frame.kind {
-            OpenKind::Paragraph { text, map } => {
+            OpenKind::Paragraph { text, map, .. } => {
                 // A text that is a stretch of the source maps by its
                 // start; any other maps through its line anchors.
                 let base = frame.start_offset;

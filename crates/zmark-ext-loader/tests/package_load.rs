@@ -155,3 +155,92 @@ fn load_error_shape() {
     let boxed: Box<dyn std::error::Error> = Box::new(plain);
     assert_eq!(boxed.to_string(), "boom");
 }
+
+/// An oversized `extension.toml` is refused with the 64 KiB limit message.
+#[test]
+fn an_oversized_manifest_declines() {
+    let dir = temp_dir("bigmanifest");
+    let limit = 64 * 1024;
+    let mut big = MANIFEST.to_owned();
+    big.push('#');
+    big.push_str(&"x".repeat(limit + 1 - big.len()));
+    std::fs::write(dir.join("extension.toml"), &big).expect("write oversized manifest");
+    std::fs::write(dir.join("spec.md"), "# sample\n\nplain\n").expect("write spec");
+    let error = package::load(&dir).expect_err("oversized manifest must fail");
+    remove(&dir);
+    assert!(
+        error.message.contains("65536 bytes (64 KiB)"),
+        "expected 64 KiB limit error: {}",
+        error.message
+    );
+}
+
+/// Symlinks escaping the package directory are refused for `extension.toml`,
+/// `spec.md`, and nested component paths.
+#[cfg(unix)]
+#[test]
+fn symlinks_escaping_package_dir_are_refused() {
+    use std::os::unix::fs::symlink;
+
+    let outside = temp_dir("outside");
+    std::fs::write(outside.join("secret.toml"), MANIFEST).expect("write outside manifest");
+    std::fs::write(outside.join("secret.md"), "# outside\n").expect("write outside spec");
+    std::fs::write(outside.join("evil.wasm"), b"\0asm").expect("write outside wasm");
+
+    // 1. Escaping extension.toml symlink.
+    let dir1 = temp_dir("sym-manifest");
+    symlink(outside.join("secret.toml"), dir1.join("extension.toml")).expect("symlink manifest");
+    std::fs::write(dir1.join("spec.md"), "# sample\n").expect("write spec");
+    let err1 = package::load(&dir1).expect_err("escaping extension.toml symlink must fail");
+    remove(&dir1);
+    assert!(
+        err1.message.contains("escapes") || err1.message.contains("stays inside"),
+        "unexpected error: {}",
+        err1.message
+    );
+
+    // 2. Escaping spec.md symlink.
+    let dir2 = temp_dir("sym-spec");
+    std::fs::write(dir2.join("extension.toml"), MANIFEST).expect("write manifest");
+    symlink(outside.join("secret.md"), dir2.join("spec.md")).expect("symlink spec");
+    let err2 = package::load(&dir2).expect_err("escaping spec.md symlink must fail");
+    remove(&dir2);
+    assert!(
+        err2.message.contains("escapes") || err2.message.contains("stays inside"),
+        "unexpected error: {}",
+        err2.message
+    );
+
+    // 3. Escaping wasm component symlink via an intermediate directory symlink.
+    #[cfg(feature = "sandbox")]
+    {
+        let dir3 = temp_dir("sym-wasm");
+        let wasm_manifest = "[extension]\n\
+             name = \"sample\"\n\
+             version = \"1.0.0\"\n\
+             format = \"1.0\"\n\
+             description = \"d\"\n\
+             license = \"MIT\"\n\
+             \n\
+             [[kinds]]\n\
+             kind = \"k\"\n\
+             container = false\n\
+             inline_text = true\n\
+             attrs = []\n\
+             \n\
+             [wasm]\n\
+             path = \"sub/evil.wasm\"\n";
+        std::fs::write(dir3.join("extension.toml"), wasm_manifest).expect("write manifest");
+        std::fs::write(dir3.join("spec.md"), "# sample\n").expect("write spec");
+        symlink(&outside, dir3.join("sub")).expect("symlink subdir");
+        let err3 = package::load(&dir3).expect_err("escaping wasm path symlink must fail");
+        remove(&dir3);
+        assert!(
+            err3.message.contains("escapes") || err3.message.contains("stays inside"),
+            "unexpected error: {}",
+            err3.message
+        );
+    }
+
+    remove(&outside);
+}

@@ -227,3 +227,15 @@ fn a_start_past_the_end_finds_nothing() {
         assert_eq!(set.find(&bytes[..5], from), 5);
     }
 }
+
+#[test]
+fn vectors_flag_matches_compile_time_guards() {
+    let expected = cfg!(all(
+        target_endian = "little",
+        any(
+            all(target_arch = "x86_64", target_feature = "sse2"),
+            all(target_arch = "aarch64", target_feature = "neon"),
+        )
+    ));
+    assert_eq!(zmark_simd::VECTORS, expected);
+}

@@ -242,6 +242,13 @@ Semantics, exactly:
   the extension wrote it.
 - At most 512 entries per extension; entries are applied in
   declaration order, each on the result of the previous.
+- Cumulative expansion across chained rules — within one extension or
+  across multiple declarative extensions — is capped before allocation
+  at 128 times the text node's original source span length and 128
+  times its enclosing top-level block's source span length in total
+  (keeping replacement passes block-local for incremental updates). If
+  applying a rule would exceed either bound, replacement stops for
+  that text node without emitting a problem.
 
 ### `[[attribute_list]]` — attribute blocks
 

@@ -51,12 +51,9 @@ impl Extension for Tasklist {
     }
 
     fn block_start_bytes(&self) -> Option<&[u8]> {
-        // The box is looked for from the raw line's first byte, which
-        // must start a list marker there. The hook is reached either
-        // right after that marker, at the box's `[`, or at the marker
-        // itself on a later line of an item whose content begins like
-        // one without being one.
-        Some(b"[-+*0123456789")
+        // The hook only acts on an empty list item right after its
+        // marker, where the item's content begins with `[`.
+        Some(b"[")
     }
 
     fn inline_from_scan(&self) -> bool {
@@ -71,15 +68,30 @@ impl Extension for Tasklist {
 
     fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
         // The reference hook only ever acts when the walk sits in a
-        // list item; every other container declines.
+        // fresh list item whose content begins right at the consumed
+        // cursor with `[`; every other container or later line declines.
         if !matches!(ctx.container(), StartContainer::Container) {
+            return;
+        }
+        if ctx.indent() != 0 || !ctx.line().starts_with(b"[") {
             return;
         }
         let Some(item) = ctx.container_node() else {
             return;
         };
-        let is_item = matches!(ctx.arena().kind(item), Node::Item(_));
-        if !is_item {
+        let prefix_len = ctx.raw_line().len() - ctx.line().len();
+        let content_start = ctx.line_offset();
+        let is_fresh_item = {
+            let arena = ctx.arena();
+            let item_start = arena.span(item).start;
+            matches!(arena.kind(item), Node::Item(_))
+                && arena.children(item).is_empty()
+                && arena.extension_of(item).is_none()
+                && content_start
+                    .checked_sub(item_start)
+                    .is_some_and(|delta| delta <= prefix_len)
+        };
+        if !is_fresh_item {
             return;
         }
         // The scanner sees the line from its first byte, list marker

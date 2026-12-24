@@ -89,12 +89,11 @@ impl Json {
     /// with the same key.
     #[must_use]
     pub fn object<K: Into<String>>(members: impl IntoIterator<Item = (K, Json)>) -> Json {
-        Json::Object(
-            members
-                .into_iter()
-                .map(|(key, value)| (key.into(), value))
-                .collect(),
-        )
+        let mut map = BTreeMap::new();
+        for (key, value) in members {
+            map.insert(key.into(), value);
+        }
+        Json::Object(map)
     }
 
     /// The members of an object, or `None` for any other value.

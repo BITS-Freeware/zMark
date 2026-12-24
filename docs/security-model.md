@@ -40,12 +40,16 @@ what the host must still do.
   with two exceptions. The C ABI crate `zmark-ffi` (decision 0028)
   confines `unsafe` to the `extern "C"` boundaries. Every one
   of those entry points validates its raw arguments before use (null
-  pointers → `ZMARK_ERR_NULL`, lengths checked, UTF-8 validated) and
+  pointers → `ZMARK_ERR_NULL`, lengths checked, UTF-8 validated),
+  zero-initializes C hook out-slots before calling into the host,
+  reads a private allocation length prefix when freeing strings, and
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
-  pointer dereference can cross the ABI. The optional crate
+  pointer dereference can cross the ABI; CI runs its tests under Miri.
+  The optional crate
   `zmark-simd` (decision 0087), which the core uses only with its
   `simd` feature, confines `unsafe` to vector loads and instructions
-  inside a safe search interface: every load reads sixteen bytes
+  inside a safe search interface on little-endian x86-64 and AArch64:
+  every load reads sixteen bytes
   that lie inside the slice searched, each block states why it is
   sound, Miri runs its tests on every pull request, and a fuzz target
   compares it with a byte-at-a-time search. No other crate in the
@@ -251,14 +255,20 @@ match `[a-z][a-z0-9-]*` (1–64 bytes); nine built-in extension
 names are reserved and rejected (decision 0049); kinds must be unique within the
 manifest and each kind must be served by exactly one behavior entry;
 trigger and attribute declarations are shape- and size-checked
-(a `[[wiki_link]]` prefix/suffix is 1–16 bytes, and similar caps for
-the other declarations); `[wasm] fuel` and `[wasm] memory_pages` must
+(a `[[wiki_link]]` prefix/suffix is 1–16 bytes, `[[replace]]` output
+growth is capped before allocation against the original source within
+and across declarative packages, SPDX license expressions are checked
+iteratively, and similar caps apply to the other declarations);
+`[wasm] fuel` and `[wasm] memory_pages` must
 be positive numbers. A rejected manifest is a load error naming the
 offending field — never a silent default. The manifest is at most 64 KiB
-and `spec.md` at most 4 MiB, and a component's path stays inside its
-package. On top of the per-package checks, the CLI and the bindings
-reject two extensions of one name or with one node kind, and a package
-that declares a conflict with a registered extension, before any parse
+and `spec.md` at most 4 MiB, package reads on disk stay bounded and
+reject symlink escapes outside the package directory, and a component's
+path stays inside its package. Declarative container `info` strings
+escape HTML and apply the configured raw-HTML policy and tag filter. On
+top of the per-package checks, the CLI and the bindings reject two
+extensions of one name or with one node kind, and a package that
+declares a conflict with a registered extension, before any parse
 runs.
 
 ### The Wasm sandbox (`zmark-ext-loader`)
@@ -279,9 +289,16 @@ loader:
   instead of exhausting the host process;
 - gives each parse and each render a **budget over all its calls** (a
   hundred times the per-call fuel and sixteen times the memory cap of
-  returned data, with a small allowance for each call), so a guest that
-  stays just inside the per-call limits cannot hold a long document for
-  hours or fill the host's memory with what it returns (decision 0095);
+  returned data, crediting each call only for original source bytes
+  handed over—never guest-produced HTML, attributes, repeated
+  sliding-window slices, or `post_process` text rewritten or expanded
+  by an earlier extension, enforced via a per-document source-length
+  allowance in `post_process_with_credit`—and charging component
+  instantiation against `[wasm] fuel` and the document budget), so a
+  guest that stays just inside the per-call limits cannot hold a long
+  document for hours, amplify its budget by nesting containers or
+  chaining passes, or fill the host's memory with what it returns
+  (decision 0095, amended);
 - runs every parse and every render in an instance of its own, so
   nothing a guest remembers crosses from one document to another;
 - validates the manifest before anything loads: format version (same
@@ -355,10 +372,12 @@ for lines of quote marks after it, found while mutation testing.
 
 ### The CLI (`zmark-cli`)
 
-Reads the one file named on the command line, writes the result to
-stdout, and loads extension packages only when `--ext` names them —
-through the full sandbox above. No network access, no shell-outs, no
-writes outside stdout.
+Reads the one file named on the command line (or standard input),
+bounding file reads against `--max-input-bytes` before loading the
+whole file, writes the result to stdout, resolves `check` diagnostic
+line numbers in O(S + P log P), and loads extension packages only when
+`--ext` names them — through the full sandbox above. No network access,
+no shell-outs, no writes outside stdout.
 
 ## The surfaces added since 0.1.0, reviewed for M20
 
@@ -492,6 +511,8 @@ system, network, clock or threads. The Deno suite runs it with no
 permissions granted, and the browser suites run it on a page and in a
 module worker (decision 0062). Input crosses as a string copied into
 the module's memory, so the host cannot change it during a parse.
+`zmark-wasm` reuses indexed JavaScript callback slots and clips host
+trigger lines to 4 KiB on each side.
 
 ### One-call HTML, sessions, and the HTML-only module
 
@@ -563,9 +584,11 @@ sandbox's limits (decision 0095). The regression tests are listed below.
   with the reproducing input and the exact expected output.
 - `crates/zmark-ext-loader/tests/` — the hostile-fixture battery,
   manifest-rejection tests, adapter failure paths.
-- `crates/zmark-ffi` contract tests — null-pointer, invalid-UTF-8 and
-  free-of-null paths on every entry point; the fuzz crate covers the
-  manifest parsers and FFI input decoders.
+- `crates/zmark-ffi` contract and soundness tests
+  (`crates/zmark-ffi/tests/soundness.rs`) — null-pointer, invalid-UTF-8,
+  allocation-header, zeroed out-slot, and free-of-null paths on every
+  entry point (checked under Miri); the fuzz crate covers the manifest
+  parsers and FFI input decoders.
 - `crates/zmark-json/tests/schema.rs` — every span in every exported
   tree stays inside the source, across the whole 1,411-case corpus.
 - `crates/zmark-core/tests/extension_boundaries.rs`,

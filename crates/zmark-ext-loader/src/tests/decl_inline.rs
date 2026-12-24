@@ -610,3 +610,34 @@ fn a_wiki_label_is_escaped() {
         "<p><a href=\"t\">a&lt;b&gt;&amp;&quot;c&quot;</a></p>\n"
     );
 }
+
+#[test]
+fn non_ascii_wiki_link_prefix_and_suffix_do_not_panic() {
+    // Non-bracket multibyte delimiters must not slice inside a UTF-8 char
+    // boundary or falsely match ordinary `[Page]` brackets.
+    let non_bracket = manifest(
+        vec![kind("wiki")],
+        vec![wiki(
+            "wiki",
+            "«",
+            "»",
+            "<a href=\"{target}\">{children}</a>",
+        )],
+    );
+    assert_eq!(render(&non_bracket, "[Page]\n"), "<p>[Page]</p>\n");
+
+    // Bracket-framed multibyte delimiters match cleanly without panicking.
+    let bracketed = manifest(
+        vec![kind("wiki")],
+        vec![wiki(
+            "wiki",
+            "[«",
+            "»]",
+            "<a href=\"{target}\">{children}</a>",
+        )],
+    );
+    assert_eq!(
+        render(&bracketed, "[«Page»]\n"),
+        "<p><a href=\"Page\">Page</a></p>\n"
+    );
+}

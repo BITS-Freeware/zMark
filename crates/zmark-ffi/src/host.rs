@@ -437,12 +437,14 @@ pub type ZMarkHookClose =
 /// `inline-trigger`: called for the registered trigger bytes only.
 /// Writes a `zmark_inline_decision` into `out` and returns `1`,
 /// returns `0` to leave the byte as text, or returns negative on
-/// failure. `pos` is the prefix's length: the line is the prefix
-/// before the cursor joined with the rest of the line. `line_id` is
-/// the same for every call on one line and never repeats for this
-/// extension, so a host that copies the line into its own string type
-/// can copy it once per line; the `line` pointer itself is valid for
-/// the call only.
+/// failure. `line` is the active trigger window around the cursor (the
+/// whole line when short, or a UTF-8-aligned window of up to 4 KiB on
+/// each side on long lines), and `pos` is the cursor's byte offset in
+/// that window. `line_id` is the same for every call that shares the
+/// active window and never repeats for this extension once the window
+/// moves, so a host that copies `line` into its own string type can
+/// copy it once per window; the `line` pointer itself is valid for the
+/// call only.
 pub type ZMarkHookTrigger = Option<
     unsafe extern "C" fn(
         ctx: *mut c_void,
@@ -1212,15 +1214,19 @@ pub struct HostExtension {
     /// The latch of the extension this instance was made from; `None`
     /// for the registered extension.
     origin: Option<Latch>,
-    /// The engine's serial of the line the trigger hook last fired on,
-    /// which is unique within one parse, and the id that line got.
-    line: Mutex<Option<(u64, u64)>>,
+    /// The engine's `(serial, start, end)` of the line window the
+    /// trigger hook last fired on, which is unique within one parse,
+    /// and the id that window got.
+    line: Mutex<Option<(LineWindowKey, u64)>>,
     /// The source the last span conversion indexed, for spans in
     /// units other than bytes. A document renders from one source,
     /// which outlives its render, so no other source can take its
     /// address while an instance holds the index.
     offsets: Mutex<Option<OffsetIndex>>,
 }
+
+/// Identity of a clipped line window within one parse: `(serial, start, end)`.
+type LineWindowKey = (u64, usize, usize);
 
 /// The first error of an extension and the instances made from it,
 /// until the host takes it.
@@ -1281,14 +1287,17 @@ impl HostExtension {
         ))
     }
 
-    /// The id of the line `serial` names in this parse.
-    fn line_id(&self, serial: u64) -> u64 {
-        let mut line = self.line.lock().expect("the line mutex stays sound");
+    /// The id of the line window `(serial, start, end)` in this parse.
+    fn line_id(&self, key: LineWindowKey) -> u64 {
+        let mut line = self
+            .line
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         match *line {
-            Some((last, id)) if last == serial => id,
+            Some((last, id)) if last == key => id,
             _ => {
                 let id = self.shared.lines.fetch_add(1, Ordering::Relaxed) + 1;
-                *line = Some((serial, id));
+                *line = Some((key, id));
                 id
             }
         }
@@ -1339,15 +1348,43 @@ impl HostCtx {
     }
 }
 
+/// Validates a C `(ptr, len)` slice before constructing a Rust slice:
+/// rejects null pointers with non-zero lengths, misaligned pointers,
+/// and lengths whose total byte size overflows `isize::MAX`.
+///
+/// # Safety
+/// When `len > 0`, `ptr` must be valid for reads of `len` elements of
+/// `T` for `'a`.
+unsafe fn checked_slice<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], &'static str> {
+    if len == 0 {
+        return Ok(&[]);
+    }
+    if ptr.is_null() {
+        return Err("pointer is null with non-zero length");
+    }
+    if !ptr.is_aligned() {
+        return Err("pointer is not aligned for its element type");
+    }
+    let Some(bytes) = len.checked_mul(std::mem::size_of::<T>()) else {
+        return Err("slice length overflows byte size");
+    };
+    if bytes > isize::MAX as usize {
+        return Err("slice byte length exceeds maximum addressable size");
+    }
+    // SAFETY: `len > 0`, `ptr` is non-null and aligned, `bytes <= isize::MAX`,
+    // and the caller's contract promises `len` readable elements.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) })
+}
+
 /// Reads a vtable's option declarations; `check_options` validates
 /// them when the extension is built.
 ///
 /// # Safety
 /// `options` must hold `options_len` valid `zmark_option_value` entries
-/// whose spans are valid reads, or be null.
+/// whose spans are valid reads, or be null when `options_len == 0`.
 unsafe fn options_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<OptionDecl>, HostError> {
     let mut options = Vec::new();
-    if vtable.options.is_null() || vtable.options_len == 0 {
+    if vtable.options_len == 0 {
         return Ok(options);
     }
     if vtable.options_len > MAX_OPTIONS {
@@ -1358,7 +1395,13 @@ unsafe fn options_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<OptionDecl
     }
     // SAFETY: the caller's contract — `options_len` entries are valid
     // reads.
-    let entries = unsafe { std::slice::from_raw_parts(vtable.options, vtable.options_len) };
+    let entries =
+        unsafe { checked_slice(vtable.options, vtable.options_len) }.map_err(|reason| {
+            HostError::Option {
+                name: String::new(),
+                reason: reason.to_string(),
+            }
+        })?;
     for entry in entries {
         // SAFETY: the caller's contract — each entry's spans are valid
         // reads.
@@ -1398,10 +1441,16 @@ impl HostExtension {
             .map_err(|reason| HostError::Name { reason })?
             .to_owned();
         let mut kinds = Vec::new();
-        if !vtable.kinds.is_null() && vtable.kinds_len > 0 {
+        if vtable.kinds_len > 0 {
             // SAFETY: the caller's contract — `kinds_len` entries of
             // `ZMarkKindDecl` are valid reads.
-            let entries = unsafe { std::slice::from_raw_parts(vtable.kinds, vtable.kinds_len) };
+            let entries =
+                unsafe { checked_slice(vtable.kinds, vtable.kinds_len) }.map_err(|reason| {
+                    HostError::Kind {
+                        name: String::new(),
+                        reason: reason.to_string(),
+                    }
+                })?;
             for entry in entries {
                 let kind = unsafe { read_str(&entry.kind) }
                     .map_err(|reason| HostError::Kind {
@@ -1409,46 +1458,23 @@ impl HostExtension {
                         reason,
                     })?
                     .to_owned();
-                if !is_name(&kind) {
-                    return Err(HostError::Kind {
-                        name: kind,
-                        reason: "must match [a-z][a-z0-9-]*".to_string(),
-                    });
-                }
-                if kinds
-                    .iter()
-                    .any(|declared: &KindDecl| declared.kind == kind)
-                {
-                    return Err(HostError::Kind {
-                        name: kind.clone(),
-                        reason: "declared twice".to_string(),
-                    });
-                }
                 let mut attrs = Vec::new();
-                if !entry.attrs.is_null() && entry.attrs_len > 0 {
+                if entry.attrs_len > 0 {
                     // SAFETY: the caller's contract — `attrs_len`
                     // spans are valid reads.
-                    let names = unsafe { std::slice::from_raw_parts(entry.attrs, entry.attrs_len) };
+                    let names = unsafe { checked_slice(entry.attrs, entry.attrs_len) }.map_err(
+                        |reason| HostError::Attr {
+                            kind: kind.clone(),
+                            name: String::new(),
+                            reason: reason.to_string(),
+                        },
+                    )?;
                     for span in names {
                         let attr = unsafe { read_str(span) }.map_err(|reason| HostError::Attr {
                             kind: kind.clone(),
                             name: String::new(),
                             reason,
                         })?;
-                        if !is_attr_name(attr) {
-                            return Err(HostError::Attr {
-                                kind: kind.clone(),
-                                name: attr.to_owned(),
-                                reason: "must match [a-z][a-z0-9_-]*".to_string(),
-                            });
-                        }
-                        if attrs.iter().any(|declared: &String| declared == attr) {
-                            return Err(HostError::Attr {
-                                kind: kind.clone(),
-                                name: attr.to_owned(),
-                                reason: "declared twice".to_string(),
-                            });
-                        }
                         attrs.push(attr.to_owned());
                     }
                 }
@@ -1523,19 +1549,35 @@ impl HostExtension {
         if RESERVED_NAMES.contains(&name.as_str()) {
             return Err(HostError::Reserved { name });
         }
-        for declared in &kinds {
+        for (kind_index, declared) in kinds.iter().enumerate() {
             if !is_name(&declared.kind) {
                 return Err(HostError::Kind {
                     name: declared.kind.clone(),
                     reason: "must match [a-z][a-z0-9-]*".to_string(),
                 });
             }
-            for attr in &declared.attrs {
+            if kinds[..kind_index]
+                .iter()
+                .any(|other| other.kind == declared.kind)
+            {
+                return Err(HostError::Kind {
+                    name: declared.kind.clone(),
+                    reason: "declared twice".to_string(),
+                });
+            }
+            for (attr_index, attr) in declared.attrs.iter().enumerate() {
                 if !is_attr_name(attr) {
                     return Err(HostError::Attr {
                         kind: declared.kind.clone(),
                         name: attr.clone(),
                         reason: "must match [a-z][a-z0-9_-]*".to_string(),
+                    });
+                }
+                if declared.attrs[..attr_index].contains(attr) {
+                    return Err(HostError::Attr {
+                        kind: declared.kind.clone(),
+                        name: attr.clone(),
+                        reason: "declared twice".to_string(),
                     });
                 }
             }
@@ -1607,7 +1649,7 @@ impl HostExtension {
         for latch in std::iter::once(&self.error).chain(&self.origin) {
             latch
                 .lock()
-                .expect("the host runtime mutex stays sound")
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get_or_insert_with(|| message.clone());
         }
     }
@@ -1707,7 +1749,7 @@ unsafe fn read_str<'a>(span: &ZMarkSpan) -> Result<&'a str, String> {
         return Err("a byte span with a length must carry a pointer".to_string());
     }
     // SAFETY: the caller's contract — `len` bytes are valid reads.
-    let bytes = unsafe { std::slice::from_raw_parts(span.data, span.len) };
+    let bytes = unsafe { checked_slice(span.data, span.len) }.map_err(str::to_string)?;
     std::str::from_utf8(bytes).map_err(|_| "a byte span must hold valid UTF-8".to_string())
 }
 
@@ -1718,7 +1760,7 @@ unsafe fn read_str<'a>(span: &ZMarkSpan) -> Result<&'a str, String> {
 /// `triggers_len` bytes at `triggers` must be valid reads.
 unsafe fn triggers_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<u8>, HostError> {
     let mut triggers = Vec::new();
-    if !vtable.triggers.is_null() && vtable.triggers_len > 0 {
+    if vtable.triggers_len > 0 {
         if vtable.triggers_len > 32 {
             return Err(HostError::Triggers {
                 reason: "at most 32 trigger bytes".to_string(),
@@ -1726,7 +1768,12 @@ unsafe fn triggers_from_vtable(vtable: &ZMarkHostVTable) -> Result<Vec<u8>, Host
         }
         // SAFETY: the caller's contract — `triggers_len` bytes are
         // valid reads.
-        let bytes = unsafe { std::slice::from_raw_parts(vtable.triggers, vtable.triggers_len) };
+        let bytes =
+            unsafe { checked_slice(vtable.triggers, vtable.triggers_len) }.map_err(|reason| {
+                HostError::Triggers {
+                    reason: reason.to_string(),
+                }
+            })?;
         for &byte in bytes {
             if !byte.is_ascii_graphic() {
                 return Err(HostError::Triggers {
@@ -1764,7 +1811,7 @@ unsafe fn render_data_from_vtable(
         .map_err(|reason| HostError::FrontMatter { reason })?;
     let front_matter_delimiter = (!delimiter.is_empty()).then(|| delimiter.to_owned());
     let mut render_kinds = Vec::new();
-    if !vtable.render_kinds.is_null() && vtable.render_kinds_len > 0 {
+    if vtable.render_kinds_len > 0 {
         if vtable.render_kinds_len > MAX_RENDER_KINDS {
             return Err(HostError::RenderKind {
                 name: String::new(),
@@ -1773,8 +1820,11 @@ unsafe fn render_data_from_vtable(
         }
         // SAFETY: the caller's contract — `render_kinds_len` spans
         // are valid reads.
-        let spans =
-            unsafe { std::slice::from_raw_parts(vtable.render_kinds, vtable.render_kinds_len) };
+        let spans = unsafe { checked_slice(vtable.render_kinds, vtable.render_kinds_len) }
+            .map_err(|reason| HostError::RenderKind {
+                name: String::new(),
+                reason: reason.to_string(),
+            })?;
         for span in spans {
             let kind = unsafe { read_str(span) }.map_err(|reason| HostError::RenderKind {
                 name: String::new(),
@@ -1849,9 +1899,10 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                       container: Option<&str>|
                       -> Result<Option<StartDecision>, String> {
                     let container = container.unwrap_or("");
-                    let mut slot = std::mem::MaybeUninit::<ZMarkStartDecision>::uninit();
+                    let mut slot = std::mem::MaybeUninit::<ZMarkStartDecision>::zeroed();
                     // SAFETY: the host contract; when the hook returns
-                    // 1 it has written a valid decision.
+                    // 1 it has written the active fields (the rest stay
+                    // zeroed).
                     let status = unsafe {
                         hook(
                             ctx.ptr(),
@@ -1870,8 +1921,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                     if status == 0 {
                         return Ok(None);
                     }
-                    // SAFETY: the contract — the hook returned 1, so
-                    // it wrote the decision.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     let decision = unsafe { slot.assume_init() };
                     unsafe { start_from_c(&decision) }.map(Some)
                 },
@@ -1889,9 +1940,9 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                       column: u32,
                       blank: bool|
                       -> Result<Option<ContinueDecision>, String> {
-                    let mut slot = std::mem::MaybeUninit::<ZMarkContinueDecision>::uninit();
+                    let mut slot = std::mem::MaybeUninit::<ZMarkContinueDecision>::zeroed();
                     // SAFETY: the host contract; a return of 1 means
-                    // the hook wrote the decision.
+                    // the hook wrote the active fields.
                     let status = unsafe {
                         hook(
                             ctx.ptr(),
@@ -1911,8 +1962,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                     if status == 0 {
                         return Ok(None);
                     }
-                    // SAFETY: the contract — the hook returned 1, so
-                    // it wrote the decision.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     let decision = unsafe { slot.assume_init() };
                     continue_from_c(&decision).map(Some)
                 },
@@ -1925,7 +1976,7 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
         }),
         block_close: vtable.block_close.map(|hook| {
             Box::new(move || -> Result<Option<String>, String> {
-                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::zeroed();
                 // SAFETY: the host contract; a return of 1 means the
                 // hook wrote the rendering.
                 let status = unsafe { hook(ctx.ptr(), slot.as_mut_ptr()) };
@@ -1935,8 +1986,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                 if status == 0 {
                     return Ok(None);
                 }
-                // SAFETY: the contract — the hook returned 1, so it
-                // wrote the rendering.
+                // SAFETY: `slot` was zero-initialized and the hook
+                // returned 1.
                 unsafe { rendered_from_c("block-close", &slot.assume_init()) }.map(Some)
             }) as Box<dyn Fn() -> Result<Option<String>, String> + Send + Sync>
         }),
@@ -1946,9 +1997,9 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                       pos: u32,
                       line_id: u64|
                       -> Result<Option<TriggerDecision>, String> {
-                    let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::uninit();
+                    let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::zeroed();
                     // SAFETY: the host contract; a return of 1 means
-                    // the hook wrote the decision.
+                    // the hook wrote the active fields.
                     let status = unsafe {
                         hook(
                             ctx.ptr(),
@@ -1967,10 +2018,11 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                     if status == 0 {
                         return Ok(None);
                     }
-                    // SAFETY: the contract — the hook returned 1, so
-                    // it wrote the decision.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     let decision = unsafe { slot.assume_init() };
                     match decision.tag {
+                        ZMARK_INLINE_LITERAL => Ok(None),
                         ZMARK_INLINE_DELIMITER => match unsafe { read_str(&decision.kind) } {
                             Ok(kind) => Ok(Some(TriggerDecision::Delimiter(kind.to_owned()))),
                             Err(reason) => Err(format!("inline-trigger: {reason}")),
@@ -1996,7 +2048,7 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                                 TriggerDecision::Node(claim)
                             }))
                         }
-                        _ => Ok(None),
+                        tag => Err(format!("inline-trigger: unknown decision tag {tag}")),
                     }
                 },
             )
@@ -2007,9 +2059,9 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
         inline_bracket: vtable.inline_bracket.map(|hook| {
             Box::new(
                 move |content: &str| -> Result<Option<BracketClaim>, String> {
-                    let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::uninit();
-                    // SAFETY: the host contract; a return of 1 means the
-                    // hook wrote the decision.
+                    let mut slot = std::mem::MaybeUninit::<ZMarkInlineDecision>::zeroed();
+                    // SAFETY: the host contract; a return of 1 means
+                    // the hook wrote the active fields.
                     let status = unsafe {
                         hook(
                             ctx.ptr(),
@@ -2026,8 +2078,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                     if status == 0 {
                         return Ok(None);
                     }
-                    // SAFETY: the contract — the hook returned 1, so it
-                    // wrote the decision.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     let decision = unsafe { slot.assume_init() };
                     unsafe { bracket_from_c(&decision) }
                 },
@@ -2035,7 +2087,7 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
         }),
         post_process: vtable.post_process.map(|hook| {
             Box::new(move |text: &str| -> Result<Option<String>, String> {
-                let mut slot = std::mem::MaybeUninit::<ZMarkSpan>::uninit();
+                let mut slot = std::mem::MaybeUninit::<ZMarkSpan>::zeroed();
                 // SAFETY: the host contract; a return of 1 means the
                 // hook wrote the replacement.
                 let status =
@@ -2046,9 +2098,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                 if status == 0 {
                     return Ok(None);
                 }
-                // SAFETY: the contract — the hook returned 1, so it
-                // wrote the span, whose bytes are read before this
-                // call returns.
+                // SAFETY: `slot` was zero-initialized and the hook
+                // returned 1.
                 let span = unsafe { slot.assume_init() };
                 match unsafe { read_str(&span) } {
                     Ok(rewritten) => Ok(Some(rewritten.to_owned())),
@@ -2063,7 +2114,7 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                       children: &str|
                       -> Result<Option<String>, String> {
                     let c_attrs = attrs_to_c(attrs);
-                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::zeroed();
                     // SAFETY: the host contract; a return of 1 means
                     // the hook wrote the rendering.
                     let status = unsafe {
@@ -2084,8 +2135,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                     if status == 0 {
                         return Ok(None);
                     }
-                    // SAFETY: the contract — the hook returned 1, so
-                    // it wrote the rendering.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     unsafe { rendered_from_c("render", &slot.assume_init()) }.map(Some)
                 },
             )
@@ -2102,10 +2153,10 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                       out: &mut String|
                       -> Result<bool, String> {
                     let c_attrs = typed_attrs_to_c(node.attrs);
-                    let mut fetch_ctx = children.to_vec();
-                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
-                    // SAFETY: the fetch closure reads the vector the
-                    // box owns, which stays alive for the call.
+                    let children_slice: &[String] = children;
+                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::zeroed();
+                    // SAFETY: `children_slice` lives on this stack frame
+                    // for the duration of the hook call.
                     let status = unsafe {
                         hook(
                             ctx.ptr(),
@@ -2113,9 +2164,9 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                             node.kind.len(),
                             c_attrs.as_ptr(),
                             c_attrs.len(),
-                            u32::try_from(fetch_ctx.len()).unwrap_or(u32::MAX),
+                            u32::try_from(children_slice.len()).unwrap_or(u32::MAX),
                             fetch_children,
-                            (&raw mut fetch_ctx).cast::<c_void>(),
+                            (&raw const children_slice).cast_mut().cast::<c_void>(),
                             slot.as_mut_ptr(),
                         )
                     };
@@ -2129,8 +2180,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                         // renders only through its override.
                         return Ok(false);
                     }
-                    // SAFETY: the contract — the hook returned 1, so
-                    // it wrote the rendering.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     let html = unsafe { rendered_from_c("render-override", &slot.assume_init()) }?;
                     out.push_str(&html);
                     Ok(true)
@@ -2157,7 +2208,7 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                             html: span_of(html.as_bytes()),
                         })
                         .collect();
-                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                    let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::zeroed();
                     // SAFETY: the host contract; the attribute and
                     // child arrays borrow vectors that outlive the call.
                     let status = unsafe {
@@ -2180,8 +2231,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                     if status == 0 {
                         return Ok(None);
                     }
-                    // SAFETY: the contract — the hook returned 1, so
-                    // it wrote the rendering.
+                    // SAFETY: `slot` was zero-initialized and the hook
+                    // returned 1.
                     unsafe { rendered_from_c("render-kind", &slot.assume_init()) }.map(Some)
                 },
             ) as RenderKindHook
@@ -2198,7 +2249,7 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
         }),
         document_suffix: vtable.document_suffix.map(|hook| {
             Box::new(move || -> Result<Option<String>, String> {
-                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::zeroed();
                 // SAFETY: the host contract; a return of 1 means the
                 // hook wrote the rendering.
                 let status = unsafe { hook(ctx.ptr(), slot.as_mut_ptr()) };
@@ -2210,13 +2261,14 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                 if status == 0 {
                     return Ok(None);
                 }
-                // SAFETY: the contract — the hook returned 1.
+                // SAFETY: `slot` was zero-initialized and the hook
+                // returned 1.
                 unsafe { rendered_from_c("document-suffix", &slot.assume_init()) }.map(Some)
             }) as SuffixHook
         }),
         fill_slot: vtable.fill_slot.map(|hook| {
             Box::new(move |key: &str| -> Result<Option<String>, String> {
-                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::uninit();
+                let mut slot = std::mem::MaybeUninit::<ZMarkRendered>::zeroed();
                 // SAFETY: the host contract; the key borrows a string
                 // that outlives the call, and a return of 1 means the
                 // hook wrote the rendering.
@@ -2227,7 +2279,8 @@ unsafe fn hooks_from_vtable(vtable: &ZMarkHostVTable) -> HostHooks {
                 if status == 0 {
                     return Ok(None);
                 }
-                // SAFETY: the contract — the hook returned 1.
+                // SAFETY: `slot` was zero-initialized and the hook
+                // returned 1.
                 unsafe { rendered_from_c("fill-slot", &slot.assume_init()) }.map(Some)
             }) as FillSlotHook
         }),
@@ -2307,7 +2360,7 @@ impl Extension for HostExtension {
         let mut slot = self
             .error
             .lock()
-            .expect("the host runtime mutex stays sound");
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         slot.take()
     }
 
@@ -2491,21 +2544,24 @@ impl Extension for HostExtension {
     }
 
     /// The `inline-trigger` call. The engine only reaches it for the
-    /// bytes `inline_triggers` registers. The line is the prefix
-    /// before the cursor joined with the rest of the line, borrowed,
-    /// and `pos` is the prefix's length; `line_id` is the same for
-    /// every trigger on one line and never repeats for this extension,
-    /// so a binding converts each line once. A kind answer tags the
-    /// run at the cursor; anything else leaves the byte as text, the
-    /// way tier 2 treats literal and node decisions.
+    /// bytes `inline_triggers` registers. The hook receives a borrowed
+    /// trigger window around the cursor (the whole line when short, or
+    /// a UTF-8-aligned window of up to 4 KiB on each side on long
+    /// lines) and `pos` as the cursor's byte offset in that window;
+    /// `line_id` is the same for every trigger sharing the active
+    /// window and never repeats for this extension once the window
+    /// moves, so a binding converts each window once. A kind answer
+    /// tags the run at the cursor; anything else leaves the byte as
+    /// text, the way tier 2 treats literal and node decisions.
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let Some(hook) = &self.shared.hooks.inline_trigger else {
             return;
         };
         let line = ctx.line();
-        let pos = u32::try_from(line.column).unwrap_or(u32::MAX);
-        let line_id = self.line_id(line.serial);
-        let Some(decision) = self.call_result(|| hook(line.text, pos, line_id)) else {
+        let (window, offset, start, end) = trigger_window(line.text, line.column);
+        let pos = u32::try_from(offset).unwrap_or(u32::MAX);
+        let line_id = self.line_id((line.serial, start, end));
+        let Some(decision) = self.call_result(|| hook(window, pos, line_id)) else {
             return;
         };
         let kind = match &decision {
@@ -2701,6 +2757,10 @@ impl Extension for HostExtension {
     }
 
     fn begin_render(&self) {
+        *self
+            .offsets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
         if let Some(hook) = &self.shared.hooks.begin_render {
             let _: Option<()> = self.call_result(|| hook().map(|()| None));
         }
@@ -2834,26 +2894,60 @@ impl OffsetIndex {
 // Decision conversion and small helpers.
 // ---------------------------------------------------------------------------
 
+/// How many bytes of the line before the trigger byte, and from it on,
+/// a host's `inline-trigger` hook sees at most (decision 0094).
+const TRIGGER_CONTEXT: usize = 4096;
+
+/// Half the trigger context: stepping the window in `TRIGGER_STEP`
+/// chunks keeps at most `TRIGGER_CONTEXT` bytes on each side of the
+/// cursor and at least `TRIGGER_STEP` bytes of lookbehind/lookahead
+/// (up to the line's ends), while sharing one window and one `line_id`
+/// across every trigger in each 2 KiB stretch.
+const TRIGGER_STEP: usize = TRIGGER_CONTEXT / 2;
+
+/// A window of `line` around `at` with at most `TRIGGER_CONTEXT` bytes
+/// on each side, cut at UTF-8 character boundaries. Returns
+/// `(window, offset_in_window, start, end)`.
+fn trigger_window(line: &str, at: usize) -> (&str, usize, usize, usize) {
+    let at = at.min(line.len());
+    let (mut start, mut end) = if line.len() <= TRIGGER_CONTEXT {
+        (0, line.len())
+    } else {
+        let chunk = at / TRIGGER_STEP;
+        let start = chunk.saturating_sub(1) * TRIGGER_STEP;
+        let end = (chunk + 2).saturating_mul(TRIGGER_STEP).min(line.len());
+        (start, end)
+    };
+    while !line.is_char_boundary(start) {
+        start += 1;
+    }
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&line[start..end], at - start, start, end)
+}
+
 /// Reads a `block-start` decision the C surface wrote, validating its
 /// tags and spans; a malformed decision is an error.
 unsafe fn start_from_c(decision: &ZMarkStartDecision) -> Result<StartDecision, String> {
-    // SAFETY: the caller's contract — the decision's attribute array
-    // and spans are valid reads.
-    let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
-        .ok_or_else(|| "block-start: a malformed attribute list".to_string())?;
     let consume = match decision.tag {
         ZMARK_START_WHOLE_LINE => StartConsume::WholeLine,
         ZMARK_START_COLUMNS => StartConsume::Columns(decision.columns),
         ZMARK_START_REST => StartConsume::Rest,
-        ZMARK_START_CLAIM => {
-            return Ok(StartDecision {
-                consume: StartConsume::Claim(decision.columns),
-                kind: String::new(),
-                attrs,
-            });
-        }
+        ZMARK_START_CLAIM => StartConsume::Claim(decision.columns),
         tag => return Err(format!("block-start: the unknown consume tag {tag}")),
     };
+    // SAFETY: the caller's contract — the decision's attribute array
+    // and spans are valid reads.
+    let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
+        .ok_or_else(|| "block-start: a malformed attribute list".to_string())?;
+    if matches!(consume, StartConsume::Claim(_)) {
+        return Ok(StartDecision {
+            consume,
+            kind: String::new(),
+            attrs,
+        });
+    }
     // SAFETY: as above.
     let kind =
         unsafe { read_str(&decision.kind) }.map_err(|reason| format!("block-start: {reason}"))?;
@@ -2881,25 +2975,28 @@ fn continue_from_c(decision: &ZMarkContinueDecision) -> Result<ContinueDecision,
 /// `None` for one that leaves the group as text, or an error for a
 /// malformed one.
 unsafe fn bracket_from_c(decision: &ZMarkInlineDecision) -> Result<Option<BracketClaim>, String> {
-    // `literal` and `delimiter` leave the group as text, the way
-    // tier 2 declines them.
-    if decision.tag != ZMARK_INLINE_NODE {
-        return Ok(None);
+    match decision.tag {
+        // `literal` and `delimiter` leave the group as text, the way
+        // tier 2 declines them.
+        ZMARK_INLINE_LITERAL | ZMARK_INLINE_DELIMITER => Ok(None),
+        ZMARK_INLINE_NODE => {
+            // SAFETY: the caller's contract — the decision's kind span and
+            // attribute array are valid reads.
+            let kind = unsafe { read_str(&decision.kind) }
+                .map_err(|reason| format!("inline-bracket: {reason}"))?
+                .to_owned();
+            // The bracket claim carries typed attributes the same way a block
+            // start does.
+            let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
+                .ok_or_else(|| "inline-bracket: a malformed attribute list".to_string())?;
+            Ok(Some(BracketClaim {
+                kind,
+                attrs,
+                end: decision.end,
+            }))
+        }
+        tag => Err(format!("inline-bracket: unknown decision tag {tag}")),
     }
-    // SAFETY: the caller's contract — the decision's kind span and
-    // attribute array are valid reads.
-    let kind = unsafe { read_str(&decision.kind) }
-        .map_err(|reason| format!("inline-bracket: {reason}"))?
-        .to_owned();
-    // The bracket claim carries typed attributes the same way a block
-    // start does.
-    let attrs = unsafe { read_attrs(decision.attrs, decision.attrs_len) }
-        .ok_or_else(|| "inline-bracket: a malformed attribute list".to_string())?;
-    Ok(Some(BracketClaim {
-        kind,
-        attrs,
-        end: decision.end,
-    }))
 }
 
 /// Reads the `zmark_rendered` the C surface's `hook` wrote; a tag that
@@ -2921,12 +3018,12 @@ unsafe fn rendered_from_c(hook: &str, rendered: &ZMarkRendered) -> Result<String
 /// `attrs` must be a valid read of `len` entries — the caller's
 /// contract — and each entry's spans must be valid reads.
 unsafe fn read_attrs(attrs: *const ZMarkAttr, len: usize) -> Option<Vec<(Name, AttrValue)>> {
-    if attrs.is_null() || len == 0 {
+    if len == 0 {
         return Some(Vec::new());
     }
     // SAFETY: the caller's contract — `len` entries are valid reads.
-    let entries = unsafe { std::slice::from_raw_parts(attrs, len) };
-    let mut out = Vec::with_capacity(len);
+    let entries = unsafe { checked_slice(attrs, len) }.ok()?;
+    let mut out = Vec::with_capacity(entries.len().min(16));
     for entry in entries {
         let name = match unsafe { read_str(&entry.name) } {
             Ok(name) => name.to_owned(),
@@ -3006,12 +3103,15 @@ fn span_of(bytes: &[u8]) -> ZMarkSpan {
 /// return means the index is past the last child, which is how the
 /// host stops.
 unsafe extern "C" fn fetch_children(ctx: *mut c_void, index: u32, out: *mut ZMarkSpan) -> i32 {
-    // SAFETY: the box owns the vector for the duration of the hook
-    // call, which is the only time the host can reach it.
-    let children = unsafe { &*(ctx as *const Vec<String>) };
+    if ctx.is_null() || out.is_null() {
+        return -1;
+    }
+    // SAFETY: `render_override` passes a pointer to a live `&[String]`
+    // for the duration of the hook call.
+    let children = unsafe { *(ctx as *const &[String]) };
     match children.get(index as usize) {
         Some(html) => {
-            // SAFETY: the caller's contract — `out` is a valid write.
+            // SAFETY: `out` was checked non-null and is writable.
             unsafe {
                 (*out).data = html.as_ptr();
                 (*out).len = html.len();

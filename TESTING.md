@@ -94,7 +94,7 @@ Before 1.0.0 the same comparisons ran once on far more input than the suites hol
 | --- | --- | --- |
 | Cross-binding | JavaScript, Swift, and Python give the core's output byte for byte, in all four formats | `tools/cross_binding.py` over `tests/bindings/cases.jsonl` |
 | Parity | Every C entry point has a counterpart in every binding, or a stated reason it needs none | `tools/parity.py`, which writes `docs/bindings.md` |
-| C ABI | The header matches the Rust source, and a C program gets the documented contract | `crates/zmark-ffi/c-tests/`, `crates/zmark-ffi/tests/` |
+| C ABI | The header matches the Rust source, and a C program gets the documented contract, including allocation-header and out-slot soundness checked under Miri | `crates/zmark-ffi/c-tests/`, `crates/zmark-ffi/tests/`, `crates/zmark-ffi/tests/soundness.rs` |
 | WebAssembly | The contract in every JavaScript runtime, current glue, and the size budgets | `crates/zmark-wasm/js-tests/` |
 | Swift | The contract on macOS and the iOS simulator | `bindings/swift/` |
 | Python | The contract from the wheel that `pip` installs | `crates/zmark-python/tests/` |
@@ -128,7 +128,8 @@ The 1,600 generated documents were picked from 97,000, on 95,000 of which zMark 
 Against cmark, every specification example matches byte for byte, and so does every differential case but for these, each with a regression file:
 
 - a link to a dangerous URL, which zMark's renderer empties (decision 0010);
-- the places where cmark 0.31.2 departs from the specification's text and commonmark.js does not, where zMark follows the specification: a title with text after it on its line, and a line ending after a backslash in an angle-bracket destination (decision 0065); a lazy continuation line's leading whitespace, and a whitespace-only line after an empty list item's first line (decision 0066); code spans after an unmatched backtick run (decision 0082); and the closers of comments, instructions, and CDATA sections, whitespace at the ends of an angle-bracket destination, the order of escapes and character references, and a link around a link after a bracket (decision 0096).
+- the places where cmark 0.31.2 departs from the specification's text and commonmark.js does not, where zMark follows the specification: a title with text after it on its line, and a line ending after a backslash in an angle-bracket destination (decision 0065); a lazy continuation line's leading whitespace, and a whitespace-only line after an empty list item's first line (decision 0066); code spans after an unmatched backtick run (decision 0082); and the closers of comments, instructions, and CDATA sections, whitespace at the ends of an angle-bracket destination, the order of escapes and character references, and a link around a link after a bracket (decision 0096);
+- whitespace-only brackets after a shortcut reference link or image (`[a][ ]`), where cmark 0.31.2 drops the brackets as collapsed and commonmark.js 0.31.2 suppresses the link, while zMark follows the specification prose and leaves the brackets literal (decision 0066, amended).
 
 Against the recorded references:
 

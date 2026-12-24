@@ -19,16 +19,21 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
-    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, LookCtx, Name,
-    RenderedChild, TreeCtx,
+    AttrValue, BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension,
+    LookCtx, Name, Options, RawHtml, RenderedChild, TreeCtx,
 };
-use zmark_core::node::Node;
-use zmark_core::parse_document;
+use zmark_core::node::{HtmlBlockData, Node};
+use zmark_core::parser::parse_with;
 
 use crate::types::{AttributeList, Behavior, Manifest, Replace};
+
+/// The maximum cumulative length factor `apply_replaces` allows per text
+/// node across all chained rules (matches `MAX_REPLACE_TO = 128`).
+const MAX_REPLACE_EXPANSION: usize = 128;
 
 /// One compiled `[[block_container]]` entry.
 #[derive(Debug, Clone)]
@@ -76,6 +81,36 @@ pub struct BlockTier {
     containers: Vec<ContainerRule>,
 }
 
+/// Active render policy captured for container `info_html` rendering:
+/// raw HTML policy, nesting limit, and any active HTML filters, without
+/// recursively invoking full extensions or adding a wrapper `Extension`
+/// vtable.
+pub(crate) struct InfoRenderPolicy {
+    raw_html: RawHtml,
+    max_nesting: Option<usize>,
+    filters: Vec<Arc<dyn Extension>>,
+}
+
+impl InfoRenderPolicy {
+    pub(crate) fn from_options(options: &Options) -> Self {
+        let filters = if options.raw_html_policy() == RawHtml::Allow {
+            options
+                .extensions()
+                .iter()
+                .filter(|ext| ext.filters_html())
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
+        Self {
+            raw_html: options.raw_html_policy(),
+            max_nesting: options.nesting_limit(),
+            filters,
+        }
+    }
+}
+
 impl BlockTier {
     /// Compiles the manifest's `[[block_container]]` entries into one
     /// tier.
@@ -103,6 +138,14 @@ impl BlockTier {
             })
             .collect();
         Self { containers }
+    }
+
+    /// Whether any container rule renders an `info_html` template.
+    #[must_use]
+    pub fn has_info_html(&self) -> bool {
+        self.containers
+            .iter()
+            .any(|rule| !rule.info_html.is_empty())
     }
 
     /// Whether the tier's containers hold blocks: while one is open,
@@ -221,13 +264,11 @@ impl BlockTier {
         ContinueOutcome::Continue
     }
 
-    /// The block-close hook: renders the info string and records an
-    /// unclosed container the format calls an error.
+    /// The block-close hook: stores the raw info string for render-time
+    /// rendering under the active render policy, and records an unclosed
+    /// container the format calls an error.
     ///
-    /// The info string is inline-parsed as a one-off document and
-    /// rendered through the entry's `info_html` template; the result is
-    /// stored as the node's `info` attribute for the render hook. With
-    /// `unclosed_ok = false`, a container the document end closed
+    /// With `unclosed_ok = false`, a container the document end closed
     /// carries a `parse_problem` attribute; the node's span already
     /// starts at the open fence line, which is the span the format
     /// asks the error to carry.
@@ -237,10 +278,7 @@ impl BlockTier {
         };
         let rule = &self.containers[state.rule];
         if !state.info.is_empty() && !rule.info_html.is_empty() {
-            let rendered = render_info(&state.info, &rule.info_html);
-            if !rendered.is_empty() {
-                set_ext_attr(ctx.arena, ctx.node, "info", rendered);
-            }
+            set_ext_attr(ctx.arena, ctx.node, "info", state.info.clone());
         }
         if !state.closed_by_fence && !rule.unclosed_ok {
             set_ext_attr(
@@ -254,14 +292,32 @@ impl BlockTier {
 
     /// Renders one of the tier's container nodes: the entry's `html`
     /// template with `{children}` replaced by the children's block HTML
-    /// and `{info}` by the rendered info stored at close — empty when
-    /// the entry ignores the info or the container had none.
+    /// and `{info}` by the info string rendered under the active render
+    /// policy — empty when the entry ignores the info or the container
+    /// had none.
     pub fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
+        self.render_with_policy(node, children, out, None);
+    }
+
+    pub(crate) fn render_with_policy(
+        &self,
+        node: &ExtNode,
+        children: &[RenderedChild<'_>],
+        out: &mut String,
+        policy: Option<&InfoRenderPolicy>,
+    ) {
         let Some(rule) = self.containers.iter().find(|rule| rule.kind == node.kind) else {
             return;
         };
         let children_html: String = children.iter().map(|child| child.html.as_str()).collect();
-        let info = ext_attr_str(node, "info").unwrap_or_default();
+        let info = if rule.info_html.is_empty() {
+            String::new()
+        } else {
+            ext_attr_str(node, "info")
+                .filter(|raw| !raw.is_empty())
+                .map(|raw| render_info(&raw, &rule.info_html, policy))
+                .unwrap_or_default()
+        };
         out.push_str(&substitute(&rule.html, &|name| match name {
             "children" => Some(children_html.clone()),
             "info" => Some(info.clone()),
@@ -315,14 +371,82 @@ fn is_close_fence(marker: &[u8], line: &[u8]) -> bool {
         .all(|byte| matches!(byte, b' ' | b'\t'))
 }
 
-/// Renders the info string through `template`: the info is parsed as a
-/// one-off document — one line, so its content is inline — and the
-/// rendered paragraph HTML is unwrapped to the inline form the info
-/// line carries. An info shaped like a block start keeps its block
+/// Applies active raw-HTML filters to one HTML literal, escaping `<` to
+/// `&lt;` whenever any filter denies the tag starting there.
+fn filter_html_literal(literal: &str, filters: &[Arc<dyn Extension>]) -> Option<String> {
+    let bytes = literal.as_bytes();
+    let mut out = String::new();
+    let mut emitted = 0usize;
+    let mut scan = 0usize;
+    let mut changed = false;
+    while let Some(rel) = literal[scan..].find('<') {
+        let at = scan + rel;
+        if !filters.iter().all(|ext| ext.html_filter(&bytes[at..])) {
+            if !changed {
+                out.reserve(literal.len() + 3);
+                changed = true;
+            }
+            out.push_str(&literal[emitted..at]);
+            out.push_str("&lt;");
+            emitted = at + 1;
+        }
+        scan = at + 1;
+    }
+    if changed {
+        out.push_str(&literal[emitted..]);
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Renders the info string through `template` under `policy` (or
+/// `Options::safe()` when no render policy was attached): the info is
+/// parsed as a one-off document — one line, so its content is inline —
+/// and the rendered paragraph HTML is unwrapped to the inline form the
+/// info line carries. An info shaped like a block start keeps its block
 /// rendering; the format leaves that one shape open.
-fn render_info(info: &str, template: &str) -> String {
-    let doc = parse_document(info);
-    let rendered = zmark_core::basic_html::render(&doc);
+fn render_info(info: &str, template: &str, policy: Option<&InfoRenderPolicy>) -> String {
+    let opts = match policy {
+        Some(policy) => {
+            let mut sub = Options::new();
+            sub.raw_html(policy.raw_html);
+            if let Some(depth) = policy.max_nesting {
+                sub.max_nesting(depth);
+            }
+            sub
+        }
+        None => Options::safe(),
+    };
+    let mut doc = parse_with(info, &opts);
+    if let Some(policy) = policy.filter(|p| p.raw_html == RawHtml::Allow && !p.filters.is_empty()) {
+        let mut stack = vec![doc.root];
+        while let Some(id) = stack.pop() {
+            stack.extend(doc.arena.children(id).iter().copied());
+            match doc.arena.kind(id) {
+                Node::HtmlBlock(data) => {
+                    if let Some(filtered) = filter_html_literal(&data.literal, &policy.filters) {
+                        let kind = data.kind;
+                        doc.arena.set_kind(
+                            id,
+                            Node::HtmlBlock(Box::new(HtmlBlockData {
+                                kind,
+                                literal: Cow::Owned(filtered),
+                            })),
+                        );
+                    }
+                }
+                Node::InlineHtml(literal) => {
+                    if let Some(filtered) = filter_html_literal(literal, &policy.filters) {
+                        doc.arena
+                            .set_kind(id, Node::InlineHtml(Cow::Owned(filtered)));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let rendered = zmark_core::basic_html::render_with(&doc, &opts);
     let trimmed = rendered.trim_end_matches('\n');
     let inline = match trimmed
         .strip_prefix("<p>")
@@ -332,7 +456,7 @@ fn render_info(info: &str, template: &str) -> String {
         None => trimmed.to_owned(),
     };
     substitute(template, &|name| {
-        if name == "children" {
+        if name == "info" {
             Some(inline.clone())
         } else {
             None
@@ -397,7 +521,7 @@ impl PostTier {
     /// attach block by block and then span by span.
     pub fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
         if !self.replaces.is_empty() {
-            apply_replaces(ctx.arena, ctx.root, &self.replaces);
+            apply_replaces(ctx.arena, ctx.root, ctx.source, &self.replaces);
         }
         if !self.attr_lists.is_empty() {
             for parent in walk_all(ctx.arena, ctx.root) {
@@ -430,28 +554,82 @@ enum AttrItem {
 }
 
 /// Applies the replacement entries to every text node under `root`,
-/// in order, each on the result of the previous.
-fn apply_replaces(arena: &mut Arena<'_>, root: NodeId, rules: &[Replace]) {
-    for id in walk_all(arena, root) {
-        let Node::Text(cow) = arena.kind(id) else {
-            continue;
-        };
-        let mut text = cow.to_string();
-        let original = text.clone();
-        for rule in rules {
-            if rule.from.is_empty() {
+/// in order, each on the result of the previous. Growth is bounded
+/// before allocation against each top-level block's original source
+/// span: each text node is capped at `MAX_REPLACE_EXPANSION` times its
+/// original source span length and total text across all `Node::Text`
+/// nodes in each top-level block is capped at `MAX_REPLACE_EXPANSION`
+/// times that block's source span length. Keeping the cap strictly
+/// block-local prevents exponential expansion within one package or
+/// across composed packages (even after an intermediate pass splits
+/// text nodes) while preserving `Incremental::BlockLocalPass` parity.
+fn apply_replaces(arena: &mut Arena<'_>, root: NodeId, source: &str, rules: &[Replace]) {
+    let top_blocks: Vec<NodeId> = arena.children(root).to_vec();
+    for block_id in top_blocks {
+        let block_span = arena.span(block_id);
+        let block_span_len = block_span
+            .end
+            .min(source.len())
+            .saturating_sub(block_span.start.min(source.len()));
+        let block_cap = block_span_len.saturating_mul(MAX_REPLACE_EXPANSION);
+        let nodes = walk_all(arena, block_id);
+        let mut block_text_bytes: usize = nodes
+            .iter()
+            .filter_map(|&id| match arena.kind(id) {
+                Node::Text(cow) => Some(cow.len()),
+                _ => None,
+            })
+            .fold(0usize, usize::saturating_add);
+        for id in nodes {
+            let Node::Text(cow) = arena.kind(id) else {
                 continue;
-            }
-            if rule.once {
-                if let Some(at) = text.find(&rule.from) {
-                    text.replace_range(at..at + rule.from.len(), &rule.to);
-                }
+            };
+            let mut text = cow.to_string();
+            let original = text.clone();
+            let span = arena.span(id);
+            let span_len = span
+                .end
+                .min(source.len())
+                .saturating_sub(span.start.min(source.len()))
+                .min(block_span_len);
+            let node_cap = if span_len > 0 {
+                span_len.saturating_mul(MAX_REPLACE_EXPANSION)
             } else {
-                text = text.replace(&rule.from, &rule.to);
+                block_cap
+            };
+            for rule in rules {
+                if rule.from.is_empty() {
+                    continue;
+                }
+                let growth = rule.to.len().saturating_sub(rule.from.len());
+                if growth > 0 {
+                    let count = if rule.once {
+                        usize::from(text.contains(&rule.from))
+                    } else {
+                        text.matches(&rule.from).count()
+                    };
+                    let added = count.saturating_mul(growth);
+                    let new_len = text.len().saturating_add(added);
+                    let new_block_total = block_text_bytes.saturating_add(added);
+                    if new_len > node_cap || new_block_total > block_cap {
+                        break;
+                    }
+                }
+                let prev_len = text.len();
+                if rule.once {
+                    if let Some(at) = text.find(&rule.from) {
+                        text.replace_range(at..at + rule.from.len(), &rule.to);
+                    }
+                } else {
+                    text = text.replace(&rule.from, &rule.to);
+                }
+                block_text_bytes = block_text_bytes
+                    .saturating_sub(prev_len)
+                    .saturating_add(text.len());
             }
-        }
-        if text != original {
-            arena.set_kind(id, Node::Text(Cow::Owned(text)));
+            if text != original {
+                arena.set_kind(id, Node::Text(Cow::Owned(text)));
+            }
         }
     }
 }
@@ -801,6 +979,7 @@ fn merge_attributes(arena: &mut Arena<'_>, target: NodeId, items: &[AttrItem]) {
     if items.is_empty() {
         return;
     }
+    let is_ext = matches!(arena.kind(target), Node::Extension(_));
     let mut attrs = match arena.kind(target) {
         Node::Extension(ext) => ext.attrs.clone(),
         _ => arena.attrs(target).to_vec(),
@@ -816,6 +995,9 @@ fn merge_attributes(arena: &mut Arena<'_>, target: NodeId, items: &[AttrItem]) {
             AttrItem::Pair(key, value) => (key.as_str(), value.as_str()),
             AttrItem::Flag(key) => (key.as_str(), ""),
         };
+        if is_ext && matches!(name, "info" | "parse_problem") {
+            continue;
+        }
         let Some(&at) = places.get(name) else {
             places.insert(name.to_owned(), attrs.len());
             attrs.push((name.into(), AttrValue::Str(value.to_owned())));

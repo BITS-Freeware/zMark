@@ -48,6 +48,61 @@ fn str_attr<'n>(node: &'n ExtNode, name: &str) -> Option<&'n str> {
     })
 }
 
+/// Whether `kind` is a known built-in inline extension kind.
+fn is_known_inline_ext(kind: &str) -> bool {
+    matches!(
+        kind,
+        kind::STRIKETHROUGH
+            | kind::FOOTNOTE_REFERENCE
+            | kind::MATH_INLINE
+            | kind::MATH_DISPLAY
+            | kind::MARK
+            | kind::WIKI_LINK
+    )
+}
+
+/// Whether `kind` is a known built-in block extension kind.
+fn is_known_block_ext(kind: &str) -> bool {
+    matches!(
+        kind,
+        kind::TABLE
+            | kind::TABLE_ROW
+            | kind::FOOTNOTE_DEFINITION
+            | kind::FRONT_MATTER
+            | kind::DESCRIPTION_LIST
+            | kind::DESCRIPTION_ITEM
+            | kind::DESCRIPTION_TERM
+            | kind::DESCRIPTION_DETAILS
+    )
+}
+
+/// Whether `kind` is definitely a block-level node (core block or known
+/// built-in block extension).
+pub(super) fn is_block_kind(kind: &Node<'_>) -> bool {
+    match kind {
+        Node::Document
+        | Node::BlockQuote
+        | Node::List(_)
+        | Node::Item(_)
+        | Node::Paragraph
+        | Node::Heading(_)
+        | Node::CodeBlock(_)
+        | Node::HtmlBlock(_)
+        | Node::ThematicBreak => true,
+        Node::Extension(ext) => is_known_block_ext(&ext.kind),
+        _ => false,
+    }
+}
+
+/// Whether `kind` is definitely an inline-level node (core inline or
+/// known built-in inline extension).
+fn is_definite_inline(kind: &Node<'_>) -> bool {
+    match kind {
+        Node::Extension(ext) => is_known_inline_ext(&ext.kind),
+        other => super::is_inline_kind(other),
+    }
+}
+
 /// Whether the node is a footnote reference whose label matched no
 /// definition: it holds its literal text instead.
 pub(super) fn is_unresolved_reference(node: &Node<'_>) -> bool {
@@ -370,10 +425,11 @@ impl<'a> Cx<'a> {
                 .map(|(name, value)| (name.as_str(), attr_json(value))),
         );
         let kids = self.doc.arena.children(id);
-        let inline_kids = kids
-            .first()
-            .is_some_and(|&kid| super::is_inline_kind(self.kind(kid)));
-        let children = if inline || inline_kids {
+        let has_inline = kids.iter().any(|&kid| is_definite_inline(self.kind(kid)));
+        let has_block = kids.iter().any(|&kid| is_block_kind(self.kind(kid)));
+        let children = if has_block && (inline || has_inline) {
+            self.deferred_mixed(id)
+        } else if inline || has_inline {
             self.deferred_inlines(id)
         } else {
             self.deferred_blocks(id)

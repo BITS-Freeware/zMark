@@ -147,24 +147,46 @@ pub struct ZMarkString {
 
 #[cfg(feature = "c-abi")]
 impl ZMarkString {
+    /// Bytes reserved right before `data` to store the original payload
+    /// length as native-endian bytes (alignment 1, no assumptions on
+    /// `data` alignment). Storing the original length privately inside
+    /// the allocation lets `zmark_string_free` reconstruct the exact
+    /// boxed slice even when a C caller writes interior NUL bytes or
+    /// alters the public `len` field.
+    const PREFIX: usize = std::mem::size_of::<usize>();
+
     /// Wraps rendered output. Fails only if the output contained an
     /// interior NUL, which the engine never emits.
-    fn from_output(text: String) -> Result<Self, String> {
-        let Ok(cstring) = CString::new(text) else {
+    fn from_output(text: &str) -> Result<Self, String> {
+        let bytes = text.as_bytes();
+        if bytes.contains(&0) {
             return Err("renderer output contained an interior NUL byte".to_string());
-        };
-        let len = cstring.as_bytes().len();
-        Ok(ZMarkString {
-            data: cstring.into_raw().cast::<c_char>(),
-            len,
-        })
+        }
+        let len = bytes.len();
+        let total = Self::PREFIX
+            .checked_add(len)
+            .and_then(|n| n.checked_add(1))
+            .filter(|&n| isize::try_from(n).is_ok())
+            .ok_or_else(|| "renderer output exceeds allocator limit".to_string())?;
+        let mut buf = Vec::with_capacity(total);
+        buf.extend_from_slice(&len.to_ne_bytes());
+        buf.extend_from_slice(bytes);
+        buf.push(0);
+        let boxed: Box<[u8]> = buf.into_boxed_slice();
+        let raw = Box::into_raw(boxed).cast::<u8>();
+        // SAFETY: `raw` points to `PREFIX + len + 1` bytes, so
+        // `raw.add(PREFIX)` stays inside the allocation and points to
+        // the NUL-terminated payload (non-null even when `len == 0`).
+        let data = unsafe { raw.add(Self::PREFIX).cast::<c_char>() };
+        Ok(ZMarkString { data, len })
     }
 }
 
 /// One problem the parse noticed in its source.
 ///
 /// `message` points into memory the document handle owns: it stays
-/// valid until that handle is freed.
+/// valid until that handle is updated with `zmark_update_in_place` or
+/// freed.
 #[repr(C)]
 pub struct ZMarkProblem {
     /// What the problem is, as one line, UTF-8, not NUL-terminated.
@@ -180,7 +202,8 @@ pub struct ZMarkProblem {
 /// A list of problems, borrowed from the document that produced it.
 ///
 /// `items` is null only when `len` is zero. The memory belongs to the
-/// `zmark_document`; it stays valid until that handle is freed.
+/// `zmark_document`; it stays valid until that handle is updated with
+/// `zmark_update_in_place` or freed.
 #[repr(C)]
 pub struct ZMarkProblemList {
     /// The problems, in document order.
@@ -203,8 +226,11 @@ pub struct ZMarkChange {
 /// produced.
 ///
 /// `items` is null only when `len` is zero. The memory belongs to the
-/// `zmark_document`; it stays valid until that handle is freed. An
-/// update whose sources were identical reports an empty list.
+/// `zmark_document`; it stays valid until that handle is updated with
+/// `zmark_update_in_place` or freed. An update whose sources were
+/// identical reports an empty list unless it fell back to a full parse
+/// (for example under `Incremental::FullParse` extensions or an
+/// exhausted reference budget).
 #[repr(C)]
 pub struct ZMarkChangeList {
     /// The spans, in source order.
@@ -220,9 +246,10 @@ pub struct ZMarkChangeList {
 /// Passing null where one is expected parses plain `CommonMark`.
 #[cfg(feature = "c-abi")]
 pub struct OptionsHandle {
-    options: Options,
-    /// The one-call HTML path's working storage (decision 0085).
-    session: safe::SessionSlot,
+    /// The safe options value: carries the core registration, the
+    /// one-call session slot, enabled built-in tracking, and package
+    /// conflict metadata across every C entry point.
+    options: safe::Options,
 }
 
 /// A parsed document, owning the source it was parsed from.
@@ -230,7 +257,8 @@ pub struct OptionsHandle {
 /// The document borrows its text from the input, so the handle keeps
 /// a private copy of the input alive (decision 0028). Release with
 /// `zmark_document_free`; every pointer borrowed from the handle —
-/// the problem messages — is invalid afterwards.
+/// problem lists, problem messages, and changed spans — is invalid
+/// afterwards and after `zmark_update_in_place`.
 #[cfg(feature = "c-abi")]
 pub struct DocumentHandle {
     /// The parse itself: the erased borrows, the input copy and the
@@ -289,8 +317,7 @@ pub extern "C" fn zmark_version_minor() -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn zmark_options_create() -> *mut OptionsHandle {
     Box::into_raw(Box::new(OptionsHandle {
-        options: Options::new(),
-        session: safe::SessionSlot::default(),
+        options: safe::Options::new(),
     }))
 }
 
@@ -303,8 +330,7 @@ pub extern "C" fn zmark_options_create() -> *mut OptionsHandle {
 #[unsafe(no_mangle)]
 pub extern "C" fn zmark_options_create_safe() -> *mut OptionsHandle {
     Box::into_raw(Box::new(OptionsHandle {
-        options: Options::safe(),
-        session: safe::SessionSlot::default(),
+        options: safe::Options::safe(),
     }))
 }
 
@@ -336,7 +362,7 @@ pub unsafe extern "C" fn zmark_options_set_raw_html(
             return Status::ZMARK_ERR_INVALID;
         }
     };
-    options.options.raw_html(policy);
+    options.options.set_raw_html(policy);
     Status::ZMARK_OK
 }
 
@@ -359,7 +385,7 @@ pub unsafe extern "C" fn zmark_options_set_max_nesting(
         set_error(err, err_cap, "options handle is null");
         return Status::ZMARK_ERR_NULL;
     };
-    options.options.max_nesting(depth);
+    options.options.set_max_nesting(depth);
     Status::ZMARK_OK
 }
 
@@ -383,7 +409,7 @@ pub unsafe extern "C" fn zmark_options_set_max_input_bytes(
         set_error(err, err_cap, "options handle is null");
         return Status::ZMARK_ERR_NULL;
     };
-    options.options.max_input_bytes(bytes);
+    options.options.set_max_input_bytes(bytes);
     Status::ZMARK_OK
 }
 
@@ -407,7 +433,7 @@ pub unsafe extern "C" fn zmark_options_set_max_highlight_bytes(
         set_error(err, err_cap, "options handle is null");
         return Status::ZMARK_ERR_NULL;
     };
-    options.options.max_highlight_bytes(bytes);
+    options.options.set_max_highlight_bytes(bytes);
     Status::ZMARK_OK
 }
 
@@ -458,32 +484,24 @@ pub unsafe extern "C" fn zmark_options_enable_builtin(
         set_error(err, err_cap, "options handle is null");
         return Status::ZMARK_ERR_NULL;
     };
-    let name_bytes: &[u8] = if name_len == 0 {
-        &[]
-    } else if name.is_null() {
-        set_error(err, err_cap, "extension name pointer is null");
-        return Status::ZMARK_ERR_NULL;
-    } else {
-        // SAFETY: the caller promises `name_len` readable bytes for the
-        // duration of the call.
-        unsafe { std::slice::from_raw_parts(name.cast::<u8>(), name_len) }
+    let name_str = match unsafe { read_text(name, name_len, "extension name") } {
+        Ok(text) => text,
+        Err((status, message)) => {
+            set_error(err, err_cap, &message);
+            return status;
+        }
     };
-    let Ok(name_str) = std::str::from_utf8(name_bytes) else {
-        set_error(err, err_cap, "extension name is not valid UTF-8");
-        return Status::ZMARK_ERR_UTF8;
-    };
-    let Some(added) = builtin_by_name(name_str) else {
-        set_error(err, err_cap, &unknown_builtin_message());
-        return Status::ZMARK_ERR_UNKNOWN_EXT;
-    };
-    for extension in added {
-        // Idempotent: a name registered twice would run its hooks
-        // twice, and no combination of these names should do that.
-        if options.options.by_name(extension.name()).is_none() {
-            options.options.extension(extension);
+    match options.options.try_enable_builtin(name_str) {
+        Ok(()) => Status::ZMARK_OK,
+        Err(safe::BuiltinEnableError::Unknown) => {
+            set_error(err, err_cap, &unknown_builtin_message());
+            Status::ZMARK_ERR_UNKNOWN_EXT
+        }
+        Err(safe::BuiltinEnableError::Conflict(message)) => {
+            set_error(err, err_cap, &message);
+            Status::ZMARK_ERR_INVALID
         }
     }
-    Status::ZMARK_OK
 }
 
 /// Enables built-in syntax highlighting for fenced code blocks in HTML
@@ -510,9 +528,7 @@ pub unsafe extern "C" fn zmark_options_enable_highlighting(
     };
     #[cfg(feature = "highlight")]
     {
-        options
-            .options
-            .highlighter(std::sync::Arc::new(SAFE_HIGHLIGHTER));
+        options.options.enable_highlighting();
         Status::ZMARK_OK
     }
     #[cfg(not(feature = "highlight"))]
@@ -578,19 +594,22 @@ pub unsafe extern "C" fn zmark_options_enable_host(
             return Status::ZMARK_ERR_INVALID;
         }
     };
-    let duplicate = options.options.by_name(extension.name()).is_some();
-    if duplicate {
-        set_error(
-            err,
-            err_cap,
-            &format!("host extension {} is already registered", extension.name()),
-        );
+    if let Err(error) = options.options.check_host_registration(&extension) {
+        let message = match &error {
+            host::HostError::Duplicate { name } => {
+                format!("host extension {name} is already registered")
+            }
+            _ => error.to_string(),
+        };
+        set_error(err, err_cap, &message);
         // A refusal leaves the context with the host, as a validation
         // failure does: dropping the built extension must not free it.
         extension.release_ctx();
         return Status::ZMARK_ERR_INVALID;
     }
-    options.options.extension(Arc::new(extension));
+    options
+        .options
+        .register_custom_extension(Arc::new(extension));
     Status::ZMARK_OK
 }
 
@@ -646,11 +665,9 @@ pub unsafe extern "C" fn zmark_options_enable_package(
     };
     // The loader parses text the host may not trust: a panic there is
     // an engine bug, caught here and reported, never unwound into C.
-    // The registration runs on a copy so a failure changes nothing.
-    let mut safe_options = safe::Options {
-        inner: options.options.clone(),
-        session: safe::SessionSlot::default(),
-    };
+    // The registration runs on a copy so a failure changes nothing,
+    // and keeps the accumulated conflict metadata on success.
+    let mut safe_options = options.options.clone();
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         safe_options
             .enable_package(manifest, spec)
@@ -659,7 +676,7 @@ pub unsafe extern "C" fn zmark_options_enable_package(
     }));
     match outcome {
         Ok(Ok(())) => {
-            options.options = safe_options.inner;
+            options.options = safe_options;
             Status::ZMARK_OK
         }
         Ok(Err(message)) => {
@@ -734,7 +751,8 @@ pub unsafe extern "C" fn zmark_options_set_option(
 
 #[cfg(feature = "c-abi")]
 /// Reads `len` bytes at `data` as UTF-8 text, naming `what` in the
-/// error: null with a length is `ZMARK_ERR_NULL`, invalid UTF-8 is
+/// error: null with a length is `ZMARK_ERR_NULL`, a length past
+/// `isize::MAX` is `ZMARK_ERR_INVALID`, and invalid UTF-8 is
 /// `ZMARK_ERR_UTF8`.
 ///
 /// # Safety
@@ -750,6 +768,12 @@ unsafe fn read_text<'a>(
     }
     if data.is_null() {
         return Err((Status::ZMARK_ERR_NULL, format!("{what} pointer is null")));
+    }
+    if len > isize::MAX as usize {
+        return Err((
+            Status::ZMARK_ERR_INVALID,
+            format!("{what} length exceeds maximum addressable size"),
+        ));
     }
     // SAFETY: the caller's contract.
     let bytes = unsafe { std::slice::from_raw_parts(data.cast::<u8>(), len) };
@@ -803,7 +827,7 @@ pub unsafe extern "C" fn zmark_parse(
         &PLAIN
     } else {
         // SAFETY: non-null, from zmark_options_create, still live.
-        unsafe { &(*options).options }
+        unsafe { &(*options).options.inner }
     };
     build_handle(source, options_ref, err, err_cap)
 }
@@ -896,8 +920,8 @@ fn build_handle(
 /// a second one. The changed spans, read with
 /// `zmark_document_spans`, are byte ranges of the new source that were
 /// reparsed or whose spans moved, for a renderer patching its output; a
-/// full-parse fallback reports the whole source and identical sources
-/// report nothing.
+/// full-parse fallback reports the whole source, and identical sources
+/// report nothing when no full-parse fallback applies.
 ///
 /// On failure null is returned, the error buffer explains why, and
 /// nothing was consumed: `previous` stays live and may be updated
@@ -935,9 +959,11 @@ pub unsafe extern "C" fn zmark_update(
 /// keeps its options; its changed spans, read with
 /// `zmark_document_spans`, become this update's.
 ///
-/// The update replaces what the handle held, so every list read from it
-/// before the call (problems, changed spans) is invalid afterwards; read
-/// them again. Strings it returned are the caller's and stay valid.
+/// The update replaces what the handle held, so every pointer and list
+/// read from it before the call (problem lists, problem messages,
+/// changed spans) is invalid afterwards, even if the call fails after
+/// validating its input; read them again. Strings it returned are the
+/// caller's and stay valid.
 ///
 /// On failure the error buffer explains why and the document keeps its
 /// source: a source over the limit is refused before anything changes,
@@ -1067,7 +1093,7 @@ pub unsafe extern "C" fn zmark_document_html(
     // The render goes through the safe wrapper; the handle's owned
     // document keeps its input alive for the erased borrows.
     match document.owned.render_html() {
-        Ok(html) => write_string(html, out, err, err_cap),
+        Ok(html) => write_string(&html, out, err, err_cap),
         Err(panic) => {
             set_error(err, err_cap, &panic.message);
             Status::ZMARK_ERR_PANIC
@@ -1081,8 +1107,9 @@ pub unsafe extern "C" fn zmark_document_html(
 /// Errors a host extension hook or a host highlighter latched while
 /// rendering follow the parse problems, so read the list after the
 /// render to see them. The list borrows from the document; it stays
-/// valid until `zmark_document_free`, even after a later call returns
-/// a longer list. An empty list means no problems, not a null pointer.
+/// valid until `zmark_update_in_place` or `zmark_document_free`, even
+/// after a later `zmark_document_problems` call returns a longer list.
+/// An empty list means no problems, not a null pointer.
 ///
 /// # Safety
 /// `document` must be a live handle from `zmark_parse`; `out` must be
@@ -1138,9 +1165,10 @@ pub unsafe extern "C" fn zmark_document_problems(
 /// coordinates, in source order.
 ///
 /// The list borrows from the document; it stays valid until
-/// `zmark_document_free`. An empty list means the update found the
-/// sources identical — not a null pointer. A document from
-/// `zmark_parse` reports an empty list.
+/// `zmark_update_in_place` or `zmark_document_free`. An empty list
+/// means the update found the sources identical without falling back
+/// to a full parse — not a null pointer. A document from `zmark_parse`
+/// reports an empty list.
 ///
 /// # Safety
 /// `document` must be a live handle from `zmark_parse` or
@@ -1233,10 +1261,10 @@ pub unsafe extern "C" fn zmark_render_html(
     } else {
         // SAFETY: non-null, from zmark_options_create, still live.
         let handle = unsafe { &*options };
-        (&handle.options, Some(&handle.session))
+        (&handle.options.inner, Some(&handle.options.session))
     };
     match safe::html_once(source, options_ref, session) {
-        Ok(html) => write_string(html, out, err, err_cap),
+        Ok(html) => write_string(&html, out, err, err_cap),
         Err(error) => {
             set_error(err, err_cap, &parse_error_message(&error));
             match error {
@@ -1285,7 +1313,7 @@ pub unsafe extern "C" fn zmark_document_render(
         }
     };
     match document.owned.render(format, pretty) {
-        Ok(text) => write_string(text, out, err, err_cap),
+        Ok(text) => write_string(&text, out, err, err_cap),
         Err(panic) => {
             set_error(err, err_cap, &panic.message);
             Status::ZMARK_ERR_PANIC
@@ -1334,7 +1362,7 @@ pub unsafe extern "C" fn zmark_render(
         &PLAIN
     } else {
         // SAFETY: non-null, from zmark_options_create, still live.
-        unsafe { &(*options).options }
+        unsafe { &(*options).options.inner }
     };
     let document = match safe::OwnedDocument::parse_inner(source, options_ref) {
         Ok(document) => document,
@@ -1347,7 +1375,7 @@ pub unsafe extern "C" fn zmark_render(
         }
     };
     match document.render(format, pretty) {
-        Ok(text) => write_string(text, out, err, err_cap),
+        Ok(text) => write_string(&text, out, err, err_cap),
         Err(panic) => {
             set_error(err, err_cap, &panic.message);
             Status::ZMARK_ERR_PANIC
@@ -1413,7 +1441,7 @@ pub unsafe extern "C" fn zmark_options_set_highlighter(
     // SAFETY: the caller's contract, passed through.
     match unsafe { highlighter::HostHighlighter::from_c(&highlighter) } {
         Ok(built) => {
-            options.options.highlighter(Arc::new(built));
+            options.options.inner.highlighter(Arc::new(built));
             Status::ZMARK_OK
         }
         Err(message) => {
@@ -1436,10 +1464,19 @@ pub unsafe extern "C" fn zmark_string_free(value: ZMarkString) {
     if value.data.is_null() {
         return;
     }
-    // SAFETY: the pointer came from `CString::into_raw` in
-    // `ZMarkString::from_output` and has not been freed yet; the
-    // caller may have mutated the bytes but not the allocation.
-    drop(unsafe { CString::from_raw(value.data) });
+    // SAFETY: `value.data` came from `ZMarkString::from_output`, which
+    // allocated a `Box<[u8]>` holding `[len: [u8; PREFIX]][payload][0]`
+    // and returned `base.add(PREFIX)`. Stepping back by `PREFIX` stays
+    // in the same allocation and recovers the original length, even if
+    // the caller wrote interior NULs or mutated `value.len`.
+    unsafe {
+        let base = value.data.cast::<u8>().sub(ZMarkString::PREFIX);
+        let mut len_bytes = [0u8; ZMarkString::PREFIX];
+        ptr::copy_nonoverlapping(base, len_bytes.as_mut_ptr(), ZMarkString::PREFIX);
+        let orig_len = usize::from_ne_bytes(len_bytes);
+        let total = ZMarkString::PREFIX + orig_len + 1;
+        drop(Box::from_raw(ptr::slice_from_raw_parts_mut(base, total)));
+    }
 }
 
 #[cfg(feature = "c-abi")]
@@ -1447,7 +1484,8 @@ pub unsafe extern "C" fn zmark_string_free(value: ZMarkString) {
 /// or the status code that explains the rejection (with the error
 /// buffer already filled).
 ///
-/// Returns `Err` when the pointer is null or the bytes are not UTF-8.
+/// Returns `Err` when the pointer is null, `len > isize::MAX`, or the
+/// bytes are not UTF-8.
 fn validate_input(
     data: *const c_char,
     len: usize,
@@ -1461,6 +1499,14 @@ fn validate_input(
         }
         set_error(err, err_cap, "input pointer is null");
         return Err(Status::ZMARK_ERR_NULL);
+    }
+    if len > isize::MAX as usize {
+        set_error(
+            err,
+            err_cap,
+            "input length exceeds maximum addressable size",
+        );
+        return Err(Status::ZMARK_ERR_TOO_LARGE);
     }
     // SAFETY: the caller promises `len` readable bytes for the duration
     // of the call.
@@ -1514,7 +1560,7 @@ fn set_error(err: *mut c_char, err_cap: usize, message: &str) {
 #[cfg(feature = "c-abi")]
 /// Wraps output into a [`ZMarkString`] and stores it through `out`,
 /// or reports why that failed.
-fn write_string(html: String, out: *mut ZMarkString, err: *mut c_char, err_cap: usize) -> Status {
+fn write_string(html: &str, out: *mut ZMarkString, err: *mut c_char, err_cap: usize) -> Status {
     match ZMarkString::from_output(html) {
         Ok(value) => {
             // SAFETY: every caller checked `out` non-null and writable
@@ -1716,7 +1762,8 @@ pub mod safe {
 
     impl std::error::Error for PackageError {}
 
-    /// An extension name no built-in answers to.
+    /// An extension name no built-in answers to, or a built-in that
+    /// conflicts with an already-registered extension.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct UnknownBuiltin {
         /// The name that was rejected.
@@ -1725,6 +1772,15 @@ pub mod safe {
 
     impl std::fmt::Display for UnknownBuiltin {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            if zmark_ext::BUILTIN_NAMES.contains(&self.name.as_str())
+                || matches!(self.name.as_str(), "gfm" | "all")
+            {
+                return write!(
+                    f,
+                    "built-in extension `{}` conflicts with an already-registered extension",
+                    self.name
+                );
+            }
             write!(
                 f,
                 "unknown extension `{}`; valid names: {}",
@@ -1735,6 +1791,16 @@ pub mod safe {
     }
 
     impl std::error::Error for UnknownBuiltin {}
+
+    /// Why enabling a built-in failed: either the name is unknown, or
+    /// it conflicts with an extension already registered.
+    pub(crate) enum BuiltinEnableError {
+        Unknown,
+        #[cfg(feature = "c-abi")]
+        Conflict(String),
+        #[cfg(not(feature = "c-abi"))]
+        Conflict,
+    }
 
     /// One problem the parse noticed, with its source span.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1760,6 +1826,20 @@ pub mod safe {
         pub(crate) inner: CoreOptions,
         /// The one-call HTML path's working storage (decision 0085).
         pub(crate) session: SessionSlot,
+        /// Bitmask of single built-in extensions enabled via
+        /// `enable_builtin`, indexed by position in
+        /// `zmark_ext::BUILTIN_NAMES`. Distinguishes idempotent
+        /// re-enabling of a built-in from colliding with a package or
+        /// host extension that registered the same name first.
+        enabled_builtins: u16,
+        /// Whether any host or package extension has been registered.
+        /// Lets built-in-only builds (such as the HTML Wasm module) skip
+        /// cross-extension conflict machinery cleanly.
+        has_custom: bool,
+        /// `(owner, target)` pairs declared in `conflicts` by loaded
+        /// packages, so later registrations are checked symmetrically.
+        #[cfg(feature = "packages")]
+        package_conflicts: Vec<(String, String)>,
     }
 
     /// The largest source the one-call HTML path converts in its
@@ -1824,20 +1904,50 @@ pub mod safe {
             });
         // With no extensions the conversion renders straight from the
         // inline scan (decision 0088); the source fits the limit, so
-        // neither call refuses it.
+        // neither call refuses it. Use `options.for_call()` so stateful
+        // host extensions and highlighters get per-call instances and
+        // never race on shared error latches across concurrent calls.
+        let call = options.for_call();
         let rendered = catch_unwind(AssertUnwindSafe(|| match session {
-            Some(mut session) => session.to_html(source, options).map(str::to_owned),
-            None => zmark_core::to_html(source, options),
+            Some(mut session) => session.to_html(source, &call).map(str::to_owned),
+            None => zmark_core::to_html(source, &call),
         }));
         // The call returns no problems, so errors the hooks latched go
         // with it, as they went with the document that held them.
-        discard_extension_errors(options);
+        discard_extension_errors(&call);
         match rendered {
             Ok(html) => html.map_err(ParseError::TooLarge),
             Err(panic) => Err(ParseError::Panic(PanicReport {
                 message: panic_message(&panic),
             })),
         }
+    }
+
+    fn builtin_bit(name: &str) -> u16 {
+        zmark_ext::BUILTIN_NAMES
+            .iter()
+            .position(|&entry| entry == name)
+            .and_then(|index| u32::try_from(index).ok())
+            .and_then(|shift| 1u16.checked_shl(shift))
+            .unwrap_or(0)
+    }
+
+    #[cfg(any(feature = "c-abi", feature = "packages"))]
+    #[inline(never)]
+    fn duplicate_name_msg(name: &str) -> String {
+        format!("extension: the name \"{name}\" is already registered")
+    }
+
+    #[cfg(any(feature = "c-abi", feature = "packages"))]
+    #[inline(never)]
+    fn conflict_msg(owner: &str, other: &str) -> String {
+        format!("extension \"{owner}\" conflicts with the registered extension \"{other}\"")
+    }
+
+    #[cfg(any(feature = "c-abi", feature = "packages"))]
+    #[inline(never)]
+    fn taken_kind_msg(kind: &str) -> String {
+        format!("kinds: \"{kind}\" is already declared by a registered extension")
     }
 
     impl Options {
@@ -1847,7 +1957,108 @@ pub mod safe {
             Self {
                 inner: CoreOptions::new(),
                 session: SessionSlot::default(),
+                enabled_builtins: 0,
+                has_custom: false,
+                #[cfg(feature = "packages")]
+                package_conflicts: Vec::new(),
             }
+        }
+
+        #[cfg_attr(not(feature = "packages"), allow(clippy::unused_self))]
+        fn conflicting_package(&self, name: &str) -> Option<&str> {
+            #[cfg(feature = "packages")]
+            {
+                self.package_conflicts
+                    .iter()
+                    .find(|(_, target)| target == name)
+                    .map(|(owner, _)| owner.as_str())
+            }
+            #[cfg(not(feature = "packages"))]
+            {
+                let _ = name;
+                None
+            }
+        }
+
+        fn has_kind(&self, kind: &str) -> bool {
+            self.inner
+                .extensions()
+                .iter()
+                .any(|ext| ext.kinds().iter().any(|decl| decl.kind == kind))
+        }
+
+        #[cfg(feature = "c-abi")]
+        #[inline(never)]
+        fn check_builtin_conflicts(&self, added: &[Arc<dyn Extension>]) -> Result<(), String> {
+            for extension in added {
+                let ext_name = extension.name();
+                let bit = builtin_bit(ext_name);
+                if bit != 0 && (self.enabled_builtins & bit) != 0 {
+                    continue;
+                }
+                if self.inner.by_name(ext_name).is_some() {
+                    return Err(duplicate_name_msg(ext_name));
+                }
+                if let Some(owner) = self.conflicting_package(ext_name) {
+                    return Err(conflict_msg(owner, ext_name));
+                }
+                for decl in extension.kinds() {
+                    if self.has_kind(&decl.kind) {
+                        return Err(taken_kind_msg(&decl.kind));
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        #[cfg(not(feature = "c-abi"))]
+        #[inline(never)]
+        fn check_builtin_conflicts(&self, added: &[Arc<dyn Extension>]) -> Result<(), ()> {
+            for extension in added {
+                let ext_name = extension.name();
+                let bit = builtin_bit(ext_name);
+                if bit != 0 && (self.enabled_builtins & bit) != 0 {
+                    continue;
+                }
+                if self.inner.by_name(ext_name).is_some()
+                    || self.conflicting_package(ext_name).is_some()
+                    || extension
+                        .kinds()
+                        .iter()
+                        .any(|decl| self.has_kind(&decl.kind))
+                {
+                    return Err(());
+                }
+            }
+            Ok(())
+        }
+
+        pub(crate) fn try_enable_builtin(&mut self, name: &str) -> Result<(), BuiltinEnableError> {
+            let Some(added) = super::builtin_by_name(name) else {
+                return Err(BuiltinEnableError::Unknown);
+            };
+            // Validate the whole bundle atomically before mutating `self.inner`
+            // whenever any non-builtin extension is registered.
+            if self.has_custom {
+                if let Err(err) = self.check_builtin_conflicts(&added) {
+                    #[cfg(feature = "c-abi")]
+                    return Err(BuiltinEnableError::Conflict(err));
+                    #[cfg(not(feature = "c-abi"))]
+                    {
+                        let () = err;
+                        return Err(BuiltinEnableError::Conflict);
+                    }
+                }
+            }
+            for extension in added {
+                let bit = builtin_bit(extension.name());
+                if bit != 0 && (self.enabled_builtins & bit) != 0 {
+                    continue;
+                }
+                self.inner.extension(extension);
+                self.enabled_builtins |= bit;
+            }
+            Ok(())
         }
 
         /// Registers a built-in extension by name. Idempotent: a name
@@ -1856,19 +2067,46 @@ pub mod safe {
         /// inserts its members in the engine's canonical order.
         ///
         /// # Errors
-        /// [`UnknownBuiltin`] when no built-in answers to `name`.
+        /// [`UnknownBuiltin`] when no built-in answers to `name`, or
+        /// when enabling it conflicts with an already-registered
+        /// extension.
         pub fn enable_builtin(&mut self, name: &str) -> Result<(), UnknownBuiltin> {
-            let Some(added) = super::builtin_by_name(name) else {
-                return Err(UnknownBuiltin {
+            match self.try_enable_builtin(name) {
+                Ok(()) => Ok(()),
+                Err(_) => Err(UnknownBuiltin {
                     name: name.to_string(),
+                }),
+            }
+        }
+
+        pub(crate) fn check_host_registration(
+            &self,
+            extension: &dyn Extension,
+        ) -> Result<(), HostError> {
+            let name = extension.name().to_string();
+            if self.inner.by_name(&name).is_some() {
+                return Err(HostError::Duplicate { name });
+            }
+            if let Some(owner) = self.conflicting_package(&name) {
+                return Err(HostError::Name {
+                    reason: format!("conflicts with the registered extension \"{owner}\""),
                 });
-            };
-            for extension in added {
-                if self.inner.by_name(extension.name()).is_none() {
-                    self.inner.extension(extension);
+            }
+            for decl in extension.kinds() {
+                if self.has_kind(&decl.kind) {
+                    return Err(HostError::Kind {
+                        name: decl.kind,
+                        reason: "already declared by a registered extension".to_string(),
+                    });
                 }
             }
             Ok(())
+        }
+
+        #[cfg(feature = "c-abi")]
+        pub(crate) fn register_custom_extension(&mut self, extension: Arc<dyn Extension>) {
+            self.has_custom = true;
+            self.inner.extension(extension);
         }
 
         /// Registers a host extension (tier 3) the caller built with
@@ -1880,15 +2118,14 @@ pub mod safe {
         /// # Errors
         /// [`HostError::Duplicate`] when an extension with the same
         /// name — a built-in or another host extension — is already
-        /// registered.
+        /// registered, or another [`HostError`] when it conflicts with
+        /// a registered extension's name, conflicts list, or kinds.
         pub fn enable_host(
             &mut self,
             extension: Arc<dyn Extension>,
         ) -> Result<&mut Self, HostError> {
-            let name = extension.name().to_string();
-            if self.inner.by_name(&name).is_some() {
-                return Err(HostError::Duplicate { name });
-            }
+            self.check_host_registration(extension.as_ref())?;
+            self.has_custom = true;
             self.inner.extension(extension);
             Ok(self)
         }
@@ -1919,44 +2156,38 @@ pub mod safe {
             let declared = &package.manifest().extension;
             if self.inner.by_name(&declared.name).is_some() {
                 return Err(PackageError {
-                    message: format!(
-                        "extension: the name \"{}\" is already registered",
-                        declared.name
-                    ),
+                    message: duplicate_name_msg(&declared.name),
                 });
             }
-            if let Some(conflict) = declared
-                .conflicts
-                .iter()
-                .find(|conflict| self.inner.by_name(conflict).is_some())
-            {
+            if let Some(conflict) = declared.conflicts.iter().find(|conflict| {
+                **conflict != declared.name && self.inner.by_name(conflict).is_some()
+            }) {
                 return Err(PackageError {
-                    message: format!(
-                        "extension \"{}\" conflicts with the registered extension \"{conflict}\"",
-                        declared.name
-                    ),
+                    message: conflict_msg(&declared.name, conflict),
                 });
             }
-            let registered: Vec<String> = self
-                .inner
-                .extensions()
-                .iter()
-                .flat_map(|extension| extension.kinds())
-                .map(|decl| decl.kind)
-                .collect();
-            if let Some(kind) = package
+            if let Some(owner) = self.conflicting_package(&declared.name) {
+                return Err(PackageError {
+                    message: conflict_msg(owner, &declared.name),
+                });
+            }
+            if let Some(entry) = package
                 .manifest()
                 .kinds
                 .iter()
-                .find(|entry| registered.contains(&entry.kind))
+                .find(|entry| self.has_kind(&entry.kind))
             {
                 return Err(PackageError {
-                    message: format!(
-                        "kinds: \"{}\" is already declared by a registered extension",
-                        kind.kind
-                    ),
+                    message: taken_kind_msg(&entry.kind),
                 });
             }
+            for conflict in &declared.conflicts {
+                if *conflict != declared.name {
+                    self.package_conflicts
+                        .push((declared.name.clone(), conflict.clone()));
+                }
+            }
+            self.has_custom = true;
             self.inner.extension(Arc::clone(package.extension()));
             Ok(self)
         }
@@ -2030,6 +2261,10 @@ pub mod safe {
             Self {
                 inner: CoreOptions::safe(),
                 session: SessionSlot::default(),
+                enabled_builtins: 0,
+                has_custom: false,
+                #[cfg(feature = "packages")]
+                package_conflicts: Vec::new(),
             }
         }
 
@@ -2143,7 +2378,35 @@ pub mod safe {
     #[must_use]
     pub fn utf16_offsets(source: &str, offsets: &[usize]) -> Vec<usize> {
         let mut order: Vec<usize> = (0..offsets.len()).collect();
-        order.sort_by_key(|&index| offsets[index]);
+        // In-place O(n log n) heapsort by `(offsets[i], i)`: avoids
+        // pulling `slice::sort`'s generic quicksort into wasm.
+        let key = |index: usize| (offsets[index], index);
+        let sift = |slice: &mut [usize], mut root: usize, len: usize| {
+            loop {
+                let left = root * 2 + 1;
+                if left >= len {
+                    break;
+                }
+                let mut best = left;
+                let right = left + 1;
+                if right < len && key(slice[right]) > key(slice[left]) {
+                    best = right;
+                }
+                if key(slice[root]) >= key(slice[best]) {
+                    break;
+                }
+                slice.swap(root, best);
+                root = best;
+            }
+        };
+        let len = order.len();
+        for start in (0..len / 2).rev() {
+            sift(&mut order, start, len);
+        }
+        for end in (1..len).rev() {
+            order.swap(0, end);
+            sift(&mut order, 0, end);
+        }
         let mut out = vec![0; offsets.len()];
         let mut chars = source.char_indices().peekable();
         let mut units = 0;
@@ -2188,10 +2451,22 @@ pub mod safe {
         input: Arc<str>,
         /// The registration the document was parsed with.
         options: CoreOptions,
-        /// Errors the extensions latched, drained after the parse and
-        /// after each render; [`problems`](Self::problems) appends
-        /// them so every binding sees a failed hook without new API.
+        /// Errors the extensions latched during parsing/updating (the
+        /// first `parse_error_count` entries) followed by errors
+        /// latched during rendering; [`problems`](Self::problems)
+        /// appends all of them so every binding sees a failed hook
+        /// without new API, while incremental updates keep only the
+        /// parse-time prefix.
         extension_errors: Mutex<Vec<String>>,
+        /// How many leading entries of `extension_errors` came from
+        /// parsing/updating rather than rendering.
+        #[cfg(feature = "incremental")]
+        parse_error_count: usize,
+    }
+
+    #[cfg(feature = "incremental")]
+    fn is_full_span(spans: &[zmark_core::span::Span], len: usize) -> bool {
+        spans.len() == 1 && spans[0].start == 0 && spans[0].end == len
     }
 
     /// A value whose borrows may point at memory that is freed while
@@ -2313,12 +2588,44 @@ pub mod safe {
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
             let mut extension_errors = Vec::new();
             drain_extension_errors(&call, &mut extension_errors);
+            #[cfg(feature = "incremental")]
+            let parse_error_count = extension_errors.len();
             Ok(Self {
                 document: Held::new(document),
                 input,
                 options: options.clone(),
                 extension_errors: Mutex::new(extension_errors),
+                #[cfg(feature = "incremental")]
+                parse_error_count,
             })
+        }
+
+        #[cfg(feature = "incremental")]
+        fn replace_with_full_parse(
+            &mut self,
+            new_source: &str,
+        ) -> Result<Vec<zmark_core::span::Span>, ParseError> {
+            match Self::parse_inner(new_source, &self.options) {
+                Ok(fresh) => {
+                    let full = zmark_core::span::Span::new(0, fresh.input.len());
+                    self.document = fresh.document;
+                    self.input = fresh.input;
+                    self.parse_error_count = fresh.parse_error_count;
+                    *self
+                        .extension_errors
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = fresh
+                        .extension_errors
+                        .into_inner()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    Ok(vec![full])
+                }
+                Err(ParseError::Panic(report)) => {
+                    self.recover();
+                    Err(ParseError::Panic(report))
+                }
+                Err(other) => Err(other),
+            }
         }
 
         #[cfg(feature = "incremental")]
@@ -2333,8 +2640,9 @@ pub mod safe {
         /// document can be dropped at any time. The spans
         /// list reports, in new-source coordinates, the byte ranges
         /// that were reparsed or whose spans moved; a full-parse
-        /// fallback reports the whole source, and identical sources
-        /// report nothing.
+        /// fallback reports the whole source (including when the
+        /// source is unchanged); otherwise, identical sources report
+        /// nothing.
         ///
         /// # Errors
         /// [`ParseError::TooLarge`] when the new source is over the
@@ -2342,6 +2650,18 @@ pub mod safe {
         /// panicked — always a bug.
         pub fn update(&self, new_source: &str) -> Result<Updated, ParseError> {
             check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
+            let identical = new_source == &*self.input;
+            // If the previous parse had a latched extension error and
+            // the source changed, its reused blocks may be partially
+            // transformed or hold errors outside the edit window; take
+            // a fresh full parse so the result matches `parse(new_source)`.
+            if !identical && self.parse_error_count > 0 {
+                let owned = Self::parse_inner(new_source, &self.options)?;
+                return Ok(Updated {
+                    spans: vec![zmark_core::span::Span::new(0, owned.input.len())],
+                    owned,
+                });
+            }
             // The new document borrows only the source it is updated
             // to (the editor's signature says so), so that source goes
             // into the allocation the new handle owns first.
@@ -2359,6 +2679,26 @@ pub mod safe {
                     }));
                 }
             };
+            let mut extension_errors = Vec::new();
+            drain_extension_errors(&call, &mut extension_errors);
+            if identical && spans.is_empty() {
+                let kept = self
+                    .extension_errors
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                extension_errors.extend_from_slice(&kept[..self.parse_error_count]);
+            } else if !extension_errors.is_empty() && !is_full_span(&spans, input.len()) {
+                // Defensive fallback if an incremental update latched an
+                // extension error without taking a full parse.
+                drop(document);
+                drop(call);
+                let owned = Self::parse_inner(new_source, &self.options)?;
+                return Ok(Updated {
+                    spans: vec![zmark_core::span::Span::new(0, owned.input.len())],
+                    owned,
+                });
+            }
+            let parse_error_count = extension_errors.len();
             // SAFETY: the new document borrows only `input`'s heap
             // allocation (`Editor::update` returns a document tied to
             // the new source alone, decision 0068), which the handle
@@ -2367,14 +2707,13 @@ pub mod safe {
             // (decision 0028).
             let document: Document<'static> =
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
-            let mut extension_errors = Vec::new();
-            drain_extension_errors(&call, &mut extension_errors);
             Ok(Updated {
                 owned: Self {
                     document: Held::new(document),
                     input,
                     options: self.options.clone(),
                     extension_errors: Mutex::new(extension_errors),
+                    parse_error_count,
                 },
                 spans,
             })
@@ -2403,6 +2742,10 @@ pub mod safe {
             new_source: &str,
         ) -> Result<Vec<zmark_core::span::Span>, ParseError> {
             check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
+            let identical = new_source == &*self.input;
+            if !identical && self.parse_error_count > 0 {
+                return self.replace_with_full_parse(new_source);
+            }
             let input: Arc<str> = Arc::from(new_source);
             // The update consumes the document; an empty parse of a
             // static string holds its place meanwhile.
@@ -2424,6 +2767,19 @@ pub mod safe {
                     return Err(ParseError::Panic(report));
                 }
             };
+            let mut extension_errors = Vec::new();
+            drain_extension_errors(&call, &mut extension_errors);
+            drop(call);
+            if identical && spans.is_empty() {
+                let existing = self
+                    .extension_errors
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                extension_errors.extend_from_slice(&existing[..self.parse_error_count]);
+            } else if !extension_errors.is_empty() && !is_full_span(&spans, input.len()) {
+                drop(document);
+                return self.replace_with_full_parse(new_source);
+            }
             // SAFETY: as in `update`: the new document borrows only
             // `input`'s heap allocation, which goes into `self.input`
             // right after the document goes into `self.document`, and
@@ -2435,9 +2791,7 @@ pub mod safe {
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
             *self.document = document;
             self.input = input;
-            let mut extension_errors = Vec::new();
-            drain_extension_errors(&call, &mut extension_errors);
-            drop(call);
+            self.parse_error_count = extension_errors.len();
             *self
                 .extension_errors
                 .get_mut()
@@ -2469,6 +2823,7 @@ pub mod safe {
                 self.input = Arc::from("");
             }
             drop(call);
+            self.parse_error_count = extension_errors.len();
             *self
                 .extension_errors
                 .get_mut()

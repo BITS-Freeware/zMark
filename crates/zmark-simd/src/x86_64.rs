@@ -1,4 +1,5 @@
-//! SSE2, which every x86-64 processor has, and SSSE3, found at run
+//! SSE2 on little-endian x86-64 (guarded by `target_feature = "sse2"`
+//! and `target_endian = "little"` in `lib.rs`), and SSSE3, found at run
 //! time, for sets.
 
 use core::arch::x86_64::{

@@ -8,14 +8,16 @@ use std::sync::Arc;
 
 use zmark_core::extension::{
     BlockContinueCtx, BlockStartCtx, CloseCtx, ContinueOutcome, ExtNode, Extension, Incremental,
-    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl, RenderedChild, TreeCtx,
+    InlineBracketCtx, InlineTriggerCtx, KindDecl, LookCtx, OptionDecl, OptionValue, Options,
+    RenderedChild, TreeCtx,
 };
 
 use crate::types::{Behavior, Manifest};
 
-/// One loaded extension manifest compiled onto the extension API.
-#[doc(hidden)]
-pub struct Compiled {
+/// Immutable compiled state shared across per-render instances of one
+/// declarative extension so `render_instance_with_options` only bumps an
+/// `Arc` instead of cloning the manifest and compiled tiers.
+struct CompiledShared {
     manifest: Manifest,
     inline: crate::decl_inline::InlineTier,
     block: crate::decl_block::BlockTier,
@@ -26,6 +28,15 @@ pub struct Compiled {
     inline_kinds: Vec<String>,
     /// Every denied raw-HTML tag start, from the filter entries.
     denied_tags: Vec<String>,
+}
+
+/// One loaded extension manifest compiled onto the extension API.
+#[doc(hidden)]
+pub struct Compiled {
+    shared: Arc<CompiledShared>,
+    /// Render-time policy for container `info_html` templates, captured
+    /// once per render when any container declares `info_html`.
+    info_policy: Option<crate::decl_block::InfoRenderPolicy>,
 }
 
 /// Compiles a validated manifest into an extension object. The manifest
@@ -59,20 +70,23 @@ pub fn compile(manifest: Manifest) -> Arc<dyn Extension> {
         .flatten()
         .collect();
     Arc::new(Compiled {
-        inline: crate::decl_inline::InlineTier::from_manifest(&manifest),
-        block: crate::decl_block::BlockTier::from_manifest(&manifest),
-        post: crate::decl_block::PostTier::from_manifest(&manifest),
-        block_kinds,
-        inline_kinds,
-        denied_tags,
-        manifest,
+        shared: Arc::new(CompiledShared {
+            inline: crate::decl_inline::InlineTier::from_manifest(&manifest),
+            block: crate::decl_block::BlockTier::from_manifest(&manifest),
+            post: crate::decl_block::PostTier::from_manifest(&manifest),
+            block_kinds,
+            inline_kinds,
+            denied_tags,
+            manifest,
+        }),
+        info_policy: None,
     })
 }
 
 impl Compiled {
     /// The manifest this extension was compiled from.
     pub fn manifest(&self) -> &Manifest {
-        &self.manifest
+        &self.shared.manifest
     }
 }
 
@@ -120,64 +134,64 @@ pub fn incremental_class(manifest: &Manifest) -> Incremental {
 
 impl Extension for Compiled {
     fn name(&self) -> &str {
-        self.inline.name()
+        self.shared.inline.name()
     }
 
     fn option_decls(&self) -> Vec<OptionDecl> {
-        option_decls(&self.manifest)
+        option_decls(&self.shared.manifest)
     }
 
     fn incremental(&self) -> Incremental {
-        incremental_class(&self.manifest)
+        incremental_class(&self.shared.manifest)
     }
 
     fn kinds(&self) -> Vec<KindDecl> {
-        self.inline.kinds()
+        self.shared.inline.kinds()
     }
 
     fn inline_triggers(&self) -> &[u8] {
-        self.inline.inline_triggers()
+        self.shared.inline.inline_triggers()
     }
 
     fn inline_skip_bytes(&self) -> &[u8] {
-        self.inline.inline_skip_bytes()
+        self.shared.inline.inline_skip_bytes()
     }
 
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
-        self.inline.inline_trigger(ctx);
+        self.shared.inline.inline_trigger(ctx);
     }
 
     fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
-        self.inline.inline_bracket(ctx);
+        self.shared.inline.inline_bracket(ctx);
     }
 
     fn contains_blocks(&self) -> bool {
-        self.block.contains_blocks()
+        self.shared.block.contains_blocks()
     }
 
     fn block_start_looks(&self, ctx: &LookCtx<'_, '_>) -> bool {
-        self.block.block_start_looks(ctx)
+        self.shared.block.block_start_looks(ctx)
     }
 
     fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
-        self.block.try_start(ctx);
+        self.shared.block.try_start(ctx);
     }
 
     fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
-        self.block.try_continue(ctx)
+        self.shared.block.try_continue(ctx)
     }
 
     fn close(&self, state: &mut dyn std::any::Any, ctx: &mut CloseCtx<'_, '_>) {
-        self.block.close(state, ctx);
+        self.shared.block.close(state, ctx);
     }
 
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
-        self.inline.post_process(ctx);
-        self.post.post_process(ctx);
+        self.shared.inline.post_process(ctx);
+        self.shared.post.post_process(ctx);
     }
 
     fn filters_html(&self) -> bool {
-        !self.denied_tags.is_empty()
+        !self.shared.denied_tags.is_empty()
     }
 
     fn html_filter(&self, literal: &[u8]) -> bool {
@@ -185,17 +199,44 @@ impl Extension for Compiled {
         // name: one that merely starts like it is not denied.
         let name = tag_name(literal);
         !self
+            .shared
             .denied_tags
             .iter()
             .any(|deny| name.eq_ignore_ascii_case(deny.as_bytes()))
     }
 
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
-        if self.block_kinds.iter().any(|kind| node.kind == *kind) {
-            self.block.render(node, children, out);
-        } else if self.inline_kinds.iter().any(|kind| node.kind == *kind) {
-            self.inline.render(node, children, out);
+        if self
+            .shared
+            .block_kinds
+            .iter()
+            .any(|kind| node.kind == *kind)
+        {
+            self.shared
+                .block
+                .render_with_policy(node, children, out, self.info_policy.as_ref());
+        } else if self
+            .shared
+            .inline_kinds
+            .iter()
+            .any(|kind| node.kind == *kind)
+        {
+            self.shared.inline.render(node, children, out);
         }
+    }
+
+    fn render_instance_with_options(
+        &self,
+        _values: &[(String, OptionValue)],
+        options: &Options,
+    ) -> Option<Arc<dyn Extension>> {
+        if !self.shared.block.has_info_html() {
+            return None;
+        }
+        Some(Arc::new(Compiled {
+            shared: Arc::clone(&self.shared),
+            info_policy: Some(crate::decl_block::InfoRenderPolicy::from_options(options)),
+        }))
     }
 }
 

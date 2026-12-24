@@ -705,13 +705,50 @@ fn check_format_version(format: &str, span: Range<usize>) -> Result<(), LoadErro
 /// A well-formed SPDX expression: license identifiers joined by `AND`
 /// and `OR`, with `WITH` exceptions and parentheses for grouping.
 ///
-/// Which licenses the identifiers name is not checked.
+/// Which licenses the identifiers name is not checked. Parsed
+/// iteratively so arbitrarily nested parentheses use O(1) stack.
 fn is_spdx_expression(expr: &str) -> bool {
     let Ok(tokens) = tokenize_spdx(expr) else {
         return false;
     };
-    let mut pos = 0;
-    spdx_expr(&tokens, &mut pos) && pos == tokens.len()
+    let mut pos = 0usize;
+    let mut depth = 0usize;
+    let mut expect_term = true;
+    while pos < tokens.len() {
+        if expect_term {
+            match tokens[pos] {
+                SPDXToken::Open => {
+                    depth += 1;
+                    pos += 1;
+                }
+                SPDXToken::Ident(_) => {
+                    pos += match tokens.get(pos + 1..) {
+                        Some([SPDXToken::With, SPDXToken::Ident(_), ..]) => 3,
+                        Some([SPDXToken::With, ..]) => return false,
+                        _ => 1,
+                    };
+                    expect_term = false;
+                }
+                _ => return false,
+            }
+        } else {
+            match tokens[pos] {
+                SPDXToken::Close => {
+                    if depth == 0 {
+                        return false;
+                    }
+                    depth -= 1;
+                    pos += 1;
+                }
+                SPDXToken::And | SPDXToken::Or => {
+                    pos += 1;
+                    expect_term = true;
+                }
+                _ => return false,
+            }
+        }
+    }
+    !expect_term && depth == 0
 }
 
 /// One SPDX expression token.
@@ -751,54 +788,6 @@ fn tokenize_spdx(expr: &str) -> Result<Vec<SPDXToken>, ()> {
         rest = after.trim_start();
     }
     Ok(tokens)
-}
-
-/// SPDX grammar: `term ((AND | OR) term)*`.
-fn spdx_expr(tokens: &[SPDXToken], pos: &mut usize) -> bool {
-    if !spdx_term(tokens, pos) {
-        return false;
-    }
-    while *pos < tokens.len() {
-        match tokens[*pos] {
-            SPDXToken::And | SPDXToken::Or => {
-                *pos += 1;
-                if !spdx_term(tokens, pos) {
-                    return false;
-                }
-            }
-            SPDXToken::Close => break,
-            _ => return false,
-        }
-    }
-    true
-}
-
-/// SPDX grammar: `ident [WITH ident] | ( expr )`.
-fn spdx_term(tokens: &[SPDXToken], pos: &mut usize) -> bool {
-    match tokens.get(*pos) {
-        Some(SPDXToken::Open) => {
-            *pos += 1;
-            if !spdx_expr(tokens, pos) {
-                return false;
-            }
-            match tokens.get(*pos) {
-                Some(SPDXToken::Close) => {
-                    *pos += 1;
-                    true
-                }
-                _ => false,
-            }
-        }
-        Some(SPDXToken::Ident(_)) => {
-            *pos += match tokens.get(*pos + 1..) {
-                Some([SPDXToken::With, SPDXToken::Ident(_), ..]) => 3,
-                Some([SPDXToken::With, ..]) => return false,
-                _ => 1,
-            };
-            true
-        }
-        _ => false,
-    }
 }
 
 /// Check a render template: at most 1 KiB, and every `{..}` substitution
@@ -1378,7 +1367,15 @@ fn validate_behavior(
 
     // The deserialized struct groups entries by pattern; sort them back
     // into source order so the behavior list is in declaration order.
-    entries.sort_by_key(|e| e.span().start);
+    // Bounded by `MAX_BEHAVIOR_ENTRIES` above; stable insertion sort
+    // keeps code size tiny in wasm builds.
+    for i in 1..entries.len() {
+        let mut j = i;
+        while j > 0 && entries[j - 1].span().start > entries[j].span().start {
+            entries.swap(j - 1, j);
+            j -= 1;
+        }
+    }
 
     let kind_index: HashMap<&str, usize> = kinds
         .iter()

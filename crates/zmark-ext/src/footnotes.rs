@@ -88,8 +88,8 @@ struct RenderState {
     /// already wrote them at the same count writes none.
     written: u32,
     /// The referenced definitions, rendered at the end of the
-    /// document, with their first-reference numbers.
-    deferred: Vec<(i64, Item)>,
+    /// document, with their first-reference numbers and insertion order.
+    deferred: Vec<(i64, usize, Item)>,
     /// The definitions nested in a referenced or unreferenced one,
     /// which render only when the definition holding them does: each
     /// left a [`placeholder`] in its parent's HTML.
@@ -416,7 +416,10 @@ impl Extension for Footnotes {
             ctx.arena.set_kind(after, Node::Extension(ext.clone()));
         }
         for &(id, _) in &new.refs {
-            ctx.arena.clear_children(id);
+            let discarded = ctx.arena.take_children(id);
+            if !discarded.is_empty() {
+                ctx.arena.release_subtrees(&discarded);
+            }
         }
         true
     }
@@ -486,7 +489,8 @@ impl Extension for Footnotes {
                     // Referenced: at the end, in first-reference order.
                     Some(_) => {
                         let ix = attr_int(node, "ix").unwrap_or(0);
-                        state.deferred.push((ix, item));
+                        let seq = state.deferred.len();
+                        state.deferred.push((ix, seq, item));
                     }
                     // An orphan, or a definition nested in one: here.
                     None => self.write_item(&mut state, item, out),
@@ -539,13 +543,47 @@ impl Extension for Footnotes {
     fn document_suffix(&self, out: &mut String) {
         let mut state = self.state.lock().unwrap();
         let mut deferred = std::mem::take(&mut state.deferred);
-        deferred.sort_by_key(|(ix, _)| *ix);
-        for (_, item) in deferred {
+        sort_deferred(&mut deferred);
+        for (_, _, item) in deferred {
             self.write_item(&mut state, item, out);
         }
         if state.ix > 0 {
             out.push_str("</ol>\n</section>\n");
         }
+    }
+}
+
+/// Stable O(n log n) heapsort over `(ix, seq, item)` so WebAssembly builds do
+/// not pull `slice::sort`'s driftsort/quicksort machinery into the HTML bundle.
+fn sort_deferred(items: &mut [(i64, usize, Item)]) {
+    fn sift_down(a: &mut [(i64, usize, Item)], mut root: usize, end: usize) {
+        loop {
+            let left = root * 2 + 1;
+            if left >= end {
+                break;
+            }
+            let right = left + 1;
+            let mut max = root;
+            if (a[left].0, a[left].1) > (a[max].0, a[max].1) {
+                max = left;
+            }
+            if right < end && (a[right].0, a[right].1) > (a[max].0, a[max].1) {
+                max = right;
+            }
+            if max == root {
+                break;
+            }
+            a.swap(root, max);
+            root = max;
+        }
+    }
+    let n = items.len();
+    for start in (0..n / 2).rev() {
+        sift_down(items, start, n);
+    }
+    for end in (1..n).rev() {
+        items.swap(0, end);
+        sift_down(items, 0, end);
     }
 }
 
@@ -868,7 +906,10 @@ fn set_literal(arena: &mut Arena<'_>, id: NodeId, label: Option<&str>) {
     if settled {
         return;
     }
-    arena.clear_children(id);
+    let discarded = arena.take_children(id);
+    if !discarded.is_empty() {
+        arena.release_subtrees(&discarded);
+    }
     if let Some(label) = label {
         let text = arena.alloc(Node::Text(format!("[^{label}]").into()), span);
         arena.push_child(id, text);

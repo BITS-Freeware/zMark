@@ -813,3 +813,26 @@ fn what_block_hooks_build_beyond_the_block_parser_matches_the_tree() {
         tree_html(&inputs[5], &options)
     );
 }
+
+#[test]
+fn entity_encoded_email_autolinks_match_tree_path() {
+    let inputs = strings(&[
+        "a&#64;example.com\n",
+        "a&#x40;example.com\n",
+        "a&commat;example.com\n",
+        "a&#0064;example.com\n",
+        "# a&#64;example.com\n",
+        "a&#x40;example.com\n===\n",
+        "| h |\n| - |\n| a&#64;example.com |\n",
+        "| h |\n| - |\n| a&commat;example.com |\n",
+    ]);
+    let options = gfm();
+    for src in &inputs {
+        let html = tree_html(src, &options);
+        assert!(
+            html.contains("href=\"mailto:a@example.com\""),
+            "expected email autolink in tree HTML for {src:?}: {html:?}"
+        );
+    }
+    assert_same(&inputs, &options);
+}

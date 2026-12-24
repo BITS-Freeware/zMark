@@ -214,10 +214,15 @@ impl Extension for InlineTier {
 
     fn inline_bracket(&self, ctx: &mut InlineBracketCtx<'_, '_, '_, '_>) {
         for wiki in &self.wikis {
-            if wiki.prefix.is_empty() {
+            // The group's own `[` and `]` consume the outer bracket
+            // characters; prefixes/suffixes not framed by `[` / `]`
+            // cannot match a bracket group.
+            let Some(head) = wiki.prefix.strip_prefix('[') else {
                 continue;
-            }
-            let head = &wiki.prefix[1..];
+            };
+            let Some(tail) = wiki.suffix.strip_suffix(']') else {
+                continue;
+            };
             // The group's own `[` consumed the prefix's first byte, so
             // the content must start with the prefix's remainder.
             if !ctx.content_starts_with(head.as_bytes()) {
@@ -226,9 +231,6 @@ impl Extension for InlineTier {
             let Some(content) = ctx.content() else {
                 continue;
             };
-            // The group's `]` is the suffix's last byte, so the content
-            // must end with the suffix's remainder.
-            let tail = &wiki.suffix[..wiki.suffix.len().saturating_sub(1)];
             let Some(inner) = content
                 .strip_prefix(head)
                 .and_then(|rest| rest.strip_suffix(tail))

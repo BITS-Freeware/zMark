@@ -76,6 +76,12 @@ pub(crate) unsafe fn read_sized<T: SizedStruct>(ptr: *const T) -> Result<T, Stri
             min = T::MIN_SIZE,
         ));
     }
+    if declared > isize::MAX as usize {
+        return Err(format!(
+            "{name}.struct_size is {declared}, exceeding the maximum addressable object size",
+            name = T::C_NAME,
+        ));
+    }
     if declared > full {
         // SAFETY: the caller's contract: `declared` bytes are readable.
         let extra =

@@ -11,11 +11,30 @@ use super::entity_table::{
 /// The longest entity name, limiting the scan for the semicolon.
 const MAX_NAME_LENGTH: usize = 32;
 
+/// The decoded replacement of one character reference: either a named
+/// reference's static table slice or one code point from a numeric
+/// reference, kept on the stack with no heap allocation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Entity {
+    Named(&'static str),
+    Numeric(char),
+}
+
+impl Entity {
+    /// Appends the decoded replacement to `out`.
+    #[inline]
+    fn push_to(self, out: &mut String) {
+        match self {
+            Entity::Named(text) => out.push_str(text),
+            Entity::Numeric(ch) => out.push(ch),
+        }
+    }
+}
+
 /// Decodes one entity at the start of `src`, which directly follows an
 /// `&`. Returns the decoded text and the bytes consumed, including the
-/// terminating semicolon. A named reference's text is the table's
-/// own, so decoding one allocates nothing.
-pub(crate) fn scan_entity(src: &str) -> Option<(Cow<'static, str>, usize)> {
+/// terminating semicolon. Neither named nor numeric references allocate.
+pub(crate) fn scan_entity(src: &str) -> Option<(Entity, usize)> {
     let bytes = src.as_bytes();
     if bytes.first() == Some(&b'#') && bytes.len() >= 3 {
         return scan_numeric_entity(bytes);
@@ -26,7 +45,7 @@ pub(crate) fn scan_entity(src: &str) -> Option<(Cow<'static, str>, usize)> {
     for i in 2..max {
         match bytes[i] {
             b';' => {
-                return Some((Cow::Borrowed(lookup(&src[..i])?), i + 1));
+                return Some((Entity::Named(lookup(&src[..i])?), i + 1));
             }
             b' ' => return None,
             _ => {}
@@ -36,7 +55,7 @@ pub(crate) fn scan_entity(src: &str) -> Option<(Cow<'static, str>, usize)> {
 }
 
 /// Decodes a numeric character reference (`&#dd;` or `&#xhh;`).
-fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
+fn scan_numeric_entity(bytes: &[u8]) -> Option<(Entity, usize)> {
     let mut codepoint: u32 = 0;
     let mut i = 1usize;
 
@@ -62,11 +81,10 @@ fn scan_numeric_entity(bytes: &[u8]) -> Option<(Cow<'static, str>, usize)> {
     };
     if (1..=max_digits).contains(&num_digits) && bytes.get(i) == Some(&b';') {
         // Zero, surrogates and out-of-range values become U+FFFD.
-        let text = char::from_u32(codepoint)
+        let ch = char::from_u32(codepoint)
             .filter(|&c| c != '\0')
-            .unwrap_or(char::REPLACEMENT_CHARACTER)
-            .to_string();
-        return Some((Cow::Owned(text), i + 1));
+            .unwrap_or(char::REPLACEMENT_CHARACTER);
+        return Some((Entity::Numeric(ch), i + 1));
     }
     None
 }
@@ -154,7 +172,7 @@ pub(crate) fn unescape_html_f(text: &str) -> Cow<'_, str> {
     while !rest.is_empty() {
         match scan_entity(&rest[1..]) {
             Some((replacement, consumed)) => {
-                out.push_str(&replacement);
+                replacement.push_to(&mut out);
                 rest = &rest[1 + consumed..];
             }
             None => {
@@ -198,7 +216,7 @@ pub(crate) fn unescape(text: &str) -> Cow<'_, str> {
             }
         } else if let Some((replacement, consumed)) = scan_entity(&text[next..]) {
             out.push_str(&text[run..at]);
-            out.push_str(&replacement);
+            replacement.push_to(&mut out);
             run = next + consumed;
             at = run;
         } else {
@@ -233,6 +251,26 @@ mod tests {
     fn a_name_not_in_the_table_is_not_found() {
         for name in ["", "ampx", "am", "AMp", "lT", "zzzz", "\u{e9}", "0", "~"] {
             assert_eq!(lookup(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn numeric_entities_decode_to_scalar_chars() {
+        use super::{Entity, scan_entity};
+        for (src, expected) in [
+            ("#64;rest", Some((Entity::Numeric('@'), 4))),
+            ("#0064;", Some((Entity::Numeric('@'), 6))),
+            ("#x40;", Some((Entity::Numeric('@'), 5))),
+            ("#X1F600;", Some((Entity::Numeric('\u{1F600}'), 8))),
+            ("#0;", Some((Entity::Numeric('\u{FFFD}'), 3))),
+            ("#xD800;", Some((Entity::Numeric('\u{FFFD}'), 7))),
+            ("#9999999;", Some((Entity::Numeric('\u{FFFD}'), 9))),
+            ("#12345678;", None),
+            ("#x1234567;", None),
+            ("#;", None),
+            ("#x;", None),
+        ] {
+            assert_eq!(scan_entity(src), expected, "{src:?}");
         }
     }
 }

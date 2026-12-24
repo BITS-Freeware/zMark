@@ -15,7 +15,7 @@ use zmark_ffi::safe::{
     StartHook, SuffixHook, TriggerDecision, TriggerHook, incremental_from_name,
 };
 
-use crate::{declined, js_message, option_from_js, table_call, table_index};
+use crate::{JsHook, declined, js_message, option_from_js};
 
 /// Reads one field from a plain object; absent, `null`, or an
 /// unreachable read (plain objects only) is `None`.
@@ -209,55 +209,6 @@ fn continue_from_js(answer: &JsValue) -> Result<ContinueDecision, String> {
     Ok(ContinueDecision::Keep(continue_consume_from_js(&consume)?))
 }
 
-thread_local! {
-    /// The line the last trigger hook call converted: which hook, the
-    /// line's id, the JavaScript string, and the last byte offset with
-    /// its UTF-16 count. Every trigger on a line reuses the string, and
-    /// the count advances from the last offset, so a long line full of
-    /// triggers costs one copy and one walk, not one per trigger.
-    static TRIGGER_LINE: std::cell::RefCell<Option<TriggerLineCache>> = const { std::cell::RefCell::new(None) };
-}
-
-/// See `TRIGGER_LINE`.
-struct TriggerLineCache {
-    hook: usize,
-    line_id: u64,
-    text: JsValue,
-    byte: usize,
-    units: u32,
-}
-
-/// The JavaScript string for `text` and the UTF-16 offset of byte `at`
-/// in it, reusing the cached copy while the hook and line are the same.
-fn trigger_line(hook: usize, line_id: u64, text: &str, at: usize) -> (JsValue, u32) {
-    TRIGGER_LINE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let fresh = !matches!(&*cache, Some(c) if c.hook == hook && c.line_id == line_id);
-        if fresh {
-            *cache = Some(TriggerLineCache {
-                hook,
-                line_id,
-                text: JsValue::from(text),
-                byte: 0,
-                units: 0,
-            });
-        }
-        let entry = cache.as_mut().expect("filled above");
-        if at < entry.byte {
-            entry.byte = 0;
-            entry.units = 0;
-        }
-        entry.units = entry.units.saturating_add(utf16_len(&text[entry.byte..at]));
-        entry.byte = at;
-        (entry.text.clone(), entry.units)
-    })
-}
-
-/// The length of `text` in UTF-16 code units.
-fn utf16_len(text: &str) -> u32 {
-    u32::try_from(text.encode_utf16().count()).unwrap_or(u32::MAX)
-}
-
 /// The byte length of the first `units` UTF-16 code units of `text`:
 /// a count that ends inside a surrogate pair takes the whole
 /// character, and a count past the end takes the whole text (`u32::MAX`
@@ -360,12 +311,26 @@ fn optional_string(answer: JsValue, hook: &str) -> Result<Option<String>, String
         .ok_or_else(|| format!("the {hook} hook must return a string or null"))
 }
 
-/// Builds a plain JS object from attribute name/value pairs, in order.
-fn attrs_object<'a>(pairs: impl Iterator<Item = (&'a str, JsValue)>) -> JsValue {
+/// Builds a plain JS object from string attribute pairs, in order.
+#[inline(never)]
+fn str_attrs_object(attrs: &[(String, String)]) -> JsValue {
     let mapping = Object::new();
-    for (name, value) in pairs {
-        // A plain object cannot fail to take a property.
-        let _taken = Reflect::set(&mapping, &JsValue::from(name), &value);
+    for (name, value) in attrs {
+        let _taken = Reflect::set(
+            &mapping,
+            &JsValue::from(name.as_str()),
+            &JsValue::from(value.as_str()),
+        );
+    }
+    mapping.into()
+}
+
+/// Builds a plain JS object from typed core attributes, in order.
+#[inline(never)]
+fn core_attrs_object(attrs: &[(zmark_ffi::safe::Name, AttrValue)]) -> JsValue {
+    let mapping = Object::new();
+    for (name, value) in attrs {
+        let _taken = Reflect::set(&mapping, &JsValue::from(name.as_str()), &value_to_js(value));
     }
     mapping.into()
 }
@@ -448,29 +413,21 @@ fn kind_decl(name: &str, shape: &Object) -> Result<KindDecl, String> {
 /// Reads the declared kinds: a mapping from kind names to shapes, or a
 /// list of `[name, shape]` pairs.
 fn kinds_from_js(value: &JsValue) -> Result<Vec<KindDecl>, String> {
+    let (entries, entry_err) = if let Ok(list) = value.clone().dyn_into::<Array>() {
+        (list, "a kind entry must be a [name, shape] pair")
+    } else {
+        let mapping = Object::try_from(value)
+            .ok_or_else(|| "the kinds must be a mapping from names to shapes".to_string())?;
+        (
+            Object::entries(mapping),
+            "the kinds must be a mapping from names to shapes",
+        )
+    };
     let mut out = Vec::new();
-    if let Ok(list) = value.clone().dyn_into::<Array>() {
-        for entry in list.iter() {
-            let pair = entry
-                .dyn_into::<Array>()
-                .map_err(|_| "a kind entry must be a [name, shape] pair".to_string())?;
-            let name = pair
-                .get(0)
-                .as_string()
-                .ok_or_else(|| "every kind name must be a string".to_string())?;
-            let shape_value = pair.get(1);
-            let shape = Object::try_from(&shape_value)
-                .ok_or_else(|| "a kind's shape must be an object".to_string())?;
-            out.push(kind_decl(&name, shape)?);
-        }
-        return Ok(out);
-    }
-    let mapping = Object::try_from(value)
-        .ok_or_else(|| "the kinds must be a mapping from names to shapes".to_string())?;
-    for entry in Object::entries(mapping).iter() {
+    for entry in entries.iter() {
         let pair = entry
             .dyn_into::<Array>()
-            .map_err(|_| "the kinds must be a mapping from names to shapes".to_string())?;
+            .map_err(|_| entry_err.to_string())?;
         let name = pair
             .get(0)
             .as_string()
@@ -565,36 +522,36 @@ impl JsHooks {
     /// re-enter the engine: parse and render another document, or
     /// build another extension.
     fn to_hooks(&self) -> HostHooks {
-        let init = self.init.as_ref().map(table_index);
-        let block_start_look = self.block_start_look.as_ref().map(table_index);
-        let block_start = self.block_start.as_ref().map(table_index);
-        let block_continue = self.block_continue.as_ref().map(table_index);
-        let block_close = self.block_close.as_ref().map(table_index);
-        let inline_trigger = self.inline_trigger.as_ref().map(table_index);
-        let inline_bracket = self.inline_bracket.as_ref().map(table_index);
-        let post_process = self.post_process.as_ref().map(table_index);
-        let render = self.render.as_ref().map(table_index);
-        let render_override = self.render_override.as_ref().map(table_index);
-        let render_kind = self.render_kind.as_ref().map(table_index);
-        let begin_render = self.begin_render.as_ref().map(table_index);
-        let document_suffix = self.document_suffix.as_ref().map(table_index);
-        let fill_slot = self.fill_slot.as_ref().map(table_index);
+        let init = self.init.as_ref().map(JsHook::new);
+        let block_start_look = self.block_start_look.as_ref().map(JsHook::new);
+        let block_start = self.block_start.as_ref().map(JsHook::new);
+        let block_continue = self.block_continue.as_ref().map(JsHook::new);
+        let block_close = self.block_close.as_ref().map(JsHook::new);
+        let inline_trigger = self.inline_trigger.as_ref().map(JsHook::new);
+        let inline_bracket = self.inline_bracket.as_ref().map(JsHook::new);
+        let post_process = self.post_process.as_ref().map(JsHook::new);
+        let render = self.render.as_ref().map(JsHook::new);
+        let render_override = self.render_override.as_ref().map(JsHook::new);
+        let render_kind = self.render_kind.as_ref().map(JsHook::new);
+        let begin_render = self.begin_render.as_ref().map(JsHook::new);
+        let document_suffix = self.document_suffix.as_ref().map(JsHook::new);
+        let fill_slot = self.fill_slot.as_ref().map(JsHook::new);
 
         {
             let mut built = HostHooks::default();
             built.options = Vec::new();
             built.incremental = Incremental::FullParse;
-            built.init = init.map(|index| -> InitHook {
+            built.init = init.map(|slot| -> InitHook {
                 Box::new(move |values: &[(String, OptionValue)]| {
-                    table_call(index)
+                    slot.get()
                         .call1(&JsValue::UNDEFINED, &options_to_js(values))
                         .map(|_| ())
                         .map_err(js_message)
                 })
             });
-            built.block_start_look = block_start_look.map(|index| -> LookHook {
+            built.block_start_look = block_start_look.map(|slot| -> LookHook {
                 Box::new(move |line: &str, indented: bool, column: u32| {
-                    let hook = table_call(index);
+                    let hook = slot.get();
                     expect_bool(
                         hook.call3(
                             &JsValue::UNDEFINED,
@@ -607,10 +564,10 @@ impl JsHooks {
                     )
                 })
             });
-            built.block_start = block_start.map(|index| -> StartHook {
+            built.block_start = block_start.map(|slot| -> StartHook {
                 Box::new(
                     move |line: &str, indented: bool, column: u32, container: Option<&str>| {
-                        let hook = table_call(index);
+                        let hook = slot.get();
                         let answer = hook
                             .call4(
                                 &JsValue::UNDEFINED,
@@ -629,10 +586,10 @@ impl JsHooks {
                     },
                 )
             });
-            built.block_continue = block_continue.map(|index| -> ContinueHook {
+            built.block_continue = block_continue.map(|slot| -> ContinueHook {
                 Box::new(
                     move |line: &str, indented: bool, column: u32, blank: bool| {
-                        let hook = table_call(index);
+                        let hook = slot.get();
                         let answer = hook
                             .call4(
                                 &JsValue::UNDEFINED,
@@ -651,25 +608,25 @@ impl JsHooks {
                     },
                 )
             });
-            built.block_close = block_close.map(|index| -> CloseHook {
+            built.block_close = block_close.map(|slot| -> CloseHook {
                 Box::new(move || {
-                    let hook = table_call(index);
+                    let hook = slot.get();
                     optional_string(
                         hook.call0(&JsValue::UNDEFINED).map_err(js_message)?,
                         "block-close",
                     )
                 })
             });
-            built.inline_trigger = inline_trigger.map(|index| -> TriggerHook {
+            built.inline_trigger = inline_trigger.map(|slot| -> TriggerHook {
                 Box::new(move |text: &str, column: u32, line_id: u64| {
-                    let hook = table_call(index);
+                    let hook = slot.get();
                     // The cursor and a claim's `take` cross in UTF-16
                     // code units, the units a JS string indexes by.
                     let mut at = (column as usize).min(text.len());
                     while !text.is_char_boundary(at) {
                         at -= 1;
                     }
-                    let (line, units) = trigger_line(index, line_id, text, at);
+                    let (line, units) = slot.trigger_line(line_id, text, at);
                     let answer = hook
                         .call2(&JsValue::UNDEFINED, &line, &JsValue::from(units))
                         .map_err(js_message)?;
@@ -691,9 +648,9 @@ impl JsHooks {
                     }))
                 })
             });
-            built.inline_bracket = inline_bracket.map(|index| -> BracketHook {
+            built.inline_bracket = inline_bracket.map(|slot| -> BracketHook {
                 Box::new(move |text: &str| {
-                    let hook = table_call(index);
+                    let hook = slot.get();
                     let answer = hook
                         .call1(&JsValue::UNDEFINED, &JsValue::from(text))
                         .map_err(js_message)?;
@@ -707,9 +664,9 @@ impl JsHooks {
                     Ok(Some(claim))
                 })
             });
-            built.post_process = post_process.map(|index| -> PostHook {
+            built.post_process = post_process.map(|slot| -> PostHook {
                 Box::new(move |text: &str| {
-                    let hook = table_call(index);
+                    let hook = slot.get();
                     optional_string(
                         hook.call1(&JsValue::UNDEFINED, &JsValue::from(text))
                             .map_err(js_message)?,
@@ -717,19 +674,15 @@ impl JsHooks {
                     )
                 })
             });
-            built.render = render.map(|index| -> RenderNodeHook {
+            built.render = render.map(|slot| -> RenderNodeHook {
                 Box::new(
                     move |kind: &str, attrs: &[(String, String)], children: &str| {
-                        let hook = table_call(index);
-                        let mapping = attrs
-                            .iter()
-                            .map(|(name, value)| (name.as_str(), JsValue::from(value.as_str())))
-                            .collect::<Vec<_>>();
+                        let hook = slot.get();
                         let answer = hook
                             .call3(
                                 &JsValue::UNDEFINED,
                                 &JsValue::from(kind),
-                                &attrs_object(mapping.into_iter()),
+                                &str_attrs_object(attrs),
                                 &JsValue::from(children),
                             )
                             .map_err(js_message)?;
@@ -746,15 +699,10 @@ impl JsHooks {
                     },
                 )
             });
-            built.render_override = render_override.map(|index| -> OverrideHook {
+            built.render_override = render_override.map(|slot| -> OverrideHook {
                 Box::new(
                     move |node: &CoreNode<'_>, children: &[String], out: &mut String| {
-                        let hook = table_call(index);
-                        let attrs = node
-                            .attrs
-                            .iter()
-                            .map(|(name, value)| (name.as_str(), value_to_js(value)))
-                            .collect::<Vec<_>>();
+                        let hook = slot.get();
                         let list = children
                             .iter()
                             .map(|text| JsValue::from(text.as_str()))
@@ -763,7 +711,7 @@ impl JsHooks {
                             .call3(
                                 &JsValue::UNDEFINED,
                                 &JsValue::from(node.kind),
-                                &attrs_object(attrs.into_iter()),
+                                &core_attrs_object(node.attrs),
                                 &list.into(),
                             )
                             .map_err(js_message)?;
@@ -782,17 +730,12 @@ impl JsHooks {
             built.front_matter_delimiter = None;
             built.render_kinds = Vec::new();
             built.span_units = SpanUnits::Utf16;
-            built.render_kind = render_kind.map(|index| -> RenderKindHook {
+            built.render_kind = render_kind.map(|slot| -> RenderKindHook {
                 Box::new(
                     move |node: &CoreNode<'_>,
                           span: (usize, usize),
                           children: &[(String, String)]| {
-                        let hook = table_call(index);
-                        let attrs = node
-                            .attrs
-                            .iter()
-                            .map(|(name, value)| (name.as_str(), value_to_js(value)))
-                            .collect::<Vec<_>>();
+                        let hook = slot.get();
                         let list = children
                             .iter()
                             .map(|(kind, html)| {
@@ -809,7 +752,7 @@ impl JsHooks {
                             hook.call4(
                                 &JsValue::UNDEFINED,
                                 &JsValue::from(node.kind),
-                                &attrs_object(attrs.into_iter()),
+                                &core_attrs_object(node.attrs),
                                 &list.into(),
                                 &range.into(),
                             )
@@ -819,28 +762,26 @@ impl JsHooks {
                     },
                 )
             });
-            built.begin_render = begin_render.map(|index| -> BeginRenderHook {
+            built.begin_render = begin_render.map(|slot| -> BeginRenderHook {
                 Box::new(move || {
-                    table_call(index)
+                    slot.get()
                         .call0(&JsValue::UNDEFINED)
                         .map(|_| ())
                         .map_err(js_message)
                 })
             });
-            built.document_suffix = document_suffix.map(|index| -> SuffixHook {
+            built.document_suffix = document_suffix.map(|slot| -> SuffixHook {
                 Box::new(move || {
                     optional_string(
-                        table_call(index)
-                            .call0(&JsValue::UNDEFINED)
-                            .map_err(js_message)?,
+                        slot.get().call0(&JsValue::UNDEFINED).map_err(js_message)?,
                         "document-suffix",
                     )
                 })
             });
-            built.fill_slot = fill_slot.map(|index| -> FillSlotHook {
+            built.fill_slot = fill_slot.map(|slot| -> FillSlotHook {
                 Box::new(move |key: &str| {
                     optional_string(
-                        table_call(index)
+                        slot.get()
                             .call1(&JsValue::UNDEFINED, &JsValue::from(key))
                             .map_err(js_message)?,
                         "fill-slot",
@@ -886,11 +827,13 @@ impl JsHooks {
 /// attrs? }` to claim `take` characters from the cursor as one node,
 /// or `{ kind, open, attrs? }` to take `open` characters ending with
 /// `[` (such as `^[`) as a bracket whose content, up to the matching
-/// `]` and across lines, becomes the node's children. Its `column`, a
-/// claim's `take` and `open`, and a bracket claim's `end` count UTF-16
-/// code units,
-/// the way JS strings index, so `text.slice(column)` is the rest of
-/// the line. `renderKind` sees the
+/// `]` and across lines, becomes the node's children. `inlineTrigger`
+/// receives a clipped window around the trigger byte (at most 4 KiB on
+/// each side in UTF-8 bytes, snapped to character boundaries) and the
+/// window-relative cursor `column`. Its `column`, a claim's `take` and
+/// `open`, and a bracket claim's `end` count UTF-16 code units, the way
+/// JS strings index, so `text.slice(column)` is the remainder of the
+/// clipped trigger window. `renderKind` sees the
 /// node's data as attributes, its children as `[kind, html]` pairs and
 /// its `[start, end]` span in the source, in UTF-16 code units (so
 /// `source.slice(start, end)` is the node as written), and returns the

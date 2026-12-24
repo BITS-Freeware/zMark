@@ -593,3 +593,50 @@ fn a_task_box_needs_a_whole_ordered_marker_before_it() {
         assert_eq!(scan_tasklist(line.as_bytes()), found, "{line:?}");
     }
 }
+
+#[test]
+fn tasklist_does_not_claim_later_lines_or_non_bracket_content() {
+    let mut options = Options::new();
+    options.extension(zmark_ext::tasklist());
+    // A later line inside a list item that matches `scan_tasklist` on
+    // the raw line must neither turn the item into a task item nor
+    // consume three bytes off the line's content.
+    assert_eq!(
+        render_with(
+            &parse_with("- item1\n\n  1a [x] hello\n", &options),
+            &options
+        ),
+        "<ul>\n<li>\n<p>item1</p>\n<p>1a [x] hello</p>\n</li>\n</ul>\n"
+    );
+    // Even an initially blank list item must not be claimed on a later
+    // line whose content does not start with `[`.
+    assert_eq!(
+        render_with(&parse_with("-\n  1a [x] hello\n", &options), &options),
+        "<ul>\n<li>1a [x] hello</li>\n</ul>\n"
+    );
+    // An item whose link reference definition dissolved leaves no
+    // children behind, yet is not a fresh item on later lines (and the
+    // blank line after the definition makes the list loose).
+    assert_eq!(
+        render_with(
+            &parse_with("- [a]: /u\n\n  1a [x] hello\n", &options),
+            &options
+        ),
+        "<ul>\n<li>\n<p>1a [x] hello</p>\n</li>\n</ul>\n"
+    );
+    assert_eq!(
+        render_with(
+            &parse_with("- [a]: /u\n\n  [x] hello\n", &options),
+            &options
+        ),
+        "<ul>\n<li>\n<p>[x] hello</p>\n</li>\n</ul>\n"
+    );
+    // Genuine nested task items still work.
+    assert_eq!(
+        render_with(
+            &parse_with("- item1\n\n  - [x] nested\n", &options),
+            &options
+        ),
+        "<ul>\n<li>\n<p>item1</p>\n<ul>\n<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> nested</li>\n</ul>\n</li>\n</ul>\n"
+    );
+}

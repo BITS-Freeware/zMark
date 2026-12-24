@@ -983,5 +983,218 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       wrong.problems().some((problem) => problem.message.includes("must return a string")),
     );
   }
+
+  // Trigger window cap (decision 0094), alternating trigger hooks on
+  // one line, symmetric package conflicts, and incremental update error
+  // preservation.
+  if (full) {
+    const { HostExtension } = glue;
+
+    // 4 KiB trigger window on each side.
+    const seen = [];
+    const winOpts = new Options();
+    winOpts.enableHost(
+      new HostExtension({
+        name: "win-cap",
+        triggers: ["$"],
+        hooks: {
+          inlineTrigger: (line, col) => {
+            seen.push([line.length, col, line[col]]);
+            return null;
+          },
+        },
+      }),
+    );
+    renderHtmlWith("a".repeat(5000) + "$\n", winOpts);
+    check(
+      "inlineTrigger clips lines to at most 4 KiB on each side",
+      seen.length === 1 && seen[0][1] <= 4096 && seen[0][0] - seen[0][1] <= 4096 && seen[0][2] === "$",
+      JSON.stringify(seen),
+    );
+
+    // Two alternating trigger hooks on one line see accurate columns and
+    // do not corrupt each other's cached line state.
+    const altOpts = new Options();
+    altOpts.enableHost(
+      new HostExtension({
+        name: "alt-a",
+        kinds: { a: [] },
+        triggers: ["$"],
+        hooks: {
+          inlineTrigger: (line, col) => (line[col] === "$" ? { kind: "a", take: 1 } : null),
+          render: (kind) => (kind === "a" ? "A" : null),
+        },
+      }),
+    );
+    altOpts.enableHost(
+      new HostExtension({
+        name: "alt-b",
+        kinds: { b: [] },
+        triggers: ["%"],
+        hooks: {
+          inlineTrigger: (line, col) => (line[col] === "%" ? { kind: "b", take: 1 } : null),
+          render: (kind) => (kind === "b" ? "B" : null),
+        },
+      }),
+    );
+    const altHtml = renderHtmlWith("$%".repeat(64) + "\n", altOpts);
+    check(
+      "two alternating trigger hooks on one line render accurately",
+      altHtml === `<p>${"AB".repeat(64)}</p>\n`,
+      JSON.stringify(altHtml.slice(0, 40)),
+    );
+
+    // Incremental update preserves latched extension errors on identical updates.
+    const tzOpts = new Options();
+    tzOpts.enableHost(
+      new HostExtension({
+        name: "tz-fail",
+        incremental: "block_local_pass",
+        hooks: {
+          postProcess: (text) => {
+            if (text.includes("fail")) throw new Error("boom");
+            return text.replaceAll("GMT", "UTC");
+          },
+        },
+      }),
+    );
+    const beforeDoc = Document.parseWith("GMT\n\nplain\n\nok\n", tzOpts);
+    const afterDoc = beforeDoc.update("GMT\n\nplain\n\nfail\n");
+    const freshAfter = Document.parseWith("GMT\n\nplain\n\nfail\n", tzOpts);
+    const sameAfter = afterDoc.update("GMT\n\nplain\n\nfail\n");
+    check(
+      "incremental update matches fresh parse after hook failure and keeps error on identical update",
+      afterDoc.html() === freshAfter.html() &&
+        afterDoc.problems().length === 1 &&
+        sameAfter.problems().length === 1 &&
+        sameAfter.changedSpans().length === 0,
+      JSON.stringify({
+        afterHtml: afterDoc.html(),
+        freshHtml: freshAfter.html(),
+        afterProbs: afterDoc.problems().length,
+        sameProbs: sameAfter.problems().length,
+      }),
+    );
+
+    // A default (non-block-local) host extension takes a full-parse fallback
+    // on update and updateInPlace, reporting the whole source even when
+    // the source is identical.
+    const fullFallbackOpts = new Options();
+    fullFallbackOpts.enableHost(
+      new HostExtension({
+        name: "default-host-fallback",
+        triggers: ["$"],
+        hooks: {
+          inlineTrigger: () => null,
+        },
+      }),
+    );
+    const fbDoc = Document.parseWith("abc", fullFallbackOpts);
+    const fbUpdated = fbDoc.update("abc");
+    const fbUpdateSpans = Array.from(fbUpdated.changedSpans());
+    fbUpdated.updateInPlace("abc");
+    const fbInPlaceSpans = Array.from(fbUpdated.changedSpans());
+    check(
+      "default host extension identical update and updateInPlace report full-parse fallback span",
+      fbUpdateSpans.length === 2 &&
+        fbUpdateSpans[0] === 0 &&
+        fbUpdateSpans[1] === 3 &&
+        fbInPlaceSpans.length === 2 &&
+        fbInPlaceSpans[0] === 0 &&
+        fbInPlaceSpans[1] === 3,
+      JSON.stringify({ fbUpdateSpans, fbInPlaceSpans }),
+    );
+
+    // Block-local declarative [[replace]] expansion cap stays identical across
+    // fresh parse, update, and updateInPlace even with an intermediate autolink pass.
+    const chainOpts = new Options();
+    const makeReplacePkg = (name, from, to) =>
+      `[extension]\nname = "${name}"\nversion = "1.0.0"\nformat = "1.0"\n` +
+      `description = "test"\nlicense = "MIT"\n[[replace]]\n` +
+      `from = "${from}"\nto = "${to}"\nonce = false\n`;
+    chainOpts.enablePackage(
+      makeReplacePkg("chain-r1", "Z", "b@example.com ".repeat(8)),
+      "# Spec\n",
+    );
+    chainOpts.enableBuiltin("autolink");
+    chainOpts.enablePackage(
+      makeReplacePkg("chain-r2", "b", "x".repeat(100)),
+      "# Spec\n",
+    );
+    const longPrefix = "long initial paragraph\n\nmiddle\n\n";
+    const shrinkBefore = `${longPrefix}Z`;
+    const shrinkAfter = "a\n\nZ";
+    const shrinkFresh = Document.parseWith(shrinkAfter, chainOpts);
+    const shrinkPrev = Document.parseWith(shrinkBefore, chainOpts);
+    const shrinkUpd = shrinkPrev.update(shrinkAfter);
+    shrinkPrev.updateInPlace(shrinkAfter);
+    const editPrev = Document.parseWith(`${longPrefix}A`, chainOpts);
+    const editFresh = Document.parseWith(`${longPrefix}Z`, chainOpts);
+    const editUpd = editPrev.update(`${longPrefix}Z`);
+    editPrev.updateInPlace(`${longPrefix}Z`);
+    check(
+      "block-local replace expansion cap matches fresh parse across incremental updates",
+      shrinkUpd.html() === shrinkFresh.html() &&
+        shrinkPrev.html() === shrinkFresh.html() &&
+        editUpd.html() === editFresh.html() &&
+        editPrev.html() === editFresh.html() &&
+        shrinkFresh.html().length < 512,
+      JSON.stringify({
+        shrinkUpd: shrinkUpd.html().length,
+        shrinkInPlace: shrinkPrev.html().length,
+        shrinkFresh: shrinkFresh.html().length,
+        editUpd: editUpd.html().length,
+        editInPlace: editPrev.html().length,
+        editFresh: editFresh.html().length,
+      }),
+    );
+
+    // Symmetric package conflict refusal (A conflicts with B in A -> B order).
+    const pkgA =
+      '[extension]\nname = "pkg-a"\nversion = "1.0.0"\nformat = "1.0"\n' +
+      'description = "Test A"\nlicense = "MIT"\nhomepage = "https://example.com/pkg-a"\n' +
+      'hooks = ["inline_span", "render"]\nconflicts = ["pkg-b"]\n\n' +
+      '[[kinds]]\nkind = "kind-a"\ncontainer = false\ninline_text = true\nattrs = []\n\n' +
+      '[[inline_span]]\nkind = "kind-a"\nopen = "@@"\nclose = "@@"\n' +
+      'html = "<span>{children}</span>"\n';
+    const pkgB =
+      '[extension]\nname = "pkg-b"\nversion = "1.0.0"\nformat = "1.0"\n' +
+      'description = "Test B"\nlicense = "MIT"\nhomepage = "https://example.com/pkg-b"\n' +
+      'hooks = ["inline_span", "render"]\n\n' +
+      '[[kinds]]\nkind = "kind-b"\ncontainer = false\ninline_text = true\nattrs = []\n\n' +
+      '[[inline_span]]\nkind = "kind-b"\nopen = "%%"\nclose = "%%"\n' +
+      'html = "<span>{children}</span>"\n';
+    const conflictOpts = new Options();
+    conflictOpts.enablePackage(pkgA, "# Spec\n");
+    let conflictRefused = false;
+    try {
+      conflictOpts.enablePackage(pkgB, "# Spec\n");
+    } catch (error) {
+      conflictRefused = String(error).includes("conflict");
+    }
+    check("package conflicts are enforced symmetrically (A -> B)", conflictRefused);
+
+    // Declarative block_container info HTML filtering preserves allowed tags before denied tags.
+    const calloutManifest =
+      '[extension]\nname = "callout"\nversion = "1.0.0"\nformat = "1.0"\n' +
+      'description = "Callout with info"\nlicense = "MIT"\n\n' +
+      '[[kinds]]\nkind = "box"\ncontainer = true\ninline_text = false\nattrs = []\n\n' +
+      '[[block_container]]\nkind = "box"\nmarker = ":::"\nname = "box"\n' +
+      'info_html = \'<p class="title">{info}</p>\'\n' +
+      'html = \'<div class="box">{info}{children}</div>\'\n';
+    const infoOpts = new Options();
+    infoOpts.enableBuiltin("gfm");
+    infoOpts.enablePackage(calloutManifest, "# Callout\n");
+    const infoOut = renderHtmlWith(
+      "::: box <div>kept<script>x</script></div>\nbody\n:::\n",
+      infoOpts,
+    );
+    check(
+      "declarative info HTML filter preserves allowed tags before denied tags",
+      infoOut ===
+        '<div class="box"><p class="title"><div>kept&lt;script>x&lt;/script></div></p><p>body</p>\n</div>',
+      JSON.stringify(infoOut),
+    );
+  }
   return { checks, failures };
 }

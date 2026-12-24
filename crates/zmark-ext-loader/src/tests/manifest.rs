@@ -1244,6 +1244,22 @@ fn license_expressions() {
     }
 }
 
+#[test]
+fn deeply_nested_spdx_license_does_not_overflow_stack() {
+    // 25,000 nested parentheses fit well under the 64 KiB manifest cap;
+    // an iterative parser handles them cleanly on a 2 MiB thread stack.
+    let handle = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(|| {
+            let valid = format!("{}MIT{}", "(".repeat(25_000), ")".repeat(25_000));
+            assert!(parse(&src_with_license(&valid)).is_ok());
+            let unclosed = "(".repeat(25_000);
+            assert_rejected(&src_with_license(&unclosed), "SPDX");
+        })
+        .expect("spawn worker thread");
+    handle.join().expect("spdx parser must not overflow stack");
+}
+
 /// A manifest whose `[extension]` license is `license`.
 fn src_with_license(license: &str) -> String {
     format!(
