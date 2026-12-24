@@ -201,7 +201,8 @@ jobs:
     # zmark-simd is the one crate with `unsafe` code that searches text
     # (decision 0087). Miri runs its tests and reports any undefined
     # behavior: on x86-64 with SSE2 alone, with SSSE3 (the set search),
-    # and on AArch64 with NEON, which Miri interprets on this runner.
+    # with AVX2 (32-byte and 64-byte loops), and on AArch64 with NEON,
+    # which Miri interprets on this runner.
     # The doctests need the same flags as the tests, or the library
     # would claim a feature the doctest's machine lacks.
     name: Miri (${{ matrix.name }})
@@ -216,6 +217,9 @@ jobs:
           - name: x86-64 SSSE3
             target: x86_64-unknown-linux-gnu
             flags: "-C target-feature=+ssse3"
+          - name: x86-64 AVX2
+            target: x86_64-unknown-linux-gnu
+            flags: "-C target-feature=+avx2"
           - name: AArch64 NEON
             target: aarch64-unknown-linux-gnu
             flags: ""

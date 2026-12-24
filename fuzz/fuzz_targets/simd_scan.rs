@@ -1,13 +1,16 @@
-//! Fuzz target: the vector searches of zmark-simd (decision 0087) give
-//! the same answer as a byte-at-a-time search. The first byte says how
-//! many of the bytes after it make up a set; the rest is the text. Each
-//! search walks the text from hit to hit, as the engine does, from each
-//! of the first seventeen starting points.
+//! Fuzz target: every vector search and 64-byte Stage-1 classifier of
+//! `zmark-simd` (decision 0087) must match an independent byte-at-a-time
+//! scalar reference. The first byte says how many of the bytes after it
+//! make up a set; the rest is the text.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use zmark_simd::{ByteSet, find_html_special, find_line_end};
+use zmark_simd::{
+    ByteSet, Stage1Block, classify_line_and_stop, classify_tile_64, find_gfm_autolink_bigram,
+    find_html_special, find_line_end, find_table_cell_end, find_table_pipe, html_special_masks,
+    table_pipe_masks,
+};
 
 fn naive(bytes: &[u8], from: usize, hit: impl Fn(u8) -> bool) -> usize {
     (from..bytes.len())
@@ -16,7 +19,12 @@ fn naive(bytes: &[u8], from: usize, hit: impl Fn(u8) -> bool) -> usize {
 }
 
 /// Walks `bytes` from `start` with `search`, checking every step.
-fn walk(bytes: &[u8], start: usize, search: impl Fn(&[u8], usize) -> usize, hit: impl Fn(u8) -> bool) {
+fn walk(
+    bytes: &[u8],
+    start: usize,
+    search: impl Fn(&[u8], usize) -> usize,
+    hit: impl Fn(u8) -> bool,
+) {
     let mut from = start;
     loop {
         let found = search(bytes, from);
@@ -25,6 +33,186 @@ fn walk(bytes: &[u8], start: usize, search: impl Fn(&[u8], usize) -> usize, hit:
             break;
         }
         from = found + 1;
+    }
+}
+
+fn naive_gfm_bigram(bytes: &[u8], from: usize) -> usize {
+    if from >= bytes.len() || bytes.len() - from < 2 {
+        return bytes.len();
+    }
+    for i in from..bytes.len() - 1 {
+        if (bytes[i] == b'w' && bytes[i + 1] == b'w') || (bytes[i] == b':' && bytes[i + 1] == b'/')
+        {
+            return i;
+        }
+    }
+    bytes.len()
+}
+
+fn naive_table_pipe(bytes: &[u8], from: usize) -> usize {
+    let mut prev_bs = false;
+    for (offset, &byte) in bytes.get(from..).unwrap_or(&[]).iter().enumerate() {
+        if byte == b'|' {
+            if !prev_bs {
+                return from + offset;
+            }
+            prev_bs = false;
+        } else {
+            prev_bs = byte == b'\\';
+        }
+    }
+    bytes.len()
+}
+
+fn naive_table_cell_end(bytes: &[u8], from: usize) -> (usize, bool) {
+    let mut prev_bs = false;
+    let mut saw_escaped = false;
+    for (offset, &byte) in bytes.get(from..).unwrap_or(&[]).iter().enumerate() {
+        if byte == b'\n' {
+            return (from + offset, saw_escaped);
+        }
+        if byte == b'|' {
+            if prev_bs {
+                saw_escaped = true;
+                prev_bs = false;
+            } else {
+                return (from + offset, saw_escaped);
+            }
+        } else {
+            prev_bs = byte == b'\\';
+        }
+    }
+    (bytes.len(), saw_escaped)
+}
+
+fn is_cm_inline_stop(byte: u8) -> bool {
+    matches!(
+        byte,
+        b'\n' | b'\r' | b'!' | b'&' | b'*' | b'<' | b'[' | b'\\' | b']' | b'_' | b'`'
+    )
+}
+
+fn is_html_special(byte: u8) -> bool {
+    matches!(byte, b'&' | b'<' | b'>' | b'"')
+}
+
+fn check_stage1_classifiers(text: &[u8]) {
+    let full_blocks = text.len().div_ceil(64);
+    for cap in [
+        0usize,
+        1,
+        full_blocks.saturating_sub(1),
+        full_blocks,
+        full_blocks + 1,
+    ] {
+        for gfm in [false, true] {
+            let mut got = vec![Stage1Block::default(); cap];
+            let written = classify_tile_64(text, &mut got, gfm);
+            let expected_blocks = full_blocks.min(cap);
+            assert_eq!(written, expected_blocks);
+            for (b, block) in got.iter().take(written).enumerate() {
+                let base = b * 64;
+                let end = (base + 64).min(text.len());
+                let mut line_end = 0u64;
+                let mut inline_stop = 0u64;
+                let mut html_special = 0u64;
+                let mut gfm_extra = 0u64;
+                for (k, &byte) in text[base..end].iter().enumerate() {
+                    let bit = 1u64 << k;
+                    if matches!(byte, b'\n' | b'\r' | 0) {
+                        line_end |= bit;
+                    }
+                    if is_cm_inline_stop(byte) {
+                        inline_stop |= bit;
+                    }
+                    if is_html_special(byte) {
+                        html_special |= bit;
+                    }
+                    if gfm {
+                        let is_gfm = matches!(byte, b'@' | b'~')
+                            || (base + k + 1 < text.len()
+                                && ((byte == b'w' && text[base + k + 1] == b'w')
+                                    || (byte == b':' && text[base + k + 1] == b'/')));
+                        if is_gfm {
+                            gfm_extra |= bit;
+                        }
+                    }
+                }
+                assert_eq!(
+                    *block,
+                    Stage1Block {
+                        line_end,
+                        inline_stop,
+                        html_special,
+                        gfm_extra,
+                    },
+                    "classify_tile_64 block {b} gfm={gfm}"
+                );
+            }
+        }
+
+        let mut got_line = vec![0u64; cap];
+        let mut got_stop = vec![0u64; cap];
+        let written = classify_line_and_stop(text, &mut got_line, &mut got_stop);
+        assert_eq!(written, full_blocks.min(cap));
+        for b in 0..written {
+            let base = b * 64;
+            let end = (base + 64).min(text.len());
+            let mut line = 0u64;
+            let mut stop = 0u64;
+            for (k, &byte) in text[base..end].iter().enumerate() {
+                let bit = 1u64 << k;
+                if matches!(byte, b'\n' | b'\r' | 0) {
+                    line |= bit;
+                }
+                if is_cm_inline_stop(byte) || is_html_special(byte) {
+                    stop |= bit;
+                }
+            }
+            assert_eq!(got_line[b], line, "classify_line_and_stop line block {b}");
+            assert_eq!(got_stop[b], stop, "classify_line_and_stop stop block {b}");
+        }
+
+        let mut got_html = vec![0u64; cap];
+        let written = html_special_masks(text, &mut got_html);
+        assert_eq!(written, full_blocks.min(cap));
+        for (b, &mask) in got_html.iter().take(written).enumerate() {
+            let base = b * 64;
+            let end = (base + 64).min(text.len());
+            let mut expected = 0u64;
+            for (k, &byte) in text[base..end].iter().enumerate() {
+                if is_html_special(byte) {
+                    expected |= 1u64 << k;
+                }
+            }
+            assert_eq!(mask, expected, "html_special_masks block {b}");
+        }
+
+        let mut got_pipes = vec![0u64; cap];
+        let mut has_escaped = true;
+        let written = table_pipe_masks(text, &mut got_pipes, &mut has_escaped);
+        assert_eq!(written, full_blocks.min(cap));
+        let mut prev_bs = false;
+        let mut expected_escaped = false;
+        for (b, &mask) in got_pipes.iter().take(written).enumerate() {
+            let base = b * 64;
+            let end = (base + 64).min(text.len());
+            let mut expected = 0u64;
+            for (k, &byte) in text[base..end].iter().enumerate() {
+                if byte == b'|' {
+                    if prev_bs {
+                        expected_escaped = true;
+                    } else {
+                        expected |= 1u64 << k;
+                    }
+                    prev_bs = false;
+                } else {
+                    prev_bs = byte == b'\\';
+                }
+            }
+            assert_eq!(mask, expected, "table_pipe_masks block {b}");
+        }
+        assert_eq!(has_escaped, expected_escaped, "table_pipe_masks escaped");
     }
 }
 
@@ -42,8 +230,50 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(set.contains(byte), table[usize::from(byte)]);
     }
     for start in 0..=text.len().min(17) {
-        walk(text, start, |bytes, from| set.find(bytes, from), |byte| table[usize::from(byte)]);
-        walk(text, start, find_line_end, |byte| matches!(byte, b'\n' | b'\r' | 0));
-        walk(text, start, find_html_special, |byte| matches!(byte, b'&' | b'<' | b'>' | b'"'));
+        walk(
+            text,
+            start,
+            |bytes, from| set.find(bytes, from),
+            |byte| table[usize::from(byte)],
+        );
+        walk(text, start, find_line_end, |byte| {
+            matches!(byte, b'\n' | b'\r' | 0)
+        });
+        walk(text, start, find_html_special, is_html_special);
+
+        let mut from = start;
+        loop {
+            let found = find_gfm_autolink_bigram(text, from);
+            assert_eq!(found, naive_gfm_bigram(text, from), "bigram from {from}");
+            if found >= text.len() {
+                break;
+            }
+            from = found + 1;
+        }
+
+        let mut from = start;
+        loop {
+            let found = find_table_pipe(text, from);
+            assert_eq!(found, naive_table_pipe(text, from), "pipe from {from}");
+            if found >= text.len() {
+                break;
+            }
+            from = found + 1;
+        }
+
+        let mut from = start;
+        loop {
+            let got = find_table_cell_end(text, from);
+            assert_eq!(
+                got,
+                naive_table_cell_end(text, from),
+                "cell_end from {from}"
+            );
+            if got.0 >= text.len() {
+                break;
+            }
+            from = got.0 + 1;
+        }
     }
+    check_stage1_classifiers(text);
 });

@@ -1,8 +1,8 @@
 # zmark-simd
 
-Vector searches for zMark: the next line ending, the next byte HTML text must escape, and the next byte of a set, sixteen bytes at a time. On x86-64 it uses SSE2, and SSSE3 for sets when the processor has it; on AArch64 it uses NEON. Every other target, WebAssembly included, searches a byte at a time.
+Cross-ISA vector scans and 64-byte Stage-1 structural classifiers for zMark: line ends, HTML escapes, byte sets, GFM autolink bigrams (`ww`, `:/`), GFM table pipe/cell scans, and tiled 64-byte structural bitmasks. On x86-64 it dispatches once at run time across AVX2, SSSE3, and SSE2 (no AVX-512); on AArch64 it uses portable ARMv8.0-A NEON (no SVE or SME). Every other target, WebAssembly included, searches a byte at a time.
 
-The zMark core forbids `unsafe` code, and these instructions need it in stable Rust, so they live in this optional crate behind a safe interface (decision 0087). Every search gives the same answer as a byte-at-a-time search; Miri, a fuzz target, and exhaustive tests check that on every pull request.
+The zMark core forbids `unsafe` code, and these instructions need it in stable Rust, so they live in this optional crate behind a safe interface (decision 0087). Every search and classifier gives the same answer as a byte-at-a-time scalar reference; Miri, a fuzz target, and exhaustive scalar-differential tests check that on every pull request.
 
 You do not need this crate directly. Turn on `zmark-core`'s `simd` feature instead:
 
