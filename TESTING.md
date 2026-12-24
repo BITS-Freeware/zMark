@@ -15,7 +15,8 @@ zMark is meant to be reliable on any input, so testing is part of the design and
 
 ```sh
 scripts/check.sh                         # everything CI runs on this platform
-cargo test --workspace --all-features    # the Rust tests alone
+cargo test --workspace --all-features    # the Rust tests alone, native fast paths on
+cargo test -p zmark-core -p zmark-ext    # the same crates as a default build has them
 cargo test -p zmark-core --test spec     # one suite
 ```
 
