@@ -384,3 +384,72 @@ fn footnotes_off_leaves_plain_commonmark() {
         );
     }
 }
+
+/// Under `--features native-gfm`, the factory functions delegate to
+/// `zmark_core::native_gfm`. Run the five standalone `zmark-ext` structs
+/// directly as well so they stay exercised and byte-identical to the
+/// canonical GFM fast path under `--all-features`.
+#[cfg(feature = "native-gfm")]
+#[test]
+fn standalone_gfm_structs_pass_specs_and_match_canonical_gfm() {
+    use std::sync::Arc;
+
+    let mut strike = Options::new();
+    strike.extension(Arc::new(zmark_ext::Strikethrough));
+    run_spec("standalone-strikethrough", STRIKETHROUGH_SPEC, &strike);
+
+    let mut tables = Options::new();
+    tables.extension(Arc::new(zmark_ext::tables::Tables));
+    run_spec("standalone-tables", TABLES_SPEC, &tables);
+
+    let mut autolink = Options::new();
+    autolink.extension(Arc::new(zmark_ext::autolink::Autolink));
+    run_spec("standalone-autolink", AUTOLINK_SPEC, &autolink);
+
+    let mut tasklist = Options::new();
+    tasklist.extension(Arc::new(zmark_ext::tasklist::Tasklist));
+    run_spec("standalone-tasklist", TASKLIST_SPEC, &tasklist);
+
+    let mut tagfilter = Options::new();
+    tagfilter.extension(Arc::new(zmark_ext::tagfilter::Tagfilter));
+    run_spec("standalone-tagfilter", TAGFILTER_SPEC, &tagfilter);
+
+    let mut standalone_gfm = Options::new();
+    standalone_gfm
+        .extension(Arc::new(zmark_ext::tables::Tables))
+        .extension(Arc::new(zmark_ext::Strikethrough))
+        .extension(Arc::new(zmark_ext::autolink::Autolink))
+        .extension(Arc::new(zmark_ext::tasklist::Tasklist))
+        .extension(Arc::new(zmark_ext::tagfilter::Tagfilter));
+
+    let mut canonical_gfm = Options::new();
+    for ext in zmark_ext::by_name("gfm").expect("gfm preset") {
+        canonical_gfm.extension(ext);
+    }
+
+    let edge_cases = [
+        "www.example.com/a(b) www.example.com/a(b)) www.example.com/a&amp; www.example.com.\n",
+        "http://example.com/a?x=1&y=2; https://a_b.example.com:8080/path_(1) mailto:a@example.com\n",
+        "xmpp:alice@example.com/res mailto:alice@example.com. a.b+c@sub.example.com- a@b._c\n",
+        "prefix(www.example.com) *www.example.com* _www.example.com_ ~www.example.com~\n",
+        "a\\@example.com a&#64;example.com [www.example.com](https://x) <alice@example.com>\n",
+        "- [x] done\n- [X] UPPER\n- [ ] todo\n- [x]\n- [x]   spaced\n- [a] not task\n",
+        "> - [x] quoted task\n>   - [ ] nested task\n",
+        "<title>x</title> <SCRIPT>y</SCRIPT> <iframe src=x> <textarea>z</textarea> <noframes>\n",
+        "~~a~~ ~b~ ~~~c~~~ | a | b |\n| :- | -: |\n| c\\|d | e@example.com |\n",
+    ];
+    let mut session = zmark_core::Session::new();
+    for src in edge_cases {
+        let standalone_tree = render_with(&parse_with(src, &standalone_gfm), &standalone_gfm);
+        let standalone_scan = session
+            .to_html(src, &standalone_gfm)
+            .expect("standalone scan")
+            .to_owned();
+        let canonical_scan = session
+            .to_html(src, &canonical_gfm)
+            .expect("canonical scan")
+            .to_owned();
+        assert_eq!(standalone_tree, canonical_scan, "tree mismatch: {src:?}");
+        assert_eq!(standalone_scan, canonical_scan, "scan mismatch: {src:?}");
+    }
+}

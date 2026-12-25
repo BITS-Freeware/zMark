@@ -124,6 +124,68 @@ impl Fused<'_> {
     }
 }
 
+/// Renders a document parsed by
+/// [`parse_native_gfm_blocks_reusing`](crate::parser::parse_native_gfm_blocks_reusing)
+/// on the native GFM one-call fast path (decision 0099):
+/// flat-slice tables, native tasklists, fused strikethrough, autolink
+/// bigram prefilter + streaming email pass, and native tagfilter.
+#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+pub(crate) fn render_native_gfm<'a>(
+    document: &'a crate::parser::Document<'_>,
+    options: &crate::extension::Options,
+    scratch: &mut Scratch,
+    out: &mut String,
+    inline: &'a mut crate::inline::InlineSession,
+    join: &'a mut String,
+    tables: &'a crate::native_gfm::TableStore,
+) {
+    debug_assert!(out.is_empty(), "the renderer writes into an empty buffer");
+    let source_len = document.arena.span(document.root).len();
+    out.reserve(source_len + source_len / 4 + 64);
+    let mut renderer = Renderer {
+        arena: &document.arena,
+        source: document.source,
+        extensions: &[],
+        filters: &[],
+        highlighter: None,
+        highlight_limit: None,
+        raw_html: options.raw_html_policy(),
+        kind_hooks: &[],
+        stream_kinds: &[],
+        kinds: &[],
+        core_hooks: &[None; crate::node::KIND_NAMES.len()],
+        kind_cache: Default::default(),
+        fresh: None,
+        stream_at: None,
+        prerendered: std::collections::HashMap::new(),
+        prerendering: Vec::new(),
+        empty_cr: false,
+        out: std::mem::take(out),
+        saved: Vec::new(),
+        captured: Vec::new(),
+        fused: Some(Fused {
+            session: inline,
+            join,
+            link_defs: &document.link_defs,
+            extensions: None,
+            dispatch: &crate::prepared::PLAIN.dispatch,
+            deferred: None,
+        }),
+        linkers: &[],
+        stand_in: None,
+        native_gfm: Some(tables),
+    };
+    let roots = document.arena.children(document.root);
+    let stack = &mut scratch.stack;
+    stack.clear();
+    stack.reserve(roots.len() + 64);
+    stack.extend(roots.iter().rev().map(|child| Step::Block(*child, false)));
+    while let Some(step) = stack.pop() {
+        renderer.run(step, stack);
+    }
+    *out = renderer.out;
+}
+
 fn render_into<'a>(
     document: &'a crate::parser::Document<'_>,
     options: &crate::extension::Options,
@@ -167,6 +229,8 @@ fn render_into<'a>(
         fused,
         linkers: &prepared.linkers,
         stand_in: None,
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        native_gfm: None,
     };
     let roots = document.arena.children(document.root);
     let stack = &mut scratch.stack;
@@ -405,6 +469,10 @@ pub(crate) struct Renderer<'a> {
     /// the inline scan get for its place, made when the first such node
     /// renders (decision 0092).
     pub(crate) stand_in: Option<(Arena<'static>, NodeId)>,
+    /// On the native GFM one-call fast path, the flat-slice tables and
+    /// tasklist item states built during block parsing (decision 0099).
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    pub(crate) native_gfm: Option<&'a crate::native_gfm::TableStore>,
 }
 
 /// The extension kinds a render found last, each by the address and
@@ -484,6 +552,23 @@ impl<'a> Renderer<'a> {
             }
         }
         if self.filters.is_empty() {
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            if self.native_gfm.is_some() {
+                let bytes = literal.as_bytes();
+                let mut start = 0;
+                while start < bytes.len() {
+                    let at = crate::scan::find_any(bytes, start, *b"<");
+                    if at == bytes.len() {
+                        self.out.push_str(&literal[start..]);
+                        break;
+                    }
+                    self.out.push_str(&literal[start..at]);
+                    let allowed = crate::native_gfm::tagfilter_allows(&bytes[at..]);
+                    self.out.push_str(if allowed { "<" } else { "&lt;" });
+                    start = at + 1;
+                }
+                return;
+            }
             self.out.push_str(literal);
             return;
         }
@@ -1154,6 +1239,13 @@ impl<'a> Renderer<'a> {
                 self.out.push_str("<hr />\n");
             }
             Node::Paragraph => {
+                #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                if let Some(tables) = self.native_gfm {
+                    if let Some(table) = tables.table_for(id).copied() {
+                        self.render_native_table(tables, table);
+                        return;
+                    }
+                }
                 if !tight {
                     self.cr();
                     self.out.push_str("<p>");
@@ -1254,7 +1346,15 @@ impl<'a> Renderer<'a> {
             // the item falls back to its built-in rendering.
         }
         self.cr();
-        self.out.push_str("<li>");
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        let open_tag = match self.native_gfm.map_or(0, |tables| tables.task_state(id)) {
+            1 => "<li><input type=\"checkbox\" disabled=\"\" /> ",
+            2 => "<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> ",
+            _ => "<li>",
+        };
+        #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+        let open_tag = "<li>";
+        self.out.push_str(open_tag);
         stack.push(Step::Static("</li>\n"));
         self.push_children(id, tight, stack);
     }
@@ -1360,6 +1460,98 @@ impl<'a> Renderer<'a> {
         self.out.push_str("\" />");
     }
 
+    /// Streams one native GFM table directly from `tables` into `self.out`
+    /// with zero per-row or per-cell allocations (decision 0099).
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn render_native_table(
+        &mut self,
+        tables: &'a crate::native_gfm::TableStore,
+        table: crate::native_gfm::NativeTable,
+    ) {
+        const TH_OPEN: [&str; 4] = [
+            "<th>",
+            "<th align=\"left\">",
+            "<th align=\"center\">",
+            "<th align=\"right\">",
+        ];
+        const TD_OPEN: [&str; 4] = [
+            "<td>",
+            "<td align=\"left\">",
+            "<td align=\"center\">",
+            "<td align=\"right\">",
+        ];
+        const TD_EMPTY: [&str; 4] = [
+            "<td></td>",
+            "<td align=\"left\"></td>",
+            "<td align=\"center\"></td>",
+            "<td align=\"right\"></td>",
+        ];
+
+        let Some(fused) = self.fused.take() else {
+            return;
+        };
+        let columns = table.columns as usize;
+        let row_start = table.row_start as usize;
+        let row_len = table.row_len as usize;
+
+        self.cr();
+        self.out.push_str("<table>\n<thead>\n<tr>\n");
+        let head = tables.rows[row_start];
+        let head_start = head.cell_start as usize;
+        let head_len = (head.cell_len as usize).min(columns);
+        for col in 0..columns {
+            if col > 0 {
+                self.out.push('\n');
+            }
+            self.out.push_str(TH_OPEN[tables.align_of(&table, col)]);
+            if col < head_len {
+                let text = tables.cell_str(self.source, tables.cells[head_start + col]);
+                crate::inline::render_inlines_native_gfm(
+                    fused.session,
+                    text,
+                    fused.link_defs,
+                    self,
+                );
+            }
+            self.out.push_str("</th>");
+        }
+        self.out.push_str("\n</tr>\n</thead>");
+        if row_len > 1 {
+            self.out.push_str("\n<tbody>");
+            for r in 1..row_len {
+                let row = tables.rows[row_start + r];
+                let cell_start = row.cell_start as usize;
+                let actual = (row.cell_len as usize).min(columns);
+                self.out.push_str("\n<tr>\n");
+                for col in 0..actual {
+                    if col > 0 {
+                        self.out.push('\n');
+                    }
+                    self.out.push_str(TD_OPEN[tables.align_of(&table, col)]);
+                    let text = tables.cell_str(self.source, tables.cells[cell_start + col]);
+                    crate::inline::render_inlines_native_gfm(
+                        fused.session,
+                        text,
+                        fused.link_defs,
+                        self,
+                    );
+                    self.out.push_str("</td>");
+                }
+                for col in actual..columns {
+                    if col > 0 {
+                        self.out.push('\n');
+                    }
+                    self.out.push_str(TD_EMPTY[tables.align_of(&table, col)]);
+                }
+                self.out.push_str("\n</tr>");
+            }
+            self.out.push_str("\n</tbody>\n</table>\n");
+        } else {
+            self.out.push_str("\n</table>\n");
+        }
+        self.fused = Some(fused);
+    }
+
     /// Renders a leaf block's inline content: its inline nodes, or on
     /// the one-call HTML path its text, parsed as it renders.
     fn leaf_inlines(&mut self, id: NodeId, stack: &mut Vec<Step>) {
@@ -1387,7 +1579,24 @@ impl<'a> Renderer<'a> {
             }
         };
         let mut marked = false;
+        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        if self.native_gfm.is_some() {
+            crate::inline::render_inlines_native_gfm(fused.session, text, fused.link_defs, self);
+            self.fused = Some(fused);
+            return;
+        }
         let links_text = !self.linkers.is_empty();
+        #[cfg(all(
+            any(feature = "native-gfm", feature = "stage1"),
+            not(target_family = "wasm")
+        ))]
+        if fused.extensions.is_none()
+            && !links_text
+            && crate::inline::try_render_simple_leaf::<false, _>(text, self)
+        {
+            self.fused = Some(fused);
+            return;
+        }
         match crate::inline::plain_run(text, fused.dispatch, &mut marked) {
             Some(len) if marked && links_text => self.linked_text(&text[..len]),
             Some(len) => escape_html_into(&mut self.out, &text[..len]),
@@ -1420,7 +1629,7 @@ impl<'a> Renderer<'a> {
     /// Writes a code span, its content normalized and escaped.
     fn code_span(&mut self, text: &str) {
         self.out.push_str("<code>");
-        escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+        write_normalized_code_html(&mut self.out, text);
         self.out.push_str("</code>");
     }
 
@@ -1574,7 +1783,7 @@ impl<'a> Renderer<'a> {
             match arena.kind(node) {
                 Node::Text(text) | Node::InlineHtml(text) => escape_html_into(&mut self.out, text),
                 Node::CodeSpan(text) => {
-                    escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+                    write_normalized_code_html(&mut self.out, text);
                 }
                 Node::SoftBreak | Node::HardBreak => self.out.push(' '),
                 _ => stack.extend(arena.children(node).iter().rev().copied()),
@@ -1588,6 +1797,22 @@ impl<'a> Renderer<'a> {
 impl crate::inline::InlineSink for Renderer<'_> {
     fn text(&mut self, text: &str) {
         escape_html_into(&mut self.out, text);
+    }
+
+    #[cfg(all(
+        any(feature = "native-gfm", feature = "stage1"),
+        not(target_family = "wasm")
+    ))]
+    #[inline]
+    fn plain_text(&mut self, text: &str) {
+        debug_assert!(
+            !text
+                .as_bytes()
+                .iter()
+                .any(|&b| matches!(b, b'&' | b'<' | b'>' | b'"')),
+            "plain_text called with HTML-special byte in {text:?}"
+        );
+        self.out.push_str(text);
     }
 
     fn code(&mut self, text: &str) {
@@ -1622,6 +1847,28 @@ impl crate::inline::InlineSink for Renderer<'_> {
         self.out.push_str("</strong>");
     }
 
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn strike_open(&mut self) {
+        self.out.push_str("<del>");
+    }
+
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn strike_close(&mut self) {
+        self.out.push_str("</del>");
+    }
+
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn email_link(&mut self, addr: &str, auto_mailto: bool) {
+        self.out.push_str("<a href=\"");
+        if auto_mailto {
+            self.out.push_str("mailto:");
+        }
+        escape_href_into(&mut self.out, addr);
+        self.out.push_str("\">");
+        escape_html_into(&mut self.out, addr);
+        self.out.push_str("</a>");
+    }
+
     fn link_open(&mut self, link: &crate::node::LinkData<'_>) {
         Renderer::link_open(self, link);
     }
@@ -1635,7 +1882,7 @@ impl crate::inline::InlineSink for Renderer<'_> {
     }
 
     fn alt_code(&mut self, text: &str) {
-        escape_html_into(&mut self.out, &crate::inline::normalized_code(text));
+        write_normalized_code_html(&mut self.out, text);
     }
 
     fn alt_space(&mut self) {
@@ -1866,12 +2113,106 @@ pub fn escape_html(text: &str) -> String {
 /// parser trims the string by. A character reference can stand for a
 /// line ending or a form feed, which HTML reads as the end of a class
 /// name, so the word ends there and not only at a space or a tab.
-fn language_word(info: &str) -> &str {
+pub(crate) fn language_word(info: &str) -> &str {
     let end = info
         .bytes()
         .position(|byte| matches!(byte, b' ' | b'\t' | b'\n' | 0x0B | 0x0C | b'\r'))
         .unwrap_or(info.len());
     &info[..end]
+}
+
+/// Writes a code span's normalized and HTML-escaped content directly
+/// into `out` without allocating a temporary `String` even when the
+/// code span contains line endings (CommonMark §6.1). On WebAssembly,
+/// delegates to the shared [`crate::inline::normalized_code`] helper to
+/// keep browser bundles compact.
+#[cfg(target_family = "wasm")]
+#[inline]
+pub(crate) fn write_normalized_code_html(out: &mut String, content: &str) {
+    escape_html_into(out, &crate::inline::normalized_code(content));
+}
+
+/// Writes a code span's normalized and HTML-escaped content directly
+/// into `out` without allocating a temporary `String` even when the
+/// code span contains line endings (CommonMark §6.1).
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn write_normalized_code_html(out: &mut String, content: &str) {
+    let bytes = content.as_bytes();
+    let len = bytes.len();
+    if !bytes.iter().any(|&b| b == b'\r' || b == b'\n') {
+        let stripped = len >= 2
+            && bytes[0] == b' '
+            && bytes[len - 1] == b' '
+            && bytes.iter().any(|&b| b != b' ');
+        escape_html_into(
+            out,
+            if stripped {
+                &content[1..len - 1]
+            } else {
+                content
+            },
+        );
+        return;
+    }
+
+    // With line endings, every `\r\n`, `\r`, or `\n` normalizes to a
+    // single space. Strip one leading and one trailing normalized space
+    // iff the normalized text is at least 2 bytes long, starts and ends
+    // with a space/line-ending, and contains at least one non-space byte.
+    let mut start = 0usize;
+    let mut end = len;
+    let starts_space = matches!(bytes[0], b' ' | b'\r' | b'\n');
+    let ends_space = matches!(bytes[len - 1], b' ' | b'\r' | b'\n');
+    if starts_space && ends_space && bytes.iter().any(|&b| !matches!(b, b' ' | b'\r' | b'\n')) {
+        start = if bytes[0] == b'\r' && bytes.get(1) == Some(&b'\n') {
+            2
+        } else {
+            1
+        };
+        end = if end >= 2 && bytes[end - 2] == b'\r' && bytes[end - 1] == b'\n' {
+            end - 2
+        } else {
+            end - 1
+        };
+        debug_assert!(start < end);
+    }
+
+    let slice = &content[start..end];
+    let sbytes = slice.as_bytes();
+    out.reserve(sbytes.len());
+    let mut run = 0usize;
+    let mut i = 0usize;
+    while i < sbytes.len() {
+        let b = sbytes[i];
+        if b == b'\r' || b == b'\n' {
+            if i > run {
+                escape_html_into(out, &slice[run..i]);
+            }
+            out.push(' ');
+            i += if b == b'\r' && sbytes.get(i + 1) == Some(&b'\n') {
+                2
+            } else {
+                1
+            };
+            run = i;
+        } else {
+            i += 1;
+        }
+    }
+    if run < sbytes.len() {
+        escape_html_into(out, &slice[run..]);
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[inline(always)]
+fn html_entity(byte: u8) -> &'static str {
+    match byte {
+        b'&' => "&amp;",
+        b'<' => "&lt;",
+        b'>' => "&gt;",
+        _ => "&quot;",
+    }
 }
 
 /// Appends `text` to `out` with `&`, `<`, `>` and `"` escaped, as
@@ -1881,18 +2222,283 @@ pub fn escape_html_into(out: &mut String, text: &str) {
     // are all ASCII, so a non-ASCII byte can never start an escape and
     // runs may be copied verbatim, including multi-byte characters.
     let bytes = text.as_bytes();
-    out.reserve(text.len());
-    let mut run = 0usize;
-    loop {
-        let at = crate::scan::find_html_special(bytes, run);
-        out.push_str(&text[run..at]);
-        out.push_str(match bytes.get(at) {
-            Some(b'&') => "&amp;",
-            Some(b'<') => "&lt;",
-            Some(b'>') => "&gt;",
-            Some(b'"') => "&quot;",
-            _ => return,
-        });
-        run = at + 1;
+
+    #[cfg(target_family = "wasm")]
+    {
+        out.reserve(text.len());
+        let mut run = 0usize;
+        loop {
+            let at = crate::scan::find_html_special(bytes, run);
+            out.push_str(&text[run..at]);
+            out.push_str(match bytes.get(at) {
+                Some(b'&') => "&amp;",
+                Some(b'<') => "&lt;",
+                Some(b'>') => "&gt;",
+                Some(b'"') => "&quot;",
+                _ => return,
+            });
+            run = at + 1;
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    {
+        if bytes.is_empty() {
+            return;
+        }
+        out.reserve(bytes.len());
+        if bytes.len() < 16 {
+            let mut run = 0usize;
+            for (at, &b) in bytes.iter().enumerate() {
+                if matches!(b, b'&' | b'<' | b'>' | b'"') {
+                    if at > run {
+                        out.push_str(&text[run..at]);
+                    }
+                    out.push_str(html_entity(b));
+                    run = at + 1;
+                }
+            }
+            if run < bytes.len() {
+                out.push_str(&text[run..]);
+            }
+            return;
+        }
+
+        let first = crate::scan::find_html_special(bytes, 0);
+        if first == bytes.len() {
+            out.push_str(text);
+            return;
+        }
+        if first > 0 {
+            out.push_str(&text[..first]);
+        }
+        out.push_str(html_entity(bytes[first]));
+        let mut run = first + 1;
+        let len = bytes.len();
+
+        #[cfg(feature = "simd")]
+        if zmark_simd::VECTORS && len - run >= 16 {
+            // Classify up to 1 KiB (16 × 64 B) per SIMD call and drain
+            // every set bit via `trailing_zeros` without restarting SIMD
+            // per special byte.
+            let mut masks = [0u64; 16];
+            let mut pos = run;
+            while pos < len {
+                let blocks = zmark_simd::html_special_masks(&bytes[pos..], &mut masks);
+                for (b, &initial_mask) in masks.iter().take(blocks).enumerate() {
+                    let mut mask = initial_mask;
+                    if mask == 0 {
+                        continue;
+                    }
+                    let block_base = pos + (b << 6);
+                    while mask != 0 {
+                        let at = block_base + mask.trailing_zeros() as usize;
+                        if at > run {
+                            out.push_str(&text[run..at]);
+                        }
+                        out.push_str(html_entity(bytes[at]));
+                        run = at + 1;
+                        mask &= mask - 1;
+                    }
+                }
+                pos = (pos + (blocks << 6)).min(len);
+            }
+            if run < len {
+                out.push_str(&text[run..]);
+            }
+            return;
+        }
+
+        // Borrow-free 8-byte SWAR dense-escape fallback (non-SIMD / scalar targets).
+        const LO: u64 = 0x0101_0101_0101_0101;
+        const HI: u64 = 0x8080_8080_8080_8080;
+        #[inline(always)]
+        fn eq_exact(word: u64, byte: u8) -> u64 {
+            let x = word ^ (LO * u64::from(byte));
+            !(((x & !HI).wrapping_add(!HI)) | x | !HI)
+        }
+        let mut pos = run;
+        while pos + 8 <= len {
+            let w = u64::from_le_bytes(bytes[pos..pos + 8].try_into().expect("8 bytes"));
+            let mut hits = eq_exact(w & !(LO * 0x04), b'"') | eq_exact(w & !(LO * 0x02), b'<');
+            while hits != 0 {
+                let at = pos + (hits.trailing_zeros() >> 3) as usize;
+                if at > run {
+                    out.push_str(&text[run..at]);
+                }
+                out.push_str(html_entity(bytes[at]));
+                run = at + 1;
+                hits &= hits - 1;
+            }
+            pos += 8;
+        }
+        for (offset, &b) in bytes[pos..].iter().enumerate() {
+            if matches!(b, b'&' | b'<' | b'>' | b'"') {
+                let at = pos + offset;
+                if at > run {
+                    out.push_str(&text[run..at]);
+                }
+                out.push_str(html_entity(b));
+                run = at + 1;
+            }
+        }
+        if run < len {
+            out.push_str(&text[run..]);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{escape_html, escape_html_into, write_normalized_code_html};
+
+    fn escape_html_naive(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '&' => out.push_str("&amp;"),
+                '<' => out.push_str("&lt;"),
+                '>' => out.push_str("&gt;"),
+                '"' => out.push_str("&quot;"),
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn dense_escape_html_matches_scalar_across_lengths_and_tile_boundaries() {
+        let patterns = [
+            "",
+            "a",
+            "<",
+            "&<>\"",
+            "plain text without escapes at all across more than sixty-four bytes of input",
+            "<p><a href=\"https://example.com/?a=1&b=2\">link</a></p>\n",
+            "\"\"\"&&&<<<>>>",
+            "caf\u{e9} <tag attr=\"v&1\"> \u{1f600}",
+        ];
+        for p in patterns {
+            let mut got = String::new();
+            escape_html_into(&mut got, p);
+            assert_eq!(got, escape_html_naive(p), "pattern {p:?}");
+        }
+        // Sweep across 16, 64, and 1024-byte SIMD tile boundaries with dense specials.
+        let unit = "<p id=\"x\">&amp;</p>\n";
+        let mut buf = String::new();
+        for reps in [0usize, 1, 2, 4, 8, 50, 60, 80] {
+            let dense = unit.repeat(reps);
+            for pad in [0usize, 1, 7, 15, 16, 31, 63, 64] {
+                let sample = format!("{}{dense}{}", "a".repeat(pad), "z".repeat(pad));
+                buf.clear();
+                escape_html_into(&mut buf, &sample);
+                assert_eq!(buf, escape_html_naive(&sample), "reps={reps} pad={pad}");
+            }
+        }
+    }
+
+    #[test]
+    fn streaming_normalized_code_matches_allocating_reference() {
+        for sample in [
+            "",
+            " ",
+            "  ",
+            "   ",
+            " a ",
+            "  a  ",
+            "\n",
+            "\r",
+            "\r\n",
+            " \r\n",
+            "\r\n ",
+            "\r\na\r\n",
+            "\na\n",
+            "\n a \n",
+            "a\nb\rc\r\nd",
+            " <a&\"b>\n<c> ",
+            "\n<tag & \"attr\">\r\n",
+            "  \n\r\n  ",
+        ] {
+            let mut got = String::new();
+            write_normalized_code_html(&mut got, sample);
+            let expected = escape_html(&crate::inline::normalize_code(sample));
+            assert_eq!(got, expected, "sample {sample:?}");
+        }
+    }
+
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[test]
+    fn direct_native_gfm_and_fused_paths_match_tree_even_with_stage1() {
+        use crate::extension::{Options, RawHtml};
+
+        let mut gfm = Options::new();
+        gfm.extension(crate::native_gfm::tables())
+            .extension(crate::native_gfm::strikethrough())
+            .extension(crate::native_gfm::autolink())
+            .extension(crate::native_gfm::tasklist())
+            .extension(crate::native_gfm::tagfilter());
+
+        let docs = [
+            "# Heading *em* ~~strike~~\n\nParagraph with `code`, **bold**, [link](/u \"t\"), ![img](/i \"a\"), www.example.com, https://example.com/a, alice@example.com, and a&#64;example.com.\n",
+            "| Left | Center | Right |\n| :--- | :---: | ---: |\n| `a` | *b* | ~~c~~ |\n| x\\|y | alice@example.com | <script>1</script> |\n| short |\n| 1 | 2 | 3 | 4 |\n",
+            "- [x] done\n- [ ] todo\n  - [X] nested\n- plain\n\n1. [x] ordered task\n2. normal\n",
+            "> quote\n>\n> | a | b |\n> | - | - |\n> | c | d |\n\n```rust\nlet x = 1 < 2 && 3 > 2;\n```\n\n    indented\n\n---\n\n<div>raw</div>\n\n<script>bad()</script>\n",
+            "line1  \nline2\\\nline3\n\n[ref]: /dest \"title\"\n\n[ref] [[a](b)[x]](c)\n",
+            "simple plain leaf without specials\n\n`single code`\n\n*single em*\n\n**single strong**\n\n~~single strike~~\n\n[single](https://example.com)\n",
+            "intraword_under_score and a_b_c\n\n| plain cell | a_b | `code` | *em* | **strong** | ~~del~~ | [l](u) |\n| - | - | - | - | - | - | - |\n| 1 | 2 | 3 | 4 | 5 | 6 | 7 |\n",
+        ];
+
+        for policy in [RawHtml::Allow, RawHtml::Escape, RawHtml::Omit] {
+            let mut opts = gfm.clone();
+            opts.raw_html(policy);
+            let mut parse_scratch = crate::parser::Scratch::default();
+            let mut render_scratch = super::Scratch::default();
+            let mut out = String::new();
+            for src in docs {
+                let tree = super::render_with(&crate::parser::parse_with(src, &opts), &opts);
+                let doc =
+                    crate::parser::parse_native_gfm_blocks_reusing(src, &opts, &mut parse_scratch);
+                out.clear();
+                let (inline, join, tables) = parse_scratch.native_gfm_parts();
+                super::render_native_gfm(
+                    &doc,
+                    &opts,
+                    &mut render_scratch,
+                    &mut out,
+                    inline,
+                    join,
+                    tables,
+                );
+                assert_eq!(
+                    out, tree,
+                    "direct native_gfm mismatch ({policy:?}): {src:?}"
+                );
+                parse_scratch.keep(doc);
+
+                // Also exercise M31 fused scan path directly (which stage1 shadows on plain CM).
+                let mut cm = Options::new();
+                cm.raw_html(policy);
+                let cm_tree = super::render_with(&crate::parser::parse_with(src, &cm), &cm);
+                let parsing = cm.begin_parse();
+                let cm_doc = crate::parser::parse_blocks_reusing(src, &parsing, &mut parse_scratch);
+                out.clear();
+                let (inline, join, deferred) = parse_scratch.inline_parts();
+                super::render_fused(
+                    &cm_doc,
+                    &cm,
+                    &mut render_scratch,
+                    &mut out,
+                    super::LeafScan {
+                        parsing: &parsing,
+                        inline,
+                        join,
+                        deferred: None,
+                    },
+                );
+                let _ = deferred;
+                assert_eq!(out, cm_tree, "direct fused mismatch ({policy:?}): {src:?}");
+                parse_scratch.keep(cm_doc);
+            }
+        }
     }
 }

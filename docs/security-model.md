@@ -45,15 +45,18 @@ what the host must still do.
   reads a private allocation length prefix when freeing strings, and
   wraps its body in `catch_unwind`, so no Rust panic and no invalid
   pointer dereference can cross the ABI; CI runs its tests under Miri.
-  The optional crate
-  `zmark-simd` (decision 0087), which the core uses only with its
-  `simd` feature, confines `unsafe` to vector loads and instructions
-  inside a safe search interface on little-endian x86-64 and AArch64:
-  every load reads sixteen bytes
-  that lie inside the slice searched, each block states why it is
-  sound, Miri runs its tests on every pull request, and a fuzz target
-  compares it with a byte-at-a-time search. No other crate in the
-  tree contains `unsafe`.
+  The optional crate `zmark-simd` (decisions 0087 and 0100), which the
+  core uses only with its `simd` feature, confines `unsafe` to vector
+  loads and instructions inside a safe search and classification
+  interface on little-endian x86-64 (SSE2, SSSE3, and runtime-detected
+  AVX2; no AVX-512) and little-endian AArch64 (NEON): every load reads
+  sixteen or thirty-two bytes that lie inside the slice searched, each
+  block states why it is sound, CI configures Miri across all four
+  tiers on every pull request, and `fuzz/fuzz_targets/simd_scan.rs`
+  compares every primitive with a byte-at-a-time reference. The
+  optional native-only `zmark-parallel` crate (decision 0101) also
+  compiles with `#![forbid(unsafe_code)]`, leaving `zmark-core` free of
+  threads. No other crate in the tree contains `unsafe`.
 - **Bounded work.** The parser, the renderer (including the hooks
   that render any node kind, which get their children rendered
   first), every built-in extension, incremental updates, the exporters
@@ -268,8 +271,7 @@ path stays inside its package. Declarative container `info` strings
 escape HTML and apply the configured raw-HTML policy and tag filter. On
 top of the per-package checks, the CLI and the bindings reject two
 extensions of one name or with one node kind, and a package that
-declares a conflict with a registered extension, before any parse
-runs.
+declares a conflict with a registered extension, before any parse runs.
 
 ### The Wasm sandbox (`zmark-ext-loader`)
 
@@ -514,18 +516,29 @@ the module's memory, so the host cannot change it during a parse.
 `zmark-wasm` reuses indexed JavaScript callback slots and clips host
 trigger lines to 4 KiB on each side.
 
-### One-call HTML, sessions, and the HTML-only module
+### One-call HTML, sessions, opt-in native fast paths, and the HTML-only module
 
-`to_html` and `Session::to_html` (decisions 0074, 0088, and 0089) render
-without building the tree nodes a document's text would take. The risk
-is output that differs from the tree path's, where the policies above
-are tested. Both go through the same renderer methods for text, links,
-images, and raw HTML, and the `to_html` fuzz target compares the two
-paths byte for byte. A session keeps only emptied storage between
-documents. A call that panics leaves the bindings' session behind, and
-the next one starts over. The page-load WebAssembly module (decision
-0075) is the same code with the exporters, packages, and updates left
-out, and passes the same contract.
+`to_html` and `Session::to_html` (decisions 0074, 0088, 0089, 0092, and
+0097) render without building the tree nodes a document's text would
+take. On native targets, the opt-in `native-gfm` and `stage1` features
+(decisions 0099 and 0100) and the separate `zmark-parallel` crate
+(decision 0101) add arena-free one-call and multi-core paths gated on
+a non-delegable core-owned receiver-pointer token for canonical GFM.
+The risk across all of them is output or limit handling that differs
+from the tree path's, where the policies above are tested. Every path
+enforces the same URL policy, raw-HTML policies, nesting limits,
+table-padding bound (decision 0070), and document-order
+reference-expansion budget (decision 0080); `stage1_tape.rs`,
+`zmark-parallel/tests/parity.rs`, and
+`zmark-parallel/tests/forced_cuts.rs` compare against independent tree
+rendering (`parse_with` + `render_with`), `zmark-parallel/tests/lifecycle.rs`
+compares against serial one-call rendering, and `fuzz/Cargo.toml`
+configures `to_html` for selectable feature combinations. A session
+keeps only emptied storage between documents. A call that panics leaves
+the bindings' session behind, and the next one starts over. The
+page-load WebAssembly module (decision 0075) is the same code with the
+exporters, packages, and updates left out, and passes the same
+contract.
 
 ### The release pipeline
 
@@ -589,6 +602,12 @@ sandbox's limits (decision 0095). The regression tests are listed below.
   allocation-header, zeroed out-slot, and free-of-null paths on every
   entry point (checked under Miri); the fuzz crate covers the manifest
   parsers and FFI input decoders.
+- `crates/zmark-core/tests/stage1_tape.rs` and
+  `crates/zmark-parallel/tests/{parity,forced_cuts,lifecycle}.rs` —
+  independent tree-oracle parity across tile sizes, raw-HTML policies,
+  nesting limits, delegated-token spoof rejection, forced chunk
+  boundaries, and reference-budget replay, plus lifecycle panic
+  recovery and re-entrancy against serial one-call rendering.
 - `crates/zmark-json/tests/schema.rs` — every span in every exported
   tree stays inside the source, across the whole 1,411-case corpus.
 - `crates/zmark-core/tests/extension_boundaries.rs`,

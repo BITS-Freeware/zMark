@@ -1,0 +1,320 @@
+//! Multi-thread byte-for-byte HTML parity tests across Tier 1, Tier 2,
+//! Batch LPT + intra-document splitting, CommonMark, GFM, and `Options::safe()`.
+
+use std::sync::Arc;
+
+use zmark_core::basic_html::render_with;
+use zmark_core::extension::{CodeHighlighter, Options, RawHtml};
+use zmark_core::parser::parse_with;
+use zmark_parallel::{ExecutionTier, ParallelPool, PoolConfig};
+
+const SPEC_TXT: &str = include_str!("../../../spec/spec.txt");
+
+fn tree_html(src: &str, opts: &Options) -> String {
+    render_with(&parse_with(src, opts), opts)
+}
+
+#[cfg(feature = "native-gfm")]
+fn gfm_options() -> Options {
+    let mut opts = Options::new();
+    for ext in zmark_ext::by_name("gfm").expect("gfm preset") {
+        opts.extension(ext);
+    }
+    opts
+}
+
+fn build_large_mixed_doc(target_bytes: usize) -> String {
+    let mut doc = String::with_capacity(target_bytes + 4096);
+    let mut sec = 0usize;
+    while doc.len() < target_bytes {
+        doc.push_str(&format!("# Section {sec}\n\n"));
+        doc.push_str("Paragraph with *emphasis*, **strong**, `code`, ~~strike~~, https://example.com/a, alice@example.com, and [ref-link][r0].\n\n");
+        doc.push_str("- [x] done item\n- [ ] pending item with `inline`\n  - nested *item*\n\n");
+        doc.push_str("> Quoted line with **bold** & <tag>\n> second line\n\n");
+        doc.push_str("| Col A | Col B | Col C |\n| :--- | :---: | ---: |\n| `val` | *em* | [link](https://example.com) |\n| [a](https://example.com) *mix* | **b** `c` | 3 |\n\n");
+        doc.push_str("```rust\nfn demo(x: i32) -> bool { x < 10 && x > 0 }\n```\n\n");
+        sec += 1;
+    }
+    doc.push_str("[r0]: https://example.com/ref \"Reference Title\"\n");
+    doc
+}
+
+#[test]
+fn tier1_spec_txt_matches_serial_across_threads_and_policies() {
+    #[allow(unused_mut)]
+    let mut option_sets = vec![("cm", Options::new()), ("safe", Options::safe())];
+    #[cfg(feature = "native-gfm")]
+    option_sets.push(("gfm", gfm_options()));
+
+    let mut cm_esc = Options::new();
+    cm_esc.raw_html(RawHtml::Escape);
+    option_sets.push(("cm_escape", cm_esc));
+
+    #[cfg(feature = "native-gfm")]
+    {
+        let mut gfm_omit = gfm_options();
+        gfm_omit.raw_html(RawHtml::Omit);
+        option_sets.push(("gfm_omit", gfm_omit));
+    }
+
+    for (name, opts) in &option_sets {
+        let expected = tree_html(SPEC_TXT, opts);
+        for &threads in &[1usize, 2, 4, 8] {
+            let pool = ParallelPool::new(PoolConfig::new().threads(threads));
+            let (got, stats) = pool
+                .to_html_with_stats(SPEC_TXT, opts)
+                .expect("parallel spec");
+            assert_eq!(
+                got, expected,
+                "spec.txt mismatch ({name}, threads={threads})"
+            );
+            if threads == 1 {
+                assert_eq!(stats.tier, ExecutionTier::Serial);
+            } else {
+                assert_eq!(
+                    stats.tier,
+                    ExecutionTier::Tier1LeafParallel,
+                    "expected Tier 1 on 205 KiB spec.txt ({name}, threads={threads})"
+                );
+                assert!(stats.shards_emitted >= 2);
+            }
+
+            let shared = pool
+                .to_html_shared(Arc::from(SPEC_TXT), opts)
+                .expect("shared spec");
+            assert_eq!(shared, expected);
+
+            let chunks = pool.to_html_chunks(SPEC_TXT, opts).expect("chunks spec");
+            assert_eq!(chunks.concat(), expected);
+        }
+    }
+}
+
+#[test]
+fn tier2_large_doc_matches_serial_across_thread_counts() {
+    let doc = build_large_mixed_doc(320 * 1024);
+    #[allow(unused_mut)]
+    let mut option_sets = vec![("cm", Options::new()), ("safe", Options::safe())];
+    #[cfg(feature = "native-gfm")]
+    option_sets.push(("gfm", gfm_options()));
+    for (name, opts) in option_sets {
+        let expected = tree_html(&doc, &opts);
+        for &threads in &[1usize, 2, 4, 8, 12] {
+            let pool = ParallelPool::new(PoolConfig::new().threads(threads));
+            let (got, stats) = pool.to_html_with_stats(&doc, &opts).expect("tier2");
+            assert_eq!(
+                got, expected,
+                "large doc mismatch ({name}, threads={threads})"
+            );
+            if threads == 1 {
+                assert_eq!(stats.tier, ExecutionTier::Serial);
+            } else {
+                assert_eq!(
+                    stats.tier,
+                    ExecutionTier::Tier2SpeculativeChunked,
+                    "expected Tier 2 on 320 KiB doc ({name}, threads={threads})"
+                );
+                assert!(stats.chunks_created >= 2);
+                assert!(stats.speculative_bytes > 0);
+            }
+
+            let chunks = pool.to_html_chunks(&doc, &opts).expect("tier2 chunks");
+            assert_eq!(chunks.concat(), expected);
+        }
+    }
+}
+
+#[test]
+fn batch_lpt_with_large_straggler_matches_serial_and_enforces_input_limits() {
+    let mut docs: Vec<String> = Vec::new();
+    for i in 0..40 {
+        docs.push(format!(
+            "# Doc {i}\n\nParagraph {i} with *em*, `code`, and https://example.com/{i}.\n\n- a\n- b\n"
+        ));
+    }
+    // Insert 205 KiB `spec.txt` in the middle to verify LPT + intra-doc
+    // splitting preserves exact input order!
+    docs.insert(17, SPEC_TXT.to_owned());
+
+    #[allow(unused_mut)]
+    let mut batch_option_sets = vec![("cm", Options::new())];
+    #[cfg(feature = "native-gfm")]
+    batch_option_sets.push(("gfm", gfm_options()));
+    for (name, opts) in batch_option_sets {
+        let expected: Vec<String> = docs.iter().map(|d| tree_html(d, &opts)).collect();
+
+        for &threads in &[1usize, 2, 4, 8] {
+            let pool = ParallelPool::new(PoolConfig::new().threads(threads));
+            let (got, stats) = pool
+                .render_batch_with_stats(&docs, &opts)
+                .expect("render_batch");
+            assert_eq!(got.len(), expected.len());
+            for (idx, (a, b)) in got.iter().zip(&expected).enumerate() {
+                assert_eq!(a, b, "batch doc {idx} mismatch ({name}, threads={threads})");
+            }
+            if threads > 1 {
+                assert_eq!(stats.tier, ExecutionTier::Batch);
+                assert!(
+                    stats.shards_emitted > docs.len(),
+                    "expected spec.txt to split into multiple Stage-3 shards in batch: {stats:?}"
+                );
+            }
+        }
+    }
+
+    // Input-size limit checked before parallel dispatch (`render_batch` fails
+    // fast; `try_render_batch` reports per-doc errors while rendering others).
+    let mut limited = Options::new();
+    limited.max_input_bytes(1024);
+    let pool = ParallelPool::new(PoolConfig::new().threads(4));
+    assert!(pool.to_html(SPEC_TXT, &limited).is_err());
+    assert!(pool.render_batch(&docs, &limited).is_err());
+
+    let per_doc = pool.try_render_batch(&docs, &limited);
+    assert_eq!(per_doc.len(), docs.len());
+    assert!(per_doc[17].is_err(), "oversized spec.txt must fail");
+    assert_eq!(
+        per_doc[0].as_ref().expect("small doc succeeds"),
+        &tree_html(&docs[0], &limited)
+    );
+}
+
+#[test]
+fn pr61_regressions_and_canonical_gfm_helper_match_tree_in_tier1_and_tier2() {
+    struct EchoHighlighter;
+    impl CodeHighlighter for EchoHighlighter {
+        fn highlight(&self, _code: &str, language: &str) -> Option<String> {
+            Some(format!("<hl lang=\"{language}\"/>"))
+        }
+    }
+
+    let regressions = "\
+[[a](b)[x]](c)\n\n\
+[[a](b)[x]][r]\n\n\
+[r]: /c\n\n\
+```a&#10;b\ncode\n```\n\n\
+```a&#12;b\ncode\n```\n\n\
+```a\x0Cb\ncode\n```\n\n\
+```a&NewLine;b\ncode\n```\n\n\
+```a&#9;b\ncode\n```\n\n\
+```a&#11;b\ncode\n```\n\n\
+```a&#13;b\ncode\n```\n\n\
+```language-a&#10;b\ncode\n```\n\n";
+
+    // Build padded Tier 1 (~80 KiB) and Tier 2 (~300 KiB) documents embedding
+    // the PR #61 regressions across multiple chunks.
+    let mut tier1_doc = String::with_capacity(96 * 1024);
+    tier1_doc.push_str(regressions);
+    tier1_doc.push_str(&build_large_mixed_doc(80 * 1024));
+    tier1_doc.push_str(regressions);
+
+    let mut tier2_doc = String::with_capacity(320 * 1024);
+    tier2_doc.push_str(regressions);
+    tier2_doc.push_str(&build_large_mixed_doc(300 * 1024));
+    tier2_doc.push_str(regressions);
+
+    let pool = ParallelPool::new(PoolConfig::new().threads(4));
+    #[allow(unused_mut)]
+    let mut option_sets = vec![("cm", Options::new())];
+    #[cfg(feature = "native-gfm")]
+    option_sets.push(("gfm_helper", zmark_parallel::gfm_options()));
+
+    for (label, opts) in option_sets {
+        let expected1 = tree_html(&tier1_doc, &opts);
+        let (got1, stats1) = pool
+            .to_html_with_stats(&tier1_doc, &opts)
+            .expect("tier1 regressions");
+        assert_eq!(got1, expected1, "Tier 1 mismatch ({label})");
+        assert_eq!(
+            stats1.tier,
+            ExecutionTier::Tier1LeafParallel,
+            "expected Tier 1 ({label})"
+        );
+
+        let expected2 = tree_html(&tier2_doc, &opts);
+        let (got2, stats2) = pool
+            .to_html_with_stats(&tier2_doc, &opts)
+            .expect("tier2 regressions");
+        assert_eq!(got2, expected2, "Tier 2 mismatch ({label})");
+        assert_eq!(
+            stats2.tier,
+            ExecutionTier::Tier2SpeculativeChunked,
+            "expected Tier 2 ({label})"
+        );
+    }
+
+    // Highlighter path falls back to serial and still matches the tree oracle,
+    // receiving the decoded language `a` on info string `a&#10;b`.
+    let mut hl_opts = Options::new();
+    hl_opts.highlighter(Arc::new(EchoHighlighter));
+    let expected_hl = tree_html(&tier1_doc, &hl_opts);
+    let (got_hl, stats_hl) = pool
+        .to_html_with_stats(&tier1_doc, &hl_opts)
+        .expect("highlighter fallback");
+    assert_eq!(got_hl, expected_hl);
+    assert_eq!(stats_hl.tier, ExecutionTier::Serial);
+    assert!(
+        got_hl.contains("<hl lang=\"a\"/>"),
+        "expected highlighter to receive decoded language `a` on `a&#10;b`"
+    );
+
+    // Delegating spoof wrapper around canonical `tables()` must be rejected
+    // by both Tier 1 and Tier 2, falling back to `ExecutionTier::Serial` and
+    // preserving its own non-table output.
+    #[cfg(feature = "native-gfm")]
+    {
+        use zmark_core::extension::Extension;
+
+        struct SpoofDelegateTables(Arc<dyn Extension>);
+        impl Extension for SpoofDelegateTables {
+            fn native_gfm_token(&self) -> Option<zmark_core::native_gfm::NativeGfmToken<'_>> {
+                self.0.native_gfm_token()
+            }
+            fn name(&self) -> &str {
+                self.0.name()
+            }
+            fn kinds(&self) -> Vec<zmark_core::extension::KindDecl> {
+                self.0.kinds()
+            }
+            fn block_start_bytes(&self) -> Option<&[u8]> {
+                self.0.block_start_bytes()
+            }
+            fn inline_from_scan(&self) -> bool {
+                self.0.inline_from_scan()
+            }
+            fn stream_kinds(&self) -> Vec<String> {
+                self.0.stream_kinds()
+            }
+            fn incremental(&self) -> zmark_core::extension::Incremental {
+                self.0.incremental()
+            }
+        }
+
+        let mut spoof_opts = Options::new();
+        spoof_opts
+            .extension(Arc::new(SpoofDelegateTables(
+                zmark_core::native_gfm::tables(),
+            )))
+            .extension(zmark_core::native_gfm::strikethrough())
+            .extension(zmark_core::native_gfm::autolink())
+            .extension(zmark_core::native_gfm::tasklist())
+            .extension(zmark_core::native_gfm::tagfilter());
+
+        for (label, doc) in [("tier1", &tier1_doc), ("tier2", &tier2_doc)] {
+            let expected = tree_html(doc, &spoof_opts);
+            let (got, stats) = pool
+                .to_html_with_stats(doc, &spoof_opts)
+                .expect("spoof fallback");
+            assert_eq!(got, expected, "spoof delegate parity mismatch ({label})");
+            assert_eq!(
+                stats.tier,
+                ExecutionTier::Serial,
+                "delegating spoof wrapper must fall back to Serial ({label})"
+            );
+            assert!(
+                !got.contains("<table>"),
+                "delegating spoof wrapper must preserve non-table behavior ({label})"
+            );
+        }
+    }
+}

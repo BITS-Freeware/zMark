@@ -1,6 +1,6 @@
 [package]
 name = "zmark-simd"
-description = "Optional vector scans for zMark: line ends, HTML escapes, and inline stop bytes, 16 bytes at a time"
+description = "Optional cross-ISA vector scans and 64-byte Stage-1 structural classifiers for zMark"
 readme = "README.md"
 keywords = ["markdown", "simd", "commonmark"]
 categories = ["parser-implementations", "text-processing"]

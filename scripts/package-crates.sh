@@ -30,6 +30,7 @@ rm -rf "$verify"
 cargo package --workspace --allow-dirty --target-dir "$verify" \
     --exclude zmark-bench \
     --exclude zmark-html \
+    --exclude zmark-parallel \
     --exclude zmark-python \
     --exclude zmark-testing \
     --exclude zmark-wasm

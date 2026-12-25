@@ -36,6 +36,13 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 echo '== cargo test =='
 cargo test --workspace --all-features
 
+echo '== cargo test, default features =='
+# zmark-parallel turns on stage1, native-gfm, and simd for the whole
+# workspace, so the run above takes the native fast paths (decisions
+# 0099 and 0100). This run tests the path that a default build, the C
+# interface, and WebAssembly take.
+cargo test -p zmark-core -p zmark-ext
+
 echo '== C header is current =='
 command -v cbindgen >/dev/null 2>&1 || {
     echo 'cbindgen not found; install it with: cargo install --locked cbindgen@0.29.0' >&2

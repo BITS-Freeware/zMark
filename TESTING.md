@@ -15,7 +15,8 @@ zMark is meant to be reliable on any input, so testing is part of the design and
 
 ```sh
 scripts/check.sh                         # everything CI runs on this platform
-cargo test --workspace --all-features    # the Rust tests alone
+cargo test --workspace --all-features    # the Rust tests alone, native fast paths on
+cargo test -p zmark-core -p zmark-ext    # the same crates as a default build has them
 cargo test -p zmark-core --test spec     # one suite
 ```
 
@@ -25,7 +26,7 @@ cargo test -p zmark-core --test spec     # one suite
 | --- | --- |
 | Line coverage gate | [Coverage](#coverage) |
 | Instruction-count gate | [Speed](#speed) |
-| Miri | `zmark-simd`'s tests on x86-64 (SSE2 and SSSE3) and AArch64 (NEON), and the tests of the C interface and its safe wrapper in `crates/zmark-ffi/tests/`, for undefined behavior |
+| Miri | `zmark-simd`'s tests on x86-64 (SSE2, SSSE3, and AVX2) and AArch64 (NEON), and the tests of the C interface and its safe wrapper in `crates/zmark-ffi/tests/`, for undefined behavior |
 | MSRV check | The libraries build with the oldest supported Rust |
 | Rust API semver | [Stability promises](#stability-promises) |
 | Fuzz | [Fuzzing](#fuzzing), three minutes for each target |
@@ -86,7 +87,9 @@ Before 1.0.0 the same comparisons ran once on far more input than the suites hol
 | CommonMark writer | A written document reads back as the same document, and what is written is normalized | `crates/zmark-writer/tests/`; see [The CommonMark writer](#the-commonmark-writer) |
 | JSON tree | Every tree validates against the published schema, and the streamed text equals the tree's | `crates/zmark-json/tests/` |
 | Highlighting | Scopes become classes, and a highlighter that declines, fails, or meets a block over its budget leaves plain code (decisions 0043 and 0060) | `crates/zmark-highlight/tests/`, `crates/zmark-core/tests/highlight_budget.rs` |
-| Vector searches | `zmark-simd` gives the byte-at-a-time answer wherever up to two hits stand around the vector width (decision 0087) | `crates/zmark-simd/tests/agree.rs` |
+| Vector searches | `zmark-simd` gives the byte-at-a-time answer across SSE2, SSSE3, AVX2, and NEON for searches and 64-byte Stage-1 classifiers (decisions 0087 and 0100) | `crates/zmark-simd/tests/agree.rs` |
+| Stage-1 block tape | The opt-in arena-free block tape and native GFM path match `parse_with` and `render_with` byte for byte across tile sizes, raw-HTML policies, delegated-token spoof rejection, and deep nesting (decisions 0099 and 0100) | `crates/zmark-core/tests/stage1_tape.rs`, `crates/zmark-ext/tests/one_call_gfm.rs` |
+| Parallel rendering | `zmark-parallel` matches independent tree rendering (`parse_with` and `render_with`) across thread counts, forced chunk cuts, and reference-budget replay (`parity.rs`, `forced_cuts.rs`), and tests panic recovery and re-entrancy against serial one-call rendering (`lifecycle.rs`, decision 0101) | `crates/zmark-parallel/tests/parity.rs`, `crates/zmark-parallel/tests/forced_cuts.rs`, `crates/zmark-parallel/tests/lifecycle.rs` |
 
 ### Bindings
 
