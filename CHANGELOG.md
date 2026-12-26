@@ -18,15 +18,28 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   runtime dependencies; `zmark-parallel` itself is excluded from
   WebAssembly. Includes `ParallelPool`,
   `PoolConfig`, `ParallelStats`, `ExecutionTier`, and `gfm_options()`.
-- Opt-in native-only `stage1` feature on `zmark-core` (off by default
-  in `zmark-core`, decision 0100): arena-free 16-byte POD block tape
-  and tiled 64-byte SIMD structural classifier for one-call HTML
-  (`Session::to_html` and `to_html`), excluded on WebAssembly.
-- Opt-in native-only `native-gfm` feature on `zmark-core` and
-  `zmark-ext` (off by default in both crates, decision 0099): canonical
-  five-extension GFM one-call HTML fast path identified by a core-owned
-  non-delegable receiver-pointer token with zero global state, excluded
-  on WebAssembly.
+- Persistent B-tree `IncrementalDoc` engine and strictly additive delta
+  bindings across Rust (`zmark-incremental`), C (`zmark_incremental_*`),
+  WebAssembly (default `@bits-freeware/zmark` module, decision 0029 and
+  decision 0105), Python, and Swift, with exact revisioned HTML splices,
+  lazy viewport rendering, `O(1)` persistent snapshots, monotonic
+  revisions, and atomic rollback on error.
+- Opt-in `@bits-freeware/zmark/html-simd` WebAssembly module (`wasm32`
+  `simd128` + `stage1` + `native-gfm` + `no-fused`, decision 0104) with
+  identical API to `@bits-freeware/zmark/html`, while keeping `./` and
+  `./html` SIMD-free.
+- Opt-in `stage1` feature on `zmark-core` (off by default in
+  `zmark-core`, decisions 0100 and 0104): arena-free 16-byte POD block
+  tape and tiled 64-byte SIMD structural classifier for one-call HTML
+  (`Session::to_html` and `to_html`), available on native targets and
+  in opt-in `@bits-freeware/zmark/html-simd`.
+- `native-gfm` feature on `zmark-core` and `zmark-ext` (on by default
+  in `zmark-core`, `zmark-ext`, `zmark-ffi`, `zmark-cli`,
+  `zmark-python`, and default `@bits-freeware/zmark` Wasm; `#![forbid(unsafe_code)]`,
+  decisions 0099, 0104, and 0105): canonical GFM one-call HTML fast path
+  identified by a core-owned non-delegable receiver-pointer token with
+  zero global state; disabled via `default-features = false` in the lean
+  `@bits-freeware/zmark/html` bundle.
 - `Arena::extension_node` and `Arena::alloc_extension` (decision 0097)
   make an extension node. In a session they take the storage of one an
   earlier document dropped instead of allocating; the built-in

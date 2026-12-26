@@ -23,7 +23,12 @@ import { runContract } from "../js-tests/contract.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const arg = process.argv[2];
-if (arg !== undefined && arg !== "full" && arg !== "html" && arg !== "html-simd") {
+if (
+  arg !== undefined &&
+  arg !== "full" &&
+  arg !== "html" &&
+  arg !== "html-simd"
+) {
   console.error("usage: node run.mjs [full|html|html-simd]");
   process.exit(2);
 }

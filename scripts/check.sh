@@ -314,6 +314,7 @@ cargo build --release -p zmark-ffi --features cross-reference --bin cross_refere
 ref_bin="${CARGO_TARGET_DIR:-target}/release/cross_reference"
 [ -f "$ref_bin" ] || ref_bin="${CARGO_TARGET_DIR:-target}/release/cross_reference.exe"
 cross_args="--reference $ref_bin --node node --python $venv_python --deno npm $browser_args"
+inc_cross_args="--reference $ref_bin --node node --python $venv_python"
 case "$(uname -s)" in
 Darwin)
     # The Swift gate above built the contract runner; the cross runner
@@ -322,10 +323,13 @@ Darwin)
     # only the product it runs.
     (cd bindings/swift && swift build --product ZMarkCross)
     cross_args="$cross_args --swift bindings/swift/.build/debug/ZMarkCross"
+    inc_cross_args="$inc_cross_args --swift bindings/swift/.build/debug/ZMarkCross"
     ;;
 esac
 # shellcheck disable=SC2086
 "$PYTHON" tools/cross_binding.py $cross_args
+# shellcheck disable=SC2086
+"$PYTHON" tools/cross_incremental.py $inc_cross_args
 
 echo '== binding parity =='
 # Every C entry point has a counterpart in every binding, or a stated

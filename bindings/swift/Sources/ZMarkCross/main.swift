@@ -17,8 +17,20 @@ func fail(_ message: String, status: Int32) -> Never {
 }
 
 let arguments = CommandLine.arguments
+if arguments.count == 4 && arguments[1] == "--incremental" {
+    guard let cases = try? String(contentsOfFile: arguments[2], encoding: .utf8) else {
+        fail("cannot read \(arguments[2])", status: 2)
+    }
+    do {
+        let results = try crossIncrementalResults(cases: cases)
+        try results.write(toFile: arguments[3], atomically: true, encoding: .utf8)
+    } catch {
+        fail("\(error)", status: 1)
+    }
+    exit(0)
+}
 guard arguments.count == 3 else {
-    fail("usage: ZMarkCross <cases.jsonl> <results.jsonl>", status: 2)
+    fail("usage: ZMarkCross [--incremental] <cases.jsonl> <results.jsonl>", status: 2)
 }
 guard let cases = try? String(contentsOfFile: arguments[1], encoding: .utf8) else {
     fail("cannot read \(arguments[1])", status: 2)

@@ -30,6 +30,7 @@ jobs:
           - load_component
           - round_trip
           - edit_sequence
+          - incremental_doc
           - exports
           - safe_preset
           - load_package

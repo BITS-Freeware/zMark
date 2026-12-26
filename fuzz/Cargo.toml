@@ -108,6 +108,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "incremental_doc"
+path = "fuzz_targets/incremental_doc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "exports"
 path = "fuzz_targets/exports.rs"
 test = false
