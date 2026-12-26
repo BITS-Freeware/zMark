@@ -451,7 +451,7 @@ pub(super) struct ScannedDef<'t> {
     /// The untrimmed raw label between `[` and the matching unescaped `]`
     /// in the container-stripped, `\n`-normalized, `\0`-replaced paragraph
     /// buffer.
-    #[cfg(feature = "raw-def-labels")]
+    #[cfg(feature = "_raw-def-labels")]
     pub raw_label: &'t str,
     /// The destination as written, without its angle brackets.
     pub destination: &'t str,
@@ -479,7 +479,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     if label.is_empty() {
         return None;
     }
-    #[cfg(feature = "raw-def-labels")]
+    #[cfg(feature = "_raw-def-labels")]
     let raw_label = &text[1..i - 1];
     if bytes.get(i) != Some(&b':') {
         return None;
@@ -535,7 +535,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     if let Some(consumed) = end_ok(j) {
         return Some(ScannedDef {
             label,
-            #[cfg(feature = "raw-def-labels")]
+            #[cfg(feature = "_raw-def-labels")]
             raw_label,
             destination,
             title,
@@ -547,7 +547,7 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
         if let Some(consumed) = end_ok(i) {
             return Some(ScannedDef {
                 label,
-                #[cfg(feature = "raw-def-labels")]
+                #[cfg(feature = "_raw-def-labels")]
                 raw_label,
                 destination,
                 // Text followed what looked like a title, so it was no

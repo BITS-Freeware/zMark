@@ -1,4 +1,4 @@
-# 0105 — `zmark-simd` keeps its own version
+# 0105 — Internals outside the 1.0 promise: `zmark-simd` and `_` features
 
 ## Context
 
@@ -20,6 +20,14 @@ and its README sends readers to `zmark-core`'s `simd` feature.
 Cargo's own rules give a crate below 1.0.0 room for this: from `0.1.x`
 to `0.2.0` is a breaking change, and a dependent that asked for `0.1`
 never gets it.
+
+Three Cargo features of `zmark-core` have the same standing: `no-fused`
+for the `html-simd` module's size, `raw-def-labels` for `zmark-mdast`,
+and `deferred-close` for `zmark-ext-loader`'s block containers. A
+feature is public API in Cargo's terms: once 1.0.0 is on crates.io,
+anyone can turn one on, and removing it would break their build.
+`cargo-semver-checks` checks every feature except those named as
+unstable or private, with a leading `_` or an `unstable-` prefix.
 
 ## Decision
 
@@ -43,6 +51,11 @@ never gets it.
 - **The release workflow publishes each crate at its own version,**
   read from the crate's manifest, and skips one that crates.io already
   has, as it did before.
+- **An internal feature's name starts with `_`:** `_no-fused`,
+  `_raw-def-labels`, and `_deferred-close`. Such a feature is internal to
+  zMark's own crates, outside the semver promise, and may change or go
+  in any release; `zmark-core`'s manifest and README say so, and
+  `cargo-semver-checks` leaves it out of its check.
 
 ## Consequences
 
@@ -52,3 +65,5 @@ never gets it.
   for every crate.
 - Decision 0087's "published with the others" now means in the same
   release workflow, at its own version.
+- A crate outside the workspace that turns on an `_` feature takes
+  what comes. The workspace's own crates turn them on as before.

@@ -721,7 +721,7 @@ pub(crate) struct InlineSession {
     walk: Vec<Walk>,
     /// A run of adjacent text the one-call walk hands its sink to
     /// link, joined (decision 0092).
-    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+    #[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
     run: String,
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
@@ -1374,7 +1374,7 @@ pub(crate) fn render_inlines(
 /// without building tree nodes (compact WebAssembly build).
 #[cfg(all(
     target_family = "wasm",
-    not(all(feature = "no-fused", feature = "stage1"))
+    not(all(feature = "_no-fused", feature = "stage1"))
 ))]
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
@@ -2234,7 +2234,7 @@ fn classify_or_emit_gfm_fast(
 /// reserve `Parser`'s stack frame or bloat `render_native_table`.
 #[cfg(all(
     feature = "native-gfm",
-    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
 ))]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -2295,7 +2295,7 @@ fn render_inlines_native_gfm_parse(
 /// streams directly into `sink` without building tree nodes (decision 0099).
 #[cfg(all(
     feature = "native-gfm",
-    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
 ))]
 #[inline]
 pub(crate) fn render_inlines_native_gfm(

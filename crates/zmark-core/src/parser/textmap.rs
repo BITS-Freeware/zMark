@@ -41,7 +41,7 @@ pub(crate) struct LineAnchor {
     /// Paragraph-indentation bytes skipped after container prefixes on
     /// continuation lines (used to preserve literal whitespace inside
     /// multi-line link definition labels).
-    #[cfg(feature = "raw-def-labels")]
+    #[cfg(feature = "_raw-def-labels")]
     pub(crate) leading_ws: usize,
 }
 
@@ -55,7 +55,7 @@ impl LineAnchor {
             src_start,
             src_end,
             nul_map: None,
-            #[cfg(feature = "raw-def-labels")]
+            #[cfg(feature = "_raw-def-labels")]
             leading_ws: 0,
         }
     }
@@ -228,7 +228,7 @@ impl TextMap {
     /// Source byte range of paragraph-indentation whitespace skipped
     /// immediately before the line anchored at `buf_start`, advancing the
     /// monotonic `cursor` through the sorted anchor list in amortized O(1).
-    #[cfg(feature = "raw-def-labels")]
+    #[cfg(feature = "_raw-def-labels")]
     pub(crate) fn leading_ws_at_cursor(
         &self,
         buf_start: usize,

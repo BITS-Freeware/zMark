@@ -63,7 +63,7 @@ html-simd = [
     "native-gfm",
     "zmark-core/simd",
     "zmark-core/stage1",
-    "zmark-core/no-fused",
+    "zmark-core/_no-fused",
 ]
 # The cross-binding suite's reference renderer, `cross_reference`
 # (scripts/check.sh builds it with this feature).

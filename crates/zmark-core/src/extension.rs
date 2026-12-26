@@ -1480,7 +1480,7 @@ pub struct BlockContinueCtx<'c, 's, 'l> {
     /// closing fence while returning `Continue`, `walk` fires this
     /// callback and closes this container if and only if no descendant
     /// literal leaf or inner close fence consumes the line.
-    #[cfg(feature = "deferred-close")]
+    #[cfg(feature = "_deferred-close")]
     pub(crate) defer_close: &'c mut Option<fn(&mut dyn std::any::Any)>,
 }
 
@@ -1764,11 +1764,11 @@ impl<'c, 's, 'l> BlockContinueCtx<'c, 's, 'l> {
     /// Not part of the stable API.
     #[doc(hidden)]
     pub fn defer_close_if_unused(&mut self, on_close: fn(&mut dyn std::any::Any)) {
-        #[cfg(feature = "deferred-close")]
+        #[cfg(feature = "_deferred-close")]
         {
             *self.defer_close = Some(on_close);
         }
-        #[cfg(not(feature = "deferred-close"))]
+        #[cfg(not(feature = "_deferred-close"))]
         {
             let _ = on_close;
         }

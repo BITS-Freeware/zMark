@@ -32,20 +32,24 @@ native-gfm = []
 # SIMD classifiers (decisions 0100 and 0104). Off by default; enabled in
 # the opt-in `html-simd` WebAssembly module.
 stage1 = []
+# A feature whose name starts with `_` is internal to zMark's own crates
+# (decision 0105): it is outside the semver promise and may change or go
+# in any release.
+#
 # Internal size optimization for the opt-in `html-simd` WebAssembly module:
 # when combined with `stage1` on `target_family = "wasm"`, omits the
 # redundant fused-scan and arena native-GFM arms from `basic_html::Renderer`
 # and `parser::Parser` (leaving native builds and `--all-features` tests
 # unchanged).
-no-fused = []
+_no-fused = []
 # Internal parser side table preserving untrimmed link-definition labels
 # for `zmark-mdast`. Enabled automatically by `zmark-mdast` so HTML-only
 # WebAssembly builds pay zero code size for mdast-only metadata.
-raw-def-labels = []
+_raw-def-labels = []
 # Internal deferred container-close hook used by `zmark-ext-loader`'s
 # `[[block_container]]`. Enabled automatically by `zmark-ext-loader` so
 # HTML-only WebAssembly builds pay zero code size for package containers.
-deferred-close = []
+_deferred-close = []
 # Internal two-phase fragment parsing seam used by `zmark-incremental`.
 # Enabled automatically by `zmark-incremental` so HTML-only WebAssembly
 # builds (`html`, `html-simd`) pay zero code size.
