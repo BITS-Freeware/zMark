@@ -1877,6 +1877,15 @@ impl crate::inline::InlineSink for Renderer<'_> {
         self.out.push_str("</a>");
     }
 
+    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    fn www_link(&mut self, addr: &str) {
+        self.out.push_str("<a href=\"http://");
+        escape_href_into(&mut self.out, addr);
+        self.out.push_str("\">");
+        escape_html_into(&mut self.out, addr);
+        self.out.push_str("</a>");
+    }
+
     fn link_open(&mut self, link: &crate::node::LinkData<'_>) {
         Renderer::link_open(self, link);
     }
@@ -2226,6 +2235,12 @@ fn html_entity(byte: u8) -> &'static str {
 /// Appends `text` to `out` with `&`, `<`, `>` and `"` escaped, as
 /// [`escape_html`] returns it, without a string of its own.
 pub fn escape_html_into(out: &mut String, text: &str) {
+    #[cfg(all(feature = "simd", not(target_family = "wasm")))]
+    if zmark_simd::VECTORS {
+        zmark_simd::escape_html_into(text, out);
+        return;
+    }
+
     // Byte-level scan with bulk runs between escapes: the escapable bytes
     // are all ASCII, so a non-ASCII byte can never start an escape and
     // runs may be copied verbatim, including multi-byte characters.
@@ -2284,39 +2299,6 @@ pub fn escape_html_into(out: &mut String, text: &str) {
         let mut run = first + 1;
         let len = bytes.len();
 
-        #[cfg(feature = "simd")]
-        if zmark_simd::VECTORS && len - run >= 16 {
-            // Classify up to 1 KiB (16 × 64 B) per SIMD call and drain
-            // every set bit via `trailing_zeros` without restarting SIMD
-            // per special byte.
-            let mut masks = [0u64; 16];
-            let mut pos = run;
-            while pos < len {
-                let blocks = zmark_simd::html_special_masks(&bytes[pos..], &mut masks);
-                for (b, &initial_mask) in masks.iter().take(blocks).enumerate() {
-                    let mut mask = initial_mask;
-                    if mask == 0 {
-                        continue;
-                    }
-                    let block_base = pos + (b << 6);
-                    while mask != 0 {
-                        let at = block_base + mask.trailing_zeros() as usize;
-                        if at > run {
-                            out.push_str(&text[run..at]);
-                        }
-                        out.push_str(html_entity(bytes[at]));
-                        run = at + 1;
-                        mask &= mask - 1;
-                    }
-                }
-                pos = (pos + (blocks << 6)).min(len);
-            }
-            if run < len {
-                out.push_str(&text[run..]);
-            }
-            return;
-        }
-
         // Borrow-free 8-byte SWAR dense-escape fallback (non-SIMD / scalar targets).
         const LO: u64 = 0x0101_0101_0101_0101;
         const HI: u64 = 0x8080_8080_8080_8080;
@@ -2353,6 +2335,18 @@ pub fn escape_html_into(out: &mut String, text: &str) {
         if run < len {
             out.push_str(&text[run..]);
         }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Scratch {
+    /// Total heap backing capacity retained by this HTML renderer scratch, in
+    /// bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.stack
+            .capacity()
+            .saturating_mul(core::mem::size_of::<Step>())
     }
 }
 

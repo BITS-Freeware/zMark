@@ -91,6 +91,190 @@ pub(crate) struct RangeFlags {
     pub(crate) gfm_extra: bool,
 }
 
+/// Register-cached `1..=3`-word mask window for a single GFM table row
+/// inside the active tile (`last_blk - first_blk <= 2`, covering every
+/// unaligned `<= 128 B` row).
+///
+/// Strictly respects [`TileMaskLevel`]: `Cm2Mask` loads only `stop` and
+/// never touches `html` or `gfm`.
+#[cfg(feature = "native-gfm")]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RowMaskCache {
+    base_offset: usize,
+    level: TileMaskLevel,
+    stop: [u64; 3],
+    html: [u64; 3],
+    gfm: [u64; 3],
+}
+
+#[cfg(feature = "native-gfm")]
+impl RowMaskCache {
+    #[inline(always)]
+    fn mask_range_or(words: &[u64; 3], rel_start: usize, rel_end: usize) -> u64 {
+        debug_assert!(rel_start < rel_end && rel_end <= 192);
+        let b0 = rel_start >> 6;
+        let b1 = (rel_end - 1) >> 6;
+        let m0 = u64::MAX << (rel_start & 63);
+        let m1 = u64::MAX >> ((64 - (rel_end & 63)) & 63);
+        if b0 == b1 {
+            words[b0] & m0 & m1
+        } else if b0 + 1 == b1 {
+            (words[b0] & m0) | (words[b1] & m1)
+        } else {
+            (words[0] & m0) | words[1] | (words[2] & m1)
+        }
+    }
+
+    #[inline(always)]
+    fn cm_classify_nonclean(self, bytes: &[u8], start: usize, end: usize) -> Option<bool> {
+        let rel_start = start - self.base_offset;
+        let rel_end = end - self.base_offset;
+        let b0 = rel_start >> 6;
+        let b1 = (rel_end - 1) >> 6;
+        let m0 = u64::MAX << (rel_start & 63);
+        let m1 = u64::MAX >> ((64 - (rel_end & 63)) & 63);
+        let mut saw_html = false;
+        for blk in b0..=b1 {
+            let mut m = self.stop[blk];
+            if blk == b0 {
+                m &= m0;
+            }
+            if blk == b1 {
+                m &= m1;
+            }
+            let base = self.base_offset + (blk << 6);
+            while m != 0 {
+                let k = base + m.trailing_zeros() as usize;
+                let b = bytes[k];
+                if b == b'"' || b == b'>' {
+                    saw_html = true;
+                } else if b == b'_'
+                    && k > start
+                    && k + 1 < end
+                    && bytes[k - 1].is_ascii_alphanumeric()
+                    && bytes[k + 1].is_ascii_alphanumeric()
+                {
+                } else {
+                    return None;
+                }
+                m &= m - 1;
+            }
+        }
+        Some(saw_html)
+    }
+
+    #[inline(always)]
+    fn gfm_only_intraword_underscore(self, bytes: &[u8], start: usize, end: usize) -> bool {
+        let rel_start = start - self.base_offset;
+        let rel_end = end - self.base_offset;
+        let b0 = rel_start >> 6;
+        let b1 = (rel_end - 1) >> 6;
+        let m0 = u64::MAX << (rel_start & 63);
+        let m1 = u64::MAX >> ((64 - (rel_end & 63)) & 63);
+        for blk in b0..=b1 {
+            let mut m = self.stop[blk];
+            if blk == b0 {
+                m &= m0;
+            }
+            if blk == b1 {
+                m &= m1;
+            }
+            let base = self.base_offset + (blk << 6);
+            while m != 0 {
+                let k = base + m.trailing_zeros() as usize;
+                if bytes[k] != b'_'
+                    || k <= start
+                    || k + 1 >= end
+                    || !bytes[k - 1].is_ascii_alphanumeric()
+                    || !bytes[k + 1].is_ascii_alphanumeric()
+                {
+                    return false;
+                }
+                m &= m - 1;
+            }
+        }
+        true
+    }
+
+    /// Whether the entire cached row `[start, end)` is clean (no inline stops,
+    /// no HTML specials, no GFM extras, or only intraword `_`).
+    #[inline(always)]
+    pub(crate) fn is_whole_row_clean(self, bytes: &[u8], start: usize, end: usize) -> bool {
+        if start == end {
+            return true;
+        }
+        let rs = start - self.base_offset;
+        let re = end - self.base_offset;
+        if self.level == TileMaskLevel::Cm2Mask {
+            if Self::mask_range_or(&self.stop, rs, re) == 0 {
+                return true;
+            }
+            return matches!(self.cm_classify_nonclean(bytes, start, end), Some(false));
+        }
+        if Self::mask_range_or(&self.gfm, rs, re) != 0
+            || Self::mask_range_or(&self.html, rs, re) != 0
+        {
+            return false;
+        }
+        Self::mask_range_or(&self.stop, rs, re) == 0
+            || self.gfm_only_intraword_underscore(bytes, start, end)
+    }
+
+    /// Classifies one unescaped table cell `[abs_start, abs_end)` strictly
+    /// within the cached row using register shifts and bitwise ANDs.
+    #[inline(always)]
+    pub(crate) fn classify_cell(self, bytes: &[u8], abs_start: usize, abs_end: usize) -> u8 {
+        use super::tape::{CELL_CLEAN, CELL_HTML_ESC_ONLY, CELL_NO_GFM_INLINE};
+        if abs_start == abs_end {
+            return CELL_CLEAN;
+        }
+        let rs = abs_start - self.base_offset;
+        let re = abs_end - self.base_offset;
+        if self.level == TileMaskLevel::Cm2Mask {
+            if matches!(bytes[abs_end - 1], b'\x0B' | b'\x0C') {
+                return CELL_NO_GFM_INLINE;
+            }
+            if Self::mask_range_or(&self.stop, rs, re) == 0 {
+                return CELL_CLEAN;
+            }
+            return match self.cm_classify_nonclean(bytes, abs_start, abs_end) {
+                Some(false) => CELL_CLEAN,
+                Some(true) => CELL_HTML_ESC_ONLY,
+                None => CELL_NO_GFM_INLINE,
+            };
+        }
+        if Self::mask_range_or(&self.gfm, rs, re) != 0 {
+            return 0;
+        }
+        let has_html = Self::mask_range_or(&self.html, rs, re) != 0;
+        if Self::mask_range_or(&self.stop, rs, re) == 0 {
+            if matches!(bytes[abs_end - 1], b'\x0B' | b'\x0C') {
+                return CELL_NO_GFM_INLINE;
+            }
+            return if has_html {
+                CELL_HTML_ESC_ONLY
+            } else {
+                CELL_CLEAN
+            };
+        }
+        if !has_html
+            && !matches!(bytes[abs_end - 1], b'\x0B' | b'\x0C')
+            && !matches!(
+                bytes[abs_start],
+                b'`' | b'*' | b'[' | b'~' | b'!' | b'<' | b'\\' | b'_'
+            )
+            && self.gfm_only_intraword_underscore(bytes, abs_start, abs_end)
+        {
+            return CELL_CLEAN;
+        }
+        if !has_html || !bytes[abs_start..abs_end].contains(&b'&') {
+            CELL_NO_GFM_INLINE
+        } else {
+            0
+        }
+    }
+}
+
 /// Sliding L1d-resident Stage-1 classification cursor over `src`.
 ///
 /// Maintains a live remaining-line `u64` mask (`cur_mask`) for the active
@@ -102,7 +286,6 @@ pub(crate) struct TileCursor<'a, 'b> {
     limit: usize,
     buf: &'b mut TileBuf,
     level: TileMaskLevel,
-    tile_blocks: usize,
     tile_bytes: usize,
     tile_start: usize,
     tile_end: usize,
@@ -153,7 +336,6 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             limit,
             buf,
             level,
-            tile_blocks,
             tile_bytes,
             tile_start: start_offset,
             tile_end: start_offset,
@@ -169,50 +351,62 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     }
 
     /// Refills the tile window starting at `from`.
-    #[inline]
+    #[inline(never)]
     fn refill(&mut self, from: usize) {
         let end = from.saturating_add(self.tile_bytes).min(self.limit);
-        let slice = &self.bytes[from..end];
         self.tile_start = from;
         self.tile_end = end;
         self.cur_blk = 0;
         self.cur_base = from;
+        let Some(slice) = self.bytes.get(from..end) else {
+            self.active_blocks = 0;
+            self.cur_mask = 0;
+            return;
+        };
         if slice.is_empty() {
             self.active_blocks = 0;
             self.cur_mask = 0;
             return;
         }
-        let n = self.tile_blocks;
         if self.level == TileMaskLevel::Gfm4Mask {
             let written = classify_gfm_4mask_dispatch(
                 slice,
-                &mut self.buf.line[..n],
-                &mut self.buf.stop[..n],
-                &mut self.buf.html[..n],
-                &mut self.buf.gfm[..n],
+                &mut self.buf.line,
+                &mut self.buf.stop,
+                &mut self.buf.html,
+                &mut self.buf.gfm,
             );
             self.active_blocks = written;
             // Fix up a `ww` or `:/` bigram straddling the end of this tile
             // into the first byte of the next tile (`end < self.limit`).
             if end < self.limit && written > 0 {
-                let last_b = self.bytes[end - 1];
-                let next_b = self.bytes[end];
-                if (last_b == b'w' && next_b == b'w') || (last_b == b':' && next_b == b'/') {
-                    let rel = end - 1 - from;
-                    let blk = rel >> 6;
-                    let bit = rel & 63;
-                    self.buf.gfm[blk] |= 1u64 << bit;
+                if let (Some(&last_b), Some(&next_b)) =
+                    (self.bytes.get(end - 1), self.bytes.get(end))
+                {
+                    if (last_b == b'w' && next_b == b'w') || (last_b == b':' && next_b == b'/') {
+                        let rel = end - 1 - from;
+                        let blk = rel >> 6;
+                        let bit = rel & 63;
+                        if let Some(word) = self.buf.gfm.get_mut(blk) {
+                            *word |= 1u64 << bit;
+                        }
+                    }
                 }
             }
-            self.cur_mask = if written > 0 { self.buf.line[0] } else { 0 };
+            self.cur_mask = if written > 0 {
+                self.buf.line.first().copied().unwrap_or(0)
+            } else {
+                0
+            };
         } else {
-            let written = classify_line_and_stop_dispatch(
-                slice,
-                &mut self.buf.line[..n],
-                &mut self.buf.stop[..n],
-            );
+            let written =
+                classify_line_and_stop_dispatch(slice, &mut self.buf.line, &mut self.buf.stop);
             self.active_blocks = written;
-            self.cur_mask = if written > 0 { self.buf.line[0] } else { 0 };
+            self.cur_mask = if written > 0 {
+                self.buf.line.first().copied().unwrap_or(0)
+            } else {
+                0
+            };
         }
     }
 
@@ -309,6 +503,57 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     #[inline(always)]
     pub(crate) fn covers(&self, start: usize, end: usize) -> bool {
         start >= self.tile_start && end <= self.tile_end
+    }
+
+    /// Loads `1..=3` `u64` words per active mask into registers for a single
+    /// table row `[start, end)` inside the active tile (`last_blk - first_blk <= 2`,
+    /// covering every unaligned `<= 128 B` row).
+    #[cfg(feature = "native-gfm")]
+    #[inline]
+    pub(crate) fn cache_row_masks(&self, start: usize, end: usize) -> Option<RowMaskCache> {
+        if start >= end || !self.covers(start, end) {
+            return None;
+        }
+        let rel_start = start - self.tile_start;
+        let rel_end = end - self.tile_start;
+        let first_blk = rel_start >> 6;
+        let last_blk = (rel_end - 1) >> 6;
+        let span = last_blk - first_blk;
+        if span > 2 {
+            return None;
+        }
+        let mut stop = [0u64; 3];
+        let mut html = [0u64; 3];
+        let mut gfm = [0u64; 3];
+        stop[0] = self.buf.stop[first_blk];
+        if span >= 1 {
+            stop[1] = self.buf.stop[first_blk + 1];
+        }
+        if span == 2 {
+            stop[2] = self.buf.stop[first_blk + 2];
+        }
+        if self.level == TileMaskLevel::Gfm4Mask {
+            debug_assert_eq!(self.buf.level, Some(TileMaskLevel::Gfm4Mask));
+            html[0] = self.buf.html[first_blk];
+            gfm[0] = self.buf.gfm[first_blk];
+            if span >= 1 {
+                html[1] = self.buf.html[first_blk + 1];
+                gfm[1] = self.buf.gfm[first_blk + 1];
+            }
+            if span == 2 {
+                html[2] = self.buf.html[first_blk + 2];
+                gfm[2] = self.buf.gfm[first_blk + 2];
+            }
+        } else {
+            debug_assert_eq!(self.buf.level, Some(TileMaskLevel::Cm2Mask));
+        }
+        Some(RowMaskCache {
+            base_offset: self.tile_start + (first_blk << 6),
+            level: self.level,
+            stop,
+            html,
+            gfm,
+        })
     }
 
     /// CommonMark lean query: returns `true` iff `[start, end)` is inside
@@ -518,7 +763,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     }
 }
 
-#[inline]
+#[inline(never)]
 fn classify_line_and_stop_dispatch(
     bytes: &[u8],
     out_line: &mut [u64],
@@ -535,7 +780,7 @@ fn classify_line_and_stop_dispatch(
     }
 }
 
-#[inline]
+#[inline(never)]
 fn classify_gfm_4mask_dispatch(
     bytes: &[u8],
     out_line: &mut [u64],

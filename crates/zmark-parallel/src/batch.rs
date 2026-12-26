@@ -16,8 +16,8 @@ use zmark_core::stage1::parallel_seam::{
 
 use crate::budget::AtomicReferenceBudget;
 use crate::pool::{
-    EpochJob, PaddedAtomicUsize, PanicPayloads, ParallelPool, PoolControl, WorkerLocal,
-    WorkerOutput, WorkerSlot, concat_shards,
+    EpochError, EpochJob, MAX_RETAINED_INPUT_BYTES, PaddedAtomicUsize, ParallelPool, PoolControl,
+    WorkerLocal, WorkerOutput, WorkerSlot, concat_shards,
 };
 use crate::stats::{ExecutionTier, ParallelStats};
 use crate::tier1::{ShardTask, replay_suffix_serially};
@@ -251,13 +251,27 @@ fn render_batch_slices_fail_fast(
     }
 
     let split_min = pool.config().batch_split_threshold();
+    let oversized = total_bytes > MAX_RETAINED_INPUT_BYTES;
     let result = {
-        let mut control = pool.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
-        execute_batch_locked(pool, &mut control, docs, options, gfm_mask, split_min)
+        let mut control = pool.lock_dispatch();
+        if !pool.is_healthy_parallel() {
+            Err(EpochError::RetiredBeforeDispatch)
+        } else {
+            control.reset_workers_after_epoch = oversized;
+            let res = execute_batch_locked(pool, &mut control, docs, options, gfm_mask, split_min);
+            control.reset_workers_after_epoch = false;
+            if oversized {
+                control.reset_oversized_scratch(&pool.shared);
+            } else {
+                control.trim_scratch_to_caps(&pool.shared);
+            }
+            res
+        }
     };
     match result {
         Ok(ok) => Ok(ok),
-        Err(panics) => ParallelPool::propagate_panics_outside_lock(panics),
+        Err(EpochError::RetiredBeforeDispatch) => run_batch_serial_unlocked(docs, options, false),
+        Err(EpochError::Panicked(panics)) => ParallelPool::propagate_panics_outside_lock(panics),
     }
 }
 
@@ -333,30 +347,13 @@ fn execute_batch_locked(
     options: &Options,
     gfm_mask: GfmMask,
     split_min: usize,
-) -> Result<(Vec<String>, ParallelStats), PanicPayloads> {
+) -> Result<(Vec<String>, ParallelStats), EpochError> {
     let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
 
-    // Pack all batch documents into one reusable contiguous `Arc<String>` arena
-    // (zero per-document `String` allocations on warm calls!).
-    let mut offsets: Vec<(usize, usize, usize)> = Vec::with_capacity(docs.len());
-    let arena = {
-        let buf = if let Some(b) = Arc::get_mut(&mut control.batch_arena) {
-            b.clear();
-            b
-        } else {
-            control.batch_arena = Arc::new(String::with_capacity(total_bytes));
-            Arc::get_mut(&mut control.batch_arena).expect("fresh Arc is unique")
-        };
-        if buf.capacity() < total_bytes {
-            buf.reserve(total_bytes - buf.len());
-        }
-        for (i, &s) in docs.iter().enumerate() {
-            let start = buf.len();
-            buf.push_str(s);
-            offsets.push((i, start, buf.len()));
-        }
-        Arc::clone(&control.batch_arena)
-    };
+    // Pack all batch documents into one contiguous `Arc<String>` arena
+    // (reusing `control.batch_arena` up to `MAX_RETAINED_INPUT_BYTES`, and
+    // allocating a one-shot arena for oversized batches).
+    let (arena, offsets) = control.stage_batch_arena(docs, total_bytes);
 
     // Split into small and large docs, sorting BOTH descending by length (LPT).
     let mut small_items: Vec<(usize, usize, usize)> = Vec::new();
@@ -379,13 +376,14 @@ fn execute_batch_locked(
         let mut all_items = large_items;
         all_items.extend(small_items);
         all_items.sort_unstable_by_key(|a| std::cmp::Reverse(a.2 - a.1));
+        let active_threads = all_items.len().min(pool.thread_count());
         let job = Arc::new(BatchDocsJob {
             arena,
             items: all_items,
             options: options.clone(),
             next_item: PaddedAtomicUsize(AtomicUsize::new(0)),
         });
-        pool.run_epoch(control, Arc::new(EpochJob::BatchDocs(job)))?;
+        pool.run_epoch_subset(control, Arc::new(EpochJob::BatchDocs(job)), active_threads)?;
         collect_batch_docs(pool, control, &mut outputs);
         return Ok((
             outputs,
@@ -404,6 +402,7 @@ fn execute_batch_locked(
     // LPT rendering, then fan out Stage-3 shards of all large docs across all N
     // cores!
     let large_ranges: Vec<(usize, usize, usize)> = large_items.clone();
+    let overlap_active = (large_items.len() + small_items.len()).min(pool.thread_count());
     let overlap_job = Arc::new(BatchOverlapJob {
         arena: Arc::clone(&arena),
         small_items,
@@ -414,7 +413,11 @@ fn execute_batch_locked(
         next_large: PaddedAtomicUsize(AtomicUsize::new(0)),
         next_small: PaddedAtomicUsize(AtomicUsize::new(0)),
     });
-    pool.run_epoch(control, Arc::new(EpochJob::BatchOverlap(overlap_job)))?;
+    pool.run_epoch_subset(
+        control,
+        Arc::new(EpochJob::BatchOverlap(overlap_job)),
+        overlap_active,
+    )?;
 
     let mut parsed_docs: Vec<ParsedLargeDoc> = Vec::with_capacity(large_ranges.len());
     let mut fallback_bytes = 0usize;
@@ -510,9 +513,11 @@ fn execute_batch_locked(
         tasks,
         next_task: PaddedAtomicUsize(AtomicUsize::new(0)),
     });
-    pool.run_epoch(
+    let emit_active = total_large_shards.min(pool.thread_count());
+    pool.run_epoch_subset(
         control,
         Arc::new(EpochJob::BatchLargeEmit(Arc::clone(&emit_job))),
+        emit_active,
     )?;
 
     let mut per_doc_html: Vec<Vec<String>> = shard_counts

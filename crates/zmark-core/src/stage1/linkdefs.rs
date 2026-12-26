@@ -7,25 +7,24 @@
 //! reference link resolution in `inline/mod.rs` performs zero heap clones.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
 
-use crate::node::LinkDef;
 use crate::parser::gathered;
 
+use super::parallel_seam::TapeLinkDefs;
 use super::scan_leaf::scan_link_def;
-use super::tape::take_recycled_string;
 
 /// Extracts every leading CommonMark §4.7 link reference definition from
-/// `text`, inserting first-wins entries into `link_defs` (recycling key
-/// `String`s from `recycled` and borrowing clean destinations/titles from
-/// `src`) and returning the number of bytes consumed.
-pub(crate) fn extract_link_defs<'a>(
+/// `text`, inserting first-wins entries directly into the reusable `'static`
+/// [`TapeLinkDefs`] table (skipping destination/title decoding on duplicate
+/// labels after syntax validation). Returns the number of bytes consumed,
+/// or `None` on `u32` offset overflow.
+#[inline(never)]
+pub(crate) fn extract_link_defs_into_tape(
     text: &str,
-    src: &'a str,
-    link_defs: &mut HashMap<String, LinkDef<'a>>,
-    recycled: &mut Vec<String>,
+    src: &str,
+    link_defs: &mut TapeLinkDefs,
     label_buf: &mut String,
-) -> usize {
+) -> Option<usize> {
     let mut consumed = 0usize;
     let bytes = text.as_bytes();
     loop {
@@ -49,24 +48,16 @@ pub(crate) fn extract_link_defs<'a>(
             }
         };
         if !link_defs.contains_key(key_str) {
-            if link_defs.is_empty() {
-                link_defs.reserve((text.len() / 48).clamp(32, 256));
-            }
-            let mut key = take_recycled_string(recycled);
-            key.push_str(key_str);
+            let reserve_hint = (text.len() / 48).clamp(32, 256);
             let destination = clean_borrowed_or_unescape(scanned.destination, src);
             let title = scanned.title.map(|raw| clean_title_borrowed(raw, src));
-            let def = LinkDef {
-                // One-call HTML never reads `LinkDef::label`.
-                label: Cow::Borrowed(""),
-                destination,
-                title,
-            };
-            link_defs.insert(key, def);
+            if !link_defs.insert_serial_first_wins(key_str, destination, title, src, reserve_hint) {
+                return None;
+            }
         }
         consumed += skip + scanned.consumed;
     }
-    consumed
+    Some(consumed)
 }
 
 /// Normalizes an ASCII link label into `out`, collapsing runs of

@@ -2,12 +2,10 @@
 //! instructions directly into [`TapeScratch`] while consuming 64-byte
 //! Stage-1 SIMD tile masks.
 
-use std::collections::HashMap;
-
-use crate::node::LinkDef;
 use crate::prepared::GfmMask;
 
-use super::linkdefs::{PackedRawDef, extract_link_defs, extract_packed_link_defs};
+use super::linkdefs::{PackedRawDef, extract_link_defs_into_tape, extract_packed_link_defs};
+use super::parallel_seam::TapeLinkDefs;
 use super::scan_leaf::{self, LineCursor, ListMarker};
 use super::tape::{
     BlockOp, CODE_FENCED, InfoSlice, LEAF_CLEAN, LEAF_HTML_ESC_ONLY, LIST_ORDERED,
@@ -160,13 +158,14 @@ enum NativeStart {
 /// Returns `None` ONLY if an internal 32-bit tape index or `rebuilt_buf`
 /// length would overflow `u32::MAX`, signaling `Session::to_html` to fall
 /// back transparently to the arena parser.
-pub(crate) fn parse_to_tape<'a>(
-    src: &'a str,
+#[inline(never)]
+pub(crate) fn parse_to_tape(
+    src: &str,
     max_nesting: Option<usize>,
     gfm_mask: GfmMask,
     tile_size: TileSize,
     scratch: &mut TapeScratch,
-) -> Option<HashMap<String, LinkDef<'a>>> {
+) -> Option<()> {
     if src.len() > u32::MAX as usize {
         return None;
     }
@@ -192,7 +191,7 @@ pub(crate) fn parse_to_tape<'a>(
 
     let bytes = src.as_bytes();
     let mut tile_buf = std::mem::take(&mut scratch.tile);
-    let mut link_defs = HashMap::new();
+    let mut link_defs = std::mem::take(&mut scratch.link_defs);
     let overflowed = {
         let tile = TileCursor::new(
             bytes,
@@ -206,7 +205,7 @@ pub(crate) fn parse_to_tape<'a>(
             bytes,
             scratch,
             tile,
-            def_sink: DefSink::Map(&mut link_defs),
+            def_sink: DefSink::Tape(&mut link_defs),
             max_nesting,
             gfm_mask,
             line_number: 0,
@@ -221,7 +220,8 @@ pub(crate) fn parse_to_tape<'a>(
         builder.overflowed
     };
     scratch.tile = tile_buf;
-    if overflowed { None } else { Some(link_defs) }
+    scratch.link_defs = link_defs;
+    if overflowed { None } else { Some(()) }
 }
 
 /// Pre-line strict-root synchronization point recorded during speculative
@@ -573,8 +573,8 @@ pub(crate) fn reconcile_chunk_boundary(
     }
 }
 
-enum DefSink<'a, 'd> {
-    Map(&'d mut HashMap<String, LinkDef<'a>>),
+enum DefSink<'d> {
+    Tape(&'d mut TapeLinkDefs),
     Log {
         defs: &'d mut Vec<PackedRawDef>,
         buf: &'d mut String,
@@ -586,7 +586,7 @@ struct BlockBuilder<'a, 's, 'd> {
     bytes: &'a [u8],
     scratch: &'s mut TapeScratch,
     tile: TileCursor<'a, 's>,
-    def_sink: DefSink<'a, 'd>,
+    def_sink: DefSink<'d>,
     max_nesting: Option<usize>,
     gfm_mask: GfmMask,
     line_number: usize,
@@ -617,7 +617,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
                 if self.scratch.open.len() == 1 && self.definition_tail.is_none() {
                     let def_idx = match &self.def_sink {
                         DefSink::Log { defs, .. } => defs.len(),
-                        DefSink::Map(_) => 0,
+                        DefSink::Tape(_) => 0,
                     };
                     if let (Ok(src_offset), Ok(op_idx), Ok(def_idx)) = (
                         u32::try_from(start),
@@ -670,6 +670,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     }
 
     #[cold]
+    #[inline(never)]
     fn build_nul_line(&mut self, start: usize, end: usize) {
         let line = &self.bytes[start..end];
         self.scratch.nul_line.clear();
@@ -703,6 +704,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     }
 
     #[cold]
+    #[inline(never)]
     fn process_line_nul(&mut self, line_offset: usize, line_end: usize, next_start: usize) {
         let nul_copy = std::mem::take(&mut self.scratch.nul_line);
         let mut cursor = LineCursor::new(&nul_copy);
@@ -877,7 +879,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     /// Bails cleanly with zero mutation on any tab, blank line, block-start
     /// ambiguity, or nesting edge case so the general state machine remains
     /// the single source of truth.
-    #[inline]
+    #[inline(never)]
     fn fast_container_line(&mut self, line: &'a [u8], line_offset: usize, line_end: usize) -> bool {
         let open_len = self.scratch.open.len();
         if open_len < 2 || line.is_empty() || self.definition_tail.is_some() {
@@ -1081,7 +1083,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     /// mixed rows in a single pass straight into `tables.cells` (no
     /// intermediate `scan_cells` buffer!).
     #[cfg(feature = "native-gfm")]
-    #[inline]
+    #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn fast_top_table_row(
         &mut self,
@@ -1100,25 +1102,30 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
             self.overflowed = true;
             return true;
         };
-        let whole_clean = match self.tile.level() {
-            TileMaskLevel::Cm2Mask => {
-                self.tile.cm_range_clean(line_offset, line_end)
-                    || matches!(
-                        self.tile.cm_classify_nonclean(line_offset, line_end),
-                        Some(false)
-                    )
+        let row_cache = self.tile.cache_row_masks(line_offset, line_end);
+        let whole_clean = if let Some(cache) = row_cache {
+            cache.is_whole_row_clean(self.bytes, line_offset, line_end)
+        } else {
+            match self.tile.level() {
+                TileMaskLevel::Cm2Mask => {
+                    self.tile.cm_range_clean(line_offset, line_end)
+                        || matches!(
+                            self.tile.cm_classify_nonclean(line_offset, line_end),
+                            Some(false)
+                        )
+                }
+                TileMaskLevel::Gfm4Mask => self
+                    .tile
+                    .gfm_range_flags(line_offset, line_end)
+                    .is_some_and(|f| {
+                        !f.gfm_extra
+                            && !f.html_special
+                            && (!f.inline_stop
+                                || self
+                                    .tile
+                                    .gfm_only_intraword_underscore(line_offset, line_end))
+                    }),
             }
-            TileMaskLevel::Gfm4Mask => self
-                .tile
-                .gfm_range_flags(line_offset, line_end)
-                .is_some_and(|f| {
-                    !f.gfm_extra
-                        && !f.html_special
-                        && (!f.inline_stop
-                            || self
-                                .tile
-                                .gfm_only_intraword_underscore(line_offset, line_end))
-                }),
         };
 
         let (found, kept) = if whole_clean {
@@ -1153,12 +1160,16 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
             let Some(found) = scan_leaf::for_each_table_row_cell(line, |lead, end, escaped| {
                 if kept < columns {
                     let clean_flags = if !escaped {
-                        classify_table_cell_flags(
-                            tile,
-                            src_bytes,
-                            line_offset + lead,
-                            line_offset + end,
-                        )
+                        if let Some(cache) = row_cache {
+                            cache.classify_cell(src_bytes, line_offset + lead, line_offset + end)
+                        } else {
+                            classify_table_cell_flags(
+                                tile,
+                                src_bytes,
+                                line_offset + lead,
+                                line_offset + end,
+                            )
+                        }
                     } else {
                         0
                     };
@@ -1219,6 +1230,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         true
     }
 
+    #[inline(never)]
     fn process_line_cursor(
         &mut self,
         cursor: &mut LineCursor<'_>,
@@ -1532,6 +1544,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         Some(marker)
     }
 
+    #[inline(never)]
     fn open_new_blocks(
         &mut self,
         cursor: &mut LineCursor<'_>,
@@ -1690,11 +1703,9 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     ) -> NativeStart {
         let line = &cursor.line()[pos..];
         match self.scratch.open.last().unwrap().kind {
-            FrameKind::Paragraph {
-                visited: false,
-                empty: false,
-            } if self.gfm_mask.contains(GfmMask::TABLES)
-                && matches!(line[0], b'|' | b':' | b'-' | 0x0b | 0x0c) =>
+            FrameKind::Paragraph { visited: false, .. }
+                if self.gfm_mask.contains(GfmMask::TABLES)
+                    && matches!(line[0], b'|' | b':' | b'-' | 0x0b | 0x0c) =>
             {
                 if self.try_native_table_header(cursor, line) {
                     return NativeStart::Opened;
@@ -1736,11 +1747,24 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     }
 
     #[cfg(feature = "native-gfm")]
+    #[inline(never)]
     fn try_native_table_header(&mut self, cursor: &mut LineCursor<'_>, line: &[u8]) -> bool {
         if !crate::native_gfm::scan_delimiter_row(line) {
             return false;
         }
         if scan_leaf::scan_table_row_into(line, &mut self.scratch.tables.delim_cells).is_none() {
+            return false;
+        }
+        if let FrameKind::Paragraph {
+            visited,
+            empty: true,
+        } = &mut self.scratch.open.last_mut().unwrap().kind
+        {
+            // A paragraph dissolved by leading link reference definitions has
+            // empty text, so header scanning fails and marks the paragraph
+            // visited, preventing later lines from starting a table
+            // (matching `parser/mod.rs` and `CanonicalTables::try_header`).
+            *visited = true;
             return false;
         }
         let delim_cols = self.scratch.tables.delim_cells.len();
@@ -1935,6 +1959,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
     }
 
     #[cfg(feature = "native-gfm")]
+    #[inline(never)]
     fn try_native_table_row(
         &mut self,
         cursor: &mut LineCursor<'_>,
@@ -2318,6 +2343,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         }
     }
 
+    #[inline(never)]
     fn open_fenced_code(
         &mut self,
         fence: scan_leaf::FenceStart,
@@ -2367,6 +2393,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         });
     }
 
+    #[inline(never)]
     fn open_indented_code(&mut self) {
         self.record_child_added_to_item();
         self.leaf.reset();
@@ -2387,6 +2414,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         });
     }
 
+    #[inline(never)]
     fn open_html_block(&mut self, kind: u8) {
         self.record_child_added_to_item();
         self.leaf.reset();
@@ -2823,13 +2851,18 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
                 let e = self.leaf.contig_end as usize;
                 let text = &self.src[s..e];
                 let consumed = match &mut self.def_sink {
-                    DefSink::Map(map) => extract_link_defs(
-                        text,
-                        self.src,
-                        map,
-                        &mut self.scratch.recycled_strings,
-                        &mut self.scratch.label_buf,
-                    ),
+                    DefSink::Tape(defs) => {
+                        let Some(c) = extract_link_defs_into_tape(
+                            text,
+                            self.src,
+                            defs,
+                            &mut self.scratch.label_buf,
+                        ) else {
+                            self.overflowed = true;
+                            return None;
+                        };
+                        c
+                    }
                     DefSink::Log { defs, buf } => {
                         let Some(c) = extract_packed_link_defs(
                             text,
@@ -2854,13 +2887,18 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
             } else {
                 self.join_active_leaf_into_def_join();
                 let consumed = match &mut self.def_sink {
-                    DefSink::Map(map) => extract_link_defs(
-                        &self.scratch.def_join,
-                        self.src,
-                        map,
-                        &mut self.scratch.recycled_strings,
-                        &mut self.scratch.label_buf,
-                    ),
+                    DefSink::Tape(defs) => {
+                        let Some(c) = extract_link_defs_into_tape(
+                            &self.scratch.def_join,
+                            self.src,
+                            defs,
+                            &mut self.scratch.label_buf,
+                        ) else {
+                            self.overflowed = true;
+                            return None;
+                        };
+                        c
+                    }
                     DefSink::Log { defs, buf } => {
                         let Some(c) = extract_packed_link_defs(
                             &self.scratch.def_join,
@@ -2990,6 +3028,7 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         }
     }
 
+    #[inline(never)]
     fn setext_heading_or_defs(&mut self, level: u8) -> SetextOutcome {
         let FrameKind::Paragraph { empty, .. } = self.scratch.open.last().unwrap().kind else {
             return SetextOutcome::NotSetext;

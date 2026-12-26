@@ -379,7 +379,9 @@ pub(crate) struct TapeScratch {
     pub(crate) def_join: String,
     pub(crate) label_buf: String,
     pub(crate) nul_line: Vec<u8>,
-    pub(crate) recycled_strings: Vec<String>,
+    /// Reusable `'static` link reference definition table retaining `HashMap`
+    /// bucket capacity and recycled key `String`s across warm `Session` calls.
+    pub(crate) link_defs: super::parallel_seam::TapeLinkDefs,
     pub(crate) tile: crate::stage1::tile::TileBuf,
     #[cfg(feature = "native-gfm")]
     pub(crate) tables: TapeTables,
@@ -420,6 +422,7 @@ impl TapeScratch {
         self.def_join.clear();
         self.label_buf.clear();
         self.nul_line.clear();
+        self.link_defs.clear();
         #[cfg(feature = "native-gfm")]
         self.tables.clear();
     }
@@ -480,5 +483,102 @@ impl TapeScratch {
         } else {
             &src[start..end]
         }
+    }
+}
+
+#[cfg(all(feature = "native-gfm", not(target_arch = "wasm32")))]
+impl TapeTables {
+    /// Total heap backing capacity retained by this table scratch, in bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.tables
+            .capacity()
+            .saturating_mul(core::mem::size_of::<TapeTable>())
+            .saturating_add(
+                self.align_words
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.rows
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<TapeTableRow>()),
+            )
+            .saturating_add(
+                self.cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<TapeTableCell>()),
+            )
+            .saturating_add(self.buf.capacity())
+            .saturating_add(
+                self.scan_cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ScannedCell>()),
+            )
+            .saturating_add(
+                self.delim_cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ScannedCell>()),
+            )
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TapeScratch {
+    /// Total heap backing capacity retained by this tape scratch, in bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let total = self
+            .tape
+            .capacity()
+            .saturating_mul(core::mem::size_of::<BlockOp>())
+            .saturating_add(
+                self.line_slices
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<LineSlice>()),
+            )
+            .saturating_add(
+                self.rebuilt_bits
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            )
+            .saturating_add(self.rebuilt_buf.capacity())
+            .saturating_add(
+                self.info_slices
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<InfoSlice>()),
+            )
+            .saturating_add(self.info_buf.capacity())
+            .saturating_add(
+                self.list_starts_u64
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.tight_overflow
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<bool>()),
+            )
+            .saturating_add(
+                self.open
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<crate::stage1::blocks::OpenFrame>()),
+            )
+            .saturating_add(self.def_join.capacity())
+            .saturating_add(self.label_buf.capacity())
+            .saturating_add(self.nul_line.capacity())
+            .saturating_add(self.link_defs.retained_bytes())
+            .saturating_add(
+                self.tile
+                    .line
+                    .capacity()
+                    .saturating_add(self.tile.stop.capacity())
+                    .saturating_add(self.tile.html.capacity())
+                    .saturating_add(self.tile.gfm.capacity())
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            );
+        #[cfg(feature = "native-gfm")]
+        let total = total.saturating_add(self.tables.retained_bytes());
+        total
     }
 }

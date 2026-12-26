@@ -4287,3 +4287,65 @@ pub(crate) fn normalize_label_into(label: &str, out: &mut String) {
         }
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Scratch {
+    /// Total heap backing capacity retained by this parser scratch, in bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let total = self
+            .arena
+            .retained_bytes()
+            .saturating_add(
+                self.open
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<Frame<'static>>()),
+            )
+            .saturating_add(
+                self.last_line_blank
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<bool>()),
+            )
+            .saturating_add(
+                self.loose_items
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<bool>()),
+            )
+            .saturating_add(self.text_maps.retained_bytes())
+            .saturating_add(
+                self.extension_frames
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<usize>()),
+            )
+            .saturating_add(
+                self.defs
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<SpannedDef<'static>>()),
+            )
+            .saturating_add(
+                self.problems
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<crate::problems::Problem>()),
+            )
+            .saturating_add(self.inline.retained_bytes())
+            .saturating_add(self.join.capacity())
+            .saturating_add(
+                self.leaves
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NodeId>()),
+            )
+            .saturating_add(
+                self.marked
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NodeId>()),
+            )
+            .saturating_add(
+                self.deferred
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            );
+        #[cfg(feature = "native-gfm")]
+        let total = total.saturating_add(self.tables.retained_bytes());
+        total
+    }
+}

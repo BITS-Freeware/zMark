@@ -490,12 +490,16 @@ fn contains_substring(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// HTML block start scanner returning `Some(kind)` (`1..=7`).
-#[inline]
+#[inline(always)]
 pub(crate) fn html_block_start(line: &[u8], start: usize, allow_kind7: bool) -> Option<u8> {
     if line.get(start) != Some(&b'<') {
         return None;
     }
-    let rest = &line[start..];
+    html_block_start_slow(&line[start..], allow_kind7)
+}
+
+#[inline(never)]
+fn html_block_start_slow(rest: &[u8], allow_kind7: bool) -> Option<u8> {
     for tag in ["<pre", "<script", "<style", "<textarea"] {
         if starts_with_ignore_case(rest, tag.as_bytes()) {
             let after = tag.len();
@@ -560,7 +564,7 @@ fn block_tag_at(rest: &[u8]) -> bool {
 
 /// HTML block end condition for kinds 1..=5, including ALL FOUR kind-1
 /// closing tags (`</pre>`, `</script>`, `</style>`, `</textarea>`).
-#[inline]
+#[inline(never)]
 pub(crate) fn html_block_end(kind: u8, line: &[u8]) -> bool {
     match kind {
         1 => line.windows(2).enumerate().any(|(at, pair)| {
@@ -772,7 +776,7 @@ fn push_trimmed_scanned_cell(
 /// `zmark_simd::table_pipe_masks` once merged). Handles terminal `\n`
 /// without double-counting the final cell.
 #[cfg(feature = "native-gfm")]
-#[inline]
+#[inline(never)]
 pub(crate) fn scan_table_row_into(
     input: &[u8],
     out: &mut Vec<super::tape::ScannedCell>,

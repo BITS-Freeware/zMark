@@ -200,6 +200,16 @@ impl Session {
                 self.out.clear();
             }
         }
+        self.to_html_fallback(src, options)
+    }
+
+    #[allow(clippy::wrong_self_convention)]
+    #[cfg_attr(
+        all(feature = "stage1", not(target_family = "wasm")),
+        cold,
+        inline(never)
+    )]
+    fn to_html_fallback(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
         if options.prepared().gfm_mask == Some(crate::native_gfm::GfmMask::ALL)
             && !options.uses_reference_code_span_memo()
@@ -320,6 +330,24 @@ pub(crate) fn reuse<T, U>(mut vec: Vec<T>) -> Vec<U> {
     vec.into_iter()
         .map(|_| unreachable!("the vector was emptied"))
         .collect()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Session {
+    /// Total heap backing capacity retained by this session across its parser
+    /// scratch, arena storage, inline session, HTML renderer scratch, output
+    /// buffer, and (when `stage1` is enabled) block-tape scratch, in bytes.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        let total = self
+            .parse
+            .retained_bytes()
+            .saturating_add(self.render.retained_bytes())
+            .saturating_add(self.out.capacity());
+        #[cfg(feature = "stage1")]
+        let total = total.saturating_add(self.tape.retained_bytes());
+        total
+    }
 }
 
 #[cfg(test)]

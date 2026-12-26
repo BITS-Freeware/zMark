@@ -30,6 +30,7 @@ pub use tape::TileSize;
 /// `rebuilt_buf` bound would overflow (caller clears `out` and falls back
 /// transparently to the arena pipeline).
 #[allow(clippy::too_many_arguments)]
+#[inline(never)]
 pub(crate) fn to_html_tape(
     src: &str,
     options: &Options,
@@ -40,16 +41,7 @@ pub(crate) fn to_html_tape(
     join: &mut String,
     out: &mut String,
 ) -> Option<()> {
-    let link_defs =
-        blocks::parse_to_tape(src, options.nesting_limit(), gfm_mask, tile_size, scratch)?;
-    emit::emit_tape(
-        src, options, gfm_mask, scratch, &link_defs, inline, join, out,
-    );
-    if !link_defs.is_empty() {
-        let pool = &mut scratch.recycled_strings;
-        for key in link_defs.into_keys() {
-            tape::recycle_string(pool, key);
-        }
-    }
+    blocks::parse_to_tape(src, options.nesting_limit(), gfm_mask, tile_size, scratch)?;
+    emit::emit_tape(src, options, gfm_mask, scratch, inline, join, out);
     Some(())
 }

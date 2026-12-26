@@ -541,3 +541,349 @@ fn stateful_failing_highlighter_is_rejected_from_workers_and_matches_tree() {
         );
     }
 }
+
+#[test]
+fn to_html_into_reuses_capacity_without_reallocating_and_matches_to_html() {
+    let small_doc = "# Small\n\nParagraph with *emphasis* and `code`.\n";
+    let tier1_doc = SPEC_TXT;
+    let tier2_doc = build_large_mixed_doc(320 * 1024);
+
+    let pool = ParallelPool::new(PoolConfig::new().threads(4));
+    #[allow(unused_mut)]
+    let mut option_sets = vec![("cm", Options::new()), ("safe", Options::safe())];
+    #[cfg(feature = "native-gfm")]
+    option_sets.push(("gfm", gfm_options()));
+
+    for (name, opts) in &option_sets {
+        for (tier_label, doc, expected_tier) in [
+            ("serial", small_doc, ExecutionTier::Serial),
+            ("tier1", tier1_doc, ExecutionTier::Tier1LeafParallel),
+            (
+                "tier2",
+                tier2_doc.as_str(),
+                ExecutionTier::Tier2SpeculativeChunked,
+            ),
+        ] {
+            let expected = pool.to_html(doc, opts).expect("to_html");
+            assert_eq!(expected, tree_html(doc, opts));
+
+            let mut out = String::from("stale prefix that must be cleared");
+            let first_stats = pool
+                .to_html_into_with_stats(doc, opts, &mut out)
+                .expect("warmup to_html_into");
+            assert_eq!(out, expected, "warmup mismatch ({name}, {tier_label})");
+            assert_eq!(first_stats.tier, expected_tier);
+
+            let warm_ptr = out.as_ptr();
+            let warm_cap = out.capacity();
+            assert!(warm_cap >= expected.len());
+
+            for round in 0..8 {
+                pool.to_html_into(doc, opts, &mut out)
+                    .expect("repeated to_html_into");
+                assert_eq!(
+                    out, expected,
+                    "round {round} mismatch ({name}, {tier_label})"
+                );
+                assert_eq!(
+                    out.as_ptr(),
+                    warm_ptr,
+                    "to_html_into reallocated buffer on round {round} ({name}, {tier_label})"
+                );
+                assert_eq!(
+                    out.capacity(),
+                    warm_cap,
+                    "to_html_into changed capacity on round {round} ({name}, {tier_label})"
+                );
+            }
+        }
+    }
+
+    // InputTooLarge clears caller buffer without leaving stale HTML.
+    let mut limited = Options::new();
+    limited.max_input_bytes(16);
+    let mut out = String::from("stale");
+    assert!(pool.to_html_into(tier1_doc, &limited, &mut out).is_err());
+    assert!(out.is_empty());
+}
+
+#[test]
+fn to_html_chunks_into_recycles_shard_capacities_and_supports_external_vectored_io() {
+    use std::io::{self, IoSlice, Write};
+
+    fn write_chunks_vectored<W: Write>(chunks: &[String], writer: &mut W) -> io::Result<()> {
+        let mut idx = 0usize;
+        let mut offset = 0usize;
+        let mut slices: Vec<IoSlice<'_>> = Vec::with_capacity(chunks.len());
+        while idx < chunks.len() {
+            if offset >= chunks[idx].len() {
+                idx += 1;
+                offset = 0;
+                continue;
+            }
+            slices.clear();
+            slices.push(IoSlice::new(&chunks[idx].as_bytes()[offset..]));
+            for chunk in &chunks[idx + 1..] {
+                if !chunk.is_empty() {
+                    slices.push(IoSlice::new(chunk.as_bytes()));
+                }
+            }
+            match writer.write_vectored(&slices) {
+                Ok(0) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::WriteZero,
+                        "vectored write made zero progress",
+                    ));
+                }
+                Ok(mut written) => {
+                    while idx < chunks.len() && written > 0 {
+                        let rem = chunks[idx].len() - offset;
+                        if written >= rem {
+                            written -= rem;
+                            idx += 1;
+                            offset = 0;
+                        } else {
+                            offset += written;
+                            written = 0;
+                        }
+                    }
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(())
+    }
+
+    struct PartialInterruptedWriter {
+        buf: Vec<u8>,
+        step: usize,
+        max_per_call: usize,
+    }
+
+    impl Write for PartialInterruptedWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.write_vectored(&[IoSlice::new(buf)])
+        }
+
+        fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
+            self.step += 1;
+            if self.step % 5 == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "simulated eintr",
+                ));
+            }
+            let mut budget = self.max_per_call;
+            let mut written = 0usize;
+            for slice in bufs {
+                if budget == 0 {
+                    break;
+                }
+                let take = slice.len().min(budget);
+                self.buf.extend_from_slice(&slice[..take]);
+                written += take;
+                budget -= take;
+            }
+            Ok(written)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let small_doc = "# Small\n\nOne *two*.\n";
+    let tier1_doc = SPEC_TXT;
+    let tier2_doc = build_large_mixed_doc(320 * 1024);
+
+    let pool = ParallelPool::new(PoolConfig::new().threads(4));
+    #[allow(unused_mut)]
+    let mut option_sets = vec![("cm", Options::new())];
+    #[cfg(feature = "native-gfm")]
+    option_sets.push(("gfm", gfm_options()));
+
+    for (name, opts) in &option_sets {
+        for (tier_label, doc, expected_tier) in [
+            ("serial", small_doc, ExecutionTier::Serial),
+            ("tier1", tier1_doc, ExecutionTier::Tier1LeafParallel),
+            (
+                "tier2",
+                tier2_doc.as_str(),
+                ExecutionTier::Tier2SpeculativeChunked,
+            ),
+        ] {
+            let expected = pool.to_html(doc, opts).expect("to_html");
+            let mut chunks: Vec<String> = vec!["stale".to_owned(), "chunk".to_owned()];
+
+            let stats0 = pool
+                .to_html_chunks_into_with_stats(doc, opts, &mut chunks)
+                .expect("warmup chunks");
+            assert_eq!(stats0.tier, expected_tier);
+            assert_eq!(
+                chunks.concat(),
+                expected,
+                "warmup chunks mismatch ({name}, {tier_label})"
+            );
+
+            // Second call stabilizes shard capacities if warmup recycled stale small strings.
+            pool.to_html_chunks_into(doc, opts, &mut chunks)
+                .expect("stabilize chunks");
+            assert_eq!(chunks.concat(), expected);
+
+            let vec_ptr = chunks.as_ptr();
+            let vec_cap = chunks.capacity();
+            let shard_ptrs: Vec<(*const u8, usize)> =
+                chunks.iter().map(|s| (s.as_ptr(), s.capacity())).collect();
+
+            for round in 0..8 {
+                let stats = pool
+                    .to_html_chunks_into_with_stats(doc, opts, &mut chunks)
+                    .expect("warm chunks_into");
+                assert_eq!(stats.tier, expected_tier);
+                assert_eq!(chunks.concat(), expected);
+                assert_eq!(
+                    chunks.as_ptr(),
+                    vec_ptr,
+                    "outer Vec reallocated on round {round} ({name}, {tier_label})"
+                );
+                assert_eq!(
+                    chunks.capacity(),
+                    vec_cap,
+                    "outer Vec changed capacity on round {round} ({name}, {tier_label})"
+                );
+                let got_ptrs: Vec<(*const u8, usize)> =
+                    chunks.iter().map(|s| (s.as_ptr(), s.capacity())).collect();
+                assert_eq!(
+                    got_ptrs, shard_ptrs,
+                    "shard buffers reallocated on round {round} ({name}, {tier_label})"
+                );
+            }
+
+            // Stream owned chunks through an external partial/EINTR vectored writer.
+            let mut sink = PartialInterruptedWriter {
+                buf: Vec::with_capacity(expected.len()),
+                step: 0,
+                max_per_call: 4093,
+            };
+            write_chunks_vectored(&chunks, &mut sink).expect("vectored write");
+            assert_eq!(
+                sink.buf,
+                expected.as_bytes(),
+                "vectored write mismatch ({name}, {tier_label})"
+            );
+        }
+    }
+
+    // InputTooLarge clears caller chunk vec.
+    let mut limited = Options::new();
+    limited.max_input_bytes(16);
+    let mut chunks = vec!["stale".to_owned()];
+    assert!(
+        pool.to_html_chunks_into(tier1_doc, &limited, &mut chunks)
+            .is_err()
+    );
+    assert!(chunks.is_empty());
+}
+
+#[test]
+fn monolithic_root_lists_and_alternating_lists_quotes_shard_and_match_tree() {
+    // 1. Monolithic tight & loose root lists (ordered start=7 and unordered/tasklist)
+    // with nested lists and blockquotes inside depth-1 items.
+    let mut tight_ol = String::with_capacity(96 * 1024);
+    for i in 0..900usize {
+        let n = 7 + i;
+        let pad = " ".repeat(format!("{n}. ").len());
+        if i % 15 == 0 {
+            tight_ol.push_str(&format!(
+                "{n}. Item {i} with *em* and nested list:\n{pad}- nested a\n{pad}- nested b\n"
+            ));
+        } else if i % 15 == 7 {
+            tight_ol.push_str(&format!(
+                "{n}. Item {i} with quote:\n{pad}> quoted **bold**\n"
+            ));
+        } else {
+            tight_ol.push_str(&format!(
+                "{n}. Item {i} plain *text* `code` [link](https://example.com/{i})\n"
+            ));
+        }
+    }
+
+    let mut loose_ul = String::with_capacity(96 * 1024);
+    for i in 0..900usize {
+        if i % 10 == 0 {
+            loose_ul.push_str(&format!(
+                "- [x] Task {i} ~~done~~\n\n  > quote inside loose item\n\n  - tight child 1\n  - tight child 2\n\n"
+            ));
+        } else {
+            loose_ul.push_str(&format!(
+                "- [ ] Task {i} with https://example.com/{i} and `code`\n\n"
+            ));
+        }
+    }
+
+    let pool_t1 = ParallelPool::new(
+        PoolConfig::new()
+            .threads(4)
+            .tier1_min_bytes(8 * 1024)
+            .tier2_min_bytes(usize::MAX),
+    );
+    #[allow(unused_mut)]
+    let mut cases: Vec<(&str, &str, Options)> = vec![
+        ("tight_ol_cm", &tight_ol, Options::new()),
+        ("loose_ul_cm", &loose_ul, Options::new()),
+    ];
+    #[cfg(feature = "native-gfm")]
+    cases.push(("loose_tasklist_gfm", &loose_ul, gfm_options()));
+
+    for (label, doc, opts) in &cases {
+        let expected = tree_html(doc, opts);
+        let (got, stats) = pool_t1.to_html_with_stats(doc, opts).expect("tier1 list");
+        assert_eq!(got, expected, "{label} mismatch");
+        assert_eq!(stats.tier, ExecutionTier::Tier1LeafParallel);
+        assert_eq!(
+            stats.shards_emitted, 4,
+            "{label} should shard depth-1 root list across 4 threads: {stats:?}"
+        );
+        let mut chunks = Vec::new();
+        let cstats = pool_t1
+            .to_html_chunks_into_with_stats(doc, opts, &mut chunks)
+            .expect("chunks list");
+        assert_eq!(cstats.shards_emitted, 4);
+        assert_eq!(chunks.concat(), expected, "{label} chunks mismatch");
+    }
+
+    // 2. Regression: alternating root lists and blockquotes where
+    // every blank line is followed by `-` or `>` must stay on Tier 2 without
+    // false downgrade to Tier 1.
+    let unit = "\
+- item one with *emphasis* and `code`
+- item two with **strong** text
+  - nested item
+
+> quoted paragraph line one
+> quoted paragraph line two
+
+";
+    let mut lists_quotes = String::with_capacity(300 * 1024);
+    while lists_quotes.len() < 280 * 1024 {
+        lists_quotes.push_str(unit);
+    }
+    let opts = Options::new();
+    let expected_lq = tree_html(&lists_quotes, &opts);
+    let pool_t2 = ParallelPool::new(PoolConfig::new().threads(4));
+    let (got_lq, stats_lq) = pool_t2
+        .to_html_with_stats(&lists_quotes, &opts)
+        .expect("lists_quotes tier2");
+    assert_eq!(got_lq, expected_lq);
+    assert_eq!(
+        stats_lq.tier,
+        ExecutionTier::Tier2SpeculativeChunked,
+        "lists_quotes must NOT false-downgrade to Tier 1: {stats_lq:?}"
+    );
+    assert!(stats_lq.chunks_created >= 4);
+    assert!(
+        stats_lq.repaired_bytes * 20 < lists_quotes.len(),
+        "lists_quotes repair should remain tiny: {stats_lq:?}"
+    );
+}

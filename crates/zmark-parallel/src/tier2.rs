@@ -12,7 +12,7 @@ use zmark_core::stage1::parallel_seam::{
 };
 
 use crate::pool::{
-    EpochJob, PanicPayloads, ParallelPool, PoolControl, SharedInput, WorkerLocal, WorkerOutput,
+    EpochError, EpochJob, ParallelPool, PoolControl, SharedInput, WorkerLocal, WorkerOutput,
     WorkerSlot,
 };
 use crate::stats::{ExecutionTier, ParallelStats};
@@ -214,7 +214,7 @@ pub(crate) fn render_tier2(
     gfm_mask: GfmMask,
     forced_cuts: Option<&[usize]>,
     keep_chunks: bool,
-) -> Result<Option<(Vec<String>, ParallelStats)>, PanicPayloads> {
+) -> Result<Option<(Vec<String>, ParallelStats)>, EpochError> {
     let src = input.as_str();
     let max_chunks = pool.thread_count();
     let ranges = match forced_cuts {
@@ -254,7 +254,11 @@ pub(crate) fn render_tier2(
         gfm_mask,
         tile_size: active_tile,
     });
-    pool.run_epoch(control, Arc::new(EpochJob::ParseChunks(parse_job)))?;
+    pool.run_epoch_subset(
+        control,
+        Arc::new(EpochJob::ParseChunks(parse_job)),
+        num_chunks,
+    )?;
 
     // Collect `num_chunks` parsed chunks in deterministic index order.
     let mut slot_chunks: Vec<Option<ParsedChunk>> = (0..num_chunks).map(|_| None).collect();
@@ -332,7 +336,7 @@ pub(crate) fn render_tier2(
     // Merge surviving duplicate-preserving definition logs once in document order.
     let mut link_defs = std::mem::take(&mut control.reusable_defs);
     if !merge_link_defs(src, &chunks, &mut link_defs) {
-        control.reusable_defs = link_defs;
+        control.return_defs(link_defs);
         return Ok(None);
     }
 

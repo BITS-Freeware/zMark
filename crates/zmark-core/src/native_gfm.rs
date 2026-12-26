@@ -2329,6 +2329,50 @@ impl CanonicalTables {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl TableStore {
+    /// Total heap backing capacity retained by this native GFM table store, in
+    /// bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.tables
+            .capacity()
+            .saturating_mul(core::mem::size_of::<NativeTable>())
+            .saturating_add(
+                self.align_words
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.rows
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NativeTableRow>()),
+            )
+            .saturating_add(
+                self.cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NativeTableCell>()),
+            )
+            .saturating_add(self.buf.capacity())
+            .saturating_add(
+                self.table_of
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u32>()),
+            )
+            .saturating_add(self.task_items.capacity())
+            .saturating_add(
+                self.scan_cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ScannedCell>()),
+            )
+            .saturating_add(
+                self.delim_cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ScannedCell>()),
+            )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

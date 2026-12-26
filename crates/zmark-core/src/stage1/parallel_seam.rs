@@ -21,7 +21,7 @@ use super::linkdefs::{
     PackedRawDef, RAW_DEF_DEST_IN_BUF, RAW_DEF_HAS_TITLE, RAW_DEF_TITLE_IN_BUF, push_checked_u32,
 };
 use super::tape::{
-    OP_FRAGMENTED, OpTag, TapeScratch, TileSize, recycle_string, take_recycled_string,
+    LIST_TIGHT, OP_FRAGMENTED, OpTag, TapeScratch, TileSize, recycle_string, take_recycled_string,
 };
 pub use crate::inline::ReferenceBudget;
 pub use crate::prepared::GfmMask;
@@ -91,7 +91,8 @@ pub struct EmitOutcome {
     pub capped: bool,
 }
 
-/// One balanced depth-0 shard of a finalized chunk's block tape.
+/// One balanced depth-0 (or depth-1 root-list) shard of a finalized chunk's
+/// block tape.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TapeShard {
     /// Start index into `chunk.tape`.
@@ -100,6 +101,10 @@ pub struct TapeShard {
     pub op_end: usize,
     /// Estimated HTML output bytes for proportional worker output reservation.
     pub reserve_bytes: usize,
+    /// Tightness seed for interior-starting depth-1 shards of a single
+    /// root-level list (`None` for depth-0 shards and shard `0`; `Some(tight)`
+    /// for shards `1..S`, including the final shard ending with `CloseList`).
+    pub initial_tight: Option<bool>,
 }
 
 /// Worker-local mutable scratch for Stage-3 tape emission (`info_buf`,
@@ -172,6 +177,110 @@ impl TapeLinkDefs {
     #[inline]
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
+    }
+
+    /// Whether `key` is already registered in this table.
+    #[inline]
+    pub(crate) fn contains_key(&self, key: &str) -> bool {
+        self.map.contains_key(key)
+    }
+
+    /// Inserts one serial first-wins definition directly into `self`,
+    /// borrowing clean `src` spans as `(u32, u32)` or storing decoded
+    /// payloads in `self.owned_pool` and recycling key `String`s from
+    /// `self.recycled_keys` (0 warm allocs). Returns `false` on `u32`
+    /// offset overflow.
+    #[inline]
+    pub(crate) fn insert_serial_first_wins(
+        &mut self,
+        key_str: &str,
+        dest_cow: Cow<'_, str>,
+        title_cow: Option<Cow<'_, str>>,
+        src: &str,
+        reserve_hint: usize,
+    ) -> bool {
+        if self.map.is_empty() && self.map.capacity() < reserve_hint {
+            self.map.reserve(reserve_hint);
+        }
+        let src_base = src.as_ptr() as usize;
+        let src_end = src_base + src.len();
+        let mut flags = 0u8;
+
+        let (dest_start, dest_end) = match dest_cow {
+            Cow::Borrowed(s) => {
+                let p = s.as_ptr() as usize;
+                let end = p + s.len();
+                if p >= src_base && end <= src_end {
+                    let (Ok(rs), Ok(re)) =
+                        (u32::try_from(p - src_base), u32::try_from(end - src_base))
+                    else {
+                        return false;
+                    };
+                    (rs, re)
+                } else {
+                    flags |= DEF_DEST_OWNED;
+                    let Some(range) = push_checked_u32(&mut self.owned_pool, s) else {
+                        return false;
+                    };
+                    range
+                }
+            }
+            Cow::Owned(s) => {
+                flags |= DEF_DEST_OWNED;
+                let Some(range) = push_checked_u32(&mut self.owned_pool, &s) else {
+                    return false;
+                };
+                range
+            }
+        };
+
+        let (title_start, title_end) = match title_cow {
+            Some(tc) => {
+                flags |= DEF_HAS_TITLE;
+                match tc {
+                    Cow::Borrowed(s) => {
+                        let p = s.as_ptr() as usize;
+                        let end = p + s.len();
+                        if p >= src_base && end <= src_end {
+                            let (Ok(rs), Ok(re)) =
+                                (u32::try_from(p - src_base), u32::try_from(end - src_base))
+                            else {
+                                return false;
+                            };
+                            (rs, re)
+                        } else {
+                            flags |= DEF_TITLE_OWNED;
+                            let Some(range) = push_checked_u32(&mut self.owned_pool, s) else {
+                                return false;
+                            };
+                            range
+                        }
+                    }
+                    Cow::Owned(s) => {
+                        flags |= DEF_TITLE_OWNED;
+                        let Some(range) = push_checked_u32(&mut self.owned_pool, &s) else {
+                            return false;
+                        };
+                        range
+                    }
+                }
+            }
+            None => (u32::MAX, 0),
+        };
+
+        let mut key = take_recycled_string(&mut self.recycled_keys);
+        key.push_str(key_str);
+        self.map.insert(
+            key,
+            IndexedLinkDef {
+                dest_start,
+                dest_end,
+                title_start,
+                title_end,
+                flags,
+            },
+        );
+        true
     }
 
     /// Returns the reference-expansion byte cost (`dest.len() + title.len()`)
@@ -422,6 +531,24 @@ impl ParsedChunk {
                 op_start: start,
                 op_end: end,
                 reserve_bytes: estimate_reserve(total_weight),
+                initial_tight: None,
+            }];
+        }
+
+        if root_ends.len() == 1 {
+            if root_ends[0].0 == end
+                && ops[start].tag == OpTag::OpenList
+                && ops[end - 1].tag == OpTag::CloseList
+            {
+                if let Some(list_shards) = self.partition_root_list_ops(start, end, target_shards) {
+                    return list_shards;
+                }
+            }
+            return vec![TapeShard {
+                op_start: start,
+                op_end: end,
+                reserve_bytes: estimate_reserve(total_weight),
+                initial_tight: None,
             }];
         }
 
@@ -444,6 +571,7 @@ impl ParsedChunk {
                     op_start: cur_start,
                     op_end: block_end,
                     reserve_bytes: estimate_reserve(cur_weight),
+                    initial_tight: None,
                 });
                 remaining_weight = remaining_weight.saturating_sub(cur_weight);
                 remaining_shards -= 1;
@@ -456,9 +584,91 @@ impl ParsedChunk {
                 op_start: cur_start,
                 op_end: end,
                 reserve_bytes: estimate_reserve(cur_weight),
+                initial_tight: None,
             });
         }
         shards
+    }
+
+    /// Shards a single finalized root-level `OpenList..CloseList` spanning
+    /// `start..end` along its direct depth-1 `OpenItem..CloseItem` boundaries
+    /// when it holds at least `2 * target_shards` direct items.
+    fn partition_root_list_ops(
+        &self,
+        start: usize,
+        end: usize,
+        target_shards: usize,
+    ) -> Option<Vec<TapeShard>> {
+        if end.saturating_sub(start) < 2 {
+            return None;
+        }
+        let ops = &self.scratch.tape;
+        let mut item_ends: Vec<(usize, usize)> = Vec::new();
+        let mut item_depth: usize = 1;
+        let mut item_weight: usize = 0;
+        let mut total_weight: usize = 0;
+
+        for (rel, &op) in ops[start + 1..end - 1].iter().enumerate() {
+            let abs_idx = start + 1 + rel;
+            let w = self.op_weight(op);
+            item_weight = item_weight.saturating_add(w);
+            total_weight = total_weight.saturating_add(w);
+            match op.tag {
+                OpTag::OpenQuote | OpTag::OpenList | OpTag::OpenItem => {
+                    item_depth += 1;
+                }
+                OpTag::CloseQuote | OpTag::CloseList | OpTag::CloseItem => {
+                    item_depth = item_depth.saturating_sub(1);
+                }
+                _ => {}
+            }
+            if item_depth == 1 && op.tag == OpTag::CloseItem {
+                item_ends.push((abs_idx + 1, item_weight));
+                item_weight = 0;
+            }
+        }
+
+        if item_depth != 1
+            || item_ends.len() < target_shards.saturating_mul(2)
+            || item_ends.last().is_none_or(|&(e, _)| e != end - 1)
+        {
+            return None;
+        }
+
+        let list_tight = (ops[start].flags & LIST_TIGHT) != 0;
+        let num_shards = target_shards.min(item_ends.len());
+        let mut shards = Vec::with_capacity(num_shards);
+        let mut cur_start = start;
+        let mut cur_weight = 0usize;
+        let mut remaining_weight = total_weight;
+        let mut remaining_shards = num_shards;
+
+        for (i, &(item_end, w)) in item_ends.iter().enumerate() {
+            cur_weight = cur_weight.saturating_add(w);
+            let items_left_after = item_ends.len() - 1 - i;
+            let ideal = remaining_weight / remaining_shards.max(1);
+            let must_close = remaining_shards == 1 && items_left_after == 0;
+            let should_cut = remaining_shards > 1
+                && (cur_weight >= ideal || items_left_after == remaining_shards - 1);
+            if must_close || should_cut {
+                let is_first = shards.is_empty();
+                let op_end = if must_close { end } else { item_end };
+                shards.push(TapeShard {
+                    op_start: cur_start,
+                    op_end,
+                    reserve_bytes: estimate_reserve(cur_weight),
+                    initial_tight: if is_first { None } else { Some(list_tight) },
+                });
+                remaining_weight = remaining_weight.saturating_sub(cur_weight);
+                remaining_shards -= 1;
+                cur_start = op_end;
+                cur_weight = 0;
+            }
+        }
+        debug_assert!(shards.len() >= 2);
+        debug_assert_eq!(shards.first().map(|s| s.op_start), Some(start));
+        debug_assert_eq!(shards.last().map(|s| s.op_end), Some(end));
+        Some(shards)
     }
 
     #[inline]
@@ -508,6 +718,7 @@ impl ParsedChunk {
             gfm_mask,
             &self.scratch,
             shard.op_start..shard.op_end,
+            shard.initial_tight,
             link_defs,
             exact_budget,
             external_budget,
@@ -567,6 +778,95 @@ pub fn merge_link_defs(src: &str, chunks: &[ParsedChunk], out_defs: &mut TapeLin
         }
     }
     true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EmitScratch {
+    /// Total heap backing capacity retained by this emitter scratch, in bytes.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.info_buf
+            .capacity()
+            .saturating_add(
+                self.tight_overflow
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<bool>()),
+            )
+            .saturating_add(self.join.capacity())
+            .saturating_add(self.inline.retained_bytes())
+    }
+}
+
+/// Conservative physical heap size of a `std::collections::HashMap<K, V>`
+/// table (hashbrown 7/8 load factor -> power-of-two bucket count, plus 1
+/// control byte per bucket and 16-byte SIMD control group tail).
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn hashbrown_table_bytes<K, V>(usable_cap: usize) -> usize {
+    if usable_cap == 0 {
+        return 0;
+    }
+    let buckets = usable_cap
+        .saturating_mul(8)
+        .div_ceil(7)
+        .max(4)
+        .checked_next_power_of_two()
+        .unwrap_or(usize::MAX);
+    buckets
+        .saturating_mul(core::mem::size_of::<(K, V)>() + 1)
+        .saturating_add(16)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TapeLinkDefs {
+    /// Total heap backing capacity retained by this link-definition table
+    /// (including physical hashbrown bucket table + SIMD control tail, live
+    /// key string capacities, decoded payload pool, and recycled keys), in
+    /// bytes.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        let map_table = hashbrown_table_bytes::<String, IndexedLinkDef>(self.map.capacity());
+        let key_bytes = self
+            .map
+            .keys()
+            .fold(0usize, |acc, k| acc.saturating_add(k.capacity()));
+        let recycled_table = self
+            .recycled_keys
+            .capacity()
+            .saturating_mul(core::mem::size_of::<String>());
+        let recycled_bytes = self
+            .recycled_keys
+            .iter()
+            .fold(0usize, |acc, k| acc.saturating_add(k.capacity()));
+        map_table
+            .saturating_add(key_bytes)
+            .saturating_add(self.owned_pool.capacity())
+            .saturating_add(recycled_table)
+            .saturating_add(recycled_bytes)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ParsedChunk {
+    /// Total heap backing capacity retained by this parsed chunk (tape, line
+    /// slices, sync points, link-definition log, and scratch buffers), in
+    /// bytes.
+    #[must_use]
+    pub fn retained_bytes(&self) -> usize {
+        self.scratch
+            .retained_bytes()
+            .saturating_add(
+                self.sync_points
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<RootSyncPoint>()),
+            )
+            .saturating_add(
+                self.local_defs
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<PackedRawDef>()),
+            )
+            .saturating_add(self.def_text_buf.capacity())
+    }
 }
 
 #[cfg(test)]
@@ -856,5 +1156,76 @@ mod tests {
         let (dest4, title4) = defs.get_cow("dest", src).expect("empty dest without title");
         assert_eq!(dest4.as_ref(), "");
         assert_eq!(title4.as_deref(), None);
+    }
+
+    #[test]
+    fn partition_root_ops_shards_monolithic_root_lists_with_exact_initial_tight() {
+        let mut tight_list = String::new();
+        for i in 0..16 {
+            tight_list.push_str(&format!("- item {i}\n"));
+        }
+        let mut loose_ol = String::new();
+        for i in 0..16 {
+            let n = 7 + i;
+            loose_ol.push_str(&format!("{n}. loose item {i}\n\n"));
+        }
+        let mut short_list = String::new();
+        for i in 0..7 {
+            short_list.push_str(&format!("- short {i}\n"));
+        }
+
+        for (label, src, expect_tight) in [
+            ("tight_ul", tight_list.as_str(), true),
+            ("loose_ol", loose_ol.as_str(), false),
+        ] {
+            let mut chunk = ParsedChunk::new();
+            assert!(chunk.parse(
+                src,
+                0..src.len(),
+                true,
+                false,
+                None,
+                GfmMask::NONE,
+                TileSize::Tile4K
+            ));
+            let shards = chunk.partition_root_ops(4);
+            assert_eq!(
+                shards.len(),
+                4,
+                "{label} should split into 4 depth-1 shards"
+            );
+            assert_eq!(
+                shards[0].initial_tight, None,
+                "{label} shard 0 emits OpenList and must have initial_tight = None"
+            );
+            for (idx, shard) in shards.iter().enumerate().skip(1) {
+                assert_eq!(
+                    shard.initial_tight,
+                    Some(expect_tight),
+                    "{label} interior/final shard {idx} must carry exact list tightness"
+                );
+            }
+            // Verify full contiguous op coverage from OpenList through CloseList.
+            assert_eq!(shards[0].op_start, chunk.valid_op_range().start);
+            assert_eq!(shards.last().unwrap().op_end, chunk.valid_op_range().end);
+            for pair in shards.windows(2) {
+                assert_eq!(pair[0].op_end, pair[1].op_start);
+            }
+        }
+
+        // Fewer than 2 * target_shards items stays as a single depth-0 shard.
+        let mut short_chunk = ParsedChunk::new();
+        assert!(short_chunk.parse(
+            &short_list,
+            0..short_list.len(),
+            true,
+            false,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+        let short_shards = short_chunk.partition_root_ops(4);
+        assert_eq!(short_shards.len(), 1);
+        assert_eq!(short_shards[0].initial_tight, None);
     }
 }
