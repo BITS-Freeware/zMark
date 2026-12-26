@@ -227,7 +227,7 @@ core 224 whole asked 14
 core 225 33-57 asked 4
 core 226 74-243 asked 2
 core 227 50-142 asked 0
-core 228 whole asked 1
+core 228 whole asked 2
 core 229 whole asked 7
 core 230 whole asked 2
 core 231 45-64 asked 2
@@ -699,7 +699,7 @@ core 696 whole asked 0
 core 697 whole asked 18
 core 698 whole asked 10
 core 699 73-83 asked 0
-core nodes 17931
+core nodes 17941
 gfm 0 whole asked 12
 gfm 1 none asked 0
 gfm 2 146-249 asked 2
@@ -710,7 +710,7 @@ gfm 6 none asked 0
 gfm 7 13-68 asked 1
 gfm 8 none asked 0
 gfm 9 0-0 asked 0
-gfm 10 51-88 asked 6
+gfm 10 51-88 asked 3
 gfm 11 none asked 0
 gfm 12 38-250 asked 14
 gfm 13 whole asked 3
@@ -1400,7 +1400,7 @@ gfm 696 12-79 asked 1
 gfm 697 37-85 asked 4
 gfm 698 17-158 asked 6
 gfm 699 whole asked 1
-gfm nodes 18862
+gfm nodes 18866
 all 0 whole asked 12
 all 1 none asked 0
 all 2 125-249 asked 5
@@ -1411,7 +1411,7 @@ all 6 none asked 0
 all 7 whole asked 5
 all 8 none asked 0
 all 9 0-0 asked 0
-all 10 51-88 asked 6
+all 10 51-88 asked 3
 all 11 none asked 0
 all 12 38-250 asked 14
 all 13 whole asked 3
@@ -1764,7 +1764,7 @@ all 359 91-130 asked 1
 all 360 none asked 0
 all 361 11-152 asked 3
 all 362 whole asked 6
-all 363 24-144 asked 5
+all 363 24-144 asked 6
 all 364 whole asked 0
 all 365 0-0 asked 0
 all 366 whole asked 1
@@ -2101,4 +2101,4 @@ all 696 12-79 asked 1
 all 697 37-85 asked 4
 all 698 whole asked 12
 all 699 whole asked 1
-all nodes 21039
+all nodes 21046

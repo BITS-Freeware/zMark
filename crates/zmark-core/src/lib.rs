@@ -39,6 +39,14 @@ pub mod unicode {
 
 pub use inline::{code_span_value, normalize_code};
 
+/// Decodes HTML character references in `text` once, leaving backslash
+/// escapes untouched. Not part of the stable API.
+#[doc(hidden)]
+#[must_use]
+pub fn decode_html_entities(text: &str) -> std::borrow::Cow<'_, str> {
+    inline::unescape_html_f(text)
+}
+
 pub use parser::{Document, parse_document};
 pub use session::{Session, to_html};
 

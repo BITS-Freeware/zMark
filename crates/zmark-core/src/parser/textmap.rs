@@ -38,6 +38,11 @@ pub(crate) struct LineAnchor {
     /// Per-buffer-byte source offsets when the line was rebuilt with NUL
     /// replacements; `None` keeps the linear mapping.
     pub(crate) nul_map: Option<Box<[usize]>>,
+    /// Paragraph-indentation bytes skipped after container prefixes on
+    /// continuation lines (used to preserve literal whitespace inside
+    /// multi-line link definition labels).
+    #[cfg(feature = "raw-def-labels")]
+    pub(crate) leading_ws: usize,
 }
 
 impl LineAnchor {
@@ -50,6 +55,8 @@ impl LineAnchor {
             src_start,
             src_end,
             nul_map: None,
+            #[cfg(feature = "raw-def-labels")]
+            leading_ws: 0,
         }
     }
 
@@ -216,6 +223,26 @@ impl TextMap {
     /// The source offset of the buffer's first byte.
     pub(crate) fn first_src(&self) -> usize {
         self.map_byte(0)
+    }
+
+    /// Source byte range of paragraph-indentation whitespace skipped
+    /// immediately before the line anchored at `buf_start`, advancing the
+    /// monotonic `cursor` through the sorted anchor list in amortized O(1).
+    #[cfg(feature = "raw-def-labels")]
+    pub(crate) fn leading_ws_at_cursor(
+        &self,
+        buf_start: usize,
+        cursor: &mut usize,
+    ) -> Option<(usize, usize)> {
+        while *cursor < self.anchors.len() && self.anchors[*cursor].buf_start < buf_start {
+            *cursor += 1;
+        }
+        let anchor = self.anchors.get(*cursor)?;
+        if anchor.buf_start != buf_start {
+            return None;
+        }
+        (anchor.leading_ws > 0 && anchor.src_start >= anchor.leading_ws)
+            .then_some((anchor.src_start - anchor.leading_ws, anchor.src_start))
     }
 }
 

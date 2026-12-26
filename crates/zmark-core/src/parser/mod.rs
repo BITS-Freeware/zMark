@@ -29,6 +29,23 @@ use std::collections::HashMap;
 pub(crate) use textmap::SpanMap;
 use textmap::{LineAnchor, MapId, TextMap, TextMaps};
 
+#[cfg(feature = "raw-def-labels")]
+type RawDefLabels<'a> = Vec<Cow<'a, str>>;
+#[cfg(not(feature = "raw-def-labels"))]
+type RawDefLabels<'a> = ();
+
+/// Return value of [`Parser::run`]: arena, root node, resolved link
+/// reference definitions, parse problems, spanned definitions, and
+/// untrimmed raw definition labels.
+type BlockRunOutput<'a> = (
+    Arena<'a>,
+    NodeId,
+    HashMap<String, LinkDef<'a>>,
+    Vec<crate::problems::Problem>,
+    Vec<SpannedDef<'a>>,
+    RawDefLabels<'a>,
+);
+
 /// The mutable state of one open block while parsing.
 enum OpenKind<'a> {
     /// The document root.
@@ -118,7 +135,7 @@ struct DefinitionTail {
 }
 
 /// One entry in the stack of open blocks.
-struct Frame<'a> {
+pub(crate) struct Frame<'a> {
     id: NodeId,
     /// How many container blocks (block quotes, list items, and
     /// block-holding extension blocks) sit in `open[..=depth]`,
@@ -190,6 +207,11 @@ pub struct Document<'a> {
     /// indexes it, and the renderer hands it to render hooks with each
     /// node's span (decision 0081).
     pub source: &'a str,
+    /// Untrimmed raw link-definition labels parallel to `defs`, captured
+    /// from the parser's container-stripped, `\n`-normalized, `\0`-replaced
+    /// paragraph text.
+    #[cfg_attr(not(feature = "raw-def-labels"), allow(dead_code))]
+    raw_def_labels: RawDefLabels<'a>,
 }
 
 /// The least a document's reference links may expand to, in bytes; a
@@ -220,6 +242,10 @@ impl<'a> Document<'a> {
             problems,
             reference_expansion: Some(0),
             source,
+            #[cfg(feature = "raw-def-labels")]
+            raw_def_labels: Vec::new(),
+            #[cfg(not(feature = "raw-def-labels"))]
+            raw_def_labels: (),
         }
     }
 
@@ -230,6 +256,55 @@ impl<'a> Document<'a> {
     #[must_use]
     pub fn with_reference_expansion(mut self, expansion: Option<usize>) -> Self {
         self.reference_expansion = expansion;
+        self
+    }
+
+    /// The untrimmed raw label of `defs[index]` as gathered by the
+    /// parser (container prefixes stripped, line endings normalized,
+    /// NUL bytes replaced with U+FFFD). Not part of the stable API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn raw_def_label(&self, index: usize) -> Option<&str> {
+        #[cfg(feature = "raw-def-labels")]
+        {
+            self.raw_def_labels.get(index).map(Cow::as_ref)
+        }
+        #[cfg(not(feature = "raw-def-labels"))]
+        {
+            let _ = index;
+            None
+        }
+    }
+
+    /// All parser-gathered raw definition labels, parallel to `defs`.
+    /// Not part of the stable API.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn raw_def_labels(&self) -> &[Cow<'a, str>] {
+        #[cfg(feature = "raw-def-labels")]
+        {
+            &self.raw_def_labels
+        }
+        #[cfg(not(feature = "raw-def-labels"))]
+        {
+            &[]
+        }
+    }
+
+    /// Sets the parser-gathered raw definition labels on an assembled
+    /// document (used by `zmark-incremental`). Not part of the stable API.
+    #[doc(hidden)]
+    #[must_use]
+    #[cfg_attr(not(feature = "raw-def-labels"), allow(unused_mut))]
+    pub fn with_raw_def_labels(mut self, labels: Vec<Cow<'a, str>>) -> Self {
+        #[cfg(feature = "raw-def-labels")]
+        {
+            self.raw_def_labels = labels;
+        }
+        #[cfg(not(feature = "raw-def-labels"))]
+        {
+            let _ = labels;
+        }
         self
     }
 }
@@ -317,12 +392,11 @@ pub(crate) fn parse_native_gfm_blocks_reusing<'a>(
         src.len()
     );
     scratch.tables.clear();
-    scratch.needs_tree = false;
     let mut parser = Parser::new(src, scratch);
     parser.max_nesting = options.nesting_limit();
     parser.defer_inlines = true;
     parser.native_gfm = true;
-    let (arena, root, link_defs, problems, defs) = parser.run(scratch);
+    let (arena, root, link_defs, problems, defs, raw_def_labels) = parser.run(scratch, None);
     Document {
         arena,
         root,
@@ -331,6 +405,7 @@ pub(crate) fn parse_native_gfm_blocks_reusing<'a>(
         defs,
         reference_expansion: scratch.inline.reference_expansion(),
         source: src,
+        raw_def_labels,
     }
 }
 
@@ -352,37 +427,8 @@ fn parse_reusing_as<'a>(
     parser.max_nesting = options.nesting_limit();
     parser.reference_code_span_memo = options.uses_reference_code_span_memo();
     parser.defer_inlines = defer_inlines;
-    let (mut arena, root, link_defs, mut problems, defs) = parser.run(scratch);
-    let mut needs_tree = false;
-    if !options.is_empty() {
-        // A pass that links from the scan meets the scanned leaves in
-        // the scan, not in the tree, which it reads all of without the
-        // marked leaves (decision 0092).
-        let scanned = defer_inlines && scratch.defers_any();
-        let linkers = &options.prepared().linkers;
-        // The marked leaves hold until a pass changes the tree.
-        let marked = scratch.marked_leaves();
-        let writes = arena.writes();
-        for (index, ext) in options.extensions().iter().enumerate() {
-            let marked = marked.filter(|_| arena.writes() == writes);
-            if scanned && marked.is_none() && linkers.contains(&index) {
-                // The document goes through the tree; the passes left
-                // have nothing to do for it.
-                needs_tree = true;
-                break;
-            }
-            ext.post_process(&mut crate::extension::TreeCtx {
-                arena: &mut arena,
-                root,
-                source: src,
-                options,
-                problems: &mut problems,
-                marked,
-            });
-        }
-        sort_problems(&mut problems);
-    }
-    scratch.needs_tree = needs_tree;
+    let (arena, root, link_defs, problems, defs, raw_def_labels) =
+        parser.run(scratch, Some(options));
     Document {
         arena,
         root,
@@ -391,6 +437,7 @@ fn parse_reusing_as<'a>(
         defs,
         reference_expansion: scratch.inline.reference_expansion(),
         source: src,
+        raw_def_labels,
     }
 }
 
@@ -458,6 +505,8 @@ pub fn try_parse_with<'a>(
 /// over indices keeps the wasm module small, where the standard
 /// library's sort would add kilobytes.
 #[doc(hidden)]
+#[cold]
+#[inline(never)]
 pub fn sort_problems(problems: &mut Vec<crate::problems::Problem>) {
     let key = |problem: &crate::problems::Problem| (problem.span.start, problem.span.end);
     if problems
@@ -527,7 +576,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
     let mut parser = Parser::new(src, &mut scratch).extensions(options);
     parser.claim_prologue = false;
     parser.max_nesting = options.nesting_limit();
-    let (arena, root, link_defs, problems, defs) = parser.run(&mut scratch);
+    let (arena, root, link_defs, problems, defs, raw_def_labels) = parser.run(&mut scratch, None);
     Document {
         arena,
         root,
@@ -536,6 +585,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
         defs,
         reference_expansion: scratch.inline.reference_expansion(),
         source: src,
+        raw_def_labels,
     }
 }
 
@@ -652,11 +702,6 @@ pub(crate) struct Scratch {
     /// renderer to scan, which `deferred` then does not list (decision
     /// 0097).
     every_leaf_deferred: bool,
-    /// Whether the last one-call parse left leaves to the scan that an
-    /// extension linking from the scan would have had to meet in the
-    /// tree: its pass, given no marked leaves, reads every text node,
-    /// a scanned leaf's unparsed text among them (decision 0092).
-    needs_tree: bool,
     /// Reusable flat-slice tables and tasklist states for the native
     /// GFM one-call fast path (decision 0099).
     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
@@ -691,21 +736,9 @@ impl Scratch {
         (&mut self.inline, &mut self.join, &self.tables)
     }
 
-    /// The last parse's marked leaf blocks, when it vouches for them
-    /// (see [`TreeCtx::marked_leaves`](crate::extension::TreeCtx::marked_leaves)).
-    fn marked_leaves(&self) -> Option<&[NodeId]> {
-        self.marks_vouched.then_some(self.marked.as_slice())
-    }
-
     /// Whether the last one-call parse left any leaf to the scan.
-    fn defers_any(&self) -> bool {
+    pub(crate) fn defers_any(&self) -> bool {
         self.every_leaf_deferred || self.deferred.iter().any(|&word| word != 0)
-    }
-
-    /// Whether the last one-call parse's document must go through the
-    /// tree instead: the scan cannot give the HTML its passes would.
-    pub(crate) fn needs_tree(&self) -> bool {
-        self.needs_tree
     }
 
     /// Keeps a finished document's storage for the next parse.
@@ -727,6 +760,8 @@ struct Parser<'a, 'ext> {
     /// Every definition scanned, in document order with duplicates;
     /// `link_defs` keeps only the first of each label.
     defs: Vec<SpannedDef<'a>>,
+    /// Untrimmed raw labels parallel to `defs`.
+    raw_def_labels: RawDefLabels<'a>,
     /// Whether each node's last processed line was blank, indexed by node.
     last_line_blank: Vec<bool>,
     /// The place on the open stack of the one block there that may hold
@@ -1220,6 +1255,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             line_number: 0,
             link_defs: HashMap::new(),
             defs: crate::session::reuse(std::mem::take(&mut scratch.defs)),
+            #[cfg(feature = "raw-def-labels")]
+            raw_def_labels: Vec::new(),
+            #[cfg(not(feature = "raw-def-labels"))]
+            raw_def_labels: (),
             last_line_blank,
             blank_open: None,
             loose_items: std::mem::take(&mut scratch.loose_items),
@@ -1296,13 +1335,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     fn run(
         mut self,
         scratch: &mut Scratch,
-    ) -> (
-        Arena<'a>,
-        NodeId,
-        HashMap<String, LinkDef<'a>>,
-        Vec<crate::problems::Problem>,
-        Vec<SpannedDef<'a>>,
-    ) {
+        options: Option<&crate::extension::Options>,
+    ) -> BlockRunOutput<'a> {
         let bytes = self.src.as_bytes();
         // A registered front matter delimiter claims a prologue before
         // any line is parsed; the rest parses as if the prologue were
@@ -1387,9 +1421,41 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // The leaves that need the tree parse here; the others
                 // parse as they render, against what is left of the
                 // budget (decision 0089).
-                self.parse_all_inlines(root, scratch, Some(tree_bytes));
+                self.parse_all_inlines(root, scratch, Some(tree_bytes), 0);
             }
-            _ => self.parse_all_inlines(root, scratch, None),
+            _ => self.parse_all_inlines(root, scratch, None, 0),
+        }
+        if let Some(options) = options.filter(|options| !options.is_empty()) {
+            // A pass that links from the scan meets the scanned leaves in
+            // the scan, not in the tree, which it reads all of without the
+            // marked leaves (decision 0092). When the marked-leaf proof is
+            // absent (unvouched marks or an earlier pass mutated the tree),
+            // materialize the remaining deferred leaves in place before the
+            // linker runs instead of restarting the parse and replaying
+            // earlier callbacks.
+            let mut scanned = self.defer_inlines && scratch.defers_any();
+            let linkers = &self.prepared.linkers;
+            let pre_post_nodes = self.arena.len();
+            let mut marked_valid = scratch.marks_vouched;
+            let writes = self.arena.writes();
+            for (index, ext) in options.extensions().iter().enumerate() {
+                marked_valid &= self.arena.writes() == writes;
+                if scanned && (!marked_valid || linkers.len() > 1) && linkers.contains(&index) {
+                    self.parse_all_inlines(root, scratch, None, pre_post_nodes);
+                    scanned = false;
+                    marked_valid = false;
+                }
+                let marked = marked_valid.then_some(scratch.marked.as_slice());
+                ext.post_process(&mut crate::extension::TreeCtx {
+                    arena: &mut self.arena,
+                    root,
+                    source: self.src,
+                    options,
+                    problems: &mut self.problems,
+                    marked,
+                });
+            }
+            sort_problems(&mut self.problems);
         }
         // The working vectors go back to the scratch storage, emptied,
         // for the next parse; the tree's own storage leaves with the
@@ -1408,7 +1474,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         {
             scratch.tables = self.tables;
         }
-        (self.arena, root, self.link_defs, self.problems, self.defs)
+        (
+            self.arena,
+            root,
+            self.link_defs,
+            self.problems,
+            self.defs,
+            self.raw_def_labels,
+        )
     }
 
     /// Processes one line against the open block stack. `next_line_start`
@@ -1456,8 +1529,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     // A lazy line is paragraph continuation text, so its
                     // leading whitespace goes as any continuation line's
                     // does (decision 0066; cmark 0.31.2 keeps it).
-                    cursor.skip_to_content();
-                    self.append_paragraph_rest(&cursor, line_offset, line_stop, next_line_start);
+                    self.append_paragraph_rest(
+                        &mut cursor,
+                        line_offset,
+                        line_stop,
+                        next_line_start,
+                    );
                     self.set_frame_end(line_stop);
                     return;
                 }
@@ -1651,7 +1728,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 if indent < 4 && may_start_block(first) {
                     return false;
                 }
-                cursor.skip_to_content();
                 self.append_paragraph_rest(cursor, line_offset, line_stop, next_line_start);
             }
             OpenKind::Document | OpenKind::BlockQuote | OpenKind::Item { .. } => {
@@ -1677,7 +1753,32 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// to match, or [`WalkResult::FenceClosed`] when a fenced block's closing
     /// fence ends the line's processing.
     fn walk(&mut self, cursor: &mut Cursor<'_>, line_stop: usize) -> WalkResult {
+        #[cfg(feature = "deferred-close")]
+        type DeferredClose = (usize, fn(&mut dyn std::any::Any));
+
+        #[cfg(feature = "deferred-close")]
+        #[cold]
+        #[inline(never)]
+        fn fire_pending(
+            open: &mut [Frame<'_>],
+            cursor: &mut Cursor<'_>,
+            pending: DeferredClose,
+        ) -> WalkResult {
+            let (d, on_close) = pending;
+            if let OpenKind::Extension {
+                state: Some(inner), ..
+            } = &mut open[d].kind
+            {
+                on_close(inner.as_mut());
+            }
+            cursor.bump_all();
+            WalkResult::ClosedAt(d)
+        }
+
         self.unmarked = 0;
+        #[cfg(feature = "deferred-close")]
+        let mut pending_close: Option<DeferredClose> = None;
+        let mut failed_at: Option<usize> = None;
         for depth in 0..self.open.len() {
             // Extension frames need mutable access to their state, so
             // they are matched before the shared-borrow match below.
@@ -1689,15 +1790,25 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let mut inner = state.take();
                 let state_ref: Option<&mut dyn std::any::Any> =
                     inner.as_deref_mut().map(|s| s as _);
+                #[cfg(feature = "deferred-close")]
+                let mut defer_close = None;
                 let mut ctx = crate::extension::BlockContinueCtx {
                     line,
                     state: state_ref,
                     cursor,
+                    #[cfg(feature = "deferred-close")]
+                    defer_close: &mut defer_close,
                 };
                 let outcome = extension.try_continue(&mut ctx);
                 *state = inner;
                 match outcome {
                     crate::extension::ContinueOutcome::Continue => {
+                        #[cfg(feature = "deferred-close")]
+                        if let Some(on_close) = defer_close {
+                            pending_close = Some((depth, on_close));
+                        } else if cursor.col() != column && cursor.rest_len() == 0 {
+                            pending_close = None;
+                        }
                         // The hook consumed its prefix, and any extra
                         // columns it declared, through the context's
                         // cursor. Blank lines reach the hook here too:
@@ -1708,7 +1819,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                         }
                     }
                     crate::extension::ContinueOutcome::Close => {
-                        return WalkResult::FailedAt(depth);
+                        failed_at = Some(depth);
+                        break;
                     }
                     crate::extension::ContinueOutcome::CloseAndConsume => {
                         // A closing fence: the line is the block's own,
@@ -1731,14 +1843,16 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let (pos, _) = cursor.find_nonspace();
                 let line = &cursor.line()[pos..];
                 if line.is_empty() || *padded > crate::native_gfm::padding_limit(*bytes) {
-                    return WalkResult::FailedAt(depth);
+                    failed_at = Some(depth);
+                    break;
                 }
                 if crate::native_gfm::scan_row_into(line, &mut self.tables.scan_cells).is_some() {
                     *scanned_ptr = line.as_ptr() as usize;
                     *scanned_len = line.len();
                     continue;
                 }
-                return WalkResult::FailedAt(depth);
+                failed_at = Some(depth);
+                break;
             }
             if let OpenKind::List { blank_line, .. } = &mut self.open[depth].kind {
                 // The reference's guard against blank lines in deeply
@@ -1864,13 +1978,31 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 OpenKind::NativeTable { .. } => unreachable!("handled above"),
             };
             if !matched {
-                return WalkResult::FailedAt(depth);
+                failed_at = Some(depth);
+                break;
+            }
+            #[cfg(feature = "deferred-close")]
+            if matches!(
+                self.open[depth].kind,
+                OpenKind::CodeBlock { .. } | OpenKind::HtmlBlock { .. }
+            ) {
+                // A continuing literal leaf consumes this line as literal
+                // content, so an enclosing container's deferred close does
+                // not fire.
+                pending_close = None;
             }
             if extends {
                 self.open[depth].end_offset = line_stop;
             }
         }
-        WalkResult::Matched
+        #[cfg(feature = "deferred-close")]
+        if let Some(p) = pending_close {
+            return fire_pending(&mut self.open, cursor, p);
+        }
+        match failed_at {
+            Some(depth) => WalkResult::FailedAt(depth),
+            None => WalkResult::Matched,
+        }
     }
 
     /// Whether the deepest open block is a paragraph.
@@ -2931,20 +3063,26 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// content, as in the reference parser. The walk is iterative so
     /// arbitrarily deep nesting cannot overflow the call stack.
     ///
-    /// With `scan`, the bytes that send a leaf through the tree, a leaf
-    /// the one-call renderer can scan is left as it is and noted in the
-    /// scratch's deferred leaves instead (decision 0089).
+    /// With `scan`, a leaf the one-call renderer can scan is left as it is
+    /// and noted in `scratch.deferred` (decision 0089). When
+    /// `materialize_limit > 0`, only still-deferred leaves with
+    /// `id.index() < materialize_limit` are parsed in place so a
+    /// `link_from_scan` pass never restarts the parse.
     fn parse_all_inlines(
         &mut self,
         root: NodeId,
         scratch: &mut Scratch,
-        scan: Option<&crate::prepared::TreeBytes>,
+        mut scan: Option<&crate::prepared::TreeBytes>,
+        materialize_limit: usize,
     ) {
-        scratch.every_leaf_deferred = false;
+        let materializing = materialize_limit > 0;
+        let every_deferred = scratch.every_leaf_deferred;
+        if !materializing {
+            scratch.every_leaf_deferred = false;
+            scratch.inline.begin_parse(self.src.len());
+            scratch.inline.reference_memo = self.reference_code_span_memo;
+        }
         let session = &mut scratch.inline;
-        // The extensions' dispatch tables belong to this parse's options.
-        session.begin_parse(self.src.len());
-        session.reference_memo = self.reference_code_span_memo;
         // One join buffer reused across every leaf block's inline text.
         let text = &mut scratch.join;
         let prepared = self.prepared;
@@ -2952,136 +3090,174 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // The leaves whose text holds a mark byte, noted as the inline
         // parser reads them (decision 0086).
         let marked = &mut scratch.marked;
-        marked.clear();
-        let mut vouched = dispatch.marking;
+        let mut vouched;
         let deferred = &mut scratch.deferred;
-        deferred.clear();
+        let stack = &mut scratch.leaves;
         // Leaves are visited in document order (children pushed in
         // reverse), so the problems they record come out in document
         // order too.
-        let stack = &mut scratch.leaves;
-        stack.clear();
-        stack.extend(self.arena.children(root).iter().rev().copied());
-        while let Some(id) = stack.pop() {
-            let is_leaf = match self.arena.kind(id) {
-                Node::Paragraph | Node::Heading(_) => true,
-                Node::Extension(ext) => prepared.is_inline_kind(&ext.kind),
-                // A hook's text outside every leaf is in no leaf's list.
-                Node::Text(text) => {
-                    vouched &= !dispatch.holds_mark(text.as_bytes());
-                    false
-                }
-                _ => false,
-            };
-            if is_leaf && scan.is_some_and(|bytes| scans_leaf(&self.arena, prepared, id, bytes)) {
-                let (word, bit) = (id.index() / 64, id.index() % 64);
-                if deferred.len() <= word {
-                    deferred.resize(word + 1, 0);
-                }
-                deferred[word] |= 1 << bit;
-                continue;
+        'walk: loop {
+            marked.clear();
+            if !materializing {
+                deferred.clear();
             }
-            if is_leaf {
-                // A leaf's one text part is the inline text as it is,
-                // borrowed from the source or owned; several parts join
-                // in the reused buffer.
-                let kids = self.arena.children(id);
-                let lone = match kids {
-                    [only] if matches!(self.arena.kind(*only), Node::Text(_)) => Some(*only),
-                    _ => None,
+            vouched = dispatch.marking;
+            let mut any_deferred = false;
+            stack.clear();
+            stack.extend(self.arena.children(root).iter().rev().copied());
+            while let Some(id) = stack.pop() {
+                let is_leaf = match self.arena.kind(id) {
+                    Node::Paragraph | Node::Heading(_) => true,
+                    Node::Extension(ext) => prepared.is_inline_kind(&ext.kind),
+                    // A hook's text outside every leaf is in no leaf's list.
+                    Node::Text(text) => {
+                        vouched &= !dispatch.holds_mark(text.as_bytes());
+                        false
+                    }
+                    _ => false,
                 };
-                let block_span = self.arena.span(id);
-                // A text maps through the map filed under its node, or
-                // by its own start when it is a stretch of the source.
-                // Several texts under one leaf (a hook built them) map
-                // each through its own, from where the join put it.
-                let text_maps = &self.text_maps;
-                let arena = &self.arena;
-                let map_of = |text: NodeId| match text_maps.of(text) {
-                    Some(map) => SpanMap::Anchors(map),
-                    None => SpanMap::Linear(arena.span(text).start),
-                };
-                let mut parts: Vec<(usize, SpanMap<'_>)> = Vec::new();
-                let span_map = match lone {
-                    Some(only) => map_of(only),
-                    None => {
-                        text.clear();
-                        for child in kids {
-                            if let Node::Text(part) = arena.kind(*child) {
-                                parts.push((text.len(), map_of(*child)));
-                                text.push_str(part);
+                if is_leaf {
+                    if materializing {
+                        let (word, bit) = (id.index() / 64, id.index() % 64);
+                        let was_deferred = id.index() < materialize_limit
+                            && (every_deferred
+                                || deferred
+                                    .get(word)
+                                    .is_some_and(|bits| (bits & (1 << bit)) != 0))
+                            && self
+                                .arena
+                                .children(id)
+                                .iter()
+                                .all(|child| matches!(self.arena.kind(*child), Node::Text(_)));
+                        if !was_deferred {
+                            continue;
+                        }
+                    } else if let Some(bytes) = scan {
+                        if scans_leaf(&self.arena, prepared, id, bytes) {
+                            let (word, bit) = (id.index() / 64, id.index() % 64);
+                            if deferred.len() <= word {
+                                deferred.resize(word + 1, 0);
+                            }
+                            deferred[word] |= 1 << bit;
+                            any_deferred = true;
+                            continue;
+                        }
+                        if !self.link_defs.is_empty()
+                            && self.extensions.is_some_and(|exts| !exts.is_empty())
+                        {
+                            scan = None;
+                            if any_deferred {
+                                continue 'walk;
                             }
                         }
-                        SpanMap::Parts(&parts)
                     }
-                };
-                // A text that is one plain run is its own inline node:
-                // the text node stays, less its trailing whitespace.
-                if let Some(only) = lone {
-                    let mut holds_mark = false;
-                    let plain = match self.arena.kind(only) {
-                        Node::Text(text) => {
-                            crate::inline::plain_run(text, dispatch, &mut holds_mark)
-                        }
+                    // A leaf's one text part is the inline text as it is,
+                    // borrowed from the source or owned; several parts join
+                    // in the reused buffer.
+                    let kids = self.arena.children(id);
+                    let lone = match kids {
+                        [only] if matches!(self.arena.kind(*only), Node::Text(_)) => Some(*only),
                         _ => None,
                     };
-                    if let Some(len) = plain {
-                        if holds_mark {
-                            marked.push(id);
+                    let block_span = self.arena.span(id);
+                    // A text maps through the map filed under its node, or
+                    // by its own start when it is a stretch of the source.
+                    // Several texts under one leaf (a hook built them) map
+                    // each through its own, from where the join put it.
+                    let text_maps = &self.text_maps;
+                    let arena = &self.arena;
+                    let map_of = |text_id: NodeId| match text_maps.of(text_id) {
+                        Some(map) => SpanMap::Anchors(map),
+                        None => SpanMap::Linear(arena.span(text_id).start),
+                    };
+                    let mut parts: Vec<(usize, SpanMap<'_>)> = Vec::new();
+                    let span_map = match lone {
+                        Some(only) => map_of(only),
+                        None => {
+                            text.clear();
+                            for child in kids {
+                                if let Node::Text(part) = arena.kind(*child) {
+                                    parts.push((text.len(), map_of(*child)));
+                                    text.push_str(part);
+                                }
+                            }
+                            SpanMap::Parts(&parts)
                         }
-                        let span = span_map.map_span(0, len);
-                        let source = self.src;
-                        if let Node::Text(text) = self.arena.kind_mut(only) {
-                            match text {
-                                Cow::Borrowed(text) => *text = &text[..len],
-                                Cow::Owned(owned) => {
-                                    // A copy that reads as the source
-                                    // bytes its span covers borrows them
-                                    // (decision 0068).
-                                    owned.truncate(len);
-                                    if let Some(bytes) = source
-                                        .get(span.start..span.end)
-                                        .filter(|bytes| *bytes == owned.as_str())
-                                    {
-                                        *text = Cow::Borrowed(bytes);
+                    };
+                    // A text that is one plain run is its own inline node:
+                    // the text node stays, less its trailing whitespace.
+                    if let Some(only) = lone {
+                        let mut holds_mark = false;
+                        let plain = match self.arena.kind(only) {
+                            Node::Text(text) => {
+                                crate::inline::plain_run(text, dispatch, &mut holds_mark)
+                            }
+                            _ => None,
+                        };
+                        if let Some(len) = plain {
+                            if holds_mark {
+                                marked.push(id);
+                            }
+                            let span = span_map.map_span(0, len);
+                            let source = self.src;
+                            if let Node::Text(text) = self.arena.kind_mut(only) {
+                                match text {
+                                    Cow::Borrowed(text) => *text = &text[..len],
+                                    Cow::Owned(owned) => {
+                                        // A copy that reads as the source
+                                        // bytes its span covers borrows them
+                                        // (decision 0068).
+                                        owned.truncate(len);
+                                        if let Some(bytes) = source
+                                            .get(span.start..span.end)
+                                            .filter(|bytes| *bytes == owned.as_str())
+                                        {
+                                            *text = Cow::Borrowed(bytes);
+                                        }
                                     }
                                 }
                             }
+                            self.arena.set_span(only, span);
+                            continue;
                         }
-                        self.arena.set_span(only, span);
-                        continue;
                     }
-                }
-                let mut part: Cow<'_, str> = Cow::Borrowed("");
-                if let Some(only) = lone {
-                    if let Node::Text(only) = self.arena.kind_mut(only) {
-                        part = std::mem::take(only);
+                    let mut part: Cow<'_, str> = Cow::Borrowed("");
+                    if let Some(only) = lone {
+                        if let Node::Text(only) = self.arena.kind_mut(only) {
+                            part = std::mem::take(only);
+                        }
                     }
+                    let input: &str = if lone.is_some() { &part } else { text };
+                    self.arena.clear_children(id);
+                    let holds_mark = crate::inline::parse_inlines_into(
+                        session,
+                        input,
+                        self.src,
+                        &self.link_defs,
+                        &mut self.arena,
+                        id,
+                        block_span,
+                        &mut self.problems,
+                        self.extensions,
+                        dispatch,
+                        span_map,
+                        lone,
+                    );
+                    if holds_mark {
+                        marked.push(id);
+                    }
+                } else {
+                    stack.extend(self.arena.children(id).iter().rev().copied());
                 }
-                let input: &str = if lone.is_some() { &part } else { text };
-                self.arena.clear_children(id);
-                let holds_mark = crate::inline::parse_inlines_into(
-                    session,
-                    input,
-                    self.src,
-                    &self.link_defs,
-                    &mut self.arena,
-                    id,
-                    block_span,
-                    &mut self.problems,
-                    self.extensions,
-                    dispatch,
-                    span_map,
-                    lone,
-                );
-                if holds_mark {
-                    marked.push(id);
-                }
-            } else {
-                stack.extend(self.arena.children(id).iter().rev().copied());
             }
+            break;
         }
-        scratch.marks_vouched = vouched;
+        if materializing {
+            deferred.clear();
+            scratch.every_leaf_deferred = false;
+        } else {
+            scratch.marks_vouched = vouched;
+        }
     }
 
     /// Leaves every leaf block's inline content for the one-call
@@ -3111,6 +3287,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         // not reach it. Text whose parent is in none is taken as out of
         // every leaf, which at worst runs the walk for nothing.
         let built = !arena.claims_any()
+            && prepared.kind_hooks.is_empty()
             && arena.parents().all(|(kind, parent)| match (kind, parent) {
                 (_, None) => true,
                 (Node::Text(text), Some(parent)) => {
@@ -3119,7 +3296,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 (_, Some(parent)) => !is_leaf(parent),
             });
         if !built {
-            self.parse_all_inlines(root, scratch, Some(tree_bytes));
+            self.parse_all_inlines(root, scratch, Some(tree_bytes), 0);
             return;
         }
         scratch.every_leaf_deferred = true;
@@ -3219,7 +3396,6 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // A normal continuation line: its leading whitespace is
                 // consumed here, as the reference parser does. Lazy lines
                 // (handled in the walk) lose theirs there.
-                cursor.skip_to_content();
                 self.append_paragraph_rest(cursor, line_offset, line_stop, next_line_start);
                 Some(id)
             }
@@ -3303,7 +3479,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             line_offset,
             line_stop,
         );
-        self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
+        self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start, 0);
         id
     }
 
@@ -3323,6 +3499,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         line_offset: usize,
         line_stop: usize,
         next_line_start: usize,
+        leading_ws: usize,
     ) {
         let source = self.src;
         let from = line_offset + cursor.pos();
@@ -3363,7 +3540,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 Some((_, anchor)) => anchor.src_start,
             };
         }
-        let anchor = match rebuilt {
+        #[cfg_attr(not(feature = "raw-def-labels"), allow(unused_mut))]
+        let mut anchor = match rebuilt {
             None => {
                 let to = from + cursor.rest_len();
                 if text.push_source(source, from, to) && map.is_none() {
@@ -3376,6 +3554,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 anchor
             }
         };
+        #[cfg(feature = "raw-def-labels")]
+        {
+            anchor.leading_ws = leading_ws;
+        }
+        #[cfg(not(feature = "raw-def-labels"))]
+        {
+            let _ = leading_ws;
+        }
         let id = match *map {
             Some(id) => id,
             None => {
@@ -3414,12 +3600,24 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Appends the cursor's remaining line to the open paragraph's text.
     fn append_paragraph_rest(
         &mut self,
-        cursor: &Cursor<'_>,
+        cursor: &mut Cursor<'_>,
         line_offset: usize,
         line_stop: usize,
         next_line_start: usize,
     ) {
-        self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start);
+        #[cfg(feature = "raw-def-labels")]
+        let ws_src_start = self.source_at(line_offset, cursor.pos());
+        cursor.skip_to_content();
+        #[cfg(feature = "raw-def-labels")]
+        let leading_ws = if cursor.rest_is_slice() {
+            self.source_at(line_offset, cursor.pos())
+                .saturating_sub(ws_src_start)
+        } else {
+            0
+        };
+        #[cfg(not(feature = "raw-def-labels"))]
+        let leading_ws = 0;
+        self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start, leading_ws);
         // The paragraph's span ends at its last content line's char end,
         // trailing whitespace included; the text child's own span covers
         // the trimmed content.
@@ -3908,6 +4106,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// first non-definition text stops the scan.
     fn extract_link_defs(&mut self, text: &str, map: SpanMap<'_>) -> usize {
         let mut consumed = 0usize;
+        #[cfg(feature = "raw-def-labels")]
+        let mut anchor_cursor = 0usize;
         loop {
             // Each line comes without its indentation, so what can stand
             // before the next definition is a line that an extension's
@@ -3948,6 +4148,23 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 def: def.clone(),
                 titled: scanned.titled,
             });
+            #[cfg(feature = "raw-def-labels")]
+            {
+                let raw_label = if scanned.raw_label.as_bytes().contains(&b'\n') {
+                    rebuild_multiline_raw_label(
+                        scanned.raw_label,
+                        buf_start,
+                        map,
+                        source,
+                        &mut anchor_cursor,
+                    )
+                } else if scanned.raw_label == scanned.label {
+                    def.label.clone()
+                } else {
+                    gathered::rebase(Cow::Borrowed(scanned.raw_label), source)
+                };
+                self.raw_def_labels.push(raw_label);
+            }
             let key = normalize_label(&def.label);
             if let std::collections::hash_map::Entry::Vacant(e) = self.link_defs.entry(key) {
                 e.insert(def);
@@ -3956,6 +4173,44 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         consumed
     }
+}
+
+#[cfg(feature = "raw-def-labels")]
+#[cold]
+#[inline(never)]
+fn rebuild_multiline_raw_label<'a>(
+    raw_label: &str,
+    buf_start: usize,
+    map: SpanMap<'_>,
+    source: &'a str,
+    anchor_cursor: &mut usize,
+) -> Cow<'a, str> {
+    let SpanMap::Anchors(anchors) = map else {
+        return gathered::rebase(Cow::Borrowed(raw_label), source);
+    };
+    let label_buf_start = buf_start + 1;
+    let bytes = raw_label.as_bytes();
+    let mut out = String::with_capacity(bytes.len());
+    let mut line_start = 0usize;
+    let mut i = 0usize;
+    while i <= bytes.len() {
+        if i == bytes.len() || bytes[i] == b'\n' {
+            if line_start > 0 {
+                out.push('\n');
+                if let Some((ws_from, ws_to)) =
+                    anchors.leading_ws_at_cursor(label_buf_start + line_start, anchor_cursor)
+                {
+                    if let Some(ws) = source.get(ws_from..ws_to) {
+                        out.push_str(ws);
+                    }
+                }
+            }
+            out.push_str(&raw_label[line_start..i]);
+            line_start = i + 1;
+        }
+        i += 1;
+    }
+    Cow::Owned(out)
 }
 
 /// Whether a line whose first byte past its indentation is `first` can

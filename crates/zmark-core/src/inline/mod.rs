@@ -17,8 +17,20 @@ use std::collections::HashMap;
 
 use crate::node::{LinkDef, Node};
 use crate::parser::gathered::within;
-pub(crate) use entities::unescape;
+pub(crate) use entities::{unescape, unescape_html_f};
 use unicode::{is_ascii_punct_byte, is_punct_or_symbol, is_space};
+
+/// CommonMark left- and right-flanking predicates for a delimiter run bounded
+/// by `before_char` and `after_char`.
+fn flanking(before_char: Option<char>, after_char: Option<char>) -> (bool, bool) {
+    let before_space = before_char.is_some_and(is_space);
+    let after_space = after_char.is_some_and(is_space);
+    let before_punct = before_char.is_some_and(is_punct_or_symbol);
+    let after_punct = after_char.is_some_and(is_punct_or_symbol);
+    let left = !after_space && (!after_punct || before_space || before_punct);
+    let right = !before_space && (!before_punct || after_space || after_punct);
+    (left, right)
+}
 
 /// The longest link label the inline phase will scan.
 const MAX_LINK_LABEL_LENGTH: usize = 1000;
@@ -4476,24 +4488,28 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// characters around a run, as in the reference implementations'
     /// skip-character walk: in `a\~~b` the run's preceding character is
     /// `a`, not the escaped tilde.
+    #[inline(always)]
+    fn flanking_range(
+        &mut self,
+        start: usize,
+        end: usize,
+    ) -> (Option<char>, Option<char>, bool, bool) {
+        let before_char = self.char_before(start);
+        let after_char = self.char_at(end);
+        let (left, right) = flanking(before_char, after_char);
+        (before_char, after_char, left, right)
+    }
+
     fn scan_delims(&mut self, ch: u8) -> (usize, bool, bool) {
-        let before_char = self.char_before(self.pos);
+        let start = self.pos;
         let mut numdelims = 0usize;
         while self.bytes.get(self.pos) == Some(&ch) {
             self.pos += 1;
             numdelims += 1;
         }
-        let after_char = self.char_at(self.pos);
-        let left_flanking = numdelims > 0
-            && !after_char.is_some_and(is_space)
-            && (!after_char.is_some_and(is_punct_or_symbol)
-                || before_char.is_some_and(is_space)
-                || before_char.is_some_and(is_punct_or_symbol));
-        let right_flanking = numdelims > 0
-            && !before_char.is_some_and(is_space)
-            && (!before_char.is_some_and(is_punct_or_symbol)
-                || after_char.is_some_and(is_space)
-                || after_char.is_some_and(is_punct_or_symbol));
+        let (before_char, after_char, left, right) = self.flanking_range(start, self.pos);
+        let left_flanking = numdelims > 0 && left;
+        let right_flanking = numdelims > 0 && right;
         let (can_open, can_close) = if ch == b'_' {
             (
                 left_flanking && (!right_flanking || before_char.is_some_and(is_punct_or_symbol)),
@@ -4510,17 +4526,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// either not right-flanking or right after `(` or `[`, never right
     /// after `]` or `)`, and it may close when right-flanking.
     fn scan_one_delim(&mut self) -> (bool, bool) {
-        let before_char = self.char_before(self.pos);
+        let start = self.pos;
         self.pos += 1;
-        let after_char = self.char_at(self.pos);
-        let left_flanking = !after_char.is_some_and(is_space)
-            && (!after_char.is_some_and(is_punct_or_symbol)
-                || before_char.is_some_and(is_space)
-                || before_char.is_some_and(is_punct_or_symbol));
-        let right_flanking = !before_char.is_some_and(is_space)
-            && (!before_char.is_some_and(is_punct_or_symbol)
-                || after_char.is_some_and(is_space)
-                || after_char.is_some_and(is_punct_or_symbol));
+        let (before_char, _, left_flanking, right_flanking) = self.flanking_range(start, self.pos);
         let can_open = left_flanking
             && (!right_flanking || matches!(before_char, Some('(' | '[')))
             && before_char != Some(']')
@@ -5138,12 +5146,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn process_emphasis(&mut self, stack_bottom: usize) {
         let mut openers_bottom = [stack_bottom; 15];
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        let mut strike_bottom = [stack_bottom; 2];
-        // The extensions' delimiters keep their bottoms by character
-        // and run length modulo three, only for the few pairs a closer
-        // without an opener has set; any other pair's bottom is the
-        // stack bottom. A full table would be cleared on every call.
-        let mut ext_openers_bottom: Vec<(u8, usize, usize)> = Vec::new();
+        let mut strike_bottom = [stack_bottom; 4];
+        // Extensions and non-ASCII-quote custom quotes key their bottoms by
+        // (delimiter byte, representative cell id for kind-by-value compare,
+        // (len % 3) + 3 * can_open) so distinct kinds, opener-capable closers,
+        // and custom quotes never alias each other or `openers_bottom[0]`,
+        // while keeping the table strictly `Copy` (no Drop glue or cloning).
+        let mut ext_openers_bottom: Vec<(u8, u32, usize, usize)> = Vec::new();
         // Move back to the first relevant delimiter: the last one whose
         // position is at or after the stack bottom.
         let mut closer: Option<u32> = None;
@@ -5166,7 +5175,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 closer_cell.length,
                 closer_cell.position,
             );
-            let closer_ext_kind = closer_cell.ext_kind.clone();
+            let is_ext = closer_cell.ext_kind.is_some();
             let closer_quote = closer_cell.quote;
             let next_of = |parser: &Self, id: u32| parser.session.delims.cells[id as usize].next;
             if !closer_can_close {
@@ -5180,56 +5189,67 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 b'*' => 8 + (if closer_can_open { 3 } else { 0 }) + (closer_len % 3),
                 _ => 0,
             };
-            let ext_bottom_len = closer_len % 3;
-            let is_ext = closer_ext_kind.is_some();
+            let ext_bottom_slot = (closer_len % 3) + if closer_can_open { 3 } else { 0 };
+            let uses_ext_bottom =
+                is_ext || (closer_quote.is_some() && !matches!(closer_ch, b'"' | b'\''));
             #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
             let is_native_strike = self.dispatch.native_gfm && is_ext && closer_ch == b'~';
             #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
             let is_native_strike = false;
+            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            let strike_slot = usize::from(closer_len >= 2) | (usize::from(closer_can_open) << 1);
             let ext_bottom = if is_native_strike {
                 #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
                 {
-                    strike_bottom[usize::from(closer_len >= 2)]
+                    strike_bottom[strike_slot]
                 }
                 #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
                 {
                     stack_bottom
                 }
-            } else if is_ext {
-                ext_openers_bottom
-                    .iter()
-                    .find(|(ch, len, _)| *ch == closer_ch && *len == ext_bottom_len)
-                    .map_or(stack_bottom, |entry| entry.2)
+            } else if uses_ext_bottom {
+                Self::ext_bottom_pos(
+                    &ext_openers_bottom,
+                    &self.session.delims.cells,
+                    closer_ch,
+                    closer_id,
+                    ext_bottom_slot,
+                    stack_bottom,
+                )
             } else {
                 stack_bottom
+            };
+            let bottom = if uses_ext_bottom {
+                ext_bottom
+            } else {
+                openers_bottom[openers_bottom_index]
             };
             // Look backwards for the first matching opener.
             let mut opener = self.session.delims.cells[closer_id as usize].prev;
             let mut opener_found = false;
             let mut opener_id = None;
-            while let Some(o) = opener {
-                let cell = &self.session.delims.cells[o as usize];
-                let bottom = if is_ext {
-                    ext_bottom
-                } else {
-                    openers_bottom[openers_bottom_index]
-                };
-                if cell.position < bottom {
-                    break;
+            {
+                let cells = &self.session.delims.cells;
+                let closer_kind = &cells[closer_id as usize].ext_kind;
+                while let Some(o) = opener {
+                    let cell = &cells[o as usize];
+                    if cell.position < bottom {
+                        break;
+                    }
+                    if cell.can_open
+                        && cell.ch == closer_ch
+                        && cell.ext_kind == *closer_kind
+                        && cell.quote.is_some() == closer_quote.is_some()
+                        && (!(closer_can_open || cell.can_close)
+                            || closer_len % 3 == 0
+                            || (cell.length + closer_len) % 3 != 0)
+                    {
+                        opener_found = true;
+                        opener_id = Some(o);
+                        break;
+                    }
+                    opener = cell.prev;
                 }
-                if cell.can_open
-                    && cell.ch == closer_ch
-                    && cell.ext_kind == closer_ext_kind
-                    && cell.quote.is_some() == closer_quote.is_some()
-                    && (!(closer_can_open || cell.can_close)
-                        || closer_len % 3 == 0
-                        || (cell.length + closer_len) % 3 != 0)
-                {
-                    opener_found = true;
-                    opener_id = Some(o);
-                    break;
-                }
-                opener = cell.prev;
             }
             let old_closer = closer_id;
             if let Some((open, close)) = closer_quote {
@@ -5244,9 +5264,13 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     self.session.delims.remove(opener_id);
                     self.session.delims.remove(closer_id);
                 }
-            } else if let Some(kind) = closer_ext_kind {
+            } else if is_ext {
                 if opener_found {
                     let opener_id = opener_id.expect("checked above");
+                    let kind = self.session.delims.cells[closer_id as usize]
+                        .ext_kind
+                        .clone()
+                        .expect("checked above");
                     closer = self.insert_extension(opener_id, closer_id, kind);
                 } else {
                     closer = next_of(self, closer_id);
@@ -5265,18 +5289,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 if is_native_strike {
                     #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
                     {
-                        strike_bottom[usize::from(closer_len >= 2)] = closer_position;
+                        strike_bottom[strike_slot] = closer_position;
                     }
-                } else if is_ext {
-                    match ext_openers_bottom
-                        .iter_mut()
-                        .find(|(ch, len, _)| *ch == closer_ch && *len == ext_bottom_len)
-                    {
-                        Some(entry) => entry.2 = closer_position,
-                        None => {
-                            ext_openers_bottom.push((closer_ch, ext_bottom_len, closer_position))
-                        }
-                    }
+                } else if uses_ext_bottom {
+                    Self::set_ext_bottom(
+                        &mut ext_openers_bottom,
+                        &self.session.delims.cells,
+                        closer_ch,
+                        closer_id,
+                        ext_bottom_slot,
+                        closer_position,
+                    );
                 } else {
                     openers_bottom[openers_bottom_index] = closer_position;
                 }
@@ -5291,6 +5314,42 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 break;
             }
             self.session.delims.remove(id);
+        }
+    }
+
+    fn ext_bottom_pos(
+        ext_openers_bottom: &[(u8, u32, usize, usize)],
+        cells: &[DelimCell],
+        ch: u8,
+        rep: u32,
+        slot: usize,
+        default: usize,
+    ) -> usize {
+        let rep_kind = &cells[rep as usize].ext_kind;
+        ext_openers_bottom
+            .iter()
+            .find(|&&(c, brep, bslot, _)| {
+                c == ch && bslot == slot && cells[brep as usize].ext_kind == *rep_kind
+            })
+            .map_or(default, |entry| entry.3)
+    }
+
+    fn set_ext_bottom(
+        ext_openers_bottom: &mut Vec<(u8, u32, usize, usize)>,
+        cells: &[DelimCell],
+        ch: u8,
+        rep: u32,
+        slot: usize,
+        pos: usize,
+    ) {
+        let rep_kind = &cells[rep as usize].ext_kind;
+        match ext_openers_bottom
+            .iter_mut()
+            .find(|&&mut (c, brep, bslot, _)| {
+                c == ch && bslot == slot && cells[brep as usize].ext_kind == *rep_kind
+            }) {
+            Some(entry) => entry.3 = pos,
+            None => ext_openers_bottom.push((ch, rep, slot, pos)),
         }
     }
 

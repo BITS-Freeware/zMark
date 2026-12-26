@@ -238,45 +238,36 @@ impl Session {
             }
             self.finish(document);
         }
-        if options.prepared().scan.is_some() {
+        if options.prepared().scan.is_some() && options.prepared().kind_hooks.is_empty() {
             // Where nothing reads a leaf's inline nodes, its inline
             // content renders straight from the scan (decision 0088);
             // with extensions, the leaves they need in the tree parse
-            // into it first (decision 0089).
+            // into it first (decision 0089). When link definitions exist
+            // and any leaf must parse into the tree, `parse_all_inlines`
+            // parses every leaf into the tree before `post_process` runs
+            // (`deferred == Some(&[])`), so `render_fused` renders every
+            // leaf from the tree in strict document order without ever
+            // recycling or replaying `begin_parse`/`post_process`.
             crate::parser::check_input(src, options)?;
             let parsing = options.begin_parse();
             let document = crate::parser::parse_blocks_reusing(src, &parsing, &mut self.parse);
-            if self.parse.needs_tree() {
-                // A pass met the tree where the scan would not have.
-                self.recycle(document);
-            } else {
-                self.out.clear();
-                let some_in_tree = !options.is_empty();
-                let (inline, join, deferred) = self.parse.inline_parts();
-                crate::basic_html::render_fused(
-                    &document,
-                    options,
-                    &mut self.render,
-                    &mut self.out,
-                    crate::basic_html::LeafScan {
-                        parsing: &parsing,
-                        inline: &mut *inline,
-                        join,
-                        deferred: deferred.filter(|_| some_in_tree),
-                    },
-                );
-                // The tree's leaves took from the reference budget
-                // before the leaves before them did. Unless one went
-                // without, every reference took the same in either
-                // order, and the HTML is a parse's; otherwise the
-                // document goes through the tree.
-                let capped = some_in_tree && inline.reference_expansion().is_none();
-                if !capped {
-                    self.finish(document);
-                    return Ok(&self.out);
-                }
-                self.recycle(document);
-            }
+            self.out.clear();
+            let some_in_tree = !options.is_empty();
+            let (inline, join, deferred) = self.parse.inline_parts();
+            crate::basic_html::render_fused(
+                &document,
+                options,
+                &mut self.render,
+                &mut self.out,
+                crate::basic_html::LeafScan {
+                    parsing: &parsing,
+                    inline: &mut *inline,
+                    join,
+                    deferred: deferred.filter(|_| some_in_tree),
+                },
+            );
+            self.finish(document);
+            return Ok(&self.out);
         }
         let document = self.try_parse(src, options)?;
         self.out.clear();

@@ -264,7 +264,10 @@ impl Extension for Footnotes {
         let Some(content) = ctx.content() else {
             return;
         };
-        if content.len() < 2 {
+        // `InlineBracketCtx::content()` is already entity-decoded once by the
+        // inline parser, so validate the decoded bytes directly without
+        // decoding a second time (keeping def and ref validation depth equal).
+        if content.len() < 2 || !is_valid_decoded_label(&content.as_bytes()[1..]) {
             return;
         }
         let label = content[1..].to_string();
@@ -926,29 +929,44 @@ fn attr_str<'a>(node: &'a zmark_core::extension::ExtNode, name: &str) -> Option<
         })
 }
 
+/// Bytes forbidden in a footnote label, matching `scan_definition`.
+fn is_forbidden_label_byte(b: u8) -> bool {
+    matches!(b, b']' | b' ' | b'\t' | b'\r' | b'\n' | 0xFF)
+}
+
+/// Whether already-decoded label bytes are non-empty and free of forbidden
+/// footnote label bytes (`]`, space, tab, CR, LF, 0xFF).
+fn is_valid_decoded_label(bytes: &[u8]) -> bool {
+    !bytes.is_empty() && !bytes.iter().copied().any(is_forbidden_label_byte)
+}
+
 /// Scans a definition marker at the start of `line`, which begins at
 /// the line's first non-space byte. Returns the marker's full length
-/// — `[^label]:` plus trailing spaces and tabs — and the label's
-/// length. The label excludes `]`, space, tab, CR, LF and 0xFF, and
-/// must have at least one byte, exactly as the reference scanner's
-/// character class does.
+/// — `[^label]:` plus trailing spaces and tabs — and the raw label's
+/// length. The label excludes `]`, space, tab, CR, LF and 0xFF (both raw
+/// and decoded once from character references), and must have at least one
+/// byte, matching `inline_bracket`.
 fn scan_definition(line: &[u8]) -> Option<(usize, usize)> {
     if line.first() != Some(&b'[') || line.get(1) != Some(&b'^') {
         return None;
     }
     let mut i = 2;
     while let Some(&b) = line.get(i) {
-        if matches!(b, b']' | b' ' | b'\t' | b'\r' | b'\n' | 0xFF) {
+        if is_forbidden_label_byte(b) {
             break;
         }
         i += 1;
     }
     let label_len = i - 2;
-    if label_len == 0 {
+    if label_len == 0 || line.get(i) != Some(&b']') || line.get(i + 1) != Some(&b':') {
         return None;
     }
-    if line.get(i) != Some(&b']') || line.get(i + 1) != Some(&b':') {
-        return None;
+    if let Ok(text) = std::str::from_utf8(&line[2..i]) {
+        if let std::borrow::Cow::Owned(decoded) = zmark_core::decode_html_entities(text) {
+            if !is_valid_decoded_label(decoded.as_bytes()) {
+                return None;
+            }
+        }
     }
     let mut end = i + 2;
     while matches!(line.get(end), Some(b' ') | Some(b'\t')) {

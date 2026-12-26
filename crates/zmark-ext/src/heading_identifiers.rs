@@ -252,7 +252,11 @@ fn headings(arena: &Arena<'_>, roots: &[NodeId]) -> Vec<NodeId> {
     while let Some(node) = stack.pop() {
         match arena.kind(node) {
             Node::Heading(_) => found.push(node),
-            Node::Document | Node::BlockQuote | Node::List(_) | Node::Item(_) => {
+            Node::Document
+            | Node::BlockQuote
+            | Node::List(_)
+            | Node::Item(_)
+            | Node::Extension(_) => {
                 stack.extend(arena.children(node).iter().rev().copied());
             }
             _ => {}
@@ -272,23 +276,44 @@ fn base_slug(arena: &Arena<'_>, heading: NodeId) -> String {
 fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: &mut String) {
     let mut stack: Vec<NodeId> = children.iter().rev().copied().collect();
     while let Some(child) = stack.pop() {
-        match arena.kind(child) {
-            Node::Text(text) => out.push_str(text),
-            Node::CodeSpan(text) => out.push_str(&zmark_core::normalize_code(text)),
-            // Emphasis, a link and an extension's inline node contribute
-            // their children's text; an image contributes nothing.
-            Node::Emphasis | Node::Strong | Node::Extension(_) => {
-                stack.extend(arena.children(child).iter().rev());
+        let push_kids = match arena.kind(child) {
+            Node::Text(text) => {
+                out.push_str(text);
+                false
             }
-            Node::Link(data) if !data.image => {
-                stack.extend(arena.children(child).iter().rev());
+            Node::CodeSpan(text) => {
+                out.push_str(&zmark_core::normalize_code(text));
+                false
             }
-            // Raw HTML (a tag, comment or processing instruction)
-            // contributes nothing, like its DOM counterpart. A break of
-            // either form is a newline in the reference's output, which
-            // the slugger removes. Blocks cannot appear in a heading's
-            // inline content.
-            _ => {}
+            Node::Emphasis | Node::Strong => true,
+            Node::Link(data) if !data.image => true,
+            Node::Extension(ext) => {
+                let kids = arena.children(child);
+                if !kids.is_empty() {
+                    true
+                } else {
+                    let want = match ext.kind.as_str() {
+                        "wiki_link" => "children",
+                        "math_inline" | "math_display" => "value",
+                        _ => "",
+                    };
+                    if !want.is_empty() {
+                        for (name, val) in &ext.attrs {
+                            if name.as_str() == want {
+                                if let AttrValue::Str(s) = val {
+                                    out.push_str(s);
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    false
+                }
+            }
+            _ => false,
+        };
+        if push_kids {
+            stack.extend(arena.children(child).iter().rev());
         }
     }
 }
