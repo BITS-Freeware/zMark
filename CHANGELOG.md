@@ -23,7 +23,10 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   WebAssembly (default `@bits-freeware/zmark` module, decision 0029 and
   decision 0105), Python, and Swift, with exact revisioned HTML splices,
   lazy viewport rendering, `O(1)` persistent snapshots, monotonic
-  revisions, and atomic rollback on error.
+  revisions, and atomic rollback on error. The two C reports,
+  `zmark_eager_edit_report` and `zmark_lazy_invalidation`, start with
+  `struct_size` so a 1.x release can add fields to them (decision
+  0069).
 - Opt-in `@bits-freeware/zmark/html-simd` WebAssembly module (`wasm32`
   `simd128` + `stage1` + `native-gfm` + `no-fused`, decision 0104) with
   identical API to `@bits-freeware/zmark/html`, while keeping `./` and

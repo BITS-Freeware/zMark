@@ -1117,8 +1117,20 @@ typedef struct zmark_html_splice {
  *
  * Apply `footer_patch` first (when `has_footer_patch != 0`), then apply
  * `patches` in reverse order (`patches_len - 1` down to `0`).
+ *
+ * Zero the struct and set `struct_size` to `sizeof(zmark_eager_edit_report)`
+ * before the call. A later minor release may append fields; the
+ * engine writes only the `struct_size` bytes the host declared and
+ * sets `struct_size` to the bytes it wrote, so a host built against
+ * a newer header than the library can tell which fields it filled.
  */
 typedef struct zmark_eager_edit_report {
+  /**
+   * Size of this struct as the host's header declares it, set by
+   * the host before the call; the engine sets it to the bytes it
+   * wrote.
+   */
+  size_t struct_size;
   /**
    * Revision whose full HTML `patches` and `footer_patch` index into.
    */
@@ -1179,8 +1191,20 @@ typedef struct zmark_block_range {
  * stays valid until the next mutating call on that handle
  * (`zmark_incremental_apply_edit*`, `zmark_incremental_restore`) or
  * `zmark_incremental_free`.
+ *
+ * Zero the struct and set `struct_size` to `sizeof(zmark_lazy_invalidation)`
+ * before the call. A later minor release may append fields; the
+ * engine writes only the `struct_size` bytes the host declared and
+ * sets `struct_size` to the bytes it wrote, so a host built against
+ * a newer header than the library can tell which fields it filled.
  */
 typedef struct zmark_lazy_invalidation {
+  /**
+   * Size of this struct as the host's header declares it, set by
+   * the host before the call; the engine sets it to the bytes it
+   * wrote.
+   */
+  size_t struct_size;
   /**
    * Revision before this edit.
    */
@@ -1788,12 +1812,18 @@ zmark_status zmark_incremental_revision(const struct zmark_incremental_doc *docu
  * On `ZMARK_OK`, all borrowed pointers inside `*out` stay valid until the
  * next mutating call on `document` or `zmark_incremental_free(document)`.
  *
+ * Set `out->struct_size` to `sizeof(zmark_eager_edit_report)` first: a
+ * `struct_size` smaller than the 1.0 report fails with
+ * `ZMARK_ERR_INVALID` before the edit, leaving `document` and `out`
+ * unchanged.
+ *
  * # Safety
  * `document` must be a live handle from `zmark_incremental_create` that
  * no other call uses during this one (and is not concurrently freed on
  * another thread); `inserted` must be readable for `inserted_len` bytes
- * or null when `inserted_len == 0`; `out` must be writable; `err` must be
- * null or writable for `err_cap` bytes.
+ * or null when `inserted_len == 0`; `out` must be readable for its
+ * `struct_size` field and writable for the `struct_size` bytes it
+ * declares; `err` must be null or writable for `err_cap` bytes.
  */
 zmark_status zmark_incremental_apply_edit(struct zmark_incremental_doc *document,
                                           size_t start,
@@ -1818,6 +1848,7 @@ zmark_status zmark_incremental_apply_edit(struct zmark_incremental_doc *document
  *
  * On `ZMARK_OK`, all borrowed pointers inside `*out` stay valid until the
  * next mutating call on `document` or `zmark_incremental_free(document)`.
+ * Set `out->struct_size` as `zmark_incremental_apply_edit` describes.
  *
  * # Safety
  * Same safety contract as `zmark_incremental_apply_edit`.
@@ -1844,6 +1875,11 @@ zmark_status zmark_incremental_apply_edit_utf16(struct zmark_incremental_doc *do
  * `ZMARK_OK`, `out->dirty_block_ranges` stays valid until the next
  * mutating call on `document` or `zmark_incremental_free`.
  *
+ * Set `out->struct_size` to `sizeof(zmark_lazy_invalidation)` first: a
+ * `struct_size` smaller than the 1.0 report fails with
+ * `ZMARK_ERR_INVALID` before the edit, leaving `document` and `out`
+ * unchanged.
+ *
  * # Safety
  * Same safety contract as `zmark_incremental_apply_edit`.
  */
@@ -1865,7 +1901,8 @@ zmark_status zmark_incremental_apply_edit_lazy(struct zmark_incremental_doc *doc
  * reentrant: reentrant calls on `document` from a host callback fail with
  * `ZMARK_ERR_INVALID`, and same-thread reentrant `zmark_incremental_free`
  * fails with `ZMARK_ERR_INVALID` without writing `out` and frees the
- * handle on exit.
+ * handle on exit. Set `out->struct_size` as
+ * `zmark_incremental_apply_edit_lazy` describes.
  *
  * # Safety
  * Same safety contract as `zmark_incremental_apply_edit`.

@@ -102,7 +102,9 @@ keystroke cadence, three structural limits remained in `Editor`:
     and `crates/zmark-ffi/include/zmark.h` untouched. Borrowed report/problem
     views are invalidated on the next mutating call or `zmark_incremental_free`,
     and are verified under Miri in `crates/zmark-ffi/tests/soundness.rs` plus
-    C11/C++17 tests in `crates/zmark-ffi/c-tests/`.
+    C11/C++17 tests in `crates/zmark-ffi/c-tests/`. The two reports start
+    with `size_t struct_size`, so a 1.x release can add fields to them
+    (decision 0069, amended).
   - **WebAssembly default `@bits-freeware/zmark` (`full`) module
     (`crates/zmark-wasm`):**
     - Ship `IncrementalDoc` and `IncrementalSnapshot` directly inside the

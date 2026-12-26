@@ -1192,7 +1192,7 @@ fn incremental_c_abi_eager_lazy_utf16_snapshot_restore_and_rollback() {
     };
 
     // 1. Eager UTF-16 edit replacing astral emoji 😀 (2 UTF-16 units) after "# Title\n\nHi " (12 units).
-    let mut report = std::mem::MaybeUninit::<zmark_ffi::ZMarkEagerEditReport>::zeroed();
+    let mut report = std::mem::MaybeUninit::new(zmark_ffi::ZMarkEagerEditReport::default());
     let repl = "🚀!";
     let st = unsafe {
         zmark_ffi::zmark_incremental_apply_edit_utf16(
@@ -1233,7 +1233,7 @@ fn incremental_c_abi_eager_lazy_utf16_snapshot_restore_and_rollback() {
     assert!(actual_html.contains("🚀!"));
 
     // 2. Surrogate-pair split error (offset 13 splits 🚀) -> ZMARK_ERR_INVALID + atomic rollback.
-    let mut bad_report = std::mem::MaybeUninit::<zmark_ffi::ZMarkEagerEditReport>::zeroed();
+    let mut bad_report = std::mem::MaybeUninit::new(zmark_ffi::ZMarkEagerEditReport::default());
     let st_bad = unsafe {
         zmark_ffi::zmark_incremental_apply_edit_utf16(
             doc,
@@ -1313,7 +1313,7 @@ fn incremental_c_abi_eager_lazy_utf16_snapshot_restore_and_rollback() {
     assert_eq!(running_html, actual_html2);
 
     // 5. Lazy byte & UTF-16 edits + render_block_range + problems.
-    let mut lazy = std::mem::MaybeUninit::<zmark_ffi::ZMarkLazyInvalidation>::zeroed();
+    let mut lazy = std::mem::MaybeUninit::new(zmark_ffi::ZMarkLazyInvalidation::default());
     let broken = " [missing][nope]";
     let cur_src2 = cur_src.replace("Footnote one.", new_fn);
     let title_end = "# Title".len();

@@ -252,6 +252,7 @@ public final class ZMarkIncrementalDoc {
                 message: "edit range bounds must be non-negative")
         }
         var report = zmark_eager_edit_report()
+        report.struct_size = MemoryLayout<zmark_eager_edit_report>.size
         try call { err in
             withUTF8Pointer(inserted) { chars, count in
                 zmark_incremental_apply_edit(
@@ -271,6 +272,7 @@ public final class ZMarkIncrementalDoc {
                 message: "edit range bounds must be non-negative")
         }
         var report = zmark_eager_edit_report()
+        report.struct_size = MemoryLayout<zmark_eager_edit_report>.size
         try call { err in
             withUTF8Pointer(inserted) { chars, count in
                 zmark_incremental_apply_edit_utf16(
@@ -290,6 +292,7 @@ public final class ZMarkIncrementalDoc {
                 message: "edit range bounds must be non-negative")
         }
         var report = zmark_lazy_invalidation()
+        report.struct_size = MemoryLayout<zmark_lazy_invalidation>.size
         try call { err in
             withUTF8Pointer(inserted) { chars, count in
                 zmark_incremental_apply_edit_lazy(
@@ -309,6 +312,7 @@ public final class ZMarkIncrementalDoc {
                 message: "edit range bounds must be non-negative")
         }
         var report = zmark_lazy_invalidation()
+        report.struct_size = MemoryLayout<zmark_lazy_invalidation>.size
         try call { err in
             withUTF8Pointer(inserted) { chars, count in
                 zmark_incremental_apply_edit_utf16_lazy(

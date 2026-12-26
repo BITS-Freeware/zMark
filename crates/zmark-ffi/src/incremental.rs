@@ -572,9 +572,19 @@ mod c_abi {
     ///
     /// Apply `footer_patch` first (when `has_footer_patch != 0`), then apply
     /// `patches` in reverse order (`patches_len - 1` down to `0`).
+    ///
+    /// Zero the struct and set `struct_size` to `sizeof(zmark_eager_edit_report)`
+    /// before the call. A later minor release may append fields; the
+    /// engine writes only the `struct_size` bytes the host declared and
+    /// sets `struct_size` to the bytes it wrote, so a host built against
+    /// a newer header than the library can tell which fields it filled.
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct ZMarkEagerEditReport {
+        /// Size of this struct as the host's header declares it, set by
+        /// the host before the call; the engine sets it to the bytes it
+        /// wrote.
+        pub struct_size: usize,
         /// Revision whose full HTML `patches` and `footer_patch` index into.
         pub base_revision: u64,
         /// Revision after this edit.
@@ -612,9 +622,19 @@ mod c_abi {
     /// stays valid until the next mutating call on that handle
     /// (`zmark_incremental_apply_edit*`, `zmark_incremental_restore`) or
     /// `zmark_incremental_free`.
+    ///
+    /// Zero the struct and set `struct_size` to `sizeof(zmark_lazy_invalidation)`
+    /// before the call. A later minor release may append fields; the
+    /// engine writes only the `struct_size` bytes the host declared and
+    /// sets `struct_size` to the bytes it wrote, so a host built against
+    /// a newer header than the library can tell which fields it filled.
     #[repr(C)]
     #[derive(Clone, Copy)]
     pub struct ZMarkLazyInvalidation {
+        /// Size of this struct as the host's header declares it, set by
+        /// the host before the call; the engine sets it to the bytes it
+        /// wrote.
+        pub struct_size: usize,
         /// Revision before this edit.
         pub base_revision: u64,
         /// Revision after this edit.
@@ -635,6 +655,42 @@ mod c_abi {
         pub footer_dirty: i32,
         /// Non-zero when this edit ran the conservative full-parse path.
         pub fell_back_to_full: i32,
+    }
+
+    // SAFETY: `#[repr(C)]`, `struct_size` first, and every field an
+    // integer, a raw pointer, or a `ZMarkHtmlSplice` of those, all valid
+    // when zero.
+    unsafe impl crate::sized::SizedStruct for ZMarkEagerEditReport {
+        const C_NAME: &'static str = "zmark_eager_edit_report";
+        // The 1.0 report ends with `fell_back_to_full`; fields a later
+        // release appends go after it and leave this unchanged.
+        const MIN_SIZE: usize = std::mem::offset_of!(ZMarkEagerEditReport, fell_back_to_full)
+            + std::mem::size_of::<i32>();
+    }
+
+    // SAFETY: `#[repr(C)]`, `struct_size` first, and every field an
+    // integer or a raw pointer, all valid when zero.
+    unsafe impl crate::sized::SizedStruct for ZMarkLazyInvalidation {
+        const C_NAME: &'static str = "zmark_lazy_invalidation";
+        // The 1.0 report ends with `fell_back_to_full`.
+        const MIN_SIZE: usize = std::mem::offset_of!(ZMarkLazyInvalidation, fell_back_to_full)
+            + std::mem::size_of::<i32>();
+    }
+
+    impl Default for ZMarkEagerEditReport {
+        /// A report with `struct_size` set and everything else zero, ready
+        /// to pass to `zmark_incremental_apply_edit`.
+        fn default() -> Self {
+            crate::sized::zeroed_sized()
+        }
+    }
+
+    impl Default for ZMarkLazyInvalidation {
+        /// A report with `struct_size` set and everything else zero, ready
+        /// to pass to `zmark_incremental_apply_edit_lazy`.
+        fn default() -> Self {
+            crate::sized::zeroed_sized()
+        }
     }
 
     /// Backing storage for borrowed eager edit report views.
@@ -679,6 +735,7 @@ mod c_abi {
                 })
                 .collect();
             let view = ZMarkEagerEditReport {
+                struct_size: std::mem::size_of::<ZMarkEagerEditReport>(),
                 base_revision: report.base_revision,
                 new_revision: report.new_revision,
                 patches: if patches.is_empty() {
@@ -724,6 +781,7 @@ mod c_abi {
                 })
                 .collect();
             let view = ZMarkLazyInvalidation {
+                struct_size: std::mem::size_of::<ZMarkLazyInvalidation>(),
                 base_revision: report.base_revision,
                 new_revision: report.new_revision,
                 old_block_start: report.old_block_range.start,
@@ -1069,12 +1127,18 @@ mod c_abi {
     /// On `ZMARK_OK`, all borrowed pointers inside `*out` stay valid until the
     /// next mutating call on `document` or `zmark_incremental_free(document)`.
     ///
+    /// Set `out->struct_size` to `sizeof(zmark_eager_edit_report)` first: a
+    /// `struct_size` smaller than the 1.0 report fails with
+    /// `ZMARK_ERR_INVALID` before the edit, leaving `document` and `out`
+    /// unchanged.
+    ///
     /// # Safety
     /// `document` must be a live handle from `zmark_incremental_create` that
     /// no other call uses during this one (and is not concurrently freed on
     /// another thread); `inserted` must be readable for `inserted_len` bytes
-    /// or null when `inserted_len == 0`; `out` must be writable; `err` must be
-    /// null or writable for `err_cap` bytes.
+    /// or null when `inserted_len == 0`; `out` must be readable for its
+    /// `struct_size` field and writable for the `struct_size` bytes it
+    /// declares; `err` must be null or writable for `err_cap` bytes.
     #[unsafe(no_mangle)]
     #[allow(clippy::too_many_arguments)]
     pub unsafe extern "C" fn zmark_incremental_apply_edit(
@@ -1096,6 +1160,15 @@ mod c_abi {
             set_error(err, err_cap, "output pointer is null");
             return Status::ZMARK_ERR_NULL;
         }
+        // SAFETY: `out` checked non-null; the caller's contract makes its
+        // `struct_size` readable.
+        let out_len = match unsafe { crate::sized::out_size(out) } {
+            Ok(len) => len,
+            Err(message) => {
+                set_error(err, err_cap, &message);
+                return Status::ZMARK_ERR_INVALID;
+            }
+        };
         let inserted = match validate_input(inserted, inserted_len, err, err_cap) {
             Ok(text) => text,
             Err(status) => return status,
@@ -1111,8 +1184,9 @@ mod c_abi {
                 state.invalidate_borrowed();
                 let (storage, view) = EagerReportStorage::build(&report);
                 state.last_eager = Some(storage);
-                // SAFETY: `out` checked non-null and writable per caller contract.
-                unsafe { *out = view };
+                // SAFETY: `out` checked non-null, and the caller's contract
+                // makes the `struct_size` bytes it declared writable.
+                unsafe { crate::sized::write_sized(out, &view, out_len) };
                 Status::ZMARK_OK
             }
             Err(error) => {
@@ -1135,6 +1209,7 @@ mod c_abi {
     ///
     /// On `ZMARK_OK`, all borrowed pointers inside `*out` stay valid until the
     /// next mutating call on `document` or `zmark_incremental_free(document)`.
+    /// Set `out->struct_size` as `zmark_incremental_apply_edit` describes.
     ///
     /// # Safety
     /// Same safety contract as `zmark_incremental_apply_edit`.
@@ -1159,6 +1234,15 @@ mod c_abi {
             set_error(err, err_cap, "output pointer is null");
             return Status::ZMARK_ERR_NULL;
         }
+        // SAFETY: `out` checked non-null; the caller's contract makes its
+        // `struct_size` readable.
+        let out_len = match unsafe { crate::sized::out_size(out) } {
+            Ok(len) => len,
+            Err(message) => {
+                set_error(err, err_cap, &message);
+                return Status::ZMARK_ERR_INVALID;
+            }
+        };
         let inserted = match validate_input(inserted, inserted_len, err, err_cap) {
             Ok(text) => text,
             Err(status) => return status,
@@ -1177,8 +1261,9 @@ mod c_abi {
                 state.invalidate_borrowed();
                 let (storage, view) = EagerReportStorage::build(&report);
                 state.last_eager = Some(storage);
-                // SAFETY: `out` checked non-null and writable per caller contract.
-                unsafe { *out = view };
+                // SAFETY: `out` checked non-null, and the caller's contract
+                // makes the `struct_size` bytes it declared writable.
+                unsafe { crate::sized::write_sized(out, &view, out_len) };
                 Status::ZMARK_OK
             }
             Err(error) => {
@@ -1199,6 +1284,11 @@ mod c_abi {
     /// `document` from a host callback fail with `ZMARK_ERR_INVALID`. On
     /// `ZMARK_OK`, `out->dirty_block_ranges` stays valid until the next
     /// mutating call on `document` or `zmark_incremental_free`.
+    ///
+    /// Set `out->struct_size` to `sizeof(zmark_lazy_invalidation)` first: a
+    /// `struct_size` smaller than the 1.0 report fails with
+    /// `ZMARK_ERR_INVALID` before the edit, leaving `document` and `out`
+    /// unchanged.
     ///
     /// # Safety
     /// Same safety contract as `zmark_incremental_apply_edit`.
@@ -1223,6 +1313,15 @@ mod c_abi {
             set_error(err, err_cap, "output pointer is null");
             return Status::ZMARK_ERR_NULL;
         }
+        // SAFETY: `out` checked non-null; the caller's contract makes its
+        // `struct_size` readable.
+        let out_len = match unsafe { crate::sized::out_size(out) } {
+            Ok(len) => len,
+            Err(message) => {
+                set_error(err, err_cap, &message);
+                return Status::ZMARK_ERR_INVALID;
+            }
+        };
         let inserted = match validate_input(inserted, inserted_len, err, err_cap) {
             Ok(text) => text,
             Err(status) => return status,
@@ -1238,8 +1337,9 @@ mod c_abi {
                 state.invalidate_borrowed();
                 let (storage, view) = LazyReportStorage::build(report);
                 state.last_lazy = Some(storage);
-                // SAFETY: `out` checked non-null and writable per caller contract.
-                unsafe { *out = view };
+                // SAFETY: `out` checked non-null, and the caller's contract
+                // makes the `struct_size` bytes it declared writable.
+                unsafe { crate::sized::write_sized(out, &view, out_len) };
                 Status::ZMARK_OK
             }
             Err(error) => {
@@ -1257,7 +1357,8 @@ mod c_abi {
     /// reentrant: reentrant calls on `document` from a host callback fail with
     /// `ZMARK_ERR_INVALID`, and same-thread reentrant `zmark_incremental_free`
     /// fails with `ZMARK_ERR_INVALID` without writing `out` and frees the
-    /// handle on exit.
+    /// handle on exit. Set `out->struct_size` as
+    /// `zmark_incremental_apply_edit_lazy` describes.
     ///
     /// # Safety
     /// Same safety contract as `zmark_incremental_apply_edit`.
@@ -1282,6 +1383,15 @@ mod c_abi {
             set_error(err, err_cap, "output pointer is null");
             return Status::ZMARK_ERR_NULL;
         }
+        // SAFETY: `out` checked non-null; the caller's contract makes its
+        // `struct_size` readable.
+        let out_len = match unsafe { crate::sized::out_size(out) } {
+            Ok(len) => len,
+            Err(message) => {
+                set_error(err, err_cap, &message);
+                return Status::ZMARK_ERR_INVALID;
+            }
+        };
         let inserted = match validate_input(inserted, inserted_len, err, err_cap) {
             Ok(text) => text,
             Err(status) => return status,
@@ -1300,8 +1410,9 @@ mod c_abi {
                 state.invalidate_borrowed();
                 let (storage, view) = LazyReportStorage::build(report);
                 state.last_lazy = Some(storage);
-                // SAFETY: `out` checked non-null and writable per caller contract.
-                unsafe { *out = view };
+                // SAFETY: `out` checked non-null, and the caller's contract
+                // makes the `struct_size` bytes it declared writable.
+                unsafe { crate::sized::write_sized(out, &view, out_len) };
                 Status::ZMARK_OK
             }
             Err(error) => {
@@ -1740,6 +1851,7 @@ mod tests {
 
                     let mut err = [0 as c_char; 256];
                     let mut eager = ZMarkEagerEditReport {
+                        struct_size: std::mem::size_of::<ZMarkEagerEditReport>(),
                         base_revision: 99,
                         new_revision: 99,
                         patches: ptr::null(),
@@ -1797,6 +1909,7 @@ mod tests {
 
                     err.fill(0);
                     let mut lazy = ZMarkLazyInvalidation {
+                        struct_size: std::mem::size_of::<ZMarkLazyInvalidation>(),
                         base_revision: 88,
                         new_revision: 88,
                         old_block_start: 1,
@@ -2089,6 +2202,7 @@ mod tests {
             control.probe_results.lock().unwrap().clear();
             control.armed.store(true, Ordering::Release);
             let mut report = ZMarkEagerEditReport {
+                struct_size: std::mem::size_of::<ZMarkEagerEditReport>(),
                 base_revision: 0,
                 new_revision: 0,
                 patches: ptr::null(),
@@ -2234,6 +2348,7 @@ mod tests {
 
             control.armed.store(true, Ordering::Release);
             let mut lazy = ZMarkLazyInvalidation {
+                struct_size: std::mem::size_of::<ZMarkLazyInvalidation>(),
                 base_revision: 0,
                 new_revision: 0,
                 old_block_start: 0,
@@ -2330,6 +2445,7 @@ mod tests {
             control.armed.store(true, Ordering::Release);
 
             let mut out = ZMarkEagerEditReport {
+                struct_size: std::mem::size_of::<ZMarkEagerEditReport>(),
                 base_revision: 55,
                 new_revision: 66,
                 patches: ptr::null(),
@@ -2397,6 +2513,7 @@ mod tests {
             control.armed.store(true, Ordering::Release);
 
             let mut out = ZMarkLazyInvalidation {
+                struct_size: std::mem::size_of::<ZMarkLazyInvalidation>(),
                 base_revision: 11,
                 new_revision: 22,
                 old_block_start: 33,
@@ -2548,6 +2665,7 @@ mod tests {
             zmark_incremental::_set_test_panic_hook(true);
 
             let mut out = ZMarkEagerEditReport {
+                struct_size: std::mem::size_of::<ZMarkEagerEditReport>(),
                 base_revision: 777,
                 new_revision: 888,
                 patches: ptr::null(),
@@ -2646,6 +2764,223 @@ mod tests {
             assert!(!html1.contains("<p>Middle paragraph.</p>"));
 
             unsafe { zmark_incremental_free(doc) };
+        }
+    }
+
+    #[cfg(feature = "c-abi")]
+    mod c_abi_report_size_tests {
+        use std::ffi::{CStr, c_char};
+        use std::mem::size_of;
+
+        use super::*;
+        use crate::sized::SizedStruct;
+        use crate::{Status, zmark_options_create, zmark_options_free};
+
+        /// Which entry point a test calls.
+        #[derive(Clone, Copy, Debug)]
+        enum Call {
+            Eager,
+            EagerUtf16,
+            Lazy,
+            LazyUtf16,
+        }
+
+        const CALLS: [Call; 4] = [Call::Eager, Call::EagerUtf16, Call::Lazy, Call::LazyUtf16];
+
+        impl Call {
+            fn name(self) -> &'static str {
+                match self {
+                    Call::Eager | Call::EagerUtf16 => "zmark_eager_edit_report",
+                    Call::Lazy | Call::LazyUtf16 => "zmark_lazy_invalidation",
+                }
+            }
+
+            fn full_size(self) -> usize {
+                match self {
+                    Call::Eager | Call::EagerUtf16 => size_of::<ZMarkEagerEditReport>(),
+                    Call::Lazy | Call::LazyUtf16 => size_of::<ZMarkLazyInvalidation>(),
+                }
+            }
+
+            fn min_size(self) -> usize {
+                match self {
+                    Call::Eager | Call::EagerUtf16 => ZMarkEagerEditReport::MIN_SIZE,
+                    Call::Lazy | Call::LazyUtf16 => ZMarkLazyInvalidation::MIN_SIZE,
+                }
+            }
+
+            /// Replaces the document's first byte with `b` through this
+            /// entry point, writing the report into `out`.
+            fn run(
+                self,
+                doc: *mut IncrementalDocHandle,
+                out: *mut u8,
+                err: &mut [c_char; 256],
+            ) -> Status {
+                let inserted = b"b";
+                // SAFETY: `doc` is live and unshared, `inserted` is
+                // readable, and `out` points to a buffer of 8-byte words
+                // longer than either report, whose `struct_size` the test
+                // set.
+                unsafe {
+                    match self {
+                        Call::Eager => zmark_incremental_apply_edit(
+                            doc,
+                            0,
+                            1,
+                            inserted.as_ptr().cast(),
+                            1,
+                            out.cast(),
+                            err.as_mut_ptr(),
+                            err.len(),
+                        ),
+                        Call::EagerUtf16 => zmark_incremental_apply_edit_utf16(
+                            doc,
+                            0,
+                            1,
+                            inserted.as_ptr().cast(),
+                            1,
+                            out.cast(),
+                            err.as_mut_ptr(),
+                            err.len(),
+                        ),
+                        Call::Lazy => zmark_incremental_apply_edit_lazy(
+                            doc,
+                            0,
+                            1,
+                            inserted.as_ptr().cast(),
+                            1,
+                            out.cast(),
+                            err.as_mut_ptr(),
+                            err.len(),
+                        ),
+                        Call::LazyUtf16 => zmark_incremental_apply_edit_utf16_lazy(
+                            doc,
+                            0,
+                            1,
+                            inserted.as_ptr().cast(),
+                            1,
+                            out.cast(),
+                            err.as_mut_ptr(),
+                            err.len(),
+                        ),
+                    }
+                }
+            }
+        }
+
+        /// Words enough for either report and two more past it.
+        const WORDS: usize = 32;
+        /// What the host's memory holds before a call.
+        const UNTOUCHED: u8 = 0xAB;
+
+        fn new_doc() -> *mut IncrementalDocHandle {
+            let opts = zmark_options_create();
+            let src = b"a\n";
+            let mut err = [0 as c_char; 256];
+            // SAFETY: `opts` is live and `src` readable.
+            let doc = unsafe {
+                zmark_incremental_create(
+                    opts,
+                    src.as_ptr().cast(),
+                    src.len(),
+                    err.as_mut_ptr(),
+                    err.len(),
+                )
+            };
+            // SAFETY: `opts` came from `zmark_options_create`.
+            unsafe { zmark_options_free(opts) };
+            assert!(!doc.is_null());
+            doc
+        }
+
+        fn revision(doc: *mut IncrementalDocHandle) -> u64 {
+            let mut rev = u64::MAX;
+            let mut err = [0 as c_char; 256];
+            // SAFETY: `doc` is live and `rev` writable.
+            let st = unsafe {
+                zmark_incremental_revision(doc, &raw mut rev, err.as_mut_ptr(), err.len())
+            };
+            assert_eq!(st, Status::ZMARK_OK);
+            rev
+        }
+
+        /// A host's report buffer: every byte `UNTOUCHED` but the size.
+        fn host_buffer(struct_size: usize) -> [u64; WORDS] {
+            let mut words = [u64::from_ne_bytes([UNTOUCHED; 8]); WORDS];
+            words[0] = struct_size as u64;
+            words
+        }
+
+        /// The byte at `at` in the host's buffer, read without a typed
+        /// read of the report, whose padding the engine leaves unset.
+        fn byte(words: &[u64; WORDS], at: usize) -> u8 {
+            // SAFETY: `at` is inside the buffer, and the tests only read
+            // bytes the engine did not write.
+            unsafe { words.as_ptr().cast::<u8>().add(at).read() }
+        }
+
+        #[test]
+        fn a_report_without_its_size_is_refused_before_the_edit() {
+            for call in CALLS {
+                for size in [0, call.min_size() - 1] {
+                    let doc = new_doc();
+                    let mut words = host_buffer(size);
+                    let mut err = [0 as c_char; 256];
+                    let st = call.run(doc, words.as_mut_ptr().cast(), &mut err);
+                    assert_eq!(st, Status::ZMARK_ERR_INVALID, "{call:?} with {size}");
+                    // SAFETY: `set_error` NUL-terminates.
+                    let message = unsafe { CStr::from_ptr(err.as_ptr()) }.to_string_lossy();
+                    assert!(
+                        message.contains(&format!("set it to sizeof({})", call.name())),
+                        "{call:?}: {message}"
+                    );
+                    assert_eq!(revision(doc), 0, "{call:?} applied the edit");
+                    assert_eq!(words, host_buffer(size), "{call:?} wrote the report");
+                    // SAFETY: `doc` came from `zmark_incremental_create`.
+                    unsafe { zmark_incremental_free(doc) };
+                }
+            }
+        }
+
+        #[test]
+        fn an_older_report_gets_only_the_bytes_it_declared() {
+            for call in CALLS {
+                let doc = new_doc();
+                let mut words = host_buffer(call.min_size());
+                let mut err = [0 as c_char; 256];
+                let st = call.run(doc, words.as_mut_ptr().cast(), &mut err);
+                assert_eq!(st, Status::ZMARK_OK, "{call:?}");
+                assert_eq!(words[0], call.min_size() as u64, "{call:?}");
+                // The revisions follow the size in both reports.
+                assert_eq!(words[1], 0, "{call:?} base revision");
+                assert_eq!(words[2], 1, "{call:?} new revision");
+                for at in call.min_size()..WORDS * 8 {
+                    assert_eq!(byte(&words, at), UNTOUCHED, "{call:?} wrote byte {at}");
+                }
+                // SAFETY: `doc` came from `zmark_incremental_create`.
+                unsafe { zmark_incremental_free(doc) };
+            }
+        }
+
+        #[test]
+        fn a_newer_report_gets_every_field_and_the_size_written() {
+            for call in CALLS {
+                let doc = new_doc();
+                let declared = call.full_size() + 2 * size_of::<usize>();
+                let mut words = host_buffer(declared);
+                let mut err = [0 as c_char; 256];
+                let st = call.run(doc, words.as_mut_ptr().cast(), &mut err);
+                assert_eq!(st, Status::ZMARK_OK, "{call:?}");
+                assert_eq!(words[0], call.full_size() as u64, "{call:?}");
+                assert_eq!(words[1], 0, "{call:?} base revision");
+                assert_eq!(words[2], 1, "{call:?} new revision");
+                for at in call.full_size()..WORDS * 8 {
+                    assert_eq!(byte(&words, at), UNTOUCHED, "{call:?} wrote byte {at}");
+                }
+                // SAFETY: `doc` came from `zmark_incremental_create`.
+                unsafe { zmark_incremental_free(doc) };
+            }
         }
     }
 }

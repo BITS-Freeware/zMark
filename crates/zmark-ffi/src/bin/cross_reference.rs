@@ -442,7 +442,7 @@ fn run_incremental_c(case: &Value) -> Result<Value, String> {
                         .get("inserted")
                         .and_then(Value::as_str)
                         .ok_or("missing inserted")?;
-                    let mut rep = std::mem::MaybeUninit::<ZMarkEagerEditReport>::zeroed();
+                    let mut rep = std::mem::MaybeUninit::new(ZMarkEagerEditReport::default());
                     let st = unsafe {
                         if op == "edit" {
                             zmark_ffi::zmark_incremental_apply_edit(
@@ -521,7 +521,7 @@ fn run_incremental_c(case: &Value) -> Result<Value, String> {
                         .get("inserted")
                         .and_then(Value::as_str)
                         .ok_or("missing inserted")?;
-                    let mut rep = std::mem::MaybeUninit::<ZMarkLazyInvalidation>::zeroed();
+                    let mut rep = std::mem::MaybeUninit::new(ZMarkLazyInvalidation::default());
                     let st = unsafe {
                         if op == "edit_lazy" {
                             zmark_ffi::zmark_incremental_apply_edit_lazy(
