@@ -25,17 +25,18 @@
  * @param {{wikiLinks: {manifest: string, spec: string}}} files The
  *   conformance kit's `wiki-links` package, as text.
  * @param {(line: string) => void} log Receives one line per check.
- * @param {{module?: "full" | "html"}} [which] Which module `glue` is:
- *   the full one (the default) or the page-load HTML module, which runs
- *   the checks its surface reaches and checks that the rest is absent.
+ * @param {{module?: "full" | "html" | "html-simd"}} [which] Which module `glue` is:
+ *   the full one (the default) or one of the page-load HTML modules (`html`
+ *   or `html-simd`), which run the checks their surface reaches and check
+ *   that the rest is absent.
  * @returns {{checks: number, failures: string[]}}
  */
 export function runContract(glue, files, log, { module = "full" } = {}) {
   const { Document, Options, render, renderHtml, renderHtmlWith, renderWith, version } = glue;
   const failures = [];
   let checks = 0;
-  // The page-load module (`pkg/html/`, decision 0075) has the HTML
-  // surface alone; the sections that need more run on the full module.
+  // The page-load HTML modules (`pkg/html/` and `pkg/html-simd/`, decision 0075)
+  // have the HTML surface alone; the sections that need more run on the full module.
   const full = module === "full";
 
   function check(description, condition, why) {

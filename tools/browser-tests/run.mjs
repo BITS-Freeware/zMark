@@ -2,12 +2,13 @@
 // Playwright (decision 0062): Chromium, Firefox and WebKit, each loading
 // the glue as a page does, over HTTP, with `init()` fetching the module.
 //
-//   node tools/browser-tests/run.mjs contract [ENGINE...]
+//   node tools/browser-tests/run.mjs contract [--module full|html|html-simd] [ENGINE...]
 //     Runs the contract suite in each engine (all three by default),
+//     across all three modules (`full`, `html`, `html-simd`) by default,
 //     on the page and in a module Web Worker. Prints one line per check,
-//     prefixed with the engine and context; the exit status is the
-//     number of failures.
-//   node tools/browser-tests/run.mjs cross ENGINE CASES RESULTS
+//     prefixed with the engine, context, and module; the exit status is
+//     the number of failures.
+//   node tools/browser-tests/run.mjs cross [--module full|html|html-simd] ENGINE CASES RESULTS
 //     Runs the cross-binding suite in ENGINE's module Web Worker and
 //     writes its results, for `tools/cross_binding.py`.
 //
@@ -26,6 +27,7 @@ import { chromium, firefox, webkit } from "playwright";
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "..", "..");
 const ENGINES = { chromium, firefox, webkit };
+const ALL_MODULES = ["full", "html", "html-simd"];
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -78,14 +80,16 @@ async function serve(casesPath) {
   return { server, origin: `http://127.0.0.1:${server.address().port}` };
 }
 
-/** Runs one suite in one engine and context and returns its outcome. */
-async function outcome(engine, origin, suite, context) {
+/** Runs one suite in one engine, context, and module and returns its outcome. */
+async function outcome(engine, origin, suite, context, moduleName) {
   const browser = await ENGINES[engine].launch();
   try {
     const page = await browser.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error)));
-    await page.goto(`${origin}/harness/index.html?suite=${suite}&context=${context}`);
+    await page.goto(
+      `${origin}/harness/index.html?suite=${suite}&context=${context}&module=${encodeURIComponent(moduleName)}`,
+    );
     await page.waitForFunction(() => window.zmarkOutcome !== undefined, null, {
       timeout: 300_000,
     });
@@ -99,22 +103,26 @@ async function outcome(engine, origin, suite, context) {
   }
 }
 
-async function contract(engines) {
+async function contract(engines, modules) {
   const { server, origin } = await serve(null);
   let failures = 0;
   try {
     for (const engine of engines) {
-      for (const context of ["page", "worker"]) {
-        const label = `${engine} ${context}`;
-        const { result, error } = await outcome(engine, origin, "contract", context);
-        if (error !== undefined) {
-          console.log(`FAIL - ${label}: the suite did not run (${error})`);
-          failures += 1;
-          continue;
+      for (const moduleName of modules) {
+        for (const context of ["page", "worker"]) {
+          const label = `${engine} ${context} (${moduleName})`;
+          const { result, error } = await outcome(engine, origin, "contract", context, moduleName);
+          if (error !== undefined) {
+            console.log(`FAIL - ${label}: the suite did not run (${error})`);
+            failures += 1;
+            continue;
+          }
+          for (const line of result.lines) console.log(`${label}: ${line}`);
+          failures += result.failures.length;
+          console.log(
+            `${label}: ${result.lines.length - result.failures.length} of ${result.lines.length} checks pass`,
+          );
         }
-        for (const line of result.lines) console.log(`${label}: ${line}`);
-        failures += result.failures.length;
-        console.log(`${label}: ${result.lines.length - result.failures.length} of ${result.lines.length} checks pass`);
       }
     }
   } finally {
@@ -123,23 +131,41 @@ async function contract(engines) {
   return failures;
 }
 
-async function cross(engine, casesPath, resultsPath) {
+async function cross(engine, casesPath, resultsPath, moduleName) {
   const { server, origin } = await serve(casesPath);
   try {
-    const { result, error } = await outcome(engine, origin, "cross", "worker");
+    const { result, error } = await outcome(engine, origin, "cross", "worker", moduleName);
     if (error !== undefined) {
-      console.error(`browser-tests: ${engine}: ${error}`);
+      console.error(`browser-tests: ${engine} (${moduleName}): ${error}`);
       return 1;
     }
     await writeFile(resultsPath, result.results);
-    for (const failure of result.failures) console.error(`browser-tests: ${engine}: ${failure}`);
+    for (const failure of result.failures) {
+      console.error(`browser-tests: ${engine} (${moduleName}): ${failure}`);
+    }
     return result.failures.length > 0 ? 1 : 0;
   } finally {
     server.close();
   }
 }
 
-const [suite, ...rest] = process.argv.slice(2);
+const rawArgs = process.argv.slice(2);
+let selectedModule = null;
+const positional = [];
+for (let i = 0; i < rawArgs.length; i += 1) {
+  if (rawArgs[i] === "--module") {
+    selectedModule = rawArgs[i + 1];
+    i += 1;
+  } else {
+    positional.push(rawArgs[i]);
+  }
+}
+if (selectedModule !== null && !ALL_MODULES.includes(selectedModule)) {
+  console.error(`unknown module ${selectedModule}; the modules are ${ALL_MODULES.join(", ")}`);
+  process.exit(2);
+}
+
+const [suite, ...rest] = positional;
 let status;
 if (suite === "contract") {
   const engines = rest.length > 0 ? rest : Object.keys(ENGINES);
@@ -148,11 +174,14 @@ if (suite === "contract") {
     console.error(`unknown engine ${unknown.join(", ")}; the engines are ${Object.keys(ENGINES).join(", ")}`);
     process.exit(2);
   }
-  status = await contract(engines);
+  const modules = selectedModule ? [selectedModule] : ALL_MODULES;
+  status = await contract(engines, modules);
 } else if (suite === "cross" && rest.length === 3 && rest[0] in ENGINES) {
-  status = await cross(...rest);
+  status = await cross(rest[0], rest[1], rest[2], selectedModule ?? "full");
 } else {
-  console.error("usage: run.mjs contract [ENGINE...] | run.mjs cross ENGINE CASES RESULTS");
+  console.error(
+    "usage: run.mjs contract [--module full|html|html-simd] [ENGINE...] | run.mjs cross [--module full|html|html-simd] ENGINE CASES RESULTS",
+  );
   status = 2;
 }
 process.exit(status);
