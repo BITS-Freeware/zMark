@@ -199,6 +199,8 @@ pub fn smart_typography() -> std::sync::Arc<dyn Extension> {
 
 pub mod autolink;
 pub mod deflists;
+#[doc(hidden)]
+pub mod fold_u16;
 pub mod footnotes;
 pub mod front_matter;
 pub mod heading_identifiers;

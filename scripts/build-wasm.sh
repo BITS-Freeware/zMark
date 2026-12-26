@@ -43,13 +43,27 @@ else
     remap_cargo="$cargo_home/registry/src/"
 fi
 rustflags="--remap-path-prefix=$remap_cargo=/cargo/ --remap-path-prefix=$remap_root="
-wasm=target/wasm32-unknown-unknown/release/zmark_wasm.wasm
+wasm="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/zmark_wasm.wasm"
 
 build() {
     dir=$1
     features=$2
+    # Keep profile.release.opt-level = 3 globally so zmark-core, zmark-simd,
+    # zmark-incremental, zmark-ext, dlmalloc, and hashbrown stay at -O3;
+    # shrink only cold glue, loader, exporter, and TOML crates.
     RUSTFLAGS="$rustflags" cargo build -q -p zmark-wasm --target wasm32-unknown-unknown \
-        --release --no-default-features --features "$features"
+        --release --no-default-features --features "$features" \
+        --config 'profile.release.package.zmark-wasm.opt-level="z"' \
+        --config 'profile.release.package.zmark-ffi.opt-level="z"' \
+        --config 'profile.release.package.zmark-ext-loader.opt-level="z"' \
+        --config 'profile.release.package.zmark-writer.opt-level="z"' \
+        --config 'profile.release.package.zmark-mdast.opt-level="z"' \
+        --config 'profile.release.package.zmark-json.opt-level="z"' \
+        --config 'profile.release.package.toml.opt-level="z"' \
+        --config 'profile.release.package.toml_datetime.opt-level="z"' \
+        --config 'profile.release.package.toml_parser.opt-level="z"' \
+        --config 'profile.release.package.serde_spanned.opt-level="z"' \
+        --config 'profile.release.package.winnow.opt-level="z"'
     mkdir -p "$dir"
     rm -f "$dir/zmark.js" "$dir/zmark.d.ts" "$dir/zmark_bg.wasm" "$dir/zmark_bg.wasm.d.ts"
     wasm-bindgen --target web --typescript --out-dir "$dir" --out-name zmark "$wasm"

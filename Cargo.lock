@@ -3532,7 +3532,6 @@ dependencies = [
 name = "zmark-ext"
 version = "0.3.0-beta.1"
 dependencies = [
- "caseless",
  "proptest",
  "serde_json",
  "zmark-core",

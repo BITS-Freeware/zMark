@@ -37,6 +37,7 @@ cp "$glue/html/zmark.js" "$glue/html/zmark.d.ts" "$glue/html/zmark_bg.wasm" \
     "$glue/html/zmark_bg.wasm.d.ts" "$work/stage/html/"
 cp "$root/crates/zmark-wasm/npm/package.json" "$root/crates/zmark-wasm/npm/README.md" "$work/stage/"
 cp "$root/LICENSE-APACHE" "$root/LICENSE-MIT" "$work/stage/"
+cp "$root/tools/data/UNICODE-LICENSE-V3.txt" "$work/stage/LICENSE-UNICODE"
 tarball=$(cd "$work/stage" && npm pack --silent --pack-destination "$out")
 tarball="$out/$tarball"
 
@@ -44,6 +45,11 @@ tarball="$out/$tarball"
 # and import it by its package name.
 mkdir -p "$work/project/node_modules/@bits-freeware/zmark"
 tar -xzf "$tarball" -C "$work/project/node_modules/@bits-freeware/zmark" --strip-components=1
+cmp -s "$work/project/node_modules/@bits-freeware/zmark/LICENSE-UNICODE" \
+    "$root/tools/data/UNICODE-LICENSE-V3.txt" || {
+    echo "npm tarball is missing LICENSE-UNICODE matching tools/data/UNICODE-LICENSE-V3.txt" >&2
+    exit 1
+}
 printf '{"type": "module"}\n' > "$work/project/package.json"
 cat > "$work/project/smoke.mjs" <<'SMOKE'
 import { readFileSync } from "node:fs";

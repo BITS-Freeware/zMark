@@ -17,6 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = Path("bindings/swift/make-xcframework.sh")
 HEADER = Path("crates/zmark-ffi/include/zmark.h")
+NOTICE = Path("tools/data/UNICODE-LICENSE-V3.txt")
 
 # `cargo rustc ... --target TRIPLE ...` leaves a file where the library
 # would be; `lipo -create A B -output C` joins two of them.
@@ -50,8 +51,8 @@ class MakeXcframework(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         tree = Path(scratch.name)
-        for path in (SCRIPT, HEADER):
-            (tree / path).parent.mkdir(parents=True)
+        for path in (SCRIPT, HEADER, NOTICE):
+            (tree / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(ROOT / path, tree / path)
         tools = tree / "stand-ins"
         tools.mkdir()
@@ -87,17 +88,25 @@ class MakeXcframework(unittest.TestCase):
         return found
 
     def test_a_release_names_every_architecture(self):
+        framework = self.build(*RELEASE)
         self.assertEqual(
-            self.slices(self.build(*RELEASE)),
+            self.slices(framework),
             {
                 "macos-arm64_x86_64": ["arm64", "x86_64"],
                 "ios-arm64": ["arm64"],
                 "ios-arm64_x86_64-simulator": ["arm64", "x86_64"],
             },
         )
+        notice = framework / "LICENSE-UNICODE"
+        self.assertTrue(notice.is_file() and not notice.is_symlink())
+        self.assertEqual(notice.read_bytes(), (ROOT / NOTICE).read_bytes())
 
     def test_a_build_for_this_machine_names_its_architecture(self):
-        self.assertEqual(self.slices(self.build()), {"macos-x86_64": ["x86_64"]})
+        framework = self.build()
+        self.assertEqual(self.slices(framework), {"macos-x86_64": ["x86_64"]})
+        notice = framework / "LICENSE-UNICODE"
+        self.assertTrue(notice.is_file() and not notice.is_symlink())
+        self.assertEqual(notice.read_bytes(), (ROOT / NOTICE).read_bytes())
 
 
 if __name__ == "__main__":
