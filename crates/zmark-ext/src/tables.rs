@@ -46,7 +46,7 @@ impl Tables {
             zmark_core::native_gfm::tables()
         }
         #[cfg(not(feature = "native-gfm"))]
-        Arc::new(Tables)
+        crate::canonical_stateless(Tables)
     }
 }
 

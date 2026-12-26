@@ -223,5 +223,5 @@ pub fn tasklist() -> std::sync::Arc<dyn Extension> {
         zmark_core::native_gfm::tasklist()
     }
     #[cfg(not(feature = "native-gfm"))]
-    std::sync::Arc::new(Tasklist)
+    crate::canonical_stateless(Tasklist)
 }

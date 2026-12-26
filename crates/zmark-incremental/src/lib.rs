@@ -86,6 +86,14 @@
 
 #![forbid(unsafe_code)]
 
+mod inc;
+#[cfg(any(test, feature = "panic-test-hook"))]
+#[doc(hidden)]
+pub use inc::_set_test_panic_hook;
+pub use inc::{
+    EagerEditReport, EditError, HtmlSplice, IncrementalDoc, IncrementalSnapshot, LazyInvalidation,
+};
+
 use std::borrow::Cow;
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{Incremental, Options, TreeCtx, WindowCtx};

@@ -94,6 +94,332 @@ impl Extension for Strikethrough {
     }
 }
 
+/// Private non-ZST wrapper for canonical stateless built-in extensions.
+/// Overrides [`Extension::as_any`] so `zmark-incremental` can verify built-in
+/// stateless renderers via receiver-pointer equality without exposing any
+/// spoofable ZST or offset-0 embeddable type.
+#[cfg(feature = "incremental-seam")]
+pub(crate) struct CanonicalStateless<T>(T, #[allow(dead_code)] u8);
+
+#[cfg(feature = "incremental-seam")]
+const _: () = assert!(std::mem::size_of::<CanonicalStateless<Strikethrough>>() > 0);
+
+#[cfg(feature = "incremental-seam")]
+pub(crate) fn canonical_stateless<T: Extension + 'static>(
+    inner: T,
+) -> std::sync::Arc<dyn Extension> {
+    std::sync::Arc::new(CanonicalStateless(inner, 0))
+}
+
+#[cfg(not(feature = "incremental-seam"))]
+#[inline(always)]
+pub(crate) fn canonical_stateless<T: Extension + 'static>(
+    inner: T,
+) -> std::sync::Arc<dyn Extension> {
+    std::sync::Arc::new(inner)
+}
+
+#[cfg(feature = "incremental-seam")]
+impl<T: Extension + 'static> Extension for CanonicalStateless<T> {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+
+    fn front_matter_delimiter(&self) -> Option<&str> {
+        self.0.front_matter_delimiter()
+    }
+
+    fn kinds(&self) -> Vec<KindDecl> {
+        self.0.kinds()
+    }
+
+    fn inline_triggers(&self) -> &[u8] {
+        self.0.inline_triggers()
+    }
+
+    fn inline_trigger_follow(&self, byte: u8) -> &[u8] {
+        self.0.inline_trigger_follow(byte)
+    }
+
+    fn inline_skip_bytes(&self) -> &[u8] {
+        self.0.inline_skip_bytes()
+    }
+
+    fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
+        self.0.inline_trigger(ctx);
+    }
+
+    fn inline_bracket(&self, ctx: &mut zmark_core::extension::InlineBracketCtx<'_, '_, '_, '_>) {
+        self.0.inline_bracket(ctx);
+    }
+
+    fn parse_instance(&self) -> Option<std::sync::Arc<dyn Extension>> {
+        self.0.parse_instance()
+    }
+
+    fn render_instance(
+        &self,
+        values: &[(String, zmark_core::extension::OptionValue)],
+    ) -> Option<std::sync::Arc<dyn Extension>> {
+        self.0.render_instance(values)
+    }
+
+    fn render_instance_with_options(
+        &self,
+        values: &[(String, zmark_core::extension::OptionValue)],
+        options: &zmark_core::extension::Options,
+    ) -> Option<std::sync::Arc<dyn Extension>> {
+        self.0.render_instance_with_options(values, options)
+    }
+
+    fn begin_parse(&self) {
+        self.0.begin_parse();
+    }
+
+    fn option_decls(&self) -> Vec<zmark_core::extension::OptionDecl> {
+        self.0.option_decls()
+    }
+
+    fn begin_parse_with(&self, values: &[(String, zmark_core::extension::OptionValue)]) {
+        self.0.begin_parse_with(values);
+    }
+
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        self.0.incremental()
+    }
+
+    fn takes_preceding_paragraph(&self) -> bool {
+        self.0.takes_preceding_paragraph()
+    }
+
+    fn take_error(&self) -> Option<String> {
+        self.0.take_error()
+    }
+
+    fn contains_blocks(&self) -> bool {
+        self.0.contains_blocks()
+    }
+
+    fn block_start_looks(&self, ctx: &zmark_core::extension::LookCtx<'_, '_>) -> bool {
+        self.0.block_start_looks(ctx)
+    }
+
+    fn begin_render(&self) {
+        self.0.begin_render();
+    }
+
+    fn document_suffix(&self, out: &mut String) {
+        self.0.document_suffix(out);
+    }
+
+    fn fills_slots(&self) -> bool {
+        self.0.fills_slots()
+    }
+
+    fn fill_slot(&self, key: &str, out: &mut String) -> bool {
+        self.0.fill_slot(key, out)
+    }
+
+    fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+        self.0.post_process(ctx);
+    }
+
+    fn text_marks(&self) -> &[u8] {
+        self.0.text_marks()
+    }
+
+    fn inline_from_scan(&self) -> bool {
+        self.0.inline_from_scan()
+    }
+
+    fn link_from_scan(&self) -> bool {
+        self.0.link_from_scan()
+    }
+
+    fn text_links(&self, text: &str, links: &mut Vec<zmark_core::extension::TextLink>) {
+        self.0.text_links(text, links);
+    }
+
+    fn post_process_window(&self, ctx: &mut zmark_core::extension::WindowCtx<'_, '_, '_>) -> bool {
+        self.0.post_process_window(ctx)
+    }
+
+    fn owns_problem(&self, problem: &zmark_core::problems::Problem) -> bool {
+        self.0.owns_problem(problem)
+    }
+
+    fn filters_html(&self) -> bool {
+        self.0.filters_html()
+    }
+
+    fn html_filter(&self, literal: &[u8]) -> bool {
+        self.0.html_filter(literal)
+    }
+
+    fn render(
+        &self,
+        node: &zmark_core::extension::ExtNode,
+        children: &[zmark_core::extension::RenderedChild<'_>],
+        out: &mut String,
+    ) {
+        self.0.render(node, children, out);
+    }
+
+    fn stream_kinds(&self) -> Vec<String> {
+        self.0.stream_kinds()
+    }
+
+    fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+        self.0.render_open(node, out);
+    }
+
+    fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+        self.0.render_close(node, out);
+    }
+
+    fn render_override(
+        &self,
+        node: &zmark_core::extension::CoreNode<'_>,
+        children: &mut zmark_core::extension::OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) {
+        self.0.render_override(node, children, out);
+    }
+
+    fn render_kinds(&self) -> Vec<String> {
+        self.0.render_kinds()
+    }
+
+    fn render_kind(
+        &self,
+        node: &zmark_core::extension::CoreNode<'_>,
+        children: &mut zmark_core::extension::OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) -> bool {
+        self.0.render_kind(node, children, out)
+    }
+
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        self.0.block_start_bytes()
+    }
+
+    fn try_start(&self, ctx: &mut zmark_core::extension::BlockStartCtx<'_, '_, '_, '_>) {
+        self.0.try_start(ctx);
+    }
+
+    fn try_continue(
+        &self,
+        ctx: &mut zmark_core::extension::BlockContinueCtx<'_, '_, '_>,
+    ) -> zmark_core::extension::ContinueOutcome {
+        self.0.try_continue(ctx)
+    }
+
+    fn close(
+        &self,
+        state: &mut dyn std::any::Any,
+        ctx: &mut zmark_core::extension::CloseCtx<'_, '_>,
+    ) {
+        self.0.close(state, ctx);
+    }
+}
+
+/// Which built-in whole-document incremental extension a trait object is.
+/// Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltinIncrementalKind {
+    /// Canonical [`heading_identifiers()`] extension.
+    HeadingIdentifiers,
+    /// Canonical [`footnotes()`] extension.
+    Footnotes,
+}
+
+/// Verifies whether `ext` is the genuine built-in [`heading_identifiers()`] or
+/// [`footnotes()`] extension using receiver-pointer equality and `Any`
+/// downcasting (defeating `Arc` delegation and offset-0/ZST spoofing with zero
+/// `unsafe` and zero global state). Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn identify_builtin_incremental(ext: &dyn Extension) -> Option<BuiltinIncrementalKind> {
+    let any = ext.as_any()?;
+    if !std::ptr::eq(
+        std::ptr::from_ref(any).cast::<()>(),
+        std::ptr::from_ref(ext).cast::<()>(),
+    ) {
+        return None;
+    }
+    if heading_identifiers::is_canonical_heading_identifiers(any) {
+        return Some(BuiltinIncrementalKind::HeadingIdentifiers);
+    }
+    if footnotes::is_canonical_footnotes(any) {
+        return Some(BuiltinIncrementalKind::Footnotes);
+    }
+    None
+}
+
+/// Verifies whether `ext` is one of the canonical stateless built-in
+/// extensions (`tables`, `strikethrough`, `autolink`, `tasklist`, `tagfilter`,
+/// `front_matter`, `front_matter_with`, `deflists`, `math`, `wiki_links`,
+/// `highlight`, `smart_typography`). Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn is_canonical_stateless_builtin(ext: &dyn Extension) -> bool {
+    if zmark_core::is_canonical_gfm_extension(ext) {
+        return true;
+    }
+    let Some(any) = ext.as_any() else {
+        return false;
+    };
+    if !std::ptr::eq(
+        std::ptr::from_ref(any).cast::<()>(),
+        std::ptr::from_ref(ext).cast::<()>(),
+    ) {
+        return false;
+    }
+    any.downcast_ref::<CanonicalStateless<Strikethrough>>()
+        .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<autolink::Autolink>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<tables::Tables>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<tasklist::Tasklist>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<tagfilter::Tagfilter>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<front_matter::FrontMatter>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<front_matter::FrontMatterWith>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<deflists::DescriptionLists>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<math::Math>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<wiki_links::WikiLinks>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<highlight::Highlight>>()
+            .is_some()
+        || any
+            .downcast_ref::<CanonicalStateless<smart_typography::SmartTypography>>()
+            .is_some()
+}
+
 /// The strikethrough extension as a shared extension value.
 #[must_use]
 pub fn strikethrough() -> std::sync::Arc<dyn Extension> {
@@ -102,7 +428,7 @@ pub fn strikethrough() -> std::sync::Arc<dyn Extension> {
         zmark_core::native_gfm::strikethrough()
     }
     #[cfg(not(feature = "native-gfm"))]
-    std::sync::Arc::new(Strikethrough)
+    canonical_stateless(Strikethrough)
 }
 
 /// The autolink extension as a shared extension value.
@@ -113,7 +439,7 @@ pub fn autolink() -> std::sync::Arc<dyn Extension> {
         zmark_core::native_gfm::autolink()
     }
     #[cfg(not(feature = "native-gfm"))]
-    std::sync::Arc::new(autolink::Autolink)
+    canonical_stateless(autolink::Autolink)
 }
 
 /// The tables extension as a shared extension value.
@@ -124,7 +450,7 @@ pub fn tables() -> std::sync::Arc<dyn Extension> {
         zmark_core::native_gfm::tables()
     }
     #[cfg(not(feature = "native-gfm"))]
-    std::sync::Arc::new(tables::Tables)
+    canonical_stateless(tables::Tables)
 }
 
 /// The task list item extension as a shared extension value.

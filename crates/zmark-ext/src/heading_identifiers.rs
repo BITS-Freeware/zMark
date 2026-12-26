@@ -318,8 +318,87 @@ fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: 
     }
 }
 
+/// Private non-ZST canonical wrapper returned by [`heading_identifiers`].
+/// Overrides [`Extension::as_any`] so `zmark-incremental` can verify built-in
+/// identity via receiver-pointer equality without exposing a spoofable ZST or
+/// offset-0 embeddable type.
+#[cfg(feature = "incremental-seam")]
+struct CanonicalHeadingIdentifiers(#[allow(dead_code)] u8);
+
+#[cfg(feature = "incremental-seam")]
+const _: () = assert!(std::mem::size_of::<CanonicalHeadingIdentifiers>() > 0);
+
+#[cfg(feature = "incremental-seam")]
+impl Extension for CanonicalHeadingIdentifiers {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
+    fn incremental(&self) -> zmark_core::extension::Incremental {
+        HeadingIdentifiers.incremental()
+    }
+
+    fn block_start_bytes(&self) -> Option<&[u8]> {
+        HeadingIdentifiers.block_start_bytes()
+    }
+
+    fn name(&self) -> &str {
+        HeadingIdentifiers.name()
+    }
+
+    fn option_decls(&self) -> Vec<zmark_core::extension::OptionDecl> {
+        HeadingIdentifiers.option_decls()
+    }
+
+    fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
+        HeadingIdentifiers.post_process(ctx);
+    }
+
+    fn post_process_window(&self, ctx: &mut WindowCtx<'_, '_, '_>) -> bool {
+        HeadingIdentifiers.post_process_window(ctx)
+    }
+
+    fn render_override(
+        &self,
+        node: &CoreNode<'_>,
+        children: &mut OverrideChildren<'_, '_>,
+        out: &mut String,
+    ) {
+        HeadingIdentifiers.render_override(node, children, out);
+    }
+}
+
+#[cfg(feature = "incremental-seam")]
+pub(crate) fn is_canonical_heading_identifiers(any: &dyn std::any::Any) -> bool {
+    any.downcast_ref::<CanonicalHeadingIdentifiers>().is_some()
+}
+
+/// Extracts the heading's decoded inline text content using the exact
+/// single-source-of-truth traversal (`S2.1.5`). Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub fn extract_heading_text(arena: &Arena<'_>, heading: NodeId, out: &mut String) {
+    collect_text(arena, arena.children(heading), out);
+}
+
+/// Computes the unprefixed base slug for `heading` before deduplication.
+/// Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn heading_base_slug(arena: &Arena<'_>, heading: NodeId) -> String {
+    base_slug(arena, heading)
+}
+
 /// The heading identifiers extension as a shared extension value.
 #[must_use]
 pub fn heading_identifiers() -> std::sync::Arc<dyn Extension> {
-    std::sync::Arc::new(HeadingIdentifiers)
+    #[cfg(feature = "incremental-seam")]
+    {
+        std::sync::Arc::new(CanonicalHeadingIdentifiers(0))
+    }
+    #[cfg(not(feature = "incremental-seam"))]
+    {
+        std::sync::Arc::new(HeadingIdentifiers)
+    }
 }

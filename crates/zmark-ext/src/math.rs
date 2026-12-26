@@ -40,7 +40,7 @@ impl Math {
     /// Math as a shared extension value.
     #[must_use]
     pub fn extension() -> std::sync::Arc<dyn Extension> {
-        std::sync::Arc::new(Math)
+        crate::canonical_stateless(Math)
     }
 }
 

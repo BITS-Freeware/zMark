@@ -1,9 +1,10 @@
 //! Native GitHub Flavored Markdown fast path for one-call HTML
-//! (`Session::to_html` and `to_html`, decision 0099).
+//! (`Session::to_html` and `to_html`, decisions 0099, 0104, and 0105).
 //!
-//! Compiled only when the opt-in `native-gfm` feature is enabled on
-//! non-WebAssembly targets, keeping default builds and both browser
-//! WebAssembly bundles untouched.
+//! Enabled by default in `zmark-core` and `zmark-ext` (100%
+//! `#![forbid(unsafe_code)]`) on native targets as well as the default
+//! full WebAssembly module and opt-in `./html-simd`, while disabled via
+//! `default-features = false` in the lean page-load `./html` bundle.
 //!
 //! Trust identity is core-owned, stateless, and non-delegable:
 //! `zmark-ext`'s canonical GFM constructors return the five private
@@ -130,6 +131,17 @@ pub fn tasklist() -> Arc<dyn Extension> {
 #[must_use]
 pub fn tagfilter() -> Arc<dyn Extension> {
     Arc::new(CanonicalTagfilter(KIND_TAGFILTER))
+}
+
+/// Returns `true` when `ext` is one of the five core-owned canonical GFM
+/// extensions verified by receiver-pointer identity.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn is_canonical_gfm_extension(ext: &dyn Extension) -> bool {
+    ext.native_gfm_token()
+        .and_then(|token| token.verified_bit(ext))
+        .is_some()
 }
 
 /// Returns `Some(mask)` when `extensions` consists solely of `0..=5`
