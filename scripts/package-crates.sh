@@ -14,13 +14,16 @@
 # (under the target directory) for every later run at the same version
 # number. Once a crate changes after its version was set, a second run
 # would verify against the first run's crates. So the zMark crates at
-# this version are removed from the extracted sources first, and the
-# packages build in a target directory of their own, emptied first. A
-# fresh checkout in CI has neither, so this changes nothing there.
+# this version, and zmark-simd at its own (decision 0105), are removed
+# from the extracted sources first, and the packages build in a target
+# directory of their own, emptied first. A fresh checkout in CI has
+# neither, so this changes nothing there.
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
-for extracted in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/zmark-*-"$version"; do
+simd_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' crates/zmark-simd/Cargo.toml | head -n 1)
+for extracted in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/zmark-*-"$version" \
+    "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/zmark-simd-"$simd_version"; do
     if [ -d "$extracted" ]; then
         rm -rf "$extracted"
     fi

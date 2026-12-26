@@ -267,6 +267,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- `zmark-simd` has its own version, below 1.0.0, starting at 0.1.0,
+  which `zmark-core` pins exactly (decision 0105). Its API changes with
+  the core's needs, a breaking change raising its minor number, and the
+  release workflow fails a release that changed it without a new
+  version. Its `Stage1Block` and the classifier that filled it are
+  replaced by `classify_tile_64` (decision 0103).
 - `zmark-simd` adds runtime per-function AVX2 / SSSE3 / SSE2 dispatch
   on little-endian x86-64 (no AVX-512) and portable ARMv8.0-A NEON
   64-byte Stage-1 structural classifiers, HTML escape masks, GFM
