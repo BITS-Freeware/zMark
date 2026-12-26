@@ -828,7 +828,7 @@ pub trait Extension: Send + Sync {
     /// token binds its identity to the concrete `self` address of a
     /// private non-ZST canonical extension, so an external wrapper
     /// delegating this method cannot spoof the registered extension.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     #[doc(hidden)]
     fn native_gfm_token(&self) -> Option<crate::native_gfm::NativeGfmToken<'_>> {
         None
@@ -2209,7 +2209,7 @@ impl Options {
     }
 
     /// Whether no extension option values were set on these options.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     pub(crate) fn has_no_extension_options(&self) -> bool {
         self.option_values.is_empty()
     }

@@ -25,17 +25,18 @@
  * @param {{wikiLinks: {manifest: string, spec: string}}} files The
  *   conformance kit's `wiki-links` package, as text.
  * @param {(line: string) => void} log Receives one line per check.
- * @param {{module?: "full" | "html"}} [which] Which module `glue` is:
- *   the full one (the default) or the page-load HTML module, which runs
- *   the checks its surface reaches and checks that the rest is absent.
+ * @param {{module?: "full" | "html" | "html-simd"}} [which] Which module `glue` is:
+ *   the full one (the default) or one of the page-load HTML modules (`html`
+ *   or `html-simd`), which run the checks their surface reaches and check
+ *   that the rest is absent.
  * @returns {{checks: number, failures: string[]}}
  */
 export function runContract(glue, files, log, { module = "full" } = {}) {
   const { Document, Options, render, renderHtml, renderHtmlWith, renderWith, version } = glue;
   const failures = [];
   let checks = 0;
-  // The page-load module (`pkg/html/`, decision 0075) has the HTML
-  // surface alone; the sections that need more run on the full module.
+  // The page-load HTML modules (`pkg/html/` and `pkg/html-simd/`, decision 0075)
+  // have the HTML surface alone; the sections that need more run on the full module.
   const full = module === "full";
 
   function check(description, condition, why) {
@@ -1004,6 +1005,236 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       "a highlighter returning a non-string is reported",
       wrong.problems().some((problem) => problem.message.includes("must return a string")),
     );
+  }
+
+  // Strict safe-integer validation and saturation for Options numeric limit
+  // setters across all three bundles (./, ./html, ./html-simd).
+  {
+    const badLimits = [
+      ["NaN", NaN],
+      ["-1", -1],
+      ["-100", -100],
+      ["1.5", 1.5],
+      ["Infinity", Infinity],
+      ["-Infinity", -Infinity],
+      ["2**53", Number.MAX_SAFE_INTEGER + 1],
+      ["1e20", 1e20],
+      ['"4"', "4"],
+      ['""', ""],
+      ["null", null],
+      ["undefined", undefined],
+      ["true", true],
+      ["false", false],
+      ["{}", {}],
+      ["[]", []],
+      ["new Number(4)", new Number(4)],
+    ];
+    if (typeof BigInt === "function") {
+      badLimits.push(["1n", BigInt(1)]);
+    }
+
+    const expectThrowsError = (fn) => {
+      try {
+        fn();
+        return false;
+      } catch (error) {
+        return error instanceof Error;
+      }
+    };
+
+    // Valid values (4, 0, -0) return undefined and enforce their limits.
+    {
+      const opts = new Options();
+      check("setMaxInputBytes(4) returns undefined", opts.setMaxInputBytes(4) === undefined);
+      check("setMaxInputBytes(4) allows 4-byte input", renderHtmlWith("abc\n", opts) === "<p>abc</p>\n");
+      check("setMaxInputBytes(4) rejects 5-byte input", expectThrowsError(() => renderHtmlWith("abcd\n", opts)));
+      for (const [label, zero] of [["0", 0], ["-0", -0]]) {
+        check(`setMaxInputBytes(${label}) returns undefined`, opts.setMaxInputBytes(zero) === undefined);
+        check(`setMaxInputBytes(${label}) allows empty input`, renderHtmlWith("", opts) === "");
+        check(
+          `setMaxInputBytes(${label}) rejects non-empty input`,
+          expectThrowsError(() => renderHtmlWith("a", opts)),
+        );
+      }
+      opts.free();
+    }
+
+    {
+      const opts = new Options();
+      check("setMaxNesting(4) returns undefined", opts.setMaxNesting(4) === undefined);
+      check(
+        "setMaxNesting(4) allows 2 nested blockquotes",
+        renderHtmlWith("> > x\n", opts) ===
+          "<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n",
+      );
+      for (const [label, zero] of [["0", 0], ["-0", -0]]) {
+        check(`setMaxNesting(${label}) returns undefined`, opts.setMaxNesting(zero) === undefined);
+        check(
+          `setMaxNesting(${label}) leaves blockquote marker as text`,
+          renderHtmlWith("> x\n", opts) === "<p>&gt; x</p>\n",
+        );
+      }
+      opts.free();
+    }
+
+    {
+      let hlCalls = 0;
+      const opts = new Options();
+      opts.setHighlighter((code, lang) => {
+        hlCalls += 1;
+        return lang === "js" ? `<em>${code}</em>` : null;
+      });
+      check("setMaxHighlightBytes(4) returns undefined", opts.setMaxHighlightBytes(4) === undefined);
+      check(
+        "setMaxHighlightBytes(4) highlights 2-byte block",
+        renderHtmlWith("```js\nx\n```\n", opts) ===
+          '<pre><code class="language-js"><em>x\n</em></code></pre>\n' && hlCalls === 1,
+      );
+      for (const [label, zero] of [["0", 0], ["-0", -0]]) {
+        const before = hlCalls;
+        check(`setMaxHighlightBytes(${label}) returns undefined`, opts.setMaxHighlightBytes(zero) === undefined);
+        check(
+          `setMaxHighlightBytes(${label}) skips highlighter for non-empty block`,
+          renderHtmlWith("```js\nx\n```\n", opts) ===
+            '<pre><code class="language-js">x\n</code></pre>\n' && hlCalls === before,
+        );
+      }
+      opts.free();
+    }
+
+    // Saturation above 2^32 - 1 (no modulo-2^32 wrap on wasm32).
+    {
+      const inputOpts = new Options();
+      let inputSatOk = true;
+      for (const val of [2 ** 32, 2 ** 32 + 4, 1e12, Number.MAX_SAFE_INTEGER]) {
+        if (inputOpts.setMaxInputBytes(val) !== undefined) inputSatOk = false;
+        if (renderHtmlWith("abcdefgh", inputOpts) !== "<p>abcdefgh</p>\n") inputSatOk = false;
+      }
+      check(
+        "setMaxInputBytes saturates safe integers above u32::MAX without wrapping",
+        inputSatOk,
+      );
+      inputOpts.free();
+
+      const nestOpts = new Options();
+      let nestSatOk = true;
+      for (const val of [2 ** 32, 2 ** 32 + 1, 1e12, Number.MAX_SAFE_INTEGER]) {
+        if (nestOpts.setMaxNesting(val) !== undefined) nestSatOk = false;
+        if (
+          renderHtmlWith("> > x\n", nestOpts) !==
+          "<blockquote>\n<blockquote>\n<p>x</p>\n</blockquote>\n</blockquote>\n"
+        ) {
+          nestSatOk = false;
+        }
+      }
+      check(
+        "setMaxNesting saturates safe integers above u32::MAX without wrapping",
+        nestSatOk,
+      );
+      nestOpts.free();
+
+      let hlSatCalls = 0;
+      const hlOpts = new Options();
+      hlOpts.setHighlighter((code, lang) => {
+        hlSatCalls += 1;
+        return lang === "js" ? `<em>${code}</em>` : null;
+      });
+      let hlSatOk = true;
+      for (const val of [2 ** 32, 2 ** 32 + 4, 1e12, Number.MAX_SAFE_INTEGER]) {
+        const before = hlSatCalls;
+        if (hlOpts.setMaxHighlightBytes(val) !== undefined) hlSatOk = false;
+        if (
+          renderHtmlWith("```js\nabcdefg\n```\n", hlOpts) !==
+            '<pre><code class="language-js"><em>abcdefg\n</em></code></pre>\n' ||
+          hlSatCalls !== before + 1
+        ) {
+          hlSatOk = false;
+        }
+      }
+      check(
+        "setMaxHighlightBytes saturates safe integers above u32::MAX without wrapping",
+        hlSatOk,
+      );
+      hlOpts.free();
+    }
+
+    // Invalid inputs throw Error and leave the previously configured limit intact.
+    {
+      const inputOpts = new Options();
+      inputOpts.setMaxInputBytes(4);
+      const inputFailures = [];
+      for (const [label, bad] of badLimits) {
+        if (!expectThrowsError(() => inputOpts.setMaxInputBytes(bad))) {
+          inputFailures.push(`${label}:did-not-throw`);
+          continue;
+        }
+        if (
+          renderHtmlWith("abc\n", inputOpts) !== "<p>abc</p>\n" ||
+          !expectThrowsError(() => renderHtmlWith("abcd\n", inputOpts))
+        ) {
+          inputFailures.push(`${label}:mutated-limit`);
+        }
+      }
+      check(
+        "setMaxInputBytes rejects invalid values and preserves prior limit",
+        inputFailures.length === 0,
+        inputFailures.join(", "),
+      );
+      inputOpts.free();
+
+      const nestOpts = new Options();
+      nestOpts.setMaxNesting(1);
+      const nestFailures = [];
+      for (const [label, bad] of badLimits) {
+        if (!expectThrowsError(() => nestOpts.setMaxNesting(bad))) {
+          nestFailures.push(`${label}:did-not-throw`);
+          continue;
+        }
+        if (
+          renderHtmlWith("> > x\n", nestOpts) !==
+          "<blockquote>\n<p>&gt; x</p>\n</blockquote>\n"
+        ) {
+          nestFailures.push(`${label}:mutated-limit`);
+        }
+      }
+      check(
+        "setMaxNesting rejects invalid values and preserves prior limit",
+        nestFailures.length === 0,
+        nestFailures.join(", "),
+      );
+      nestOpts.free();
+
+      let hlBadCalls = 0;
+      const hlOpts = new Options();
+      hlOpts.setHighlighter((code, lang) => {
+        hlBadCalls += 1;
+        return lang === "js" ? `<em>${code}</em>` : null;
+      });
+      hlOpts.setMaxHighlightBytes(6);
+      const hlFailures = [];
+      for (const [label, bad] of badLimits) {
+        if (!expectThrowsError(() => hlOpts.setMaxHighlightBytes(bad))) {
+          hlFailures.push(`${label}:did-not-throw`);
+          continue;
+        }
+        const before = hlBadCalls;
+        const okOut = renderHtmlWith("```js\nlet a\n```\n", hlOpts);
+        const overOut = renderHtmlWith("```js\nlet é\n```\n", hlOpts);
+        if (
+          okOut !== '<pre><code class="language-js"><em>let a\n</em></code></pre>\n' ||
+          overOut !== '<pre><code class="language-js">let é\n</code></pre>\n' ||
+          hlBadCalls !== before + 1
+        ) {
+          hlFailures.push(`${label}:mutated-limit`);
+        }
+      }
+      check(
+        "setMaxHighlightBytes rejects invalid values and preserves prior limit",
+        hlFailures.length === 0,
+        hlFailures.join(", "),
+      );
+      hlOpts.free();
+    }
   }
 
   // Trigger window cap (decision 0094), alternating trigger hooks on

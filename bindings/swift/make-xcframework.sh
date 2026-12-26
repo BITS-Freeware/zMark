@@ -60,8 +60,11 @@ for triple in $targets; do
 done
 
 # Assemble.
+notice="$root/tools/data/UNICODE-LICENSE-V3.txt"
+[ -f "$notice" ] || { echo "missing $notice" >&2; exit 1; }
 rm -rf "$dest"
 mkdir -p "$dest"
+cp "$notice" "$dest/LICENSE-UNICODE"
 for triple in $targets; do
     lib="$root/target/$triple/release/$libname"
     [ -f "$lib" ] || { echo "no $libname for $triple" >&2; exit 1; }

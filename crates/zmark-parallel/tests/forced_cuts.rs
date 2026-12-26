@@ -363,3 +363,161 @@ fn rejected_over_budget_owned_references_stay_linear_without_premature_cloning()
         "Tier 2 over-budget rejected refs took {t2_ms} ms"
     );
 }
+
+#[test]
+fn depth1_root_list_sharding_preserves_reference_budget_replay_and_nested_tightness() {
+    let big_url = format!("/{}", "a".repeat(59_999)); // 60,000 bytes
+    let tiny_url = "/123456789"; // 10 bytes
+
+    // Build monolithic tight and loose `<ol start="7">` lists plus GFM tasklists
+    // containing nested lists and blockquotes inside depth-1 items, with 60k / 60k / 10
+    // reference expansions spread across shards so ReferenceBudget exhaustion triggers
+    // both parallel commit AND `replay_suffix_serially` on interior/final depth-1 shards.
+    let build_ol = |loose: bool| -> String {
+        let sep = if loose { "\n\n" } else { "\n" };
+        let mut doc = String::new();
+        for i in 0..32usize {
+            let num = 7 + i;
+            let body = match i {
+                2 => format!("item {i} ref1 [big]"),
+                14 => format!("item {i} ref2 [big]"),
+                28 => format!("item {i} ref3 [tiny]"),
+                6 => format!(
+                    "item {i} with nested quote\n    > quoted *em* and [tiny]\n    > - nested tight a\n    > - nested tight b"
+                ),
+                20 => format!("item {i} with nested list\n    - sub 1\n    - sub 2"),
+                _ => format!("item {i} with *emphasis* and `code`"),
+            };
+            doc.push_str(&format!("{num}. {body}{sep}"));
+        }
+        // Definitions dissolve into `local_defs` without emitting a second root BlockOp.
+        doc.push_str(&format!("\n[big]: {big_url}\n[tiny]: {tiny_url}\n"));
+        doc
+    };
+
+    let build_tasklist = |loose: bool| -> String {
+        let sep = if loose { "\n\n" } else { "\n" };
+        let mut doc = String::new();
+        for i in 0..32usize {
+            let mark = if i % 2 == 0 { "x" } else { " " };
+            let body = match i {
+                3 => format!("task {i} ~~strike~~ [big]"),
+                15 => format!("task {i} www.example.com [big]"),
+                29 => format!("task {i} alice@example.com [tiny]"),
+                10 => format!(
+                    "task {i} nested\n  1. sub ordered\n  2. sub ordered 2\n  > nested blockquote"
+                ),
+                _ => format!("task {i} *em* ~~del~~"),
+            };
+            doc.push_str(&format!("- [{mark}] {body}{sep}"));
+        }
+        doc.push_str(&format!("\n[big]: {big_url}\n[tiny]: {tiny_url}\n"));
+        doc
+    };
+
+    let tight_ol = build_ol(false);
+    let loose_ol = build_ol(true);
+    let tight_task = build_tasklist(false);
+    let loose_task = build_tasklist(true);
+
+    let cases: [(&str, &str, Options, bool); 4] = [
+        ("tight_ol_start7", &tight_ol, Options::new(), true),
+        ("loose_ol_start7", &loose_ol, Options::new(), false),
+        ("tight_gfm_tasklist", &tight_task, gfm_options(), true),
+        ("loose_gfm_tasklist", &loose_task, gfm_options(), false),
+    ];
+
+    for (label, doc, opts, expect_tight) in &cases {
+        assert!(doc.len() < 100_000, "{label} must stay under 100k floor");
+        let expected = tree_html(doc, opts);
+        if label.contains("_ol_") {
+            assert!(
+                expected.starts_with("<ol start=\"7\">\n") && expected.ends_with("</ol>\n"),
+                "{label} must be one monolithic <ol start=\"7\">"
+            );
+            assert_eq!(
+                expected.matches("<ol").count(),
+                1,
+                "{label} must remain a single root <ol>"
+            );
+        } else {
+            assert!(
+                expected.starts_with("<ul>\n") && expected.ends_with("</ul>\n"),
+                "{label} must be one monolithic <ul>"
+            );
+        }
+        if *expect_tight {
+            assert!(
+                !expected.contains("</p>\n</li>"),
+                "{label} must be a genuinely tight root list"
+            );
+        } else {
+            assert!(
+                expected.contains("</p>\n</li>"),
+                "{label} must be a genuinely loose root list"
+            );
+        }
+        assert_eq!(
+            expected.matches(&big_url).count(),
+            1,
+            "{label}: only first 60k ref expands"
+        );
+        assert!(
+            expected.contains(tiny_url),
+            "{label}: trailing 10-byte ref must still expand"
+        );
+
+        let line_starts: Vec<usize> = doc
+            .match_indices('\n')
+            .map(|(i, _)| i + 1)
+            .filter(|&i| i > 0 && i < doc.len())
+            .collect();
+        let cuts = [
+            line_starts[line_starts.len() / 4],
+            line_starts[line_starts.len() / 2],
+            line_starts[(line_starts.len() * 3) / 4],
+        ];
+
+        for &threads in &[2usize, 4, 8] {
+            let pool_t1 = ParallelPool::new(
+                PoolConfig::new()
+                    .threads(threads)
+                    .tier1_min_bytes(64)
+                    .tier2_min_bytes(usize::MAX),
+            );
+            let mut saw_replay = false;
+            for _ in 0..8 {
+                let (got, stats) = pool_t1.to_html_with_stats(doc, opts).expect("tier1 list");
+                assert_eq!(got, expected, "{label} Tier 1 mismatch (threads={threads})");
+                assert_eq!(stats.tier, ExecutionTier::Tier1LeafParallel);
+                assert_eq!(
+                    stats.shards_emitted, threads,
+                    "{label} expected depth-1 sharding across all {threads} threads: {stats:?}"
+                );
+                if stats.budget_replayed_shards > 0 {
+                    saw_replay = true;
+                }
+            }
+            assert!(
+                saw_replay,
+                "{label} expected Tier 1 ReferenceBudget replay (threads={threads})"
+            );
+
+            // Also verify Tier 2 forced cuts (all chunks swallowed into chunk 0,
+            // then chunk 0 splits at depth-1 across all threads).
+            let pool_t2 = ParallelPool::new(PoolConfig::new().threads(threads));
+            let (got_t2, stats_t2) = pool_t2
+                .to_html_with_forced_cuts(doc, opts, &cuts)
+                .expect("tier2 list");
+            assert_eq!(
+                got_t2, expected,
+                "{label} Tier 2 mismatch (threads={threads})"
+            );
+            assert_eq!(stats_t2.tier, ExecutionTier::Tier2SpeculativeChunked);
+            assert!(
+                stats_t2.shards_emitted >= threads,
+                "{label} Tier 2 expected depth-1 sharding across {threads} threads: {stats_t2:?}"
+            );
+        }
+    }
+}

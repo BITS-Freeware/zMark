@@ -7,6 +7,12 @@
 import { runContract } from "/js-tests/contract.mjs";
 import { packagesNamed, runCross } from "/js-tests/cross.mjs";
 
+const MODULE_PATHS = {
+  full: "/pkg/zmark.js",
+  html: "/pkg/html/zmark.js",
+  "html-simd": "/pkg/html-simd/zmark.js",
+};
+
 async function text(path) {
   const response = await fetch(path);
   if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
@@ -21,19 +27,24 @@ async function packageTexts(name) {
 }
 
 /**
- * Runs one suite.
+ * Runs one suite on one module (`full`, `html`, or `html-simd`).
  *
  * @param {"contract" | "cross"} suite
+ * @param {"full" | "html" | "html-simd"} [moduleName]
  * @returns {Promise<object>} For the contract, its lines and failures;
  *   for the cross-binding suite, its results and failures.
  */
-export async function run(suite) {
-  const glue = await import("/pkg/zmark.js");
+export async function run(suite, moduleName = "full") {
+  const entry = MODULE_PATHS[moduleName];
+  if (!entry) throw new Error(`unknown module: ${moduleName}`);
+  const glue = await import(entry);
   await glue.default();
   if (suite === "contract") {
     const lines = [];
     const files = { wikiLinks: await packageTexts("wiki-links") };
-    const { failures } = runContract(glue, files, (line) => lines.push(line));
+    const { failures } = runContract(glue, files, (line) => lines.push(line), {
+      module: moduleName,
+    });
     return { lines, failures };
   }
   const casesText = await text("/cases.jsonl");

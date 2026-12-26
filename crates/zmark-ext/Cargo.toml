@@ -22,7 +22,6 @@ native-gfm = ["zmark-core/native-gfm"]
 
 [dependencies]
 zmark-core.workspace = true
-caseless = "0.2"
 
 [dev-dependencies]
 zmark-testing = { path = "../zmark-testing" }

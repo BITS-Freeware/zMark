@@ -19,7 +19,7 @@
 #       file); lib/zmark_ffi.lib, lib/zmark_ffi.dll and the import
 #       library lib/zmark_ffi.dll.lib (Windows)
 #   lib/pkgconfig/zmark.pc (Linux and macOS)
-#   LICENSE-APACHE, LICENSE-MIT
+#   LICENSE-APACHE, LICENSE-MIT, LICENSE-UNICODE
 #
 # The Linux shared library's soname carries the major version
 # (libzmark_ffi.so.1), so a program linked against 1.x never loads a
@@ -131,6 +131,7 @@ windows-*)
 esac
 cp crates/zmark-ffi/include/zmark.h "$dist/include/"
 cp LICENSE-APACHE LICENSE-MIT "$dist/"
+cp tools/data/UNICODE-LICENSE-V3.txt "$dist/LICENSE-UNICODE"
 
 # pkg-config finds the file through PKG_CONFIG_PATH, and ${pcfiledir}
 # makes every path relative to where the archive was unpacked.
@@ -156,6 +157,10 @@ esac
 mkdir -p "$out"
 archive="$(cd "$out" && pwd)/$name.tar.gz"
 (cd "$work" && tar -czf "$archive" "$name")
+tar -xOf "$archive" "$name/LICENSE-UNICODE" | cmp -s - tools/data/UNICODE-LICENSE-V3.txt || {
+    echo "$archive is missing LICENSE-UNICODE matching tools/data/UNICODE-LICENSE-V3.txt" >&2
+    exit 1
+}
 echo "built $archive"
 
 # Build and run a program against the unpacked archive.

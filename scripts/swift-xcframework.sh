@@ -47,6 +47,11 @@ cp -R bindings/swift/Sources/ZMark "$work/zmark/bindings/swift/Sources/"
 # repository, so it does in the test too.
 cp bindings/swift/Package.swift "$work/zmark/bindings/swift/"
 (cd "$work/zmark" && ditto -x -k "$zip" .)
+cmp -s "$work/zmark/CZMark.xcframework/LICENSE-UNICODE" \
+    "$root/tools/data/UNICODE-LICENSE-V3.txt" || {
+    echo "$zip is missing CZMark.xcframework/LICENSE-UNICODE matching tools/data/UNICODE-LICENSE-V3.txt" >&2
+    exit 1
+}
 sh scripts/swift-manifest.sh path CZMark.xcframework >"$work/zmark/Package.swift"
 cat >"$work/app/Package.swift" <<'EOF'
 // swift-tools-version:5.9

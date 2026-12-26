@@ -8,10 +8,12 @@
 //! The generated glue and TypeScript types live in `pkg/`, checked in
 //! like the C header so callers never need the Rust toolchain to consume
 //! them; `scripts/check.sh` verifies they are current (decision 0029).
-//! `scripts/build-wasm.sh` builds two modules from this crate (decision
-//! 0075): the full one, with the `full` feature, and the page-load HTML
-//! module in `pkg/html/`, without it: Markdown to HTML with the
-//! built-in extensions, options, limits, problems and a highlighter.
+//! `scripts/build-wasm.sh` builds three modules from this crate
+//! (decisions 0075 and 0104): the full one (`pkg/`), with the `full`
+//! feature (including baseline-compatible `native-gfm`), the SIMD-free
+//! page-load HTML module (`pkg/html/`), without it, and the opt-in
+//! `simd128` + Stage-1 HTML module (`pkg/html-simd/`), with identical
+//! JS/TS API to `pkg/html/`.
 //!
 //! Host extensions (full module only) register JavaScript callbacks at the engine's hook
 //! points through `HostExtension` and `Options.enableHost`, the same
@@ -189,26 +191,54 @@ impl Options {
 
     /// Limits container nesting to `depth` block quotes, list items
     /// and block-holding extension blocks; a marker past the limit
-    /// stays text.
+    /// stays text. Safe integers above the platform maximum saturate.
+    ///
+    /// # Errors
+    /// Throws without changing the existing limit if `depth` is not a
+    /// non-negative JavaScript safe integer (`0 <= depth <= 2^53 - 1`).
     #[wasm_bindgen(js_name = setMaxNesting)]
-    pub fn set_max_nesting(&mut self, depth: usize) {
+    pub fn set_max_nesting(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] depth: &JsValue,
+    ) -> Result<(), JsError> {
+        let depth = checked_safe_limit(depth, "depth")?;
         self.inner.set_max_nesting(depth);
+        Ok(())
     }
 
     /// Limits the input to `bytes` bytes of UTF-8: parsing, updating
-    /// or rendering a longer source throws.
+    /// or rendering a longer source throws. Safe integers above the
+    /// platform maximum saturate.
+    ///
+    /// # Errors
+    /// Throws without changing the existing limit if `bytes` is not a
+    /// non-negative JavaScript safe integer (`0 <= bytes <= 2^53 - 1`).
     #[wasm_bindgen(js_name = setMaxInputBytes)]
-    pub fn set_max_input_bytes(&mut self, bytes: usize) {
+    pub fn set_max_input_bytes(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] bytes: &JsValue,
+    ) -> Result<(), JsError> {
+        let bytes = checked_safe_limit(bytes, "bytes")?;
         self.inner.set_max_input_bytes(bytes);
+        Ok(())
     }
 
     /// Limits highlighting to fenced code of at most `bytes` bytes of
     /// UTF-8: a longer block renders as plain code, and the highlighter
     /// is never called for it, so its code is never copied into
-    /// JavaScript.
+    /// JavaScript. Safe integers above the platform maximum saturate.
+    ///
+    /// # Errors
+    /// Throws without changing the existing limit if `bytes` is not a
+    /// non-negative JavaScript safe integer (`0 <= bytes <= 2^53 - 1`).
     #[wasm_bindgen(js_name = setMaxHighlightBytes)]
-    pub fn set_max_highlight_bytes(&mut self, bytes: usize) {
+    pub fn set_max_highlight_bytes(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "number")] bytes: &JsValue,
+    ) -> Result<(), JsError> {
+        let bytes = checked_safe_limit(bytes, "bytes")?;
         self.inner.set_max_highlight_bytes(bytes);
+        Ok(())
     }
 }
 
@@ -831,6 +861,34 @@ fn js_message(error: JsValue) -> String {
         Ok(error) => error.to_string().into(),
         Err(value) => value.as_string().unwrap_or_else(|| format!("{value:?}")),
     }
+}
+
+/// `Number.MAX_SAFE_INTEGER` (`2^53 - 1`) as `f64`.
+const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
+
+/// Validates that `value` is a JavaScript number representing a
+/// non-negative safe integer (`0 <= x <= 2^53 - 1`), accepting `-0` as
+/// `0` and rejecting non-numbers without JS coercion.
+#[inline(never)]
+fn checked_safe_u64(value: &JsValue, name: &str) -> Result<u64, JsError> {
+    match value.as_f64() {
+        Some(n) if n.is_finite() && (0.0..=MAX_SAFE_INT_F64).contains(&n) && n.trunc() == n =>
+        {
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            Ok(n as u64)
+        }
+        _ => Err(JsError::new(&format!(
+            "{name} must be a non-negative safe integer"
+        ))),
+    }
+}
+
+/// Validates a non-negative safe integer limit, saturating values above
+/// `usize::MAX` instead of wrapping modulo `2^32` on `wasm32`.
+#[inline(never)]
+fn checked_safe_limit(value: &JsValue, name: &str) -> Result<usize, JsError> {
+    let u = checked_safe_u64(value, name)?;
+    Ok(usize::try_from(u).unwrap_or(usize::MAX))
 }
 
 /// Reads an option value: a boolean, a number or a string.

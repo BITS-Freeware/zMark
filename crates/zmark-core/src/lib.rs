@@ -15,7 +15,7 @@ pub mod basic_html;
 pub mod debug;
 pub mod extension;
 mod inline;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 #[doc(hidden)]
 pub mod native_gfm;
 pub mod node;
@@ -25,7 +25,7 @@ pub mod problems;
 mod scan;
 pub mod session;
 pub mod span;
-#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[cfg(feature = "stage1")]
 #[doc(hidden)]
 pub mod stage1;
 

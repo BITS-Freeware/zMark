@@ -155,27 +155,56 @@ def main() -> int:
     )
     args = parser.parse_args()
 
-    bindings: list[tuple[str, list[str]]] = []
+    bindings: list[tuple[str, list[str], tuple[str, ...]]] = []
     if args.node:
-        bindings.append(("javascript", [args.node, "crates/zmark-wasm/node-tests/cross.mjs"]))
+        bindings.append(("javascript", [args.node, "crates/zmark-wasm/node-tests/cross.mjs"], FORMATS))
         bindings.append(
-            ("javascript html module", [args.node, "crates/zmark-wasm/node-tests/cross.mjs", "html"])
+            (
+                "javascript html module",
+                [args.node, "crates/zmark-wasm/node-tests/cross.mjs", "html"],
+                ("html",),
+            )
+        )
+        bindings.append(
+            (
+                "javascript html-simd module",
+                [args.node, "crates/zmark-wasm/node-tests/cross.mjs", "html-simd"],
+                ("html",),
+            )
         )
     if args.python:
-        bindings.append(("python", [args.python, "crates/zmark-python/tests/cross_binding.py"]))
+        bindings.append(("python", [args.python, "crates/zmark-python/tests/cross_binding.py"], FORMATS))
     if args.swift:
-        bindings.append(("swift", [args.swift]))
+        bindings.append(("swift", [args.swift], FORMATS))
     if args.browser and not args.node:
         parser.error("--browser needs --node to run Playwright")
     for engine in args.browser:
         bindings.append(
-            (f"javascript in {engine}", [args.node, "tools/browser-tests/run.mjs", "cross", engine])
+            (
+                f"javascript in {engine}",
+                [args.node, "tools/browser-tests/run.mjs", "cross", engine],
+                FORMATS,
+            )
+        )
+        bindings.append(
+            (
+                f"javascript html-simd in {engine}",
+                [args.node, "tools/browser-tests/run.mjs", "cross", "--module", "html-simd", engine],
+                ("html",),
+            )
         )
     if args.deno:
         if not args.node:
             parser.error("--deno needs --node to prepare its modules")
         bindings.append(
-            ("javascript in deno", [args.node, "tools/deno-tests/run.mjs", "cross", args.deno])
+            ("javascript in deno", [args.node, "tools/deno-tests/run.mjs", "cross", args.deno], FORMATS)
+        )
+        bindings.append(
+            (
+                "javascript html-simd in deno",
+                [args.node, "tools/deno-tests/run.mjs", "cross", "--module", "html-simd", args.deno],
+                ("html",),
+            )
         )
 
     with tempfile.TemporaryDirectory(prefix="zmark-cross-") as tmp:
@@ -185,17 +214,16 @@ def main() -> int:
         expected = load(reference_results)
         check_expected(expected)
         print(f"cross-binding: {len(expected)} cases in {len(FORMATS)} formats against the core")
-        for label, command in bindings:
+        for label, command, formats in bindings:
             results = tmp_path / f"{label}.jsonl"
             run_binding(label, command, results)
-            if label == "javascript html module":
-                compare(label, expected, load(results), formats=("html",))
+            compare(label, expected, load(results), formats=formats)
+            if formats != FORMATS:
                 print(
                     f"cross-binding: {label} matches the core's HTML byte for byte "
                     f"({len(package_cases())} package cases need the full module)"
                 )
             else:
-                compare(label, expected, load(results))
                 print(f"cross-binding: {label} matches the core byte for byte")
     return 0
 

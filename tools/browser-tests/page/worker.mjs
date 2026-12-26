@@ -3,8 +3,10 @@
 
 import { run } from "./harness.mjs";
 
-const suite = new URL(self.location.href).searchParams.get("suite");
-run(suite).then(
+const params = new URL(self.location.href).searchParams;
+const suite = params.get("suite");
+const moduleName = params.get("module") ?? "full";
+run(suite, moduleName).then(
   (result) => self.postMessage({ result }),
   (error) => self.postMessage({ error: String(error?.stack ?? error) }),
 );

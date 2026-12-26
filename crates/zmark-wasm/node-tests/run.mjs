@@ -12,6 +12,8 @@
 //
 // `node run.mjs html` runs the contract for the page-load HTML module
 // (decision 0075), from `pkg/html` or ZMARK_PKG_DIR's `html`.
+// `node run.mjs html-simd` runs the contract for the opt-in SIMD HTML
+// module, from `pkg/html-simd` or ZMARK_PKG_DIR's `html-simd`.
 
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -20,9 +22,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { runContract } from "../js-tests/contract.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const module = process.argv[2] === "html" ? "html" : "full";
+const arg = process.argv[2];
+if (arg !== undefined && arg !== "full" && arg !== "html" && arg !== "html-simd") {
+  console.error("usage: node run.mjs [full|html|html-simd]");
+  process.exit(2);
+}
+const module = arg ?? "full";
 const baseDir = process.env.ZMARK_PKG_DIR ?? join(here, "..", "pkg");
-const pkgDir = module === "html" ? join(baseDir, "html") : baseDir;
+const pkgDir = module === "full" ? baseDir : join(baseDir, module);
 const glue = await import(pathToFileURL(join(pkgDir, "zmark.js")).href);
 await glue.default({ module_or_path: readFileSync(join(pkgDir, "zmark_bg.wasm")) });
 

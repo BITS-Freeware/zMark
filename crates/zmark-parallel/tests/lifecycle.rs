@@ -181,11 +181,43 @@ fn pool_config_heuristics_and_drop_lifecycle() {
     assert_eq!(PoolConfig::new().threads(0).resolved_threads(), 1);
     assert_eq!(PoolConfig::new().threads(3).resolved_threads(), 3);
 
-    for t in [1usize, 2, 4] {
-        let pool = ParallelPool::try_new(PoolConfig::new().threads(t)).expect("spawn");
-        assert_eq!(pool.thread_count(), t);
-        let html = pool.to_html("*ok*", &Options::new()).expect("render");
-        assert_eq!(html, "<p><em>ok</em></p>\n");
+    for t in [1usize, 2, 4, 8] {
+        for spin in [0u32, 50] {
+            let pool = ParallelPool::try_new(PoolConfig::new().threads(t).max_spin_us(spin))
+                .expect("spawn");
+            assert_eq!(pool.thread_count(), t);
+            let html = pool.to_html("*ok*", &Options::new()).expect("render");
+            assert_eq!(html, "<p><em>ok</em></p>\n");
+            drop(pool);
+        }
+    }
+}
+
+#[test]
+fn repeated_create_render_subset_and_drop_lifecycle_stress() {
+    let two_block_doc = format!(
+        "# First\n\n{}\n\n# Second\n\n{}\n",
+        "word ".repeat(64),
+        "word ".repeat(64)
+    );
+    let opts = Options::new();
+    let expected = zmark_core::to_html(&two_block_doc, &opts).expect("serial");
+
+    for round in 0..16 {
+        let spin = if round % 2 == 0 { 0 } else { 50 };
+        let pool = ParallelPool::try_new(
+            PoolConfig::new()
+                .threads(6)
+                .max_spin_us(spin)
+                .tier1_min_bytes(64),
+        )
+        .expect("spawn");
+        // Document with 2 top-level blocks wakes only a subset of the 6-thread pool.
+        let (got, stats) = pool
+            .to_html_with_stats(&two_block_doc, &opts)
+            .expect("subset tier1");
+        assert_eq!(got, expected);
+        assert_eq!(stats.tier, ExecutionTier::Tier1LeafParallel);
         drop(pool);
     }
 }

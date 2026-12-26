@@ -55,6 +55,16 @@ packages = ["dep:zmark-ext-loader"]
 exporters = ["dep:zmark-json", "dep:zmark-mdast", "dep:zmark-writer"]
 # Incremental updates of a parsed document.
 incremental = ["dep:zmark-incremental"]
+# Native GFM one-call HTML fast path (decisions 0099 and 0104).
+native-gfm = ["zmark-core/native-gfm", "zmark-ext/native-gfm"]
+# Opt-in SIMD + Stage-1 block-tape HTML fast path for WebAssembly
+# (`@bits-freeware/zmark/html-simd`, decision 0104).
+html-simd = [
+    "native-gfm",
+    "zmark-core/simd",
+    "zmark-core/stage1",
+    "zmark-core/no-fused",
+]
 # The cross-binding suite's reference renderer, `cross_reference`
 # (scripts/check.sh builds it with this feature).
 cross-reference = ["packages", "exporters", "incremental", "dep:serde_json"]

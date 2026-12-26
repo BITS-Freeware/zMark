@@ -1,0 +1,18 @@
+[package]
+name = "zmark-wasm-simd-cliff"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+zmark-simd = { path = "../../crates/zmark-simd", features = ["alloc"] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
