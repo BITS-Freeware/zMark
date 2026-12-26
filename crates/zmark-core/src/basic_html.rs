@@ -586,19 +586,20 @@ impl<'a> Renderer<'a> {
                 not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
             ))]
             if self.native_gfm.is_some() {
+                // As below, in the stretches between the `<`s the filter
+                // rejects.
                 let bytes = literal.as_bytes();
-                let mut start = 0;
-                while start < bytes.len() {
-                    let at = crate::scan::find_any(bytes, start, *b"<");
-                    if at == bytes.len() {
-                        self.out.push_str(&literal[start..]);
-                        break;
+                let mut written = 0;
+                let mut at = crate::scan::find_any(bytes, 0, *b"<");
+                while at < bytes.len() {
+                    if !crate::native_gfm::tagfilter_allows(&bytes[at..]) {
+                        self.out.push_str(&literal[written..at]);
+                        self.out.push_str("&lt;");
+                        written = at + 1;
                     }
-                    self.out.push_str(&literal[start..at]);
-                    let allowed = crate::native_gfm::tagfilter_allows(&bytes[at..]);
-                    self.out.push_str(if allowed { "<" } else { "&lt;" });
-                    start = at + 1;
+                    at = crate::scan::find_any(bytes, at + 1, *b"<");
                 }
+                self.out.push_str(&literal[written..]);
                 return;
             }
             self.out.push_str(literal);
@@ -1650,10 +1651,24 @@ impl<'a> Renderer<'a> {
                 any(feature = "native-gfm", feature = "stage1"),
                 not(target_family = "wasm")
             ))]
-            if fused.extensions.is_none()
-                && !links_text
-                && crate::inline::try_render_simple_leaf(text, crate::prepared::GfmMask::NONE, self)
-            {
+            if fused.extensions.is_none() && !links_text {
+                // A leaf the shortcut leaves holds a stop byte, so it is
+                // no plain run: the parse takes it.
+                if !crate::inline::try_render_simple_leaf(
+                    text,
+                    crate::prepared::GfmMask::NONE,
+                    self,
+                ) {
+                    crate::inline::render_inlines(
+                        fused.session,
+                        text,
+                        fused.link_defs,
+                        None,
+                        fused.dispatch,
+                        false,
+                        self,
+                    );
+                }
                 self.fused = Some(fused);
                 return;
             }
