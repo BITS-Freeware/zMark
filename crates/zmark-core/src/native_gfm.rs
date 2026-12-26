@@ -9,17 +9,21 @@
 //! `zmark-ext`'s canonical GFM constructors return the five private
 //! non-ZST `Arc<dyn Extension>` values defined here, each returning an
 //! opaque [`NativeGfmToken`] binding both its private discriminant and
-//! the live data pointer of `self`. `Prepared` activates the native
-//! fast path only when each registered extension returns the matching
-//! token AND that token's pointer equals the registered trait object's
-//! own data pointer, in canonical order (`tables`, `strikethrough`,
-//! `autolink`, `tasklist`, `tagfilter`) with no extra extensions, no
-//! non-canonical extension options, no highlighter, and no reference
-//! backtick memo. Because the canonical types are private non-ZST
-//! values only handed out behind `Arc<dyn Extension>`, an external
-//! wrapper that delegates `native_gfm_token()` returns the inner
-//! allocation's pointer, which cannot equal the wrapper's own
-//! allocation pointer.
+//! the live data pointer of `self`. `Prepared` computes a runtime
+//! [`GfmMask`] over the registered extensions when every registered
+//! extension returns a matching token whose pointer equals the trait
+//! object's own data pointer, with no duplicate GFM extensions, no
+//! extra extensions, no non-canonical extension options, and no
+//! reference backtick memo. Under `stage1`, any non-empty subset (`31`
+//! masks in any registration order) promotes to the masked fast path;
+//! without `stage1`, `render_native_gfm` requires `GfmMask::ALL`.
+//! Single-core `Session::to_html` and `to_html` also promote when a
+//! `CodeHighlighter` is installed (after pre-render overflow checks),
+//! while parallel worker dispatch keeps highlighters on the serial path.
+//! Because the canonical types are private non-ZST values only handed
+//! out behind `Arc<dyn Extension>`, an external wrapper that delegates
+//! `native_gfm_token()` returns the inner allocation's pointer, which
+//! cannot equal the wrapper's own allocation pointer.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -32,7 +36,15 @@ use crate::extension::{
 };
 use crate::inline::unicode::{is_punct_or_symbol, is_space};
 use crate::node::{LinkData, Node};
+#[doc(hidden)]
+pub use crate::prepared::GfmMask;
 use crate::span::Span;
+
+/// Whether the `stage1` block-tape pipeline is compiled into this build
+/// (used by integration tests verifying partial-GFM promotion vs the
+/// non-`stage1` `GfmMask::ALL` guard).
+#[doc(hidden)]
+pub const HAS_STAGE1: bool = cfg!(feature = "stage1");
 
 // ---------------------------------------------------------------------------
 // Core-owned non-delegable identity tokens (zero global state)
@@ -70,9 +82,18 @@ impl<'a> NativeGfmToken<'a> {
     }
 
     #[inline]
-    fn matches(self, expected_kind: u8, ext: &dyn Extension) -> bool {
-        self.kind == expected_kind
-            && std::ptr::eq(self.receiver, std::ptr::from_ref(ext).cast::<()>())
+    fn verified_bit(self, ext: &dyn Extension) -> Option<u8> {
+        if !std::ptr::eq(self.receiver, std::ptr::from_ref(ext).cast::<()>()) {
+            return None;
+        }
+        match self.kind {
+            KIND_TABLES => Some(GfmMask::TABLES.bits()),
+            KIND_STRIKETHROUGH => Some(GfmMask::STRIKETHROUGH.bits()),
+            KIND_AUTOLINK => Some(GfmMask::AUTOLINK.bits()),
+            KIND_TASKLIST => Some(GfmMask::TASKLIST.bits()),
+            KIND_TAGFILTER => Some(GfmMask::TAGFILTER.bits()),
+            _ => None,
+        }
     }
 }
 
@@ -111,24 +132,27 @@ pub fn tagfilter() -> Arc<dyn Extension> {
     Arc::new(CanonicalTagfilter(KIND_TAGFILTER))
 }
 
-#[inline]
-fn is_canonical_slot(ext: &Arc<dyn Extension>, expected_kind: u8) -> bool {
-    let ext_ref = ext.as_ref();
-    ext_ref
-        .native_gfm_token()
-        .is_some_and(|token| token.matches(expected_kind, ext_ref))
-}
-
-/// Whether `extensions` is the exact five-element canonical GFM
-/// registration sequence (`tables`, `strikethrough`, `autolink`,
-/// `tasklist`, `tagfilter`) created by this module.
-pub(crate) fn is_canonical_gfm(extensions: &[Arc<dyn Extension>]) -> bool {
-    extensions.len() == 5
-        && is_canonical_slot(&extensions[0], KIND_TABLES)
-        && is_canonical_slot(&extensions[1], KIND_STRIKETHROUGH)
-        && is_canonical_slot(&extensions[2], KIND_AUTOLINK)
-        && is_canonical_slot(&extensions[3], KIND_TASKLIST)
-        && is_canonical_slot(&extensions[4], KIND_TAGFILTER)
+/// Returns `Some(mask)` when `extensions` consists solely of `0..=5`
+/// distinct canonical GFM extensions with receiver-pointer-verified
+/// [`NativeGfmToken`]s (in any order, with zero duplicates), or `None`
+/// otherwise.
+pub(crate) fn canonical_gfm_mask(extensions: &[Arc<dyn Extension>]) -> Option<GfmMask> {
+    if extensions.is_empty() {
+        return Some(GfmMask::NONE);
+    }
+    if extensions.len() > 5 {
+        return None;
+    }
+    let mut mask = 0u8;
+    for ext in extensions {
+        let ext_ref = ext.as_ref();
+        let bit = ext_ref.native_gfm_token()?.verified_bit(ext_ref)?;
+        if (mask & bit) != 0 {
+            return None;
+        }
+        mask |= bit;
+    }
+    Some(GfmMask::from_bits(mask))
 }
 
 // ---------------------------------------------------------------------------

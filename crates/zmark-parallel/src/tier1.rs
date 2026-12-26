@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use zmark_core::extension::Options;
 use zmark_core::stage1::TileSize;
 use zmark_core::stage1::parallel_seam::{
-    EmitOutcome, EmitScratch, ParsedChunk, TapeLinkDefs, TapeShard, merge_link_defs,
+    EmitOutcome, EmitScratch, GfmMask, ParsedChunk, TapeLinkDefs, TapeShard, merge_link_defs,
     reference_budget_for,
 };
 
@@ -29,7 +29,7 @@ pub(crate) struct ShardTask {
 pub(crate) struct EmitShardsJob {
     pub(crate) input: SharedInput,
     pub(crate) options: Options,
-    pub(crate) gfm: bool,
+    pub(crate) gfm_mask: GfmMask,
     pub(crate) chunks: Vec<ParsedChunk>,
     pub(crate) link_defs: TapeLinkDefs,
     pub(crate) tasks: Vec<ShardTask>,
@@ -64,7 +64,7 @@ pub(crate) fn worker_emit_shards(
         let outcome = job.chunks[task.chunk_idx].emit_shard(
             src,
             &job.options,
-            job.gfm,
+            job.gfm_mask,
             task.shard,
             &job.link_defs,
             job.doc_ref_limit,
@@ -91,7 +91,7 @@ pub(crate) fn render_tier1(
     control: &mut PoolControl,
     input: SharedInput,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     _keep_chunks: bool,
 ) -> Result<Option<(Vec<String>, ParallelStats)>, PanicPayloads> {
     let src = input.as_str();
@@ -102,7 +102,7 @@ pub(crate) fn render_tier1(
         true,
         false,
         options.nesting_limit(),
-        gfm,
+        gfm_mask,
         TileSize::default_for_target(),
     );
     if !parsed {
@@ -111,7 +111,7 @@ pub(crate) fn render_tier1(
     }
 
     let mut link_defs = std::mem::take(&mut control.reusable_defs);
-    if !merge_link_defs(std::slice::from_ref(&chunk), &mut link_defs) {
+    if !merge_link_defs(src, std::slice::from_ref(&chunk), &mut link_defs) {
         control.reusable_defs = link_defs;
         control.return_chunk(chunk, pool.thread_count());
         return Ok(None);
@@ -127,7 +127,7 @@ pub(crate) fn render_tier1(
             let _ = chunk.emit_shard(
                 src,
                 options,
-                gfm,
+                gfm_mask,
                 sh,
                 &link_defs,
                 doc_ref_limit,
@@ -163,7 +163,7 @@ pub(crate) fn render_tier1(
         control,
         input,
         options,
-        gfm,
+        gfm_mask,
         vec![chunk],
         link_defs,
         tasks,
@@ -193,7 +193,7 @@ pub(crate) fn execute_stage3_shards(
     control: &mut PoolControl,
     input: SharedInput,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     chunks: Vec<ParsedChunk>,
     link_defs: TapeLinkDefs,
     tasks: Vec<ShardTask>,
@@ -227,7 +227,7 @@ pub(crate) fn execute_stage3_shards(
     let emit_job = Arc::new(EmitShardsJob {
         input,
         options: options.clone(),
-        gfm,
+        gfm_mask,
         chunks,
         link_defs,
         tasks,
@@ -295,7 +295,7 @@ pub(crate) fn execute_stage3_shards(
         replay_suffix_serially(
             src,
             &emit_job.options,
-            emit_job.gfm,
+            emit_job.gfm_mask,
             &emit_job.chunks,
             &emit_job.link_defs,
             &emit_job.tasks[commit_end..],
@@ -322,7 +322,7 @@ pub(crate) fn execute_stage3_shards(
 pub(crate) fn replay_suffix_serially(
     src: &str,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     chunks: &[ParsedChunk],
     link_defs: &TapeLinkDefs,
     tasks: &[ShardTask],
@@ -335,7 +335,7 @@ pub(crate) fn replay_suffix_serially(
         let outcome = chunks[task.chunk_idx].emit_shard(
             src,
             options,
-            gfm,
+            gfm_mask,
             task.shard,
             link_defs,
             *rem_budget,

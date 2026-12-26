@@ -17,17 +17,34 @@ use super::blocks::{
     reconcile_chunk_boundary,
 };
 use super::emit::emit_tape_slice;
-use super::linkdefs::{RawDefText, RawLinkDef};
-use super::tape::{OP_FRAGMENTED, OpTag, TapeScratch, TileSize};
+use super::linkdefs::{
+    PackedRawDef, RAW_DEF_DEST_IN_BUF, RAW_DEF_HAS_TITLE, RAW_DEF_TITLE_IN_BUF, push_checked_u32,
+};
+use super::tape::{
+    OP_FRAGMENTED, OpTag, TapeScratch, TileSize, recycle_string, take_recycled_string,
+};
 pub use crate::inline::ReferenceBudget;
+pub use crate::prepared::GfmMask;
 
 /// Canonical Stage-1 mode eligible for parallel execution.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage1Mode {
     /// Plain CommonMark (0 extensions, no highlighter).
     Plain,
-    /// Canonical native GFM (no custom extensions, no highlighter).
-    NativeGfm,
+    /// Canonical native GFM subset (`1..=5` distinct GFM extensions, no highlighter).
+    Gfm(GfmMask),
+}
+
+impl Stage1Mode {
+    /// Returns the runtime [`GfmMask`] corresponding to this mode (`NONE` for `Plain`).
+    #[inline]
+    #[must_use]
+    pub const fn gfm_mask(self) -> GfmMask {
+        match self {
+            Self::Plain => GfmMask::NONE,
+            Self::Gfm(mask) => mask,
+        }
+    }
 }
 
 /// Checks whether `options` is eligible for parallel Stage-1 execution.
@@ -40,14 +57,18 @@ pub fn stage1_mode(options: &Options) -> Option<Stage1Mode> {
     if options.code_highlighter().is_some() || options.uses_reference_code_span_memo() {
         return None;
     }
-    if options.is_empty() {
+    let mask = options.prepared().gfm_mask?;
+    if mask.is_empty() {
         return Some(Stage1Mode::Plain);
     }
     #[cfg(feature = "native-gfm")]
-    if options.prepared().native_gfm {
-        return Some(Stage1Mode::NativeGfm);
+    {
+        Some(Stage1Mode::Gfm(mask))
     }
-    None
+    #[cfg(not(feature = "native-gfm"))]
+    {
+        None
+    }
 }
 
 /// Computes the exact document reference-expansion budget for a document of
@@ -124,6 +145,7 @@ const DEF_TITLE_OWNED: u8 = 1 << 2;
 pub struct TapeLinkDefs {
     map: HashMap<String, IndexedLinkDef>,
     owned_pool: String,
+    recycled_keys: Vec<String>,
 }
 
 impl TapeLinkDefs {
@@ -133,9 +155,15 @@ impl TapeLinkDefs {
         Self::default()
     }
 
-    /// Clears all entries while retaining backing capacities.
+    /// Clears all entries while retaining backing capacities and recycling
+    /// key `String` allocations into `recycled_keys` (bounded).
     pub fn clear(&mut self) {
-        self.map.clear();
+        if !self.map.is_empty() {
+            let pool = &mut self.recycled_keys;
+            for (key, _) in self.map.drain() {
+                recycle_string(pool, key);
+            }
+        }
         self.owned_pool.clear();
     }
 
@@ -189,47 +217,45 @@ impl TapeLinkDefs {
         Some((dest, title))
     }
 
-    /// Inserts one surviving [`RawLinkDef`] with CommonMark §4.7 first-wins
-    /// semantics. Returns `false` if `owned_pool` would overflow `u32::MAX`.
-    fn insert_first_wins(&mut self, raw: &RawLinkDef) -> bool {
-        if self.map.contains_key(raw.key.as_str()) {
+    /// Inserts one surviving [`PackedRawDef`] with CommonMark §4.7 first-wins
+    /// semantics, checking `!map.contains_key(key_str)` BEFORE recycling or
+    /// allocating a key `String`. Returns `false` if `owned_pool` would
+    /// overflow `u32::MAX`.
+    fn insert_first_wins(&mut self, raw: &PackedRawDef, src: &str, chunk_buf: &str) -> bool {
+        let key_str = raw.key_str(src, chunk_buf);
+        if self.map.contains_key(key_str) {
             return true;
         }
-        let (dest_start, dest_end, mut flags) = match &raw.dest {
-            RawDefText::Src(s, e) => (*s, *e, 0u8),
-            RawDefText::Owned(text) => {
-                let start = self.owned_pool.len();
-                let Some(end) = start.checked_add(text.len()) else {
+        let mut flags = 0u8;
+        let (dest_start, dest_end) = if (raw.flags & RAW_DEF_DEST_IN_BUF) != 0 {
+            flags |= DEF_DEST_OWNED;
+            let text = &chunk_buf[raw.dest_start as usize..raw.dest_end as usize];
+            let Some(range) = push_checked_u32(&mut self.owned_pool, text) else {
+                return false;
+            };
+            range
+        } else {
+            (raw.dest_start, raw.dest_end)
+        };
+        let (title_start, title_end) = if (raw.flags & RAW_DEF_HAS_TITLE) != 0 {
+            flags |= DEF_HAS_TITLE;
+            if (raw.flags & RAW_DEF_TITLE_IN_BUF) != 0 {
+                flags |= DEF_TITLE_OWNED;
+                let text = &chunk_buf[raw.title_start as usize..raw.title_end as usize];
+                let Some(range) = push_checked_u32(&mut self.owned_pool, text) else {
                     return false;
                 };
-                if end > u32::MAX as usize {
-                    return false;
-                }
-                self.owned_pool.push_str(text);
-                (start as u32, end as u32, DEF_DEST_OWNED)
+                range
+            } else {
+                (raw.title_start, raw.title_end)
             }
+        } else {
+            (u32::MAX, 0)
         };
-        let (title_start, title_end) = match &raw.title {
-            None => (u32::MAX, 0),
-            Some(RawDefText::Src(s, e)) => {
-                flags |= DEF_HAS_TITLE;
-                (*s, *e)
-            }
-            Some(RawDefText::Owned(text)) => {
-                flags |= DEF_HAS_TITLE | DEF_TITLE_OWNED;
-                let start = self.owned_pool.len();
-                let Some(end) = start.checked_add(text.len()) else {
-                    return false;
-                };
-                if end > u32::MAX as usize {
-                    return false;
-                }
-                self.owned_pool.push_str(text);
-                (start as u32, end as u32)
-            }
-        };
+        let mut key = take_recycled_string(&mut self.recycled_keys);
+        key.push_str(key_str);
         self.map.insert(
-            raw.key.clone(),
+            key,
             IndexedLinkDef {
                 dest_start,
                 dest_end,
@@ -244,14 +270,16 @@ impl TapeLinkDefs {
 
 /// Reusable, opaque Stage-1/2 chunk container (`'static + Send + Sync`)
 /// holding the POD block tape, live pre-EOF exit state, strict-root
-/// sync points, and duplicate-preserving link-definition occurrence log.
+/// sync points, and duplicate-preserving POD link-definition occurrence log
+/// with its chunk-local text buffer.
 #[derive(Default)]
 pub struct ParsedChunk {
     scratch: TapeScratch,
     exit: ChunkExitState,
     range: Range<usize>,
     sync_points: Vec<RootSyncPoint>,
-    local_defs: Vec<RawLinkDef>,
+    local_defs: Vec<PackedRawDef>,
+    def_text_buf: String,
     valid_op_start: usize,
     valid_def_start: usize,
 }
@@ -270,6 +298,7 @@ impl ParsedChunk {
         self.range = 0..0;
         self.sync_points.clear();
         self.local_defs.clear();
+        self.def_text_buf.clear();
         self.valid_op_start = 0;
         self.valid_def_start = 0;
     }
@@ -305,7 +334,7 @@ impl ParsedChunk {
         strip_bom: bool,
         speculative: bool,
         max_nesting: Option<usize>,
-        gfm: bool,
+        gfm_mask: GfmMask,
         tile_size: TileSize,
     ) -> bool {
         self.range = range.clone();
@@ -317,10 +346,11 @@ impl ParsedChunk {
             strip_bom,
             speculative,
             max_nesting,
-            gfm,
+            gfm_mask,
             tile_size,
             &mut self.scratch,
             &mut self.local_defs,
+            &mut self.def_text_buf,
             &mut self.sync_points,
         ) else {
             return false;
@@ -334,16 +364,17 @@ impl ParsedChunk {
         &mut self,
         src: &str,
         max_nesting: Option<usize>,
-        gfm: bool,
+        gfm_mask: GfmMask,
         tile_size: TileSize,
     ) -> bool {
         finish_chunk_open_frames(
             src,
             max_nesting,
-            gfm,
+            gfm_mask,
             tile_size,
             &mut self.scratch,
             &mut self.local_defs,
+            &mut self.def_text_buf,
             &mut self.exit,
         )
     }
@@ -463,7 +494,7 @@ impl ParsedChunk {
         &self,
         src: &str,
         options: &Options,
-        gfm: bool,
+        gfm_mask: GfmMask,
         shard: TapeShard,
         link_defs: &TapeLinkDefs,
         exact_budget: usize,
@@ -474,7 +505,7 @@ impl ParsedChunk {
         emit_tape_slice(
             src,
             options,
-            gfm,
+            gfm_mask,
             &self.scratch,
             shard.op_start..shard.op_end,
             link_defs,
@@ -498,20 +529,21 @@ pub fn reconcile_boundary(
     prev: &mut ParsedChunk,
     next: &mut ParsedChunk,
     max_nesting: Option<usize>,
-    gfm: bool,
+    gfm_mask: GfmMask,
     tile_size: TileSize,
 ) -> BoundaryResult {
     reconcile_chunk_boundary(
         src,
         &mut prev.scratch,
         &mut prev.local_defs,
+        &mut prev.def_text_buf,
         &mut prev.exit,
         next.range.clone(),
         &next.sync_points,
         &mut next.valid_op_start,
         &mut next.valid_def_start,
         max_nesting,
-        gfm,
+        gfm_mask,
         tile_size,
     )
 }
@@ -521,17 +553,308 @@ pub fn reconcile_boundary(
 ///
 /// Returns `false` if `out_defs.owned_pool` would overflow `u32::MAX`.
 #[must_use]
-pub fn merge_link_defs(chunks: &[ParsedChunk], out_defs: &mut TapeLinkDefs) -> bool {
+pub fn merge_link_defs(src: &str, chunks: &[ParsedChunk], out_defs: &mut TapeLinkDefs) -> bool {
     out_defs.clear();
     for chunk in chunks {
         if chunk.valid_def_start >= chunk.local_defs.len() {
             continue;
         }
+        let chunk_buf = chunk.def_text_buf.as_str();
         for raw in &chunk.local_defs[chunk.valid_def_start..] {
-            if !out_defs.insert_first_wins(raw) {
+            if !out_defs.insert_first_wins(raw, src, chunk_buf) {
                 return false;
             }
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+
+    use super::{
+        BoundaryOutcome, GfmMask, ParsedChunk, TapeLinkDefs, TileSize, merge_link_defs,
+        reconcile_boundary,
+    };
+    use crate::stage1::linkdefs::{
+        PackedRawDef, RAW_DEF_DEST_IN_BUF, RAW_DEF_HAS_TITLE, RAW_DEF_KEY_IN_BUF,
+        RAW_DEF_TITLE_IN_BUF,
+    };
+
+    #[test]
+    fn packed_raw_def_duplicates_and_decoded_payloads_across_chunks() {
+        let part0 = "[Dup]: /first&amp;one \"First \\\"Title\\\"\"\n[Only0]: /zero\n\n";
+        let part1 = "[dup]: /second \"Ignored\"\n[Esc1]: /two&lt;3 \"T&amp;1\"\n";
+        let src = format!("{part0}{part1}");
+        let cut = part0.len();
+
+        let mut c0 = ParsedChunk::new();
+        let mut c1 = ParsedChunk::new();
+        assert!(c0.parse(
+            &src,
+            0..cut,
+            true,
+            true,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+        assert!(c1.parse(
+            &src,
+            cut..src.len(),
+            false,
+            true,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+        let res = reconcile_boundary(
+            &src,
+            &mut c0,
+            &mut c1,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K,
+        );
+        assert_eq!(res.outcome, BoundaryOutcome::Valid);
+        assert!(c1.finish(&src, None, GfmMask::NONE, TileSize::Tile4K));
+
+        // Both chunks retain decoded/normalized payloads in their own `def_text_buf`.
+        assert!(!c0.def_text_buf.is_empty());
+        assert!(!c1.def_text_buf.is_empty());
+        assert_eq!(c0.local_defs.len(), 2);
+        assert_eq!(c1.local_defs.len(), 2);
+
+        let mut defs = TapeLinkDefs::new();
+        assert!(merge_link_defs(&src, &[c0, c1], &mut defs));
+
+        // First-wins across chunks: `dup` resolves to chunk 0's entity-decoded payload.
+        let (dest, title) = defs.get_cow("dup", &src).expect("dup present");
+        assert_eq!(dest.as_ref(), "/first&one");
+        assert_eq!(title.as_deref(), Some("First \"Title\""));
+        assert_eq!(
+            defs.get_cost("dup"),
+            Some("/first&one".len() + "First \"Title\"".len())
+        );
+
+        // Borrowed clean dest stays zero-copy `Cow::Borrowed`.
+        let (dest0, title0) = defs.get_cow("only0", &src).expect("only0 present");
+        assert!(matches!(dest0, Cow::Borrowed("/zero")));
+        assert!(title0.is_none());
+
+        // Chunk 1's own entity-decoded def resolves cleanly from `c1.def_text_buf`.
+        let (dest1, title1) = defs.get_cow("esc1", &src).expect("esc1 present");
+        assert_eq!(dest1.as_ref(), "/two<3");
+        assert_eq!(title1.as_deref(), Some("T&1"));
+    }
+
+    #[test]
+    fn boundary_repair_overwrites_speculative_defs_while_preserving_surviving_next_buf() {
+        // Chunk 0 leaves a BlockQuote + Paragraph open.
+        // In Chunk 1's speculative parse:
+        //   - `[Fake]` dissolves as a def (`c1.local_defs[0]`)
+        //   - `>\n> [Repaired]` dissolves as a def (`c1.local_defs[1]`)
+        //   - `[Real]` dissolves after a strict-root sync point (`c1.local_defs[2]` in `c1.def_text_buf`)
+        // During boundary reconciliation, `c0` continues its paragraph lazily over `[Fake]`
+        // (eliminating `[Fake]`), parses `[Repaired]` into `c0.local_defs` + `c0.def_text_buf`,
+        // and syncs at `[Real]` so `c1.local_defs[c1.valid_def_start..]` preserves `[Real]`
+        // referencing `c1.def_text_buf`.
+        let part0 = "> first line\n";
+        let part1 = "[Fake]: /bad&amp;1 \"Bad\"\n>\n> [Repaired]: /rep&amp;0 \"Rep\"\n\n[Real]: /good&amp;2 \"Title &amp; 2\"\n\nend\n";
+        let src = format!("{part0}{part1}");
+        let cut = part0.len();
+
+        let mut c0 = ParsedChunk::new();
+        let mut c1 = ParsedChunk::new();
+        assert!(c0.parse(
+            &src,
+            0..cut,
+            true,
+            true,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+        assert!(c1.parse(
+            &src,
+            cut..src.len(),
+            false,
+            true,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+
+        // Speculative chunk 1 saw `[Fake]`, `[Repaired]`, and `[Real]`.
+        assert_eq!(c1.local_defs.len(), 3);
+        let res = reconcile_boundary(
+            &src,
+            &mut c0,
+            &mut c1,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K,
+        );
+        assert_eq!(res.outcome, BoundaryOutcome::Synced);
+        assert!(res.repaired_bytes > 0);
+        assert_eq!(
+            c0.local_defs.len(),
+            1,
+            "repaired [Repaired] must append to prev.local_defs"
+        );
+        assert!(
+            !c0.def_text_buf.is_empty(),
+            "repaired [Repaired] payload must live in prev.def_text_buf"
+        );
+        assert_eq!(
+            c1.valid_def_start, 2,
+            "speculative [Fake] and [Repaired] must be trimmed from next"
+        );
+        assert!(c1.finish(&src, None, GfmMask::NONE, TileSize::Tile4K));
+
+        let mut defs = TapeLinkDefs::new();
+        assert!(merge_link_defs(&src, &[c0, c1], &mut defs));
+
+        // `[Fake]` was a lazy paragraph continuation and MUST NOT exist.
+        assert!(defs.get_cow("fake", &src).is_none());
+        // `[Repaired]` was parsed during repair into `c0.def_text_buf`.
+        let (rep_dest, rep_title) = defs.get_cow("repaired", &src).expect("repaired present");
+        assert_eq!(rep_dest.as_ref(), "/rep&0");
+        assert_eq!(rep_title.as_deref(), Some("Rep"));
+        // `[Real]` survived in `c1.local_defs[c1.valid_def_start..]` referencing `c1.def_text_buf`.
+        let (real_dest, real_title) = defs.get_cow("real", &src).expect("real present");
+        assert_eq!(real_dest.as_ref(), "/good&2");
+        assert_eq!(real_title.as_deref(), Some("Title & 2"));
+    }
+
+    #[test]
+    fn tape_link_defs_recycles_keys_across_calls_without_allocating_for_duplicates() {
+        let src1 = "[alpha]: /a\n[alpha]: /a2\n[beta]: /b\n[beta]: /b2\n[gamma]: /c\n";
+        let src2 = "[delta]: /d\n[delta]: /d2\n[epsilon]: /e\n";
+
+        let mut chunk = ParsedChunk::new();
+        let mut defs = TapeLinkDefs::new();
+
+        assert!(chunk.parse(
+            src1,
+            0..src1.len(),
+            true,
+            false,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+        assert!(merge_link_defs(
+            src1,
+            std::slice::from_ref(&chunk),
+            &mut defs
+        ));
+        assert_eq!(defs.map.len(), 3);
+        assert_eq!(defs.recycled_keys.len(), 0);
+
+        // Clearing recycles the 3 unique key Strings.
+        defs.clear();
+        assert!(defs.map.is_empty());
+        assert_eq!(defs.recycled_keys.len(), 3);
+        let cap_ptrs: Vec<usize> = defs
+            .recycled_keys
+            .iter()
+            .map(|s| s.as_ptr() as usize)
+            .collect();
+
+        // Merging `src2` (2 unique keys + 1 duplicate) consumes ONLY 2 recycled keys,
+        // leaving 1 in the pool (duplicate `[delta]` did not pop from `recycled_keys`).
+        assert!(chunk.parse(
+            src2,
+            0..src2.len(),
+            true,
+            false,
+            None,
+            GfmMask::NONE,
+            TileSize::Tile4K
+        ));
+        assert!(merge_link_defs(
+            src2,
+            std::slice::from_ref(&chunk),
+            &mut defs
+        ));
+        assert_eq!(defs.map.len(), 2);
+        assert_eq!(
+            defs.recycled_keys.len(),
+            1,
+            "duplicate def must not consume a recycled key String"
+        );
+        // Reused allocations came from `recycled_keys`.
+        for key in defs.map.keys() {
+            assert!(cap_ptrs.contains(&(key.as_ptr() as usize)));
+        }
+    }
+
+    #[test]
+    fn packed_raw_def_edge_cases_and_empty_dest_title_work() {
+        let mut defs = TapeLinkDefs::new();
+        let src = "key/dest";
+        let buf = "kdesttitle";
+        // Synthesize a `PackedRawDef` with all flags set referencing `buf`.
+        let raw = PackedRawDef {
+            key_start: 0,
+            key_end: 1,
+            dest_start: 1,
+            dest_end: 5,
+            title_start: 5,
+            title_end: 10,
+            flags: RAW_DEF_KEY_IN_BUF
+                | RAW_DEF_DEST_IN_BUF
+                | RAW_DEF_HAS_TITLE
+                | RAW_DEF_TITLE_IN_BUF,
+        };
+        assert!(defs.insert_first_wins(&raw, src, buf));
+        let (dest, title) = defs.get_cow("k", src).expect("inserted");
+        assert_eq!(dest.as_ref(), "dest");
+        assert_eq!(title.as_deref(), Some("title"));
+        // Duplicate key ignores later payload even if it has different offsets.
+        let dup = PackedRawDef {
+            dest_start: 0,
+            dest_end: 0,
+            title_start: u32::MAX,
+            title_end: 0,
+            flags: RAW_DEF_KEY_IN_BUF,
+            ..raw
+        };
+        assert!(defs.insert_first_wins(&dup, src, buf));
+        let (dest2, title2) = defs.get_cow("k", src).expect("first wins");
+        assert_eq!(dest2.as_ref(), "dest");
+        assert_eq!(title2.as_deref(), Some("title"));
+
+        // First insertion with empty destination "" and explicitly present empty title Some("").
+        let empty_both = PackedRawDef {
+            key_start: 0,
+            key_end: 3,
+            dest_start: 0,
+            dest_end: 0,
+            title_start: 0,
+            title_end: 0,
+            flags: RAW_DEF_HAS_TITLE,
+        };
+        assert!(defs.insert_first_wins(&empty_both, src, buf));
+        let (dest3, title3) = defs.get_cow("key", src).expect("empty dest+title inserted");
+        assert_eq!(dest3.as_ref(), "");
+        assert_eq!(title3.as_deref(), Some(""));
+
+        // First insertion with empty destination "" and absent title None.
+        let empty_no_title = PackedRawDef {
+            key_start: 4,
+            key_end: 8,
+            dest_start: 0,
+            dest_end: 0,
+            title_start: 0,
+            title_end: 0,
+            flags: 0,
+        };
+        assert!(defs.insert_first_wins(&empty_no_title, src, buf));
+        let (dest4, title4) = defs.get_cow("dest", src).expect("empty dest without title");
+        assert_eq!(dest4.as_ref(), "");
+        assert_eq!(title4.as_deref(), None);
+    }
 }

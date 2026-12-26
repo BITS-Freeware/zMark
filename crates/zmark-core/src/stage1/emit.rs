@@ -19,6 +19,7 @@ use crate::basic_html::{RAW_HTML_OMITTED, escape_href_into, escape_html_into, is
 use crate::extension::{CodeHighlighter, Options, RawHtml};
 use crate::inline::{InlineSession, InlineSink, ReferenceBudget};
 use crate::node::LinkDef;
+use crate::prepared::GfmMask;
 
 use super::parallel_seam::{EmitOutcome, EmitScratch, TapeLinkDefs};
 
@@ -182,12 +183,12 @@ fn has_gfm_bigram_simple(bytes: &[u8]) -> bool {
 /// `out` without initializing `InlineSession`:
 /// - `` `code` `` (single backtick, single line, zero-alloc space strip)
 /// - `*em*` or `**strong**` (ASCII alphanumeric endpoints, clean interior)
-/// - `~~strike~~` when `GFM == true`
+/// - `~~strike~~` when `inline_gfm.contains(GfmMask::STRIKETHROUGH)`
 /// - `[label](url)` (clean label, simple ASCII URL, exact URL safety policy)
 ///
 /// Falls back (`false`) on any ambiguous or multi-construct input.
 #[inline]
-fn try_emit_simple_leaf<const GFM: bool>(text: &str, out: &mut String) -> bool {
+fn try_emit_simple_leaf(text: &str, inline_gfm: GfmMask, out: &mut String) -> bool {
     let raw = text.as_bytes();
     let len = if raw.last().is_some_and(|&b| b > b' ') {
         raw.len()
@@ -200,6 +201,8 @@ fn try_emit_simple_leaf<const GFM: bool>(text: &str, out: &mut String) -> bool {
     if len < 3 {
         return false;
     }
+    let has_strike = inline_gfm.contains(GfmMask::STRIKETHROUGH);
+    let has_autolink = inline_gfm.contains(GfmMask::AUTOLINK);
     let bytes = &raw[..len];
     match bytes[0] {
         // Single backtick code span: `` `...` `` with no interior backtick or
@@ -257,15 +260,17 @@ fn try_emit_simple_leaf<const GFM: bool>(text: &str, out: &mut String) -> bool {
             for &b in inner {
                 flags |= SIMPLE_CLASS[usize::from(b)];
             }
-            let bad = if GFM {
-                BIT_CM_STOP | BIT_GFM_TILDE | BIT_GFM_AT
-            } else {
-                BIT_CM_STOP
-            };
+            let mut bad = BIT_CM_STOP;
+            if has_strike {
+                bad |= BIT_GFM_TILDE;
+            }
+            if has_autolink {
+                bad |= BIT_GFM_AT;
+            }
             if (flags & bad) != 0 {
                 return false;
             }
-            if GFM && (flags & BIT_GFM_BIGRAM) != 0 && has_gfm_bigram_simple(inner) {
+            if has_autolink && (flags & BIT_GFM_BIGRAM) != 0 && has_gfm_bigram_simple(inner) {
                 return false;
             }
             if (flags & BIT_USCORE) != 0 && !all_underscores_intraword(inner) {
@@ -289,8 +294,8 @@ fn try_emit_simple_leaf<const GFM: bool>(text: &str, out: &mut String) -> bool {
             }
             true
         }
-        // Single `~~strike~~` (GFM only).
-        b'~' if GFM
+        // Single `~~strike~~` (`STRIKETHROUGH` only).
+        b'~' if has_strike
             && len >= 5
             && bytes[1] == b'~'
             && bytes[len - 2] == b'~'
@@ -304,10 +309,15 @@ fn try_emit_simple_leaf<const GFM: bool>(text: &str, out: &mut String) -> bool {
             for &b in inner {
                 flags |= SIMPLE_CLASS[usize::from(b)];
             }
-            if (flags & (BIT_CM_STOP | BIT_GFM_TILDE | BIT_GFM_AT)) != 0 {
+            let bad = if has_autolink {
+                BIT_CM_STOP | BIT_GFM_TILDE | BIT_GFM_AT
+            } else {
+                BIT_CM_STOP | BIT_GFM_TILDE
+            };
+            if (flags & bad) != 0 {
                 return false;
             }
-            if (flags & BIT_GFM_BIGRAM) != 0 && has_gfm_bigram_simple(inner) {
+            if has_autolink && (flags & BIT_GFM_BIGRAM) != 0 && has_gfm_bigram_simple(inner) {
                 return false;
             }
             if (flags & BIT_USCORE) != 0 && !all_underscores_intraword(inner) {
@@ -324,9 +334,9 @@ fn try_emit_simple_leaf<const GFM: bool>(text: &str, out: &mut String) -> bool {
             true
         }
         // Single simple inline link `[label](url)` (GFM autolinks are disabled
-        // inside links; only `~` in label matters under GFM).
+        // inside links; only `~` in label matters when `STRIKETHROUGH` is active).
         b'[' if len >= 4 && bytes[len - 1] == b')' => {
-            let stop_mask = if GFM {
+            let stop_mask = if has_strike {
                 BIT_CM_STOP | BIT_GFM_TILDE
             } else {
                 BIT_CM_STOP
@@ -453,7 +463,7 @@ enum EmitLinkDefs<'a, 'd> {
 pub(crate) fn emit_tape<'a>(
     src: &'a str,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     scratch: &mut TapeScratch,
     link_defs: &HashMap<String, LinkDef<'a>>,
     inline: &mut InlineSession,
@@ -470,18 +480,14 @@ pub(crate) fn emit_tape<'a>(
     inline.begin_parse(src.len());
     inline.reference_memo = false;
 
-    let highlighter: Option<&Arc<dyn CodeHighlighter>> = if gfm {
-        None
-    } else {
-        options.code_highlighter()
-    };
+    let highlighter: Option<&Arc<dyn CodeHighlighter>> = options.code_highlighter();
 
     let mut info_buf = std::mem::take(&mut scratch.info_buf);
     let mut tight_overflow = std::mem::take(&mut scratch.tight_overflow);
     emit_ops_core(
         src,
         options,
-        gfm,
+        gfm_mask,
         scratch,
         0..scratch.tape.len(),
         EmitLinkDefs::Map(link_defs),
@@ -509,7 +515,7 @@ pub(crate) fn emit_tape<'a>(
 pub(crate) fn emit_tape_slice(
     src: &str,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     scratch: &TapeScratch,
     op_range: Range<usize>,
     link_defs: &TapeLinkDefs,
@@ -530,7 +536,7 @@ pub(crate) fn emit_tape_slice(
     emit_ops_core(
         src,
         options,
-        gfm,
+        gfm_mask,
         scratch,
         op_range,
         EmitLinkDefs::Tape(link_defs),
@@ -553,7 +559,7 @@ pub(crate) fn emit_tape_slice(
 fn emit_ops_core<'a>(
     src: &'a str,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     scratch: &TapeScratch,
     op_range: Range<usize>,
     link_defs: EmitLinkDefs<'a, '_>,
@@ -589,7 +595,7 @@ fn emit_ops_core<'a>(
         out,
         raw_html,
         #[cfg(feature = "native-gfm")]
-        gfm,
+        tagfilter: gfm_mask.contains(GfmMask::TAGFILTER),
     };
 
     for &op in tape {
@@ -669,7 +675,7 @@ fn emit_ops_core<'a>(
                     line_slices,
                     rebuilt_bits,
                     rebuilt_buf,
-                    gfm,
+                    gfm_mask,
                     &link_defs,
                     inline,
                     join,
@@ -695,7 +701,7 @@ fn emit_ops_core<'a>(
                     line_slices,
                     rebuilt_bits,
                     rebuilt_buf,
-                    gfm,
+                    gfm_mask,
                     &link_defs,
                     inline,
                     join,
@@ -810,7 +816,7 @@ fn emit_ops_core<'a>(
                                 let line_str =
                                     resolve_slice(src, line_slices, rebuilt_bits, rebuilt_buf, idx);
                                 #[cfg(feature = "native-gfm")]
-                                if gfm {
+                                if gfm_mask.contains(GfmMask::TAGFILTER) {
                                     join.clear();
                                     for j in start..start + count {
                                         join.push_str(resolve_slice(
@@ -855,6 +861,7 @@ fn emit_ops_core<'a>(
                             src,
                             tables,
                             tables.cells[head_start + col],
+                            gfm_mask,
                             &link_defs,
                             inline,
                             external_budget,
@@ -886,6 +893,7 @@ fn emit_ops_core<'a>(
                                 src,
                                 tables,
                                 tables.cells[cell_start + col],
+                                gfm_mask,
                                 &link_defs,
                                 inline,
                                 external_budget,
@@ -918,22 +926,25 @@ fn emit_ops_core<'a>(
 
 #[cfg(feature = "native-gfm")]
 #[inline(always)]
+#[allow(clippy::too_many_arguments)]
 fn emit_table_cell<'a>(
     src: &'a str,
     tables: &super::tape::TapeTables,
     cell: super::tape::TapeTableCell,
+    gfm_mask: GfmMask,
     link_defs: &EmitLinkDefs<'a, '_>,
     inline: &mut InlineSession,
     external_budget: Option<&dyn ReferenceBudget>,
     sink: &mut TapeSink<'_>,
 ) {
     let text = tables.cell_str(src, cell);
+    let inline_gfm = gfm_mask.intersection(GfmMask::INLINE_ANY);
     if (cell.flags & CELL_CLEAN) != 0 {
         sink.out.push_str(text);
     } else if (cell.flags & CELL_HTML_ESC_ONLY) != 0 {
         escape_html_into(sink.out, text);
-    } else if (cell.flags & CELL_NO_GFM_INLINE) != 0 {
-        if !try_emit_simple_leaf::<false>(text, sink.out) {
+    } else if inline_gfm.is_empty() || (cell.flags & CELL_NO_GFM_INLINE) != 0 {
+        if !try_emit_simple_leaf(text, GfmMask::NONE, sink.out) {
             match link_defs {
                 EmitLinkDefs::Map(map) => crate::inline::render_inlines(
                     inline,
@@ -955,16 +966,17 @@ fn emit_table_cell<'a>(
                 ),
             }
         }
-    } else if !try_emit_simple_leaf::<true>(text, sink.out) {
+    } else if !try_emit_simple_leaf(text, inline_gfm, sink.out) {
         match link_defs {
             EmitLinkDefs::Map(map) => {
-                crate::inline::render_inlines_native_gfm(inline, text, map, sink);
+                crate::inline::render_inlines_native_gfm(inline, text, map, inline_gfm, sink);
             }
             EmitLinkDefs::Tape(defs) => crate::inline::render_inlines_native_gfm_with_tape_defs(
                 inline,
                 text,
                 defs,
                 src,
+                inline_gfm,
                 external_budget,
                 sink,
             ),
@@ -980,7 +992,7 @@ fn emit_leaf_content<'a>(
     line_slices: &[super::tape::LineSlice],
     rebuilt_bits: &[u64],
     rebuilt_buf: &str,
-    gfm: bool,
+    gfm_mask: GfmMask,
     link_defs: &EmitLinkDefs<'a, '_>,
     inline: &mut InlineSession,
     join: &mut String,
@@ -1049,28 +1061,34 @@ fn emit_leaf_content<'a>(
     };
 
     #[cfg(feature = "native-gfm")]
-    if gfm && (op.flags & LEAF_NO_GFM_INLINE) == 0 {
-        if !try_emit_simple_leaf::<true>(text, sink.out) {
-            match link_defs {
-                EmitLinkDefs::Map(map) => {
-                    crate::inline::render_inlines_native_gfm(inline, text, map, sink);
-                }
-                EmitLinkDefs::Tape(defs) => {
-                    crate::inline::render_inlines_native_gfm_with_tape_defs(
-                        inline,
-                        text,
-                        defs,
-                        src,
-                        external_budget,
-                        sink,
-                    )
+    {
+        let inline_gfm = gfm_mask.intersection(GfmMask::INLINE_ANY);
+        if !inline_gfm.is_empty() && (op.flags & LEAF_NO_GFM_INLINE) == 0 {
+            if !try_emit_simple_leaf(text, inline_gfm, sink.out) {
+                match link_defs {
+                    EmitLinkDefs::Map(map) => {
+                        crate::inline::render_inlines_native_gfm(
+                            inline, text, map, inline_gfm, sink,
+                        );
+                    }
+                    EmitLinkDefs::Tape(defs) => {
+                        crate::inline::render_inlines_native_gfm_with_tape_defs(
+                            inline,
+                            text,
+                            defs,
+                            src,
+                            inline_gfm,
+                            external_budget,
+                            sink,
+                        )
+                    }
                 }
             }
+            return;
         }
-        return;
     }
-    let _ = gfm;
-    if !try_emit_simple_leaf::<false>(text, sink.out) {
+    let _ = gfm_mask;
+    if !try_emit_simple_leaf(text, GfmMask::NONE, sink.out) {
         match link_defs {
             EmitLinkDefs::Map(map) => crate::inline::render_inlines(
                 inline,
@@ -1197,7 +1215,7 @@ struct TapeSink<'o> {
     out: &'o mut String,
     raw_html: RawHtml,
     #[cfg(feature = "native-gfm")]
-    gfm: bool,
+    tagfilter: bool,
 }
 
 impl TapeSink<'_> {
@@ -1215,7 +1233,7 @@ impl TapeSink<'_> {
             }
         }
         #[cfg(feature = "native-gfm")]
-        if self.gfm {
+        if self.tagfilter {
             let bytes = literal.as_bytes();
             let mut start = 0usize;
             while start < bytes.len() {

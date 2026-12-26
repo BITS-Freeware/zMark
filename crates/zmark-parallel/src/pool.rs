@@ -14,7 +14,7 @@ use zmark_core::Session;
 use zmark_core::extension::Options;
 use zmark_core::parser::{InputTooLarge, check_input};
 use zmark_core::stage1::parallel_seam::{
-    EmitOutcome, EmitScratch, ParsedChunk, Stage1Mode, TapeLinkDefs, stage1_mode,
+    EmitOutcome, EmitScratch, ParsedChunk, TapeLinkDefs, stage1_mode,
 };
 
 use crate::batch;
@@ -664,14 +664,22 @@ impl ParallelPool {
         if !self.is_healthy_parallel() || src.len() < self.config.tier1_threshold() {
             return Self::run_serial_unlocked(src, options, 0);
         }
-        let gfm = matches!(mode, Stage1Mode::NativeGfm);
+        let gfm_mask = mode.gfm_mask();
         let outcome = {
             let mut control = self.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
             let shared_input = control.stage_input(src);
             if src.len() >= self.config.tier2_threshold() {
-                tier2::render_tier2(self, &mut control, shared_input, options, gfm, None, false)
+                tier2::render_tier2(
+                    self,
+                    &mut control,
+                    shared_input,
+                    options,
+                    gfm_mask,
+                    None,
+                    false,
+                )
             } else {
-                tier1::render_tier1(self, &mut control, shared_input, options, gfm, false)
+                tier1::render_tier1(self, &mut control, shared_input, options, gfm_mask, false)
             }
         };
         match outcome {
@@ -704,14 +712,22 @@ impl ParallelPool {
         if !self.is_healthy_parallel() || src.len() < self.config.tier1_threshold() {
             return Ok(Self::run_serial_unlocked(&src, options, 0)?.0);
         }
-        let gfm = matches!(mode, Stage1Mode::NativeGfm);
+        let gfm_mask = mode.gfm_mask();
         let outcome = {
             let mut control = self.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
             let shared_input = SharedInput::SharedStr(Arc::clone(&src));
             if src.len() >= self.config.tier2_threshold() {
-                tier2::render_tier2(self, &mut control, shared_input, options, gfm, None, false)
+                tier2::render_tier2(
+                    self,
+                    &mut control,
+                    shared_input,
+                    options,
+                    gfm_mask,
+                    None,
+                    false,
+                )
             } else {
-                tier1::render_tier1(self, &mut control, shared_input, options, gfm, false)
+                tier1::render_tier1(self, &mut control, shared_input, options, gfm_mask, false)
             }
         };
         match outcome {
@@ -759,14 +775,22 @@ impl ParallelPool {
             let (html, stats) = Self::run_serial_unlocked(src, options, 0)?;
             return Ok((vec![html], stats));
         }
-        let gfm = matches!(mode, Stage1Mode::NativeGfm);
+        let gfm_mask = mode.gfm_mask();
         let outcome = {
             let mut control = self.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
             let shared_input = control.stage_input(src);
             if src.len() >= self.config.tier2_threshold() {
-                tier2::render_tier2(self, &mut control, shared_input, options, gfm, None, true)
+                tier2::render_tier2(
+                    self,
+                    &mut control,
+                    shared_input,
+                    options,
+                    gfm_mask,
+                    None,
+                    true,
+                )
             } else {
-                tier1::render_tier1(self, &mut control, shared_input, options, gfm, true)
+                tier1::render_tier1(self, &mut control, shared_input, options, gfm_mask, true)
             }
         };
         match outcome {
@@ -838,7 +862,7 @@ impl ParallelPool {
         if !self.is_healthy_parallel() {
             return Self::run_serial_unlocked(src, options, 0);
         }
-        let gfm = matches!(mode, Stage1Mode::NativeGfm);
+        let gfm_mask = mode.gfm_mask();
         let outcome = {
             let mut control = self.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
             let shared_input = control.stage_input(src);
@@ -847,7 +871,7 @@ impl ParallelPool {
                 &mut control,
                 shared_input,
                 options,
-                gfm,
+                gfm_mask,
                 Some(cuts),
                 false,
             )

@@ -17,6 +17,7 @@ mod tile;
 
 use crate::extension::Options;
 use crate::inline::InlineSession;
+use crate::prepared::GfmMask;
 
 pub(crate) use tape::TapeScratch;
 #[doc(hidden)]
@@ -32,15 +33,18 @@ pub use tape::TileSize;
 pub(crate) fn to_html_tape(
     src: &str,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     tile_size: TileSize,
     scratch: &mut TapeScratch,
     inline: &mut InlineSession,
     join: &mut String,
     out: &mut String,
 ) -> Option<()> {
-    let link_defs = blocks::parse_to_tape(src, options.nesting_limit(), gfm, tile_size, scratch)?;
-    emit::emit_tape(src, options, gfm, scratch, &link_defs, inline, join, out);
+    let link_defs =
+        blocks::parse_to_tape(src, options.nesting_limit(), gfm_mask, tile_size, scratch)?;
+    emit::emit_tape(
+        src, options, gfm_mask, scratch, &link_defs, inline, join, out,
+    );
     if !link_defs.is_empty() {
         let pool = &mut scratch.recycled_strings;
         for key in link_defs.into_keys() {

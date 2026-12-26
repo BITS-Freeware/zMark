@@ -2209,7 +2209,10 @@ impl Options {
     }
 
     /// Whether no extension option values were set on these options.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        any(feature = "native-gfm", feature = "stage1"),
+        not(target_family = "wasm")
+    ))]
     pub(crate) fn has_no_extension_options(&self) -> bool {
         self.option_values.is_empty()
     }

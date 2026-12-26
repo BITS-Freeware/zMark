@@ -318,3 +318,226 @@ fn pr61_regressions_and_canonical_gfm_helper_match_tree_in_tier1_and_tier2() {
         }
     }
 }
+
+#[cfg(feature = "native-gfm")]
+#[test]
+fn all_32_gfm_masks_match_tree_in_tier1_tier2_forced_cuts_and_batch() {
+    let unit = "\
+# Section
+
+| ~~s~~ | www.x.co | a@b.co | <title>t</title> |
+| :--- | :---: | ---: | --- |
+| a\\|b | *em* | `code` | a&#64;b.co |
+
+- [x] ~~done~~ and www.x.co
+- [ ] <script>x</script> and [ref][r0]
+
+> <textarea>raw</textarea>
+> ~*a*~ and ~~strike~~
+
+```rust
+let x = 1;
+```
+
+";
+    let mut doc = String::with_capacity(48 * 1024);
+    while doc.len() < 40 * 1024 {
+        doc.push_str(unit);
+    }
+    doc.push_str("[r0]: /ref&amp;0 \"Title &amp; 0\"\n");
+
+    // Pick forced line-start cuts inside the document (including inside table/quote/fence).
+    let line_starts: Vec<usize> = doc
+        .match_indices('\n')
+        .map(|(i, _)| i + 1)
+        .filter(|&i| i > 0 && i < doc.len())
+        .collect();
+    let forced_cuts = [
+        line_starts[line_starts.len() / 4],
+        line_starts[line_starts.len() / 2],
+        line_starts[(line_starts.len() * 3) / 4],
+    ];
+
+    let pool = ParallelPool::new(
+        PoolConfig::new()
+            .threads(4)
+            .tier1_min_bytes(4 * 1024)
+            .tier2_min_bytes(16 * 1024)
+            .batch_split_min_bytes(8 * 1024),
+    );
+    let tier1_pool = ParallelPool::new(
+        PoolConfig::new()
+            .threads(4)
+            .tier1_min_bytes(4 * 1024)
+            .tier2_min_bytes(usize::MAX),
+    );
+    let batch_docs = [&doc[..1024], doc.as_str(), unit];
+
+    for mask in 0u8..=31 {
+        let mut opts = Options::new();
+        for bit in 0..5 {
+            if (mask & (1u8 << bit)) != 0 {
+                let ext = match bit {
+                    0 => zmark_ext::tables(),
+                    1 => zmark_ext::strikethrough(),
+                    2 => zmark_ext::autolink(),
+                    3 => zmark_ext::tasklist(),
+                    4 => zmark_ext::tagfilter(),
+                    _ => unreachable!(),
+                };
+                opts.extension(ext);
+            }
+        }
+        let expected = tree_html(&doc, &opts);
+
+        // Tier 1
+        let (t1_html, t1_stats) = tier1_pool
+            .to_html_with_stats(&doc, &opts)
+            .expect("tier1 ok");
+        assert_eq!(t1_html, expected, "Tier 1 mismatch for mask={mask:#07b}");
+        assert_eq!(
+            t1_stats.tier,
+            ExecutionTier::Tier1LeafParallel,
+            "expected Tier 1 activation for mask={mask:#07b}"
+        );
+
+        // Tier 2 with forced cuts
+        let (t2_html, t2_stats) = pool
+            .to_html_with_forced_cuts(&doc, &opts, &forced_cuts)
+            .expect("tier2 forced ok");
+        assert_eq!(
+            t2_html, expected,
+            "Tier 2 forced-cuts mismatch for mask={mask:#07b}"
+        );
+        assert_eq!(
+            t2_stats.tier,
+            ExecutionTier::Tier2SpeculativeChunked,
+            "expected Tier 2 activation for mask={mask:#07b}"
+        );
+
+        // Batch
+        let (batch_out, batch_stats) = pool
+            .render_batch_with_stats(&batch_docs, &opts)
+            .expect("batch ok");
+        assert_eq!(
+            batch_stats.tier,
+            ExecutionTier::Batch,
+            "expected Batch activation for mask={mask:#07b}"
+        );
+        assert_eq!(
+            batch_out[1], expected,
+            "Batch large doc mismatch for mask={mask:#07b}"
+        );
+        assert_eq!(
+            batch_out[2],
+            tree_html(unit, &opts),
+            "Batch small doc mismatch for mask={mask:#07b}"
+        );
+    }
+}
+
+#[test]
+fn stateful_failing_highlighter_is_rejected_from_workers_and_matches_tree() {
+    use std::sync::Mutex;
+
+    struct StatefulHighlighter {
+        calls: Arc<Mutex<Vec<(String, String)>>>,
+        error: Mutex<Option<String>>,
+    }
+
+    impl CodeHighlighter for StatefulHighlighter {
+        fn highlight(&self, code: &str, lang: &str) -> Option<String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((lang.to_owned(), code.to_owned()));
+            match lang {
+                "rust" => Some(format!("<hl>{code}</hl>")),
+                "fail" => {
+                    let mut slot = self.error.lock().unwrap();
+                    slot.get_or_insert_with(|| "parallel-serial-boom".to_owned());
+                    None
+                }
+                _ => None,
+            }
+        }
+
+        fn take_error(&self) -> Option<String> {
+            self.error.lock().unwrap().take()
+        }
+    }
+
+    let mut doc = String::from(
+        "| ~~s~~ | a@b.co |\n| - | - |\n| 1 | 2 |\n\n```rust\nlet x = 1;\n```\n\n```fail\n<bad>\n```\n\n```rust\nthis block exceeds the twenty byte highlight limit\n```\n\n",
+    );
+    while doc.len() < 72 * 1024 {
+        doc.push_str("Plain padding paragraph with *emphasis* and `code`.\n\n");
+    }
+
+    let pool = ParallelPool::new(
+        PoolConfig::new()
+            .threads(4)
+            .tier1_min_bytes(1024)
+            .tier2_min_bytes(8 * 1024),
+    );
+
+    #[allow(unused_mut)]
+    let mut masks: Vec<u8> = vec![0];
+    #[cfg(feature = "native-gfm")]
+    masks.extend([0b0_0001, 0b0_0110, 0b1_1111]);
+
+    for mask in masks {
+        let tree_calls = Arc::new(Mutex::new(Vec::new()));
+        let par_calls = Arc::new(Mutex::new(Vec::new()));
+
+        let build = |calls: Arc<Mutex<Vec<(String, String)>>>| {
+            let mut opts = Options::new();
+            #[cfg(feature = "native-gfm")]
+            for bit in 0..5 {
+                if (mask & (1u8 << bit)) != 0 {
+                    let ext = match bit {
+                        0 => zmark_ext::tables(),
+                        1 => zmark_ext::strikethrough(),
+                        2 => zmark_ext::autolink(),
+                        3 => zmark_ext::tasklist(),
+                        4 => zmark_ext::tagfilter(),
+                        _ => unreachable!(),
+                    };
+                    opts.extension(ext);
+                }
+            }
+            opts.max_highlight_bytes(20);
+            opts.highlighter(Arc::new(StatefulHighlighter {
+                calls,
+                error: Mutex::new(None),
+            }));
+            opts
+        };
+
+        let tree_opts = build(Arc::clone(&tree_calls));
+        let expected = tree_html(&doc, &tree_opts);
+        let expected_err = tree_opts.code_highlighter().and_then(|h| h.take_error());
+
+        let par_opts = build(Arc::clone(&par_calls));
+        let (got, stats) = pool
+            .to_html_with_stats(&doc, &par_opts)
+            .expect("parallel serial fallback ok");
+        let got_err = par_opts.code_highlighter().and_then(|h| h.take_error());
+
+        assert_eq!(
+            stats.tier,
+            ExecutionTier::Serial,
+            "CodeHighlighter MUST stay off parallel worker threads (mask={mask:#07b})"
+        );
+        assert_eq!(got, expected, "HTML mismatch (mask={mask:#07b})");
+        assert_eq!(
+            *par_calls.lock().unwrap(),
+            *tree_calls.lock().unwrap(),
+            "single-invocation count/order mismatch (mask={mask:#07b})"
+        );
+        assert_eq!(
+            got_err, expected_err,
+            "error latch mismatch (mask={mask:#07b})"
+        );
+    }
+}

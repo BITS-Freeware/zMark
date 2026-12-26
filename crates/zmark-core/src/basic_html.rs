@@ -147,8 +147,8 @@ pub(crate) fn render_native_gfm<'a>(
         source: document.source,
         extensions: &[],
         filters: &[],
-        highlighter: None,
-        highlight_limit: None,
+        highlighter: options.code_highlighter().cloned(),
+        highlight_limit: options.highlight_limit(),
         raw_html: options.raw_html_policy(),
         kind_hooks: &[],
         stream_kinds: &[],
@@ -1510,6 +1510,7 @@ impl<'a> Renderer<'a> {
                     fused.session,
                     text,
                     fused.link_defs,
+                    crate::native_gfm::GfmMask::ALL,
                     self,
                 );
             }
@@ -1533,6 +1534,7 @@ impl<'a> Renderer<'a> {
                         fused.session,
                         text,
                         fused.link_defs,
+                        crate::native_gfm::GfmMask::ALL,
                         self,
                     );
                     self.out.push_str("</td>");
@@ -1581,7 +1583,13 @@ impl<'a> Renderer<'a> {
         let mut marked = false;
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
         if self.native_gfm.is_some() {
-            crate::inline::render_inlines_native_gfm(fused.session, text, fused.link_defs, self);
+            crate::inline::render_inlines_native_gfm(
+                fused.session,
+                text,
+                fused.link_defs,
+                crate::native_gfm::GfmMask::ALL,
+                self,
+            );
             self.fused = Some(fused);
             return;
         }
@@ -1592,7 +1600,7 @@ impl<'a> Renderer<'a> {
         ))]
         if fused.extensions.is_none()
             && !links_text
-            && crate::inline::try_render_simple_leaf::<false, _>(text, self)
+            && crate::inline::try_render_simple_leaf(text, crate::prepared::GfmMask::NONE, self)
         {
             self.fused = Some(fused);
             return;

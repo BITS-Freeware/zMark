@@ -6,7 +6,35 @@
 //! off. Tile sizes (`4 KiB`, `8 KiB`, `16 KiB`) are configurable via
 //! [`TileSize`].
 
+use crate::prepared::GfmMask;
+
 use super::tape::TileSize;
+
+/// Explicit validity level for Stage-1 tile mask storage.
+///
+/// Guarantees that 2-mask CommonMark runs (including `TABLES`, `TASKLIST`,
+/// and `TAGFILTER` subsets without `STRIKETHROUGH | AUTOLINK`) read only
+/// `buf.line` / `buf.stop` and never touch stale or unallocated `buf.blocks`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TileMaskLevel {
+    /// 2-mask storage (`buf.line`, `buf.stop`).
+    Cm2Mask,
+    /// 4-mask storage (`buf.blocks`), active iff
+    /// `mask.intersects(GfmMask::STRIKETHROUGH | GfmMask::AUTOLINK)`.
+    Gfm4Mask,
+}
+
+impl TileMaskLevel {
+    /// Selects the required Stage-1 tile mask storage level for `mask`.
+    #[inline]
+    pub(crate) const fn for_mask(mask: GfmMask) -> Self {
+        if mask.intersects(GfmMask::INLINE_ANY) {
+            Self::Gfm4Mask
+        } else {
+            Self::Cm2Mask
+        }
+    }
+}
 
 #[cfg(feature = "simd")]
 pub(crate) use zmark_simd::Stage1Block;
@@ -69,7 +97,7 @@ pub(crate) struct TileCursor<'a, 'b> {
     bytes: &'a [u8],
     limit: usize,
     buf: &'b mut TileBuf,
-    gfm: bool,
+    level: TileMaskLevel,
     tile_blocks: usize,
     tile_bytes: usize,
     tile_start: usize,
@@ -81,15 +109,21 @@ pub(crate) struct TileCursor<'a, 'b> {
 }
 
 impl<'a, 'b> TileCursor<'a, 'b> {
+    /// Returns the active Stage-1 tile mask validity level.
+    #[inline(always)]
+    pub(crate) const fn level(&self) -> TileMaskLevel {
+        self.level
+    }
+
     /// Creates a new tiled cursor starting at `start_offset`.
     pub(crate) fn new(
         bytes: &'a [u8],
         buf: &'b mut TileBuf,
-        gfm: bool,
+        level: TileMaskLevel,
         tile_size: TileSize,
         start_offset: usize,
     ) -> Self {
-        Self::new_bounded(bytes, buf, gfm, tile_size, start_offset, bytes.len())
+        Self::new_bounded(bytes, buf, level, tile_size, start_offset, bytes.len())
     }
 
     /// Creates a tiled cursor strictly bounded to `[start_offset, end_limit)`
@@ -98,7 +132,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     pub(crate) fn new_bounded(
         bytes: &'a [u8],
         buf: &'b mut TileBuf,
-        gfm: bool,
+        level: TileMaskLevel,
         tile_size: TileSize,
         start_offset: usize,
         end_limit: usize,
@@ -106,16 +140,15 @@ impl<'a, 'b> TileCursor<'a, 'b> {
         let limit = end_limit.min(bytes.len());
         let tile_blocks = tile_size.blocks();
         let tile_bytes = tile_size.bytes();
-        if gfm {
-            buf.ensure_gfm(tile_blocks);
-        } else {
-            buf.ensure_cm(tile_blocks);
+        match level {
+            TileMaskLevel::Gfm4Mask => buf.ensure_gfm(tile_blocks),
+            TileMaskLevel::Cm2Mask => buf.ensure_cm(tile_blocks),
         }
         let mut cursor = TileCursor {
             bytes,
             limit,
             buf,
-            gfm,
+            level,
             tile_blocks,
             tile_bytes,
             tile_start: start_offset,
@@ -145,7 +178,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             self.cur_mask = 0;
             return;
         }
-        if self.gfm {
+        if self.level == TileMaskLevel::Gfm4Mask {
             let out = &mut self.buf.blocks[..self.tile_blocks];
             let written = classify_tile_64_dispatch(slice, out);
             self.active_blocks = written;
@@ -184,7 +217,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
         let bit = rel & 63;
         self.cur_blk = blk;
         self.cur_base = self.tile_start + (blk << 6);
-        let raw = if self.gfm {
+        let raw = if self.level == TileMaskLevel::Gfm4Mask {
             self.buf.blocks[blk].line_end
         } else {
             self.buf.line[blk]
@@ -194,12 +227,12 @@ impl<'a, 'b> TileCursor<'a, 'b> {
 
     /// Scans forward across `self.buf.line` (CM) or `self.buf.blocks` (GFM)
     /// from `self.cur_blk + 1` until a nonzero line-end mask is found,
-    /// keeping the `self.gfm` dispatch outside the inner loop.
+    /// keeping the `self.level` dispatch outside the inner loop.
     #[inline(always)]
     fn advance_next_nonzero_block(&mut self) -> bool {
         let active = self.active_blocks;
         let mut blk = self.cur_blk + 1;
-        if !self.gfm {
+        if self.level == TileMaskLevel::Cm2Mask {
             let line = &self.buf.line;
             while blk < active {
                 let m = line[blk];
@@ -298,6 +331,11 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     /// zero HTML special bytes (`out_stop == 0`).
     #[inline]
     pub(crate) fn cm_range_clean(&self, start: usize, end: usize) -> bool {
+        assert_eq!(
+            self.level,
+            TileMaskLevel::Cm2Mask,
+            "cm_range_clean requires TileMaskLevel::Cm2Mask"
+        );
         if start == end {
             return true;
         }
@@ -337,6 +375,11 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     /// - `None` if any real CommonMark inline stop byte occurs (`COMPLEX`).
     #[inline]
     pub(crate) fn cm_classify_nonclean(&self, start: usize, end: usize) -> Option<bool> {
+        assert_eq!(
+            self.level,
+            TileMaskLevel::Cm2Mask,
+            "cm_classify_nonclean requires TileMaskLevel::Cm2Mask"
+        );
         if start == end {
             return Some(false);
         }
@@ -387,6 +430,11 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     /// `[start, end)` extends outside the active tile.
     #[inline]
     pub(crate) fn gfm_range_flags(&self, start: usize, end: usize) -> Option<RangeFlags> {
+        assert_eq!(
+            self.level,
+            TileMaskLevel::Gfm4Mask,
+            "gfm_range_flags requires TileMaskLevel::Gfm4Mask"
+        );
         if start == end {
             return Some(RangeFlags::default());
         }
@@ -438,6 +486,11 @@ impl<'a, 'b> TileCursor<'a, 'b> {
     /// `html_special == false && gfm_extra == false` and `inline_stop == true`.
     #[inline]
     pub(crate) fn gfm_only_intraword_underscore(&self, start: usize, end: usize) -> bool {
+        assert_eq!(
+            self.level,
+            TileMaskLevel::Gfm4Mask,
+            "gfm_only_intraword_underscore requires TileMaskLevel::Gfm4Mask"
+        );
         if start == end {
             return true;
         }
@@ -595,8 +648,50 @@ fn classify_tile_64_scalar(bytes: &[u8], out: &mut [Stage1Block]) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{TileBuf, TileCursor};
+    use super::{TileBuf, TileCursor, TileMaskLevel};
+    use crate::prepared::GfmMask;
     use crate::stage1::tape::TileSize;
+
+    #[test]
+    fn tile_mask_level_selection_matches_inline_gfm_bits() {
+        for bits in 0u8..=31 {
+            let mask = GfmMask::from_bits(bits);
+            let expected = if mask.intersects(GfmMask::STRIKETHROUGH.union(GfmMask::AUTOLINK)) {
+                TileMaskLevel::Gfm4Mask
+            } else {
+                TileMaskLevel::Cm2Mask
+            };
+            assert_eq!(TileMaskLevel::for_mask(mask), expected, "bits={bits:#07b}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "gfm_range_flags requires TileMaskLevel::Gfm4Mask")]
+    fn gfm_range_flags_rejects_cm2_level() {
+        let mut buf = TileBuf::default();
+        let cursor = TileCursor::new(
+            b"hello\n",
+            &mut buf,
+            TileMaskLevel::Cm2Mask,
+            TileSize::Tile4K,
+            0,
+        );
+        let _ = cursor.gfm_range_flags(0, 5);
+    }
+
+    #[test]
+    #[should_panic(expected = "gfm_only_intraword_underscore requires TileMaskLevel::Gfm4Mask")]
+    fn gfm_only_intraword_underscore_rejects_cm2_level() {
+        let mut buf = TileBuf::default();
+        let cursor = TileCursor::new(
+            b"a_b\n",
+            &mut buf,
+            TileMaskLevel::Cm2Mask,
+            TileSize::Tile4K,
+            0,
+        );
+        let _ = cursor.gfm_only_intraword_underscore(0, 3);
+    }
 
     #[test]
     fn tile_boundary_bigrams_match_across_all_tile_sizes() {
@@ -609,7 +704,8 @@ mod tests {
                     .copy_from_slice(pat.as_bytes());
                 doc[boundary + 64] = b'\n';
                 let mut buf = TileBuf::default();
-                let mut cursor = TileCursor::new(&doc, &mut buf, true, tile_size, 0);
+                let mut cursor =
+                    TileCursor::new(&doc, &mut buf, TileMaskLevel::Gfm4Mask, tile_size, 0);
                 // Force scanning a line that ends right before the bigram boundary,
                 // then check the tile containing the straddling bigram.
                 let (end, has_nul) = cursor.next_line_end(0);
@@ -618,7 +714,8 @@ mod tests {
                 // Re-anchor at `boundary - 64` so the bigram is inside the tile
                 // AND test exact boundary refill at `0` where `boundary - 1` is last byte!
                 let mut buf2 = TileBuf::default();
-                let cursor2 = TileCursor::new(&doc, &mut buf2, true, tile_size, 0);
+                let cursor2 =
+                    TileCursor::new(&doc, &mut buf2, TileMaskLevel::Gfm4Mask, tile_size, 0);
                 let flags = cursor2
                     .gfm_range_flags(boundary - offset, boundary)
                     .expect("covered by first tile");

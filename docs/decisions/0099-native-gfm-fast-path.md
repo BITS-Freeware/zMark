@@ -117,3 +117,63 @@ forgeable or delegable trait hook.
   and byte-for-byte HTML equivalence against `parse_with` +
   `render_with` across all CommonMark and GFM spec examples and the
   `cmark-gfm` differential corpus.
+
+## Amendment — Runtime `GfmMask(u8)` 31-Subset Promotion, `TileMaskLevel`, Non-`stage1` `ALL` Guard, and Serial `CodeHighlighter` Eligibility
+
+### Context
+
+The initial implementation required all five GFM extensions in fixed
+registration order and excluded every `CodeHighlighter`. Real callers
+frequently register partial GFM subsets (for example, `tables` alone or
+GFM without `autolink`), register the five extensions in arbitrary
+order, or attach a `CodeHighlighter` on single-core `Session::to_html` /
+`to_html`.
+
+### Decision
+
+- Replace `Prepared::native_gfm: bool` with a 1-byte runtime
+  `GfmMask(u8)` (`NONE = 0`, `TABLES = 1<<0`, `STRIKETHROUGH = 1<<1`,
+  `AUTOLINK = 1<<2`, `TASKLIST = 1<<3`, `TAGFILTER = 1<<4`,
+  `ALL = 0b1_1111`) computed in `Prepared::new` as `Option<GfmMask>`:
+  empty extensions yield `Some(GfmMask::NONE)`; `1..=5` distinct
+  canonical GFM extensions in any order with receiver-pointer-verified
+  `NativeGfmToken` (`std::ptr::eq`), zero duplicates, and
+  `options.has_no_extension_options()` yield `Some(GfmMask(mask))`;
+  everything else yields `None`. Zero global state, zero `OnceLock`,
+  zero `unsafe`, and zero monomorphization across the 32 masks.
+- Define an explicit `TileMaskLevel { Cm2Mask, Gfm4Mask }` validity
+  contract on Stage-1's `TileCursor` (`Gfm4Mask` iff
+  `mask.intersects(STRIKETHROUGH | AUTOLINK)`). Under `Cm2Mask` (such
+  as `TABLES` alone or `TABLES | TASKLIST | TAGFILTER`), table-cell and
+  leaf classification read only `buf.line` / `buf.stop` (never
+  `buf.blocks`) and route complex cells/leaves straight to plain
+  `render_inlines`; `gfm_range_flags` and `gfm_only_intraword_underscore`
+  assert `self.level == TileMaskLevel::Gfm4Mask`.
+- Thread `GfmMask` bits independently through `stage1/blocks.rs`,
+  `stage1/emit.rs`, `inline/mod.rs`, `stage1/parallel_seam.rs`
+  (`Stage1Mode::Plain | Stage1Mode::Gfm(GfmMask)`), and `zmark-parallel`
+  (Tier 1, Tier 2, Batch).
+- Gate the non-`stage1` `session.rs` path (`parse_native_gfm_blocks_reusing`
+  + `render_native_gfm`) strictly on
+  `options.prepared().gfm_mask == Some(GfmMask::ALL)` so partial GFM
+  subsets never enter a renderer that assumes all five extensions are
+  active.
+- Enable `CodeHighlighter` on single-core `Session::to_html` / `to_html`
+  for `stage1` (all `GfmMask` subsets) and `native-gfm` (`GfmMask::ALL`):
+  32-bit overflow checks complete before rendering begins, so the
+  highlighter streams strictly once in document order with identical
+  `max_highlight_bytes` enforcement and error latching. Keep all
+  `CodeHighlighter`s strictly rejected from parallel worker threads in
+  `zmark-parallel` (falling back to single-core `stage1` + `GfmMask`).
+
+### Consequences
+
+- All 31 non-empty canonical GFM subsets (and all 325 ordered
+  registrations) promote on `stage1` and `zmark-parallel` without
+  code-size or WebAssembly growth (`0 B` Wasm delta).
+- Exhaustive parity suites (`crates/zmark-ext/tests/gfm_mask_parity.rs`,
+  `crates/zmark-ext/tests/highlighter_parity.rs`,
+  `crates/zmark-ffi/tests/highlighter_parity.rs`, and
+  `crates/zmark-parallel/tests/parity.rs`) pin all 32 masks, all 325
+  permutations, duplicate/mutated/spoofed rejection, and stateful failing
+  `CodeHighlighter` single-invocation and error-latching parity.

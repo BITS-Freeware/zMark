@@ -1275,16 +1275,16 @@ fn native_gfm_promotion_predicate_and_heavy_workloads() {
     let mut ref_memo = gfm();
     ref_memo.reference_code_span_memo(true);
 
-    for (label, opts) in [
-        ("reordered", reordered),
-        ("subset", subset),
-        ("duplicate", duplicate),
-        ("spoofed", spoofed),
-        ("spoof_delegate", spoof_delegate),
-        ("concrete_struct", concrete_struct),
-        ("all", all),
-        ("highlighted", highlighted),
-        ("ref_memo", ref_memo),
+    for (label, opts, promoted_under_native_only, promoted_under_stage1) in [
+        ("reordered", reordered, true, true),
+        ("subset", subset, false, true),
+        ("duplicate", duplicate, false, false),
+        ("spoofed", spoofed, false, false),
+        ("spoof_delegate", spoof_delegate, false, false),
+        ("concrete_struct", concrete_struct, false, false),
+        ("all", all, false, false),
+        ("highlighted", highlighted, true, true),
+        ("ref_memo", ref_memo, false, false),
     ] {
         let doc = "```rust\nlet x = 1;\n```\n\n| a |\n| - |\n| ~~b~~ |\n";
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
@@ -1298,11 +1298,28 @@ fn native_gfm_promotion_predicate_and_heavy_workloads() {
             );
         }
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        assert_eq!(
-            session.native_gfm_call_count(),
-            before,
-            "{label} must not activate native GFM"
-        );
+        {
+            let expect_promoted = if zmark_core::native_gfm::HAS_STAGE1 {
+                promoted_under_stage1
+            } else {
+                promoted_under_native_only
+            };
+            if expect_promoted {
+                assert_eq!(
+                    session.native_gfm_call_count(),
+                    before + 1,
+                    "{label} must activate native GFM"
+                );
+            } else {
+                assert_eq!(
+                    session.native_gfm_call_count(),
+                    before,
+                    "{label} must not activate native GFM"
+                );
+            }
+        }
+        #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+        let _ = (promoted_under_native_only, promoted_under_stage1);
     }
 
     // 3. Limits (`max_input_bytes`, `max_nesting`, `Options::safe()`) and

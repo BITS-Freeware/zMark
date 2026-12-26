@@ -173,22 +173,15 @@ impl Session {
     /// is parsed then.
     pub fn to_html(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
         #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
-        {
-            let stage1_plain = options.is_empty() && !options.uses_reference_code_span_memo();
-            #[cfg(feature = "native-gfm")]
-            let stage1_gfm = options.prepared().native_gfm
-                && options.code_highlighter().is_none()
-                && !options.uses_reference_code_span_memo();
-            #[cfg(not(feature = "native-gfm"))]
-            let stage1_gfm = false;
-            if stage1_plain || stage1_gfm {
+        if let Some(gfm_mask) = options.prepared().gfm_mask {
+            if !options.uses_reference_code_span_memo() {
                 crate::parser::check_input(src, options)?;
                 self.out.clear();
                 let (inline, join, _) = self.parse.inline_parts();
                 if crate::stage1::to_html_tape(
                     src,
                     options,
-                    stage1_gfm,
+                    gfm_mask,
                     self.tile_size,
                     &mut self.tape,
                     inline,
@@ -199,7 +192,7 @@ impl Session {
                 {
                     self.stage1_calls += 1;
                     #[cfg(feature = "native-gfm")]
-                    if stage1_gfm {
+                    if !gfm_mask.is_empty() {
                         self.native_gfm_calls += 1;
                     }
                     return Ok(&self.out);
@@ -208,15 +201,14 @@ impl Session {
             }
         }
         #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        if options.prepared().native_gfm
-            && options.code_highlighter().is_none()
+        if options.prepared().gfm_mask == Some(crate::native_gfm::GfmMask::ALL)
             && !options.uses_reference_code_span_memo()
         {
             // Core-owned canonical GFM one-call fast path (decision 0099):
-            // zero-alloc flat-slice tables, native tasklist, fused
-            // strikethrough, autolink bigram prefilter + streaming email
-            // pass, and native tagfilter. Every leaf renders strictly in
-            // document order against one shared reference budget.
+            // gated strictly on `GfmMask::ALL` because `parse_native_gfm_blocks_reusing`
+            // and `render_native_gfm` assume all five GFM extensions are active.
+            // Overflow is checked before rendering starts so a registered
+            // `CodeHighlighter` is never invoked twice on fallback.
             crate::parser::check_input(src, options)?;
             let document =
                 crate::parser::parse_native_gfm_blocks_reusing(src, options, &mut self.parse);
