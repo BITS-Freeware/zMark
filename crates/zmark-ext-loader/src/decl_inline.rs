@@ -16,12 +16,10 @@
 //! wiki's percent-encoded target, and one `{name}` slot per declared
 //! attribute the node carries — absent attributes render empty.
 
-use std::collections::{HashMap, HashSet};
-
 use zmark_core::arena::{Arena, NodeId};
 use zmark_core::extension::{
     AttrValue, ExtNode, Extension, InlineBracketCtx, InlineTriggerCtx, KindDecl, Name,
-    RenderedChild, Run, TreeCtx,
+    RenderedChild, TreeCtx,
 };
 use zmark_core::node::Node;
 use zmark_core::span::Span;
@@ -39,9 +37,6 @@ struct SpanRule {
     close: String,
     /// The render template.
     html: String,
-    /// The opening delimiter's byte length; a shorter delimiter run
-    /// never opens or closes this span.
-    open_len: usize,
     /// Whether an opener-flanking run may open the span.
     can_open: bool,
     /// Whether a closer-flanking run may close the span.
@@ -112,7 +107,6 @@ impl InlineTier {
                     open: span.open.clone(),
                     close: span.close.clone(),
                     html: span.html.clone(),
-                    open_len: span.open.len(),
                     can_open: span.can_open,
                     can_close: span.can_close,
                     multiline: span.multiline,
@@ -136,9 +130,10 @@ impl InlineTier {
             .collect();
         let mut triggers: Vec<u8> = Vec::new();
         for span in &spans {
-            if let Some(byte) = span.open.as_bytes().first() {
-                if !triggers.contains(byte) {
-                    triggers.push(*byte);
+            if is_symmetric_single_byte(span) {
+                let byte = span.open.as_bytes()[0];
+                if !triggers.contains(&byte) {
+                    triggers.push(byte);
                 }
             }
         }
@@ -182,17 +177,19 @@ impl Extension for InlineTier {
 
     fn inline_trigger(&self, ctx: &mut InlineTriggerCtx<'_, '_, '_, '_>) {
         let byte = ctx.byte();
-        let mut run: Run = ctx.scan_run();
+        let rest = ctx.rest_of_line();
         for span in &self.spans {
-            if span.open.as_bytes().first() != Some(&byte) {
+            if !is_symmetric_single_byte(span) {
                 continue;
             }
-            // A run shorter than the delimiter is not an occurrence of
-            // it: a two-byte delimiter needs at least two of its byte,
-            // so `=x=` stays literal under an `==` rule.
-            if run.length < span.open_len {
+            let ob = span.open.as_bytes();
+            // Bounded non-consuming lookahead (O(open.len()) <= 16 bytes):
+            // a run shorter than `open` is not an occurrence of this rule,
+            // so later rules sharing the trigger byte can still inspect it.
+            if ob[0] != byte || !rest.starts_with(ob) {
                 continue;
             }
+            let mut run = ctx.scan_run();
             let can_open =
                 run.can_open && span.can_open && (!span.math || math_open_allowed(ctx, run.length));
             let can_close = run.can_close && span.can_close;
@@ -260,55 +257,61 @@ impl Extension for InlineTier {
     }
 
     fn post_process(&self, ctx: &mut TreeCtx<'_, '_, '_, '_>) {
-        // Only entries with `multiline = false` need the pass.
-        if self.spans.iter().all(|span| span.multiline) {
+        // Only supported symmetric single-byte entries with `multiline = false`
+        // need the unwrap pass; unsupported asymmetric or mixed-byte rules
+        // never pair runs and must not unwrap or fabricate delimiters.
+        if !self
+            .spans
+            .iter()
+            .any(|span| !span.multiline && is_symmetric_single_byte(span))
+        {
             return;
         }
-        unwrap_violations(ctx.arena, ctx.root, &self.spans);
+        unwrap_violations(ctx.arena, ctx.root, ctx.source, &self.spans);
     }
 
     fn render(&self, node: &ExtNode, children: &[RenderedChild<'_>], out: &mut String) {
         let declared = self.kinds.iter().find(|decl| decl.kind == node.kind);
         if let Some(span) = self.spans.iter().find(|span| span.kind == node.kind) {
-            substitute(
+            crate::template::substitute(
                 &span.html,
-                |name| {
+                &mut |name, ctx, dst| {
                     if name == "children" {
-                        return Some(
-                            children
-                                .iter()
-                                .map(|child| child.html.as_str())
-                                .collect::<String>(),
-                        );
+                        if ctx == crate::template::SubstContext::Text {
+                            for child in children {
+                                dst.push_str(&child.html);
+                            }
+                        }
+                        return true;
                     }
-                    attr_substitution(declared, node, name)
+                    push_attr_substitution(declared, node, name, ctx, dst)
                 },
                 out,
             );
         } else if let Some(wiki) = self.wikis.iter().find(|wiki| wiki.kind == node.kind) {
-            substitute(
+            crate::template::substitute(
                 &wiki.html,
-                |name| {
+                &mut |name, ctx, dst| {
                     if name == "target" {
-                        return Some(
-                            attr_value(node, "target")
-                                .map(|value| encode_target(&value))
-                                .unwrap_or_default(),
-                        );
+                        if let Some(value) = attr_value(node, "target") {
+                            dst.push_str(&encode_target(&value));
+                        }
+                        return true;
                     }
                     if name == "children" {
-                        // The claimed node has no inline children; the label
-                        // the group carried rides in the `children`
-                        // attribute, escaped like inline text.
-                        return Some(match attr_value(node, "children") {
-                            Some(value) => zmark_core::basic_html::escape_html(&value),
-                            None => children
-                                .iter()
-                                .map(|child| child.html.as_str())
-                                .collect::<String>(),
-                        });
+                        match attr_value(node, "children") {
+                            Some(value) => crate::template::escape_text_into(&value, ctx, dst),
+                            None => {
+                                if ctx == crate::template::SubstContext::Text {
+                                    for child in children {
+                                        dst.push_str(&child.html);
+                                    }
+                                }
+                            }
+                        }
+                        return true;
                     }
-                    attr_substitution(declared, node, name)
+                    push_attr_substitution(declared, node, name, ctx, dst)
                 },
                 out,
             );
@@ -316,13 +319,21 @@ impl Extension for InlineTier {
     }
 }
 
+/// Whether `span` is a symmetric single-byte repeated delimiter (`open == close`
+/// and every byte equals `open[0]`). `InlineTier` pairs delimiter runs through
+/// `ctx.scan_run()` + `ctx.push_delim()`, which operates on runs of a single
+/// trigger byte; asymmetric (`open != close`) or mixed-byte declarations remain
+/// accepted by the 1.0 manifest schema for compatibility but do not register
+/// triggers or pair runs (asymmetric open/close spans are not paired here).
+fn is_symmetric_single_byte(span: &SpanRule) -> bool {
+    let open = span.open.as_bytes();
+    !open.is_empty() && open == span.close.as_bytes() && open.iter().all(|&b| b == open[0])
+}
+
 /// The inline math rule for an opening delimiter: no digit stands right
 /// after the run or right before it, so `$5$` and `5$x$` stay literal.
-/// That the content starts and ends without whitespace is the flanking
-/// rule every delimiter follows.
 fn math_open_allowed(ctx: &InlineTriggerCtx<'_, '_, '_, '_>, run_len: usize) -> bool {
     let digit = |byte: Option<&u8>| byte.is_some_and(u8::is_ascii_digit);
-    // The prefix ends with the run itself.
     !digit(ctx.rest_of_line().first()) && !digit(ctx.line_prefix().iter().rev().nth(run_len))
 }
 
@@ -334,7 +345,7 @@ fn math_open_allowed(ctx: &InlineTriggerCtx<'_, '_, '_, '_>, run_len: usize) -> 
 /// Each node is visited a fixed number of times and each child list is
 /// rebuilt once, however many spans one paragraph holds and however
 /// deeply they nest (decision 0094).
-fn unwrap_violations(arena: &mut Arena<'_>, root: NodeId, spans: &[SpanRule]) {
+fn unwrap_violations<'a>(arena: &mut Arena<'a>, root: NodeId, source: &'a str, spans: &[SpanRule]) {
     // Every node before its children, so that the reverse order has
     // each node's subtree settled before the node.
     let mut order: Vec<NodeId> = vec![root];
@@ -343,72 +354,169 @@ fn unwrap_violations(arena: &mut Arena<'_>, root: NodeId, spans: &[SpanRule]) {
         order.extend_from_slice(arena.children(id));
         at += 1;
     }
-    let mut broken: HashSet<NodeId> = HashSet::new();
-    let mut unwrap: HashMap<NodeId, &SpanRule> = HashMap::new();
+    // Per-node tag indexed by `NodeId::index()`:
+    //   0 => unbroken
+    //   1 => contains a break in its subtree
+    //   rule_idx + 2 => broken and marked for unwrap using `spans[rule_idx]`
+    // Avoiding hash tables keeps the pass linear with zero hashing overhead.
+    let mut state: Vec<u32> = vec![0; arena.len()];
     for &id in order.iter().rev() {
-        if !matches!(arena.kind(id), Node::SoftBreak) && !broken.contains(&id) {
+        let idx = id.index();
+        if !matches!(arena.kind(id), Node::SoftBreak | Node::HardBreak)
+            && state.get(idx).copied().unwrap_or(0) == 0
+        {
             continue;
         }
         if let Some(parent) = arena.parent(id) {
-            broken.insert(parent);
+            if let Some(slot) = state.get_mut(parent.index()) {
+                *slot = 1;
+            }
         }
         if let Node::Extension(ext) = arena.kind(id) {
-            if let Some(span) = spans
-                .iter()
-                .find(|span| !span.multiline && span.kind == ext.kind)
-            {
-                unwrap.insert(id, span);
+            if let Some(rule_idx) = spans.iter().position(|span| {
+                !span.multiline && is_symmetric_single_byte(span) && span.kind == ext.kind
+            }) {
+                if let Some(slot) = state.get_mut(idx) {
+                    *slot = rule_idx as u32 + 2;
+                }
             }
         }
     }
+    let is_unwrap = |id: NodeId| state.get(id.index()).copied().unwrap_or(0) >= 2;
     for &parent in &order {
-        if unwrap.contains_key(&parent)
-            || !arena
-                .children(parent)
-                .iter()
-                .any(|child| unwrap.contains_key(child))
-        {
+        if is_unwrap(parent) || !arena.children(parent).iter().any(|&child| is_unwrap(child)) {
             continue;
         }
         let mut rebuilt = Vec::new();
         let mut work = arena.take_children(parent);
         work.reverse();
         while let Some(id) = work.pop() {
-            let Some(span) = unwrap.get(&id) else {
+            let tag = state.get(id.index()).copied().unwrap_or(0);
+            if tag < 2 {
                 rebuilt.push(id);
                 continue;
-            };
-            let Span { start, end, .. } = arena.span(id);
-            let delimiter = |arena: &mut Arena<'_>, text: &str, start: usize| {
-                let span = Span::new(start, start + text.len());
-                arena.alloc(Node::Text(text.to_owned().into()), span)
-            };
-            rebuilt.push(delimiter(arena, &span.open, start));
-            work.push(delimiter(
-                arena,
-                &span.close,
-                end.saturating_sub(span.close.len()),
-            ));
-            work.extend(arena.take_children(id).into_iter().rev());
+            }
+            let span = &spans[(tag - 2) as usize];
+            let node_span = arena.span(id);
+            let kids = arena.take_children(id);
+            let (open_text, open_span, close_text, close_span) =
+                consumed_delimiters(source, node_span, &kids, arena, span);
+            rebuilt.push(arena.alloc(Node::Text(open_text), open_span));
+            work.push(arena.alloc(Node::Text(close_text), close_span));
+            work.extend(kids.into_iter().rev());
         }
         arena.set_children(parent, rebuilt);
     }
 }
 
-/// The substitution for one declared attribute's `{name}` slot: the
-/// node's value, escaped for HTML. A declared attribute the node does
-/// not carry renders empty; an undeclared name is not a substitution
-/// and stays literal.
-fn attr_substitution(declared: Option<&KindDecl>, node: &ExtNode, name: &str) -> Option<String> {
-    let declared = declared.is_some_and(|decl| decl.attrs.iter().any(|attr| attr == name));
-    if !declared {
-        return None;
+/// Recovers the exact consumed opener and closer delimiter runs and their
+/// source spans for an unwrapped `multiline = false` span node. Keeps empty
+/// spans empty when source provenance is synthetic or unavailable rather than
+/// inventing fake offsets.
+#[inline(never)]
+fn consumed_delimiters<'a>(
+    source: &'a str,
+    node_span: Span,
+    kids: &[NodeId],
+    arena: &Arena<'_>,
+    rule: &SpanRule,
+) -> (
+    std::borrow::Cow<'a, str>,
+    Span,
+    std::borrow::Cow<'a, str>,
+    Span,
+) {
+    use std::borrow::Cow;
+    let (start, end) = (node_span.start, node_span.end);
+    if start < end {
+        if let Some(whole) = source.get(start..end) {
+            let wb = whole.as_bytes();
+            let ob = rule.open.as_bytes();
+            let cb = rule.close.as_bytes();
+
+            let open_limit = kids
+                .first()
+                .map(|&f| arena.span(f).start)
+                .filter(|&s| start <= s && s <= end)
+                .unwrap_or(end)
+                - start;
+            let run = if !ob.is_empty() && ob.iter().all(|&x| x == ob[0]) {
+                let n = wb[..open_limit].iter().take_while(|&&b| b == ob[0]).count();
+                if n >= ob.len() { n } else { 0 }
+            } else if wb[..open_limit].starts_with(ob) {
+                ob.len()
+            } else {
+                0
+            };
+            let (open_text, open_span, open_end) =
+                if run > 0 && source.is_char_boundary(start + run) {
+                    (
+                        Cow::Borrowed(&source[start..start + run]),
+                        Span::new(start, start + run),
+                        start + run,
+                    )
+                } else {
+                    (Cow::Owned(rule.open.clone()), Span::empty(start), start)
+                };
+
+            let close_floor = kids
+                .last()
+                .map(|&l| arena.span(l).end)
+                .filter(|&e| open_end <= e && e <= end)
+                .unwrap_or(open_end)
+                - start;
+            let crun = if !cb.is_empty() && cb.iter().all(|&x| x == cb[0]) {
+                let n = wb[close_floor..]
+                    .iter()
+                    .rev()
+                    .take_while(|&&b| b == cb[0])
+                    .count();
+                if n >= cb.len() { n } else { 0 }
+            } else if wb[close_floor..].ends_with(cb) {
+                cb.len()
+            } else {
+                0
+            };
+            let (close_text, close_span) = if crun > 0 && source.is_char_boundary(end - crun) {
+                (
+                    Cow::Borrowed(&source[end - crun..end]),
+                    Span::new(end - crun, end),
+                )
+            } else {
+                (Cow::Owned(rule.close.clone()), Span::empty(end))
+            };
+            return (open_text, open_span, close_text, close_span);
+        }
     }
-    Some(
-        attr_value(node, name)
-            .map(|value| zmark_core::basic_html::escape_html(&value))
-            .unwrap_or_default(),
+
+    (
+        Cow::Owned(rule.open.clone()),
+        Span::empty(start),
+        Cow::Owned(rule.close.clone()),
+        Span::empty(end),
     )
+}
+
+/// Writes one declared attribute's `{name}` substitution into `out`,
+/// returning `true` when `name` is declared on the kind.
+#[inline(never)]
+fn push_attr_substitution(
+    declared: Option<&KindDecl>,
+    node: &ExtNode,
+    name: &str,
+    ctx: crate::template::SubstContext,
+    out: &mut String,
+) -> bool {
+    let Some(decl) = declared else {
+        return false;
+    };
+    if !decl.attrs.iter().any(|allowed| allowed == name) {
+        return false;
+    }
+    if let Some(value) = attr_value(node, name) {
+        crate::template::escape_text_into(&value, ctx, out);
+    }
+    true
 }
 
 /// The node's value for `name`, as display text.
@@ -432,32 +540,168 @@ fn encode_target(target: &str) -> String {
     if zmark_core::basic_html::is_dangerous_url(target) {
         return String::new();
     }
-    zmark_core::basic_html::escape_href(target)
-        .replace('#', "%23")
-        .replace('?', "%3F")
+    // Percent-encode `#` and `?` BEFORE `escape_href` so HTML entities
+    // emitted by `escape_href` (such as `&#x27;` for `'`) are never
+    // corrupted into `&%23x27;`.
+    let mut encoded = String::with_capacity(target.len());
+    let mut start = 0;
+    for (idx, b) in target.bytes().enumerate() {
+        let repl = match b {
+            b'#' => "%23",
+            b'?' => "%3F",
+            _ => continue,
+        };
+        encoded.push_str(&target[start..idx]);
+        encoded.push_str(repl);
+        start = idx + 1;
+    }
+    encoded.push_str(&target[start..]);
+    zmark_core::basic_html::escape_href(&encoded)
 }
 
-/// Writes `template` to `out`, replacing each `{name}` the resolver
-/// knows with its value and emitting every other `{...}` span
-/// literally, as the format requires.
-fn substitute(template: &str, resolve: impl Fn(&str) -> Option<String>, out: &mut String) {
-    let mut rest = 0usize;
-    while rest < template.len() {
-        let Some(at) = template[rest..].find('{') else {
-            out.push_str(&template[rest..]);
-            break;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consumed_delimiters_keeps_empty_spans_for_synthetic_nodes() {
+        let arena = Arena::new();
+        let rule = SpanRule {
+            kind: Name::from_static("hl"),
+            open: "==".into(),
+            close: "++".into(),
+            html: "<mark>{children}</mark>".into(),
+            can_open: true,
+            can_close: true,
+            multiline: false,
+            math: false,
         };
-        let open = rest + at;
-        out.push_str(&template[rest..open]);
-        let Some(relative) = template[open + 1..].find('}') else {
-            out.push_str(&template[open..]);
-            break;
+        let (open_text, open_span, close_text, close_span) =
+            consumed_delimiters("==a\nb++", Span::empty(0), &[], &arena, &rule);
+        assert_eq!(open_text.as_ref(), "==");
+        assert_eq!(open_span, Span::empty(0));
+        assert_eq!(close_text.as_ref(), "++");
+        assert_eq!(close_span, Span::empty(0));
+    }
+
+    #[test]
+    fn wiki_stripped_children_attr_suppresses_raw_html_in_attr_but_renders_body() {
+        use std::borrow::Cow;
+        use zmark_core::extension::{Options, RawHtml};
+
+        let manifest = Manifest {
+            extension: crate::types::Extension {
+                name: "wiki-test".into(),
+                version: "1.0.0".into(),
+                format: "1.0".into(),
+                description: String::new(),
+                license: "MIT".into(),
+                homepage: None,
+                hooks: Vec::new(),
+                after: Vec::new(),
+                conflicts: Vec::new(),
+            },
+            kinds: vec![crate::types::KindEntry {
+                kind: "wiki".into(),
+                container: true,
+                inline_text: true,
+                attrs: vec!["target".into(), "children".into()],
+            }],
+            options: std::collections::BTreeMap::new(),
+            behavior: vec![Behavior::WikiLink(crate::types::WikiLink {
+                kind: "wiki".into(),
+                prefix: "[[".into(),
+                suffix: "]]".into(),
+                html: "<a href=\"{target}\" title=\"{children}\">{children}</a>".into(),
+            })],
+            wasm: None,
+            host: false,
         };
-        let close = open + 1 + relative;
-        match resolve(&template[open + 1..close]) {
-            Some(value) => out.push_str(&value),
-            None => out.push_str(&template[open..=close]),
+
+        let mut opts = Options::new();
+        opts.raw_html(RawHtml::Allow)
+            .extension(std::sync::Arc::new(InlineTier::from_manifest(&manifest)));
+
+        // Case 1: `children` attribute stripped from wiki ExtNode, raw HTML child attached.
+        let mut doc = zmark_core::parser::parse_with("[[Page|label]]\n", &opts);
+        let mut stack = vec![doc.root];
+        let mut wiki_id = None;
+        while let Some(id) = stack.pop() {
+            if let Node::Extension(ext) = doc.arena.kind(id) {
+                if ext.kind == "wiki" {
+                    wiki_id = Some(id);
+                    break;
+                }
+            }
+            stack.extend_from_slice(doc.arena.children(id));
         }
-        rest = close + 1;
+        let wiki_id = wiki_id.expect("wiki extension node parsed");
+        doc.arena.set_kind(
+            wiki_id,
+            Node::Extension(Box::new(ExtNode {
+                kind: Name::from_static("wiki"),
+                attrs: vec![(Name::from_static("target"), AttrValue::Str("Page".into()))],
+            })),
+        );
+        let raw_child = doc.arena.alloc(
+            Node::InlineHtml(Cow::Borrowed("<b>\"x\"</b>")),
+            Span::empty(0),
+        );
+        doc.arena.set_children(wiki_id, vec![raw_child]);
+
+        let out = zmark_core::basic_html::render_with(&doc, &opts);
+        assert_eq!(out, "<p><a href=\"Page\" title=\"\"><b>\"x\"</b></a></p>\n");
+
+        // Case 2: ordinary wiki link with `children` attr carrying quotes & angle brackets.
+        let doc_ordinary = zmark_core::parser::parse_with("[[Page|a\"b'c<d>]]\n", &opts);
+        let out_ordinary = zmark_core::basic_html::render_with(&doc_ordinary, &opts);
+        assert_eq!(
+            out_ordinary,
+            "<p><a href=\"Page\" title=\"a&quot;b&#39;c&lt;d&gt;\">a&quot;b'c&lt;d&gt;</a></p>\n"
+        );
+    }
+
+    #[test]
+    fn inline_span_children_in_attr_context_emits_empty_while_text_stays_intact() {
+        use zmark_core::extension::{Options, RawHtml};
+
+        let manifest = Manifest {
+            extension: crate::types::Extension {
+                name: "span-test".into(),
+                version: "1.0.0".into(),
+                format: "1.0".into(),
+                description: String::new(),
+                license: "MIT".into(),
+                homepage: None,
+                hooks: Vec::new(),
+                after: Vec::new(),
+                conflicts: Vec::new(),
+            },
+            kinds: vec![crate::types::KindEntry {
+                kind: "hl".into(),
+                container: true,
+                inline_text: true,
+                attrs: Vec::new(),
+            }],
+            options: std::collections::BTreeMap::new(),
+            behavior: vec![Behavior::InlineSpan(crate::types::InlineSpan {
+                kind: "hl".into(),
+                open: "==".into(),
+                close: "==".into(),
+                html: "<mark title=\"{children}\">{children}</mark>".into(),
+                can_open: true,
+                can_close: true,
+                multiline: true,
+                math: false,
+            })],
+            wasm: None,
+            host: false,
+        };
+        let mut opts = Options::new();
+        opts.raw_html(RawHtml::Allow)
+            .extension(std::sync::Arc::new(InlineTier::from_manifest(&manifest)));
+        let doc = zmark_core::parser::parse_with("==<b>\"x\"</b>==\n", &opts);
+        let out = zmark_core::basic_html::render_with(&doc, &opts);
+        assert_eq!(out, "<p><mark title=\"\"><b>&quot;x&quot;</b></mark></p>\n");
     }
 }

@@ -641,3 +641,34 @@ fn non_ascii_wiki_link_prefix_and_suffix_do_not_panic() {
         "<p><a href=\"Page\">Page</a></p>\n"
     );
 }
+
+#[test]
+fn wiki_link_children_escapes_quotes_and_angles_in_attr_and_body() {
+    let double_quoted = manifest(
+        vec![kind("wiki")],
+        vec![wiki(
+            "wiki",
+            "[[",
+            "]]",
+            "<a href=\"{target}\" title=\"{children}\">{children}</a>",
+        )],
+    );
+    assert_eq!(
+        render(&double_quoted, "[[Page|a\"b'c<d>]]\n"),
+        "<p><a href=\"Page\" title=\"a&quot;b&#39;c&lt;d&gt;\">a&quot;b'c&lt;d&gt;</a></p>\n"
+    );
+
+    let single_quoted = manifest(
+        vec![kind("wiki")],
+        vec![wiki(
+            "wiki",
+            "[[",
+            "]]",
+            "<a href=\"{target}\" title='{children}'>{children}</a>",
+        )],
+    );
+    assert_eq!(
+        render(&single_quoted, "[[Page|a\"b'c<d>]]\n"),
+        "<p><a href=\"Page\" title='a&quot;b&#39;c&lt;d&gt;'>a&quot;b'c&lt;d&gt;</a></p>\n"
+    );
+}

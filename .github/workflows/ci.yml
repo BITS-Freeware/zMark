@@ -321,21 +321,55 @@ jobs:
           [ "$lock" = "0.16.2" ] || { echo "the runner is pinned to 0.16.2; update both together"; exit 1; }
       - name: Install iai-callgrind-runner
         run: cargo install --locked iai-callgrind-runner@0.16.2
-      - name: Run the instruction-count benchmarks
+      - name: Run the instruction-count benchmarks (default lane)
         # -j 2: runs at the default parallelism were killed mid-compile.
         run: |
           CARGO_BUILD_JOBS=2 cargo bench -p zmark-bench --bench iai > iai.log 2>&1
           code=$?
           tail -40 iai.log
           exit "$code"
-      - name: Check the counts against the baseline
-        run: python3 tools/check_iai.py iai.log bench/iai-baseline.txt
-      - name: Upload the instruction-count log
+      - name: Check default-lane counts against the baseline
+        run: |
+          python3 tools/check_iai.py --strict \
+            --require-case iai::parse_to_html_group::spec_parse_to_html \
+            --require-case iai::parse_to_html_group::corpus_parse_to_html \
+            --require-case iai::session_and_incremental_group::spec_session_to_html_cm \
+            --require-case iai::session_and_incremental_group::corpus_session_to_html_cm \
+            --require-case iai::session_and_incremental_group::corpus_session_to_html_gfm \
+            --require-case iai::session_and_incremental_group::tables_session_to_html_gfm \
+            --require-case iai::session_and_incremental_group::note_1m_incremental_edit \
+            iai.log bench/iai-baseline.txt
+      - name: Run the instruction-count benchmarks (native simd/native-gfm/stage1 lane)
+        run: |
+          CARGO_BUILD_JOBS=2 cargo bench -p zmark-bench --bench iai \
+            --features simd,native-gfm,stage1 > iai-native.log 2>&1
+          code=$?
+          tail -40 iai-native.log
+          exit "$code"
+      - name: Check native-lane counts against the baseline
+        run: |
+          python3 tools/check_iai.py --strict \
+            --require-case iai::parse_to_html_group::spec_parse_to_html \
+            --require-case iai::parse_to_html_group::corpus_parse_to_html \
+            --require-case iai::session_and_incremental_group::spec_session_to_html_cm \
+            --require-case iai::session_and_incremental_group::corpus_session_to_html_cm \
+            --require-case iai::session_and_incremental_group::corpus_session_to_html_gfm \
+            --require-case iai::session_and_incremental_group::tables_session_to_html_gfm \
+            --require-case iai::session_and_incremental_group::note_1m_incremental_edit \
+            --require-case iai::native_stage1_group::spec_stage1_cm \
+            --require-case iai::native_stage1_group::corpus_stage1_gfm \
+            --require-case iai::native_stage1_group::tables_stage1_gfm \
+            --require-case iai::native_stage1_group::lists_quotes_stage1_cm \
+            --require-case iai::native_stage1_group::gfm_mark_100pct_stage1 \
+            iai-native.log bench/iai-native-baseline.txt
+      - name: Upload the instruction-count logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: iai-log
-          path: iai.log
+          path: |
+            iai.log
+            iai-native.log
 
   coverage:
     name: Line coverage gate (>95% core)

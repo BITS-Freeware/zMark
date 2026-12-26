@@ -22,7 +22,7 @@ default = []
 sandbox = ["dep:wasmtime"]
 
 [dependencies]
-zmark-core.workspace = true
+zmark-core = { workspace = true, features = ["deferred-close"] }
 # The parser alone: the manifest reads the spanned parse tree by hand,
 # with no serde (decision 0059).
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }

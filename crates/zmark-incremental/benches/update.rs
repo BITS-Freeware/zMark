@@ -1,11 +1,28 @@
-//! The incremental-update benchmarks: what an editor keystroke costs
-//! against a full reparse. The scenario is the editor's dominant one —
-//! a single paragraph line replaced in the middle of a large document —
-//! run as a chain, so each update builds on the previous document the
-//! way a real editing session does. The full-parse baseline is
-//! `parse_with` on the same source chain. Both paths must produce the
-//! same observable document; the differential corpus proves that
-//! equality separately (tests/differential.rs).
+//! The incremental-update benchmarks: steady-state editor keystroke cost
+//! against full reparses and explicit `cold_open` parses.
+//!
+//! Measurement contracts:
+//! - **Zero setup inside `bencher.iter`**: every source cycle is built
+//!   and its initial `Document` is parsed OUTSIDE `bencher.iter`, so
+//!   steady-state arms report pure per-edit latency instead of diluting
+//!   edits with an initial ~6.6 ms full parse.
+//! - **Symmetric 1-char edit cycles**: cyclic chains replace a single
+//!   character `'a' -> 'b' -> ... -> 'p' -> 'a'` (or toggle a single
+//!   well-defined local construct) so every transition — including the
+//!   wrap-around from the last state back to state 0 — is a symmetric
+//!   1-edit transition (never a multi-character deletion cliff).
+//! - **Explicit `cold_open` retention**: initial `parse_with` stays
+//!   measured alongside steady-state arms so incremental structures
+//!   cannot silently regress file-open time.
+//! - **Hardware cache-regime disclosure**: the 1 MiB `note-1m` document
+//!   builds an arena of roughly 10 MiB. In warm cyclic runs that working
+//!   set fits inside a 16 MiB L2 (arm64 macOS, Apple M4 Max) and a 96 MiB L3
+//!   (x86-64 Linux, AMD Ryzen 7 5800X3D), **but spills an 8 MiB L3 (x86-64
+//!   Linux, Intel Core i7-4785T)** — compare cross-ISA numbers accordingly.
+//! - **Realistic `note-1m` scenarios**: mid-paragraph prose edit,
+//!   byte-0 early-paragraph edit, heading rename, footnote body edit,
+//!   footnote label toggle, and link-definition insert/delete — measured
+//!   both parse-only (`update_owned`) and edit + dirty-block HTML.
 
 // criterion's macros expand undocumented items; benches are not a
 // published API, so the missing-docs lint does not apply here.
@@ -25,106 +42,142 @@ fn build(paragraphs: usize) -> String {
     let mut out = String::new();
     for index in 0..paragraphs {
         out.push_str("Paragraph the ");
-        let mut digits = [0u8; 20];
-        let mut len = 0;
-        let mut value = index;
-        if value == 0 {
-            digits[0] = b'0';
-            len = 1;
-        }
-        while value > 0 {
-            digits[len] = b'0' + (value % 10) as u8;
-            value /= 10;
-            len += 1;
-        }
-        for byte in digits[..len].iter().rev() {
-            out.push(*byte as char);
-        }
+        out.push_str(&index.to_string());
         out.push_str(" in a long document, holding text for the benchmark.\n\n");
     }
     out
 }
 
-/// Rewrites paragraph `index`'s line in `source` (the blank line after
-/// it is kept), returning the new source string. The edit changes
-/// exactly one line, in the middle of the document.
-fn rewrite(source: &str, index: usize) -> String {
-    let mut out = String::with_capacity(source.len());
-    for (line_index, line) in source.split_inclusive('\n').enumerate() {
-        if line_index == index * 2 {
-            out.push_str("Paragraph the rewritten line number ");
-            out.push_str(&index.to_string());
-            out.push_str(" now holds different benchmark text.\n");
-        } else {
-            out.push_str(line);
+/// Builds a symmetric 16-state cycle replacing the single ASCII byte at
+/// `offset` with `'a'..'p'`, so every step `i -> (i + 1) % 16` including
+/// wrap-around (`15 -> 0`) is an identical 1-character replacement.
+fn symmetric_char_cycle(base: &str, offset: usize) -> Vec<String> {
+    assert!(
+        offset < base.len() && base.is_char_boundary(offset) && base.is_char_boundary(offset + 1),
+        "offset {offset} must point at a 1-byte ASCII character"
+    );
+    (0..16u8)
+        .map(|step| {
+            let mut s = base.to_owned();
+            // SAFETY-free: replace single ASCII byte via String::replace_range.
+            let ch = char::from(b'a' + step);
+            let mut buf = [0u8; 1];
+            s.replace_range(offset..offset + 1, ch.encode_utf8(&mut buf));
+            s
+        })
+        .collect()
+}
+
+/// Builds a 2-state symmetric toggle cycle `[a, b]` where both `a -> b`
+/// and `b -> a` are symmetric single-site edits.
+fn symmetric_toggle(base: &str, from: &str, to: &str) -> Vec<String> {
+    let toggled = base.replacen(from, to, 1);
+    assert_ne!(toggled, base, "toggle target `{from}` not found in source");
+    vec![base.to_owned(), toggled]
+}
+
+fn bench_steady_cycle(
+    group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+    editor: &Editor,
+    options: &Options,
+    sources: &[String],
+    include_render_html: bool,
+) {
+    // Full-cycle parity check across BOTH borrowed `update` and `update_owned`,
+    // including the wrap-around transition (`sources[len - 1] -> sources[0]`).
+    {
+        let mut borrowed = parse_with(&sources[0], options);
+        let mut owned = parse_with(&sources[0], options);
+        for idx in 0..sources.len() {
+            let next = (idx + 1) % sources.len();
+            let (inc_b, _) = editor.update(&borrowed, &sources[idx], &sources[next]);
+            let (inc_o, _) = editor.update_owned(owned, &sources[idx], &sources[next]);
+            let full_doc = parse_with(&sources[next], options);
+            let expected = zmark_core::basic_html::render_with(&full_doc, options);
+            assert_eq!(
+                zmark_core::basic_html::render_with(&inc_b, options),
+                expected,
+                "incremental update diverged from full parse at step {idx}->{next}"
+            );
+            assert_eq!(
+                zmark_core::basic_html::render_with(&inc_o, options),
+                expected,
+                "incremental update_owned diverged from full parse at step {idx}->{next}"
+            );
+            borrowed = inc_b;
+            owned = inc_o;
         }
     }
-    out
-}
 
-/// Chains `steps` single-paragraph rewrites through `update`, returning
-/// nothing: the work is the measurement. Each step keeps the previous
-/// document, as an editor session does. The whole source chain is
-/// pre-generated so every document can borrow its source for the
-/// entire run (the API ties the returned document to its source).
-fn chain_update(editor: &Editor, options: &Options, source: &str, steps: usize, span: usize) {
-    let sources = chain_sources(source, steps, span);
-    let mut previous = parse_with(&sources[0], options);
-    for window in sources.windows(2) {
-        let (document, changed) = editor.update(&previous, &window[0], &window[1]);
-        black_box(&document);
-        black_box(&changed);
-        previous = document;
-    }
-}
+    group.bench_function("cold_open", |bencher| {
+        bencher.iter(|| black_box(parse_with(black_box(&sources[0]), options)));
+    });
 
-/// The baseline: the same source chain through full parses only.
-fn chain_full(options: &Options, source: &str, steps: usize, span: usize) {
-    let sources = chain_sources(source, steps, span);
-    for source in &sources {
-        let document = parse_with(source, options);
-        black_box(&document);
-    }
-}
+    group.bench_function("steady_update", |bencher| {
+        let mut previous = parse_with(&sources[0], options);
+        let mut idx = 0usize;
+        bencher.iter(|| {
+            let next = (idx + 1) % sources.len();
+            let (document, changed) =
+                editor.update(black_box(&previous), &sources[idx], &sources[next]);
+            black_box(&changed);
+            previous = document;
+            idx = next;
+        });
+        black_box(previous);
+    });
 
-/// Pre-generates the edit chain: `sources[0]` is the pristine document,
-/// each next source rewrites one more paragraph in the middle region.
-fn chain_sources(source: &str, steps: usize, span: usize) -> Vec<String> {
-    let mut sources = Vec::with_capacity(steps + 1);
-    sources.push(source.to_string());
-    for step in 0..steps {
-        let index = span / 2 + step;
-        let next = rewrite(sources.last().expect("at least one source"), index);
-        sources.push(next);
+    group.bench_function("steady_update_owned", |bencher| {
+        let mut previous = Some(parse_with(&sources[0], options));
+        let mut idx = 0usize;
+        bencher.iter(|| {
+            let next = (idx + 1) % sources.len();
+            let prev = previous.take().expect("document present");
+            let (document, changed) =
+                editor.update_owned(black_box(prev), &sources[idx], &sources[next]);
+            black_box(&changed);
+            previous = Some(document);
+            idx = next;
+        });
+        black_box(previous);
+    });
+
+    if include_render_html {
+        // Context-preserving edit + HTML render of the updated document
+        // (avoids out-of-context slice reparsing that loses footnotes/refs).
+        group.bench_function("steady_update_owned_render_html", |bencher| {
+            let mut previous = Some(parse_with(&sources[0], options));
+            let mut idx = 0usize;
+            bencher.iter(|| {
+                let next = (idx + 1) % sources.len();
+                let prev = previous.take().expect("document present");
+                let (document, changed) =
+                    editor.update_owned(black_box(prev), &sources[idx], &sources[next]);
+                let html = zmark_core::basic_html::render_with(&document, options);
+                black_box(changed.len());
+                black_box(html.len());
+                previous = Some(document);
+                idx = next;
+            });
+            black_box(previous);
+        });
     }
-    sources
 }
 
 fn update_vs_full(criterion: &mut Criterion) {
     let options = Options::new();
     let editor = Editor::new(options.clone());
-    // 10 KiB-ish and 100 KiB-ish documents; 16 chained keystrokes
-    // covers an editing burst without stretching the benchmark run.
+    // 10 KiB-ish and 100 KiB-ish CommonMark documents; setup is hoisted
+    // outside `bencher.iter`, measuring 1 steady-state edit per iter.
     for paragraphs in [200, 2_000] {
-        let source = build(paragraphs);
-        let label = format!("update-chain-{paragraphs}");
-        let span = paragraphs;
-        let steps = 16;
-        criterion.bench_function(&label, |bencher| {
-            bencher.iter(|| {
-                chain_update(
-                    black_box(&editor),
-                    black_box(&options),
-                    black_box(&source),
-                    steps,
-                    span,
-                )
-            });
-        });
-        let full_label = format!("full-chain-{paragraphs}");
-        criterion.bench_function(&full_label, |bencher| {
-            bencher.iter(|| chain_full(black_box(&options), black_box(&source), steps, span));
-        });
+        let base = build(paragraphs);
+        let needle = format!("Paragraph the {} in a long document", paragraphs / 2);
+        let offset = base.find(&needle).expect("mid paragraph") + "Paragraph the ".len();
+        let sources = symmetric_char_cycle(&base, offset);
+
+        let mut group = criterion.benchmark_group(format!("commonmark-{paragraphs}"));
+        bench_steady_cycle(&mut group, &editor, &options, &sources, false);
+        group.finish();
     }
 }
 
@@ -154,62 +207,30 @@ fn build_gfm(bytes: usize) -> String {
     out
 }
 
-/// The GFM edit chain: `steps` sources after the first, each retyping
-/// the closing paragraph of one more section past the middle.
-fn gfm_chain(source: &str, steps: usize) -> Vec<String> {
-    let mut sources = vec![source.to_owned()];
-    let sections = source.matches("## Section ").count();
-    for step in 0..steps {
-        let index = sections / 2 + step;
-        let from = format!("Closing paragraph {index} of the section.");
-        let to = format!("Closing paragraph {index} of the section, retyped.");
-        let next = sources.last().expect("nonempty").replacen(&from, &to, 1);
-        sources.push(next);
-    }
-    sources
-}
-
-/// GFM documents of 10 KiB, 100 KiB and 1 MiB (decision 0050): each
-/// update of a 16-step chain against a full parse of the same source,
-/// with the GFM bundle registered. The chains are built outside the
-/// measurement.
+/// GFM documents of 10 KiB, 100 KiB and 1 MiB (decision 0050):
+/// steady-state `update` and `update_owned` against `cold_open`.
 fn gfm_update_vs_full(criterion: &mut Criterion) {
     let mut options = Options::new();
     for extension in zmark_ext::by_name("gfm").expect("the gfm bundle") {
         options.extension(extension);
     }
     let editor = Editor::new(options.clone());
-    let steps = 16;
     for (label, bytes) in [
         ("10k", 10 * 1024),
         ("100k", 100 * 1024),
         ("1m", 1024 * 1024),
     ] {
-        let sources = gfm_chain(&build_gfm(bytes), steps);
+        let base = build_gfm(bytes);
+        let sections = base.matches("## Section ").count();
+        let needle = format!("Closing paragraph {} of the section.", sections / 2);
+        let offset = base.find(&needle).expect("mid section") + needle.len() - 2;
+        let sources = symmetric_char_cycle(&base, offset);
+
         let mut group = criterion.benchmark_group(format!("gfm-{label}"));
         if bytes >= 1024 * 1024 {
             group.sample_size(20);
         }
-        group.bench_function("update-chain", |bencher| {
-            bencher.iter(|| {
-                let mut previous = parse_with(&sources[0], &options);
-                for pair in sources.windows(2) {
-                    let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
-                    black_box(&changed);
-                    previous = document;
-                }
-                black_box(&previous);
-            });
-        });
-        group.bench_function("full-chain", |bencher| {
-            bencher.iter(|| {
-                let mut previous = parse_with(&sources[0], &options);
-                for source in &sources[1..] {
-                    previous = parse_with(source, &options);
-                }
-                black_box(&previous);
-            });
-        });
+        bench_steady_cycle(&mut group, &editor, &options, &sources, false);
         group.finish();
     }
 }
@@ -235,9 +256,8 @@ fn build_footnotes(bytes: usize) -> String {
     out
 }
 
-/// The footnote documents of 10 KiB, 100 KiB and 1 MiB (decision
-/// 0056): the GFM chains again, with footnotes registered, so every
-/// update runs the numbering pass over the assembled document.
+/// Footnote documents of 10 KiB, 100 KiB and 1 MiB (decision 0056):
+/// steady-state `update` and `update_owned` against `cold_open`.
 fn footnotes_update_vs_full(criterion: &mut Criterion) {
     let mut options = Options::new();
     for name in ["gfm", "footnotes"] {
@@ -246,37 +266,22 @@ fn footnotes_update_vs_full(criterion: &mut Criterion) {
         }
     }
     let editor = Editor::new(options.clone());
-    let steps = 16;
     for (label, bytes) in [
         ("10k", 10 * 1024),
         ("100k", 100 * 1024),
         ("1m", 1024 * 1024),
     ] {
-        let sources = gfm_chain(&build_footnotes(bytes), steps);
+        let base = build_footnotes(bytes);
+        let sections = base.matches("## Section ").count();
+        let needle = format!("Closing paragraph {} of the section.", sections / 2);
+        let offset = base.find(&needle).expect("mid section") + needle.len() - 2;
+        let sources = symmetric_char_cycle(&base, offset);
+
         let mut group = criterion.benchmark_group(format!("footnotes-{label}"));
         if bytes >= 1024 * 1024 {
             group.sample_size(20);
         }
-        group.bench_function("update-chain", |bencher| {
-            bencher.iter(|| {
-                let mut previous = parse_with(&sources[0], &options);
-                for pair in sources.windows(2) {
-                    let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
-                    black_box(&changed);
-                    previous = document;
-                }
-                black_box(&previous);
-            });
-        });
-        group.bench_function("full-chain", |bencher| {
-            bencher.iter(|| {
-                let mut previous = parse_with(&sources[0], &options);
-                for source in &sources[1..] {
-                    previous = parse_with(source, &options);
-                }
-                black_box(&previous);
-            });
-        });
+        bench_steady_cycle(&mut group, &editor, &options, &sources, false);
         group.finish();
     }
 }
@@ -310,32 +315,14 @@ fn build_notes(bytes: usize) -> String {
     out
 }
 
-/// A typing chain: `steps` sources after the first, each one character
-/// longer, typed at the end of the middle section's typing line.
-fn keystroke_chain(source: &str, steps: usize) -> Vec<String> {
-    let sections = source.matches("## Topic ").count();
-    let line = format!("Typing happens here {}, at the end", sections / 2);
-    let at = source.find(&line).expect("the middle section") + line.len();
-    let mut sources = vec![source.to_owned()];
-    for step in 0..steps {
-        let mut next = sources.last().expect("nonempty").clone();
-        next.insert(at + step, char::from(b'a' + (step % 26) as u8));
-        sources.push(next);
-    }
-    sources
-}
-
-/// The large note an editor holds open: 1 MiB in about 25,000 blocks,
-/// with GFM, heading identifiers and footnotes registered (decision
-/// 0068). Each update of a 16-keystroke chain is one character typed
-/// into a paragraph in the middle; the budget an adopter set is one
-/// frame per update. The keystroke chain keeps each previous document
-/// and copies from it; the in-place chain hands it over
-/// (`update_owned`).
-fn large_note_keystrokes(criterion: &mut Criterion) {
-    // The canonical order, the one the `all` set registers: a
-    // whole-tree pass registered before a document pass would make
-    // every update a full parse.
+/// The 6 realistic `note-1m` editor scenarios (decision 0068):
+/// 1. `mid_para`: 1-char prose edit in the middle section.
+/// 2. `early_para`: 1-char prose edit near byte 0 (section 0).
+/// 3. `heading_rename`: heading text change triggering slug recompute.
+/// 4. `footnote_body`: 1-char edit inside a footnote definition body.
+/// 5. `footnote_label_toggle`: toggle a footnote reference label.
+/// 6. `link_def_toggle`: insert/delete a link reference definition.
+fn large_note_scenarios(criterion: &mut Criterion) {
     let mut options = Options::new();
     for name in ["gfm", "footnotes", "heading_identifiers"] {
         for extension in zmark_ext::by_name(name).expect("a built-in name") {
@@ -343,36 +330,68 @@ fn large_note_keystrokes(criterion: &mut Criterion) {
         }
     }
     let editor = Editor::new(options.clone());
-    let steps = 16;
-    let sources = keystroke_chain(&build_notes(1024 * 1024), steps);
-    let mut group = criterion.benchmark_group("note-1m");
-    group.sample_size(20);
-    group.bench_function("parse", |bencher| {
-        bencher.iter(|| black_box(parse_with(&sources[0], &options)));
-    });
-    group.bench_function("keystroke-chain", |bencher| {
-        bencher.iter(|| {
-            let mut previous = parse_with(&sources[0], &options);
-            for pair in sources.windows(2) {
-                let (document, changed) = editor.update(&previous, &pair[0], &pair[1]);
-                black_box(&changed);
-                previous = document;
-            }
-            black_box(&previous);
-        });
-    });
-    group.bench_function("in-place-chain", |bencher| {
-        bencher.iter(|| {
-            let mut previous = parse_with(&sources[0], &options);
-            for pair in sources.windows(2) {
-                let (document, changed) = editor.update_owned(previous, &pair[0], &pair[1]);
-                black_box(&changed);
-                previous = document;
-            }
-            black_box(&previous);
-        });
-    });
-    group.finish();
+    let base = build_notes(1024 * 1024);
+    let sections = base.matches("## Topic ").count();
+    let mid = sections / 2;
+
+    let mid_line = format!("Typing happens here {mid}, at the end.");
+    let mid_off = base.find(&mid_line).expect("mid typing line") + mid_line.len() - 2;
+    let mid_sources = symmetric_char_cycle(&base, mid_off);
+
+    let early_line = "A short note about topic 0 and its parts.";
+    let early_off = base.find(early_line).expect("early para") + 2;
+    let early_sources = symmetric_char_cycle(&base, early_off);
+
+    let heading_line = format!("## Topic {mid}\n");
+    let heading_off = base.find(&heading_line).expect("mid heading") + 4;
+    let heading_sources = symmetric_char_cycle(&base, heading_off);
+
+    let fn_body_line = format!("[^t{mid}]: The footnote for topic {mid}.");
+    let fn_body_off = base.find(&fn_body_line).expect("mid fn body") + fn_body_line.len() - 2;
+    let fn_body_sources = symmetric_char_cycle(&base, fn_body_off);
+
+    let fn_ref_from = format!("parts.[^t{mid}]");
+    let fn_ref_to = format!("parts.[^t{mid}x]");
+    let fn_label_sources = symmetric_toggle(&base, &fn_ref_from, &fn_ref_to);
+
+    // 1-char symmetric link-definition toggle: replaces '[' <-> 'x' on a
+    // dedicated link-def line, turning a real link definition on and off in a
+    // single character edit.
+    let link_base = base.replacen(
+        &format!("Typing happens here {mid}, at the end.\n\n"),
+        &format!(
+            "Typing happens here {mid}, at the end.\n\n[ref-mid]: https://example.com/{mid}\n\n"
+        ),
+        1,
+    );
+    let link_1char_sources = symmetric_toggle(
+        &link_base,
+        &format!("[ref-mid]: https://example.com/{mid}"),
+        &format!("xref-mid]: https://example.com/{mid}"),
+    );
+
+    // Structural multi-byte insert/delete of a full link definition line,
+    // kept explicitly separate from single-character edit scenarios.
+    let link_from = format!("Typing happens here {mid}, at the end.\n\n");
+    let link_to = format!(
+        "Typing happens here {mid}, at the end.\n\n[ref-mid]: https://example.com/{mid}\n\n"
+    );
+    let link_structural_sources = symmetric_toggle(&base, &link_from, &link_to);
+
+    for (scenario, sources) in [
+        ("mid_para", &mid_sources),
+        ("early_para", &early_sources),
+        ("heading_rename", &heading_sources),
+        ("footnote_body", &fn_body_sources),
+        ("footnote_label_toggle", &fn_label_sources),
+        ("link_def_1char_toggle", &link_1char_sources),
+        ("link_def_structural_toggle", &link_structural_sources),
+    ] {
+        let mut group = criterion.benchmark_group(format!("note-1m-{scenario}"));
+        group.sample_size(20);
+        bench_steady_cycle(&mut group, &editor, &options, sources, true);
+        group.finish();
+    }
 }
 
 criterion_group!(
@@ -380,6 +399,6 @@ criterion_group!(
     update_vs_full,
     gfm_update_vs_full,
     footnotes_update_vs_full,
-    large_note_keystrokes
+    large_note_scenarios
 );
 criterion_main!(benches);

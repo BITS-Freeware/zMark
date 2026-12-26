@@ -540,10 +540,24 @@ impl Editor {
             .blocks
             .partition_point(|block| block.span.start < region.old_end);
         let new_bytes = new_source.as_bytes();
-        let mut chosen: Option<(Document<'new>, Cow<'_, Options>, &'new str, usize, usize)> = None;
+        let mut chosen = None;
         let mut attempts = 0usize;
         for index in start..checkpoint.blocks.len() {
-            let candidate_old = checkpoint.blocks[index].span.start;
+            let block_start = checkpoint.blocks[index].span.start;
+            let Some(before_block) = old_source.get(..block_start) else {
+                continue;
+            };
+            let candidate_old = before_block.rfind(['\n', '\r']).map_or(0, |at| at + 1);
+            if !old_source[candidate_old..block_start]
+                .bytes()
+                .all(|byte| byte == b' ' || byte == b'\t')
+            {
+                continue;
+            }
+            if candidate_old < region.old_end || candidate_old < prefix_end {
+                continue;
+            }
+            let indent_len = block_start - candidate_old;
             let candidate_new = (candidate_old as isize + delta) as usize;
             // The first block has no block before it, and no blank line
             // between the document's start and it to close one.
@@ -584,15 +598,15 @@ impl Editor {
                 return None;
             }
             let boundary = candidate_new - prefix_end;
-            if !closes_at(&parsed, boundary) {
+            if !closes_at(&parsed, boundary, indent_len) {
                 continue;
             }
-            chosen = Some((parsed, run, overlap, boundary, index));
+            chosen = Some((parsed, run, overlap, boundary, index, candidate_old));
             break;
         }
         let (mut fragment, run, fragment_source, window_len, tail) = match chosen {
-            Some((parsed, run, overlap, boundary, index)) => {
-                (parsed, run, overlap, boundary, Some(index))
+            Some((parsed, run, overlap, boundary, index, snapped_old)) => {
+                (parsed, run, overlap, boundary, Some((index, snapped_old)))
             }
             None => {
                 // No qualifying window: the end-of-document window is
@@ -620,32 +634,31 @@ impl Editor {
         }
         // The window's blocks: every top-level child before the
         // overlap line's block. Problems follow them; one straddling
-        // the boundary would be neither kept nor dropped whole.
+        // a boundary (or zero-length directly on one) falls back to a
+        // full parse so ownership is never ambiguous.
         let window_blocks = fragment
             .arena
             .children(fragment.root)
             .iter()
             .take_while(|&&id| fragment.arena.span(id).start < window_len)
             .count();
-        if fragment
-            .problems
-            .iter()
-            .any(|problem| problem.span.start < window_len && problem.span.end > window_len)
-        {
+        if fragment.problems.iter().any(|problem| {
+            (prefix_end > 0 && straddles_boundary(problem.span, 0))
+                || (tail.is_some() && straddles_boundary(problem.span, window_len))
+        }) {
             return None;
         }
         let window_end_old = match tail {
-            Some(index) => checkpoint.blocks[index].span.start,
+            Some((_, snapped_old)) => snapped_old,
             None => old_source.len(),
         };
         // Guard: no previous problem straddles a partition boundary —
-        // the prefix boundary or the tail boundary. A problem spanning
-        // one would be neither carried nor regenerated whole.
+        // the prefix boundary or the tail boundary.
         let partition = [prefix_end, window_end_old];
         if previous.problems.iter().any(|problem| {
             partition
                 .iter()
-                .any(|&at| problem.span.start < at && at < problem.span.end)
+                .any(|&at| straddles_boundary(problem.span, at))
         }) {
             return None;
         }
@@ -657,7 +670,7 @@ impl Editor {
             fragment,
             run,
             window_blocks,
-            tail: tail.map(|index| (index, window_end_old, tail_delta)),
+            tail: tail.map(|(index, _)| (index, window_end_old, tail_delta)),
         })
     }
 
@@ -799,18 +812,24 @@ struct Window<'e, 'new> {
 /// could take in a later line of the block after it (a description
 /// item joins the description list before it), which one line cannot
 /// show.
-fn closes_at(fragment: &Document<'_>, boundary: usize) -> bool {
+fn closes_at(fragment: &Document<'_>, boundary: usize, indent_len: usize) -> bool {
     let children = fragment.arena.children(fragment.root);
     let Some((&last, before)) = children.split_last() else {
         return false;
     };
-    fragment.arena.span(last).start == boundary
+    fragment.arena.span(last).start == boundary + indent_len
         && before
             .iter()
             .all(|&id| fragment.arena.span(id).end <= boundary)
         && before
             .last()
             .is_none_or(|&id| !tail_continues_kind(fragment.arena.kind(id)))
+}
+
+/// Whether `span` straddles `at` or is a zero-length span sitting
+/// directly on `at` (whose partition ownership is ambiguous).
+fn straddles_boundary(span: Span, at: usize) -> bool {
+    (span.start < at && at < span.end) || (span.start == at && span.end == at)
 }
 
 /// The start of the first top-level block before `first` that holds a
@@ -905,14 +924,22 @@ fn blank_prefix(src: &str) -> bool {
         .all(|b| matches!(b, b' ' | b'\t' | b'\n' | b'\r'))
 }
 
-/// Whether `src`'s last line is empty after trimming spaces and tabs.
+/// Whether `src` ends with a CommonMark blank line (`\n`, `\r\n`, or
+/// lone `\r` preceded only by spaces and tabs since the previous line
+/// ending or the start of `src`).
 fn ends_with_blank_line(src: &str) -> bool {
-    match src.lines().last() {
-        Some(last) => last
-            .trim_matches(|c: char| c == ' ' || c == '\t')
-            .is_empty(),
-        None => false,
+    let bytes = src.as_bytes();
+    let mut end = if bytes.ends_with(b"\r\n") {
+        bytes.len() - 2
+    } else if matches!(bytes.last(), Some(b'\n' | b'\r')) {
+        bytes.len() - 1
+    } else {
+        return false;
+    };
+    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
     }
+    end == 0 || matches!(bytes[end - 1], b'\n' | b'\r')
 }
 
 /// An empty fragment, for paths where the reparse contributes nothing:
@@ -1025,16 +1052,21 @@ fn assemble<'old, 'new>(
     // the definitions guard proves the discards held none — so the
     // map is the prefix's map. With `first` covering everything, this
     // is every definition of the previous document.
-    let defs: Vec<SpannedDef<'new>> = previous
-        .defs
-        .iter()
-        .filter(|def| def.span.end <= prefix_end)
-        .map(|def| SpannedDef {
-            def: prefix.def(&def.def),
-            span: def.span,
-            titled: def.titled,
-        })
-        .collect();
+    let mut defs: Vec<SpannedDef<'new>> = Vec::new();
+    let mut raw_def_labels: Vec<Cow<'new, str>> = Vec::new();
+    let prev_raw_labels = previous.raw_def_labels();
+    for (idx, def) in previous.defs.iter().enumerate() {
+        if def.span.end <= prefix_end {
+            defs.push(SpannedDef {
+                def: prefix.def(&def.def),
+                span: def.span,
+                titled: def.titled,
+            });
+            if let Some(raw) = prev_raw_labels.get(idx) {
+                raw_def_labels.push(prefix.text(raw));
+            }
+        }
+    }
     let link_defs = previous
         .link_defs
         .iter()
@@ -1081,6 +1113,7 @@ fn assemble<'old, 'new>(
     // sends a later update to the full parse sooner.
     Document::from_parts(arena, root, link_defs, defs, problems, new_source)
         .with_reference_expansion(previous.reference_expansion)
+        .with_raw_def_labels(raw_def_labels)
 }
 
 /// The roots of the blocks a window replaces, in the previous document.
@@ -1104,6 +1137,7 @@ fn assemble_owned<'old, 'new>(
     new_source: &'new str,
     window: &Window<'_, 'new>,
 ) -> Document<'new> {
+    let prev_raw_labels: Vec<Cow<'old, str>> = previous.raw_def_labels().to_vec();
     let Document {
         mut arena,
         root,
@@ -1175,15 +1209,23 @@ fn assemble_owned<'old, 'new>(
     // Definitions and problems follow the same partition as in
     // `assemble`: the guards proved every definition sits in the
     // prefix and every problem in exactly one part.
-    let defs: Vec<SpannedDef<'new>> = defs
-        .into_iter()
-        .filter(|def| def.span.end <= prefix_end)
-        .map(|def| SpannedDef {
-            def: prefix.def_owned(def.def),
-            span: def.span,
-            titled: def.titled,
-        })
-        .collect();
+    let mut kept_defs: Vec<SpannedDef<'new>> = Vec::new();
+    let mut raw_def_labels: Vec<Cow<'new, str>> = Vec::new();
+    let mut raw_iter = prev_raw_labels.into_iter();
+    for def in defs {
+        let raw = raw_iter.next();
+        if def.span.end <= prefix_end {
+            kept_defs.push(SpannedDef {
+                def: prefix.def_owned(def.def),
+                span: def.span,
+                titled: def.titled,
+            });
+            if let Some(raw) = raw {
+                raw_def_labels.push(prefix.text_owned(raw));
+            }
+        }
+    }
+    let defs = kept_defs;
     let link_defs = link_defs
         .into_iter()
         .map(|(key, def)| (key, prefix.def_owned(def)))
@@ -1219,6 +1261,7 @@ fn assemble_owned<'old, 'new>(
     kept.extend(tail_problems);
     Document::from_parts(arena, root, link_defs, defs, kept, new_source)
         .with_reference_expansion(reference_expansion)
+        .with_raw_def_labels(raw_def_labels)
 }
 
 /// How a mounted node's spans and borrowed text move from the source

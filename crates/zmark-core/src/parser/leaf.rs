@@ -446,8 +446,13 @@ pub(super) fn marker_followed_by_space(c: &Cursor, width: usize) -> bool {
 
 /// One link reference definition found by [`scan_link_def`].
 pub(super) struct ScannedDef<'t> {
-    /// The label between the brackets.
+    /// The label between the brackets (trimmed).
     pub label: &'t str,
+    /// The untrimmed raw label between `[` and the matching unescaped `]`
+    /// in the container-stripped, `\n`-normalized, `\0`-replaced paragraph
+    /// buffer.
+    #[cfg(feature = "raw-def-labels")]
+    pub raw_label: &'t str,
     /// The destination as written, without its angle brackets.
     pub destination: &'t str,
     /// The optional title as written, quotes included.
@@ -474,6 +479,8 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     if label.is_empty() {
         return None;
     }
+    #[cfg(feature = "raw-def-labels")]
+    let raw_label = &text[1..i - 1];
     if bytes.get(i) != Some(&b':') {
         return None;
     }
@@ -528,6 +535,8 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
     if let Some(consumed) = end_ok(j) {
         return Some(ScannedDef {
             label,
+            #[cfg(feature = "raw-def-labels")]
+            raw_label,
             destination,
             title,
             titled: true,
@@ -538,6 +547,8 @@ pub(super) fn scan_link_def(text: &str) -> Option<ScannedDef<'_>> {
         if let Some(consumed) = end_ok(i) {
             return Some(ScannedDef {
                 label,
+                #[cfg(feature = "raw-def-labels")]
+                raw_label,
                 destination,
                 // Text followed what looked like a title, so it was no
                 // title: the definition ends at the destination's line.

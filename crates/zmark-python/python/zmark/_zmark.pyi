@@ -32,7 +32,10 @@ class Problem:
 
 class HostExtension:
     """A host extension (tier 3): Python callbacks at the engine's hook
-    points, registered with `Options.enable_host`."""
+    points, registered with `Options.enable_host`.
+
+    For `block_start`, `{"consume": ("claim", bytes), "attrs": ...}`
+    counts UTF-8 bytes and does not require `"kind"`."""
 
     def __init__(
         self,

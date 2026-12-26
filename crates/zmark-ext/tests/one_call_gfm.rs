@@ -815,6 +815,310 @@ fn what_block_hooks_build_beyond_the_block_parser_matches_the_tree() {
 }
 
 #[test]
+fn scan_linker_after_mutating_pass_and_unvouched_marks_never_replay() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingMarkedExt {
+        parse_calls: Arc<AtomicUsize>,
+        post_calls: Arc<AtomicUsize>,
+    }
+
+    impl Extension for CountingMarkedExt {
+        fn name(&self) -> &str {
+            "counting_marked"
+        }
+
+        fn inline_from_scan(&self) -> bool {
+            true
+        }
+
+        fn text_marks(&self) -> &[u8] {
+            b"@"
+        }
+
+        fn begin_parse(&self) {
+            self.parse_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            self.post_calls.fetch_add(1, Ordering::SeqCst);
+            let leaves: Vec<_> = match ctx.marked_leaves() {
+                Some(marked) => marked.to_vec(),
+                None => ctx.arena.children(ctx.root).to_vec(),
+            };
+            for leaf in leaves {
+                let kids = ctx.arena.children(leaf).to_vec();
+                for kid in kids {
+                    if let zmark_core::node::Node::Text(text) = ctx.arena.kind_mut(kid) {
+                        if text.contains('@') {
+                            *text = text.replace('@', " [at] ").into();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Earlier mutating pass before `autolink` (`link_from_scan() == true`).
+    let parse_calls = Arc::new(AtomicUsize::new(0));
+    let post_calls = Arc::new(AtomicUsize::new(0));
+    let mut options = Options::new();
+    options.extension(Arc::new(CountingMarkedExt {
+        parse_calls: Arc::clone(&parse_calls),
+        post_calls: Arc::clone(&post_calls),
+    }));
+    options.extension(zmark_ext::autolink());
+
+    let mut session = Session::new();
+    for src in ["first\n\na@b\n", "*www.example.com*\n\na@b\n"] {
+        parse_calls.store(0, Ordering::SeqCst);
+        post_calls.store(0, Ordering::SeqCst);
+        let one_call = session.to_html(src, &options).unwrap().to_owned();
+        assert_eq!(
+            parse_calls.load(Ordering::SeqCst),
+            1,
+            "begin_parse replayed before scan-linker for {src:?}"
+        );
+        assert_eq!(
+            post_calls.load(Ordering::SeqCst),
+            1,
+            "post_process replayed before scan-linker for {src:?}"
+        );
+        assert_eq!(
+            one_call,
+            tree_html(src, &options),
+            "HTML mismatch before scan-linker for {src:?}"
+        );
+    }
+
+    // 2. Unvouched marks (`Rebuilt` puts `@` text outside every leaf) + GFM.
+    struct CountingRebuilt {
+        parse_calls: Arc<AtomicUsize>,
+        post_calls: Arc<AtomicUsize>,
+    }
+
+    impl Extension for CountingRebuilt {
+        fn name(&self) -> &str {
+            Rebuilt.name()
+        }
+
+        fn kinds(&self) -> Vec<KindDecl> {
+            Rebuilt.kinds()
+        }
+
+        fn begin_parse(&self) {
+            self.parse_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn try_start(&self, ctx: &mut BlockStartCtx<'_, '_, '_, '_>) {
+            Rebuilt.try_start(ctx);
+        }
+
+        fn try_continue(&self, ctx: &mut BlockContinueCtx<'_, '_, '_>) -> ContinueOutcome {
+            Rebuilt.try_continue(ctx)
+        }
+
+        fn post_process(&self, _ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            self.post_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn stream_kinds(&self) -> Vec<String> {
+            Rebuilt.stream_kinds()
+        }
+
+        fn render_open(&self, node: StreamNode<'_>, out: &mut String) {
+            Rebuilt.render_open(node, out);
+        }
+
+        fn render_close(&self, node: StreamNode<'_>, out: &mut String) {
+            Rebuilt.render_close(node, out);
+        }
+
+        fn render_override(
+            &self,
+            node: &CoreNode<'_>,
+            children: &mut OverrideChildren<'_, '_>,
+            out: &mut String,
+        ) {
+            Rebuilt.render_override(node, children, out);
+        }
+
+        fn inline_from_scan(&self) -> bool {
+            true
+        }
+    }
+
+    let mut gfm_rebuilt = gfm();
+    gfm_rebuilt.extension(Arc::new(CountingRebuilt {
+        parse_calls: Arc::clone(&parse_calls),
+        post_calls: Arc::clone(&post_calls),
+    }));
+    for src in [
+        "- a\n\n  !loose x@example.com\n- see x@example.com ~~two~~\n",
+        "!loose www.example.com\n\nsee *www.example.com*\n",
+    ] {
+        parse_calls.store(0, Ordering::SeqCst);
+        post_calls.store(0, Ordering::SeqCst);
+        let one_call = session.to_html(src, &gfm_rebuilt).unwrap().to_owned();
+        assert_eq!(
+            parse_calls.load(Ordering::SeqCst),
+            1,
+            "begin_parse replayed on unvouched marks for {src:?}"
+        );
+        assert_eq!(
+            post_calls.load(Ordering::SeqCst),
+            1,
+            "post_process replayed on unvouched marks for {src:?}"
+        );
+        assert_eq!(
+            one_call,
+            tree_html(src, &gfm_rebuilt),
+            "HTML mismatch on unvouched marks for {src:?}"
+        );
+    }
+
+    // 3. `every_leaf_deferred == true` + earlier mutating pass before `autolink`.
+    struct MutatingAllDeferredExt {
+        parse_calls: Arc<AtomicUsize>,
+        post_calls: Arc<AtomicUsize>,
+    }
+
+    impl Extension for MutatingAllDeferredExt {
+        fn name(&self) -> &str {
+            "mutating_all_deferred"
+        }
+
+        fn inline_from_scan(&self) -> bool {
+            true
+        }
+
+        fn begin_parse(&self) {
+            self.parse_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn post_process(&self, ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            self.post_calls.fetch_add(1, Ordering::SeqCst);
+            // Append an empty thematic break so `arena.writes()` advances
+            // without touching existing leaf nodes.
+            let span = zmark_core::span::Span::empty(ctx.source.len());
+            let hr = ctx.arena.alloc(zmark_core::node::Node::ThematicBreak, span);
+            ctx.arena.push_child(ctx.root, hr);
+        }
+    }
+
+    let mut all_deferred = Options::new();
+    all_deferred.extension(Arc::new(MutatingAllDeferredExt {
+        parse_calls: Arc::clone(&parse_calls),
+        post_calls: Arc::clone(&post_calls),
+    }));
+    all_deferred.extension(zmark_ext::autolink());
+    let src = "*www.example.com*\n";
+    parse_calls.store(0, Ordering::SeqCst);
+    post_calls.store(0, Ordering::SeqCst);
+    let one_call = session.to_html(src, &all_deferred).unwrap().to_owned();
+    assert_eq!(parse_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(post_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(one_call, tree_html(src, &all_deferred));
+}
+
+#[test]
+fn multiple_scan_linkers_preserve_order_parity_and_single_callback() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct MarkedNoop {
+        parse_calls: Arc<AtomicUsize>,
+        post_calls: Arc<AtomicUsize>,
+    }
+
+    impl Extension for MarkedNoop {
+        fn name(&self) -> &str {
+            "marked_noop"
+        }
+
+        fn inline_from_scan(&self) -> bool {
+            true
+        }
+
+        fn text_marks(&self) -> &[u8] {
+            b"%"
+        }
+
+        fn begin_parse(&self) {
+            self.parse_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn post_process(&self, _ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            self.post_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct SecondScanLinker {
+        parse_calls: Arc<AtomicUsize>,
+        post_calls: Arc<AtomicUsize>,
+    }
+
+    impl Extension for SecondScanLinker {
+        fn name(&self) -> &str {
+            "second_scan_linker"
+        }
+
+        fn inline_from_scan(&self) -> bool {
+            true
+        }
+
+        fn link_from_scan(&self) -> bool {
+            true
+        }
+
+        fn text_marks(&self) -> &[u8] {
+            b"?"
+        }
+
+        fn begin_parse(&self) {
+            self.parse_calls.fetch_add(1, Ordering::SeqCst);
+        }
+
+        fn post_process(&self, _ctx: &mut zmark_core::extension::TreeCtx<'_, '_, '_, '_>) {
+            self.post_calls.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let p1 = Arc::new(AtomicUsize::new(0));
+    let pp1 = Arc::new(AtomicUsize::new(0));
+    let p3 = Arc::new(AtomicUsize::new(0));
+    let pp3 = Arc::new(AtomicUsize::new(0));
+
+    let mut options = Options::new();
+    options.extension(Arc::new(MarkedNoop {
+        parse_calls: Arc::clone(&p1),
+        post_calls: Arc::clone(&pp1),
+    }));
+    options.extension(zmark_ext::autolink());
+    options.extension(Arc::new(SecondScanLinker {
+        parse_calls: Arc::clone(&p3),
+        post_calls: Arc::clone(&pp3),
+    }));
+
+    let src = "alice@example.com\n\n% bob@example.com\n";
+    let mut session = Session::new();
+    let one_call = session.to_html(src, &options).unwrap().to_owned();
+    assert_eq!(p1.load(Ordering::SeqCst), 1);
+    assert_eq!(pp1.load(Ordering::SeqCst), 1);
+    assert_eq!(p3.load(Ordering::SeqCst), 1);
+    assert_eq!(pp3.load(Ordering::SeqCst), 1);
+    let tree = tree_html(src, &options);
+    assert_eq!(
+        one_call, tree,
+        "multi-linker one-call HTML diverged from tree"
+    );
+    assert!(
+        one_call.contains("href=\"mailto:alice@example.com\"")
+            && one_call.contains("href=\"mailto:bob@example.com\""),
+        "both addresses must be autolinked: {one_call:?}"
+    );
+}
+
+#[test]
 fn entity_encoded_email_autolinks_match_tree_path() {
     let inputs = strings(&[
         "a&#64;example.com\n",

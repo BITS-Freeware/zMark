@@ -15,6 +15,7 @@ pub mod decl_inline;
 pub mod error;
 pub mod manifest;
 pub mod package;
+pub(crate) mod template;
 pub mod types;
 
 #[cfg(feature = "sandbox")]

@@ -1291,4 +1291,19 @@ mod tests {
             assert_eq!(crate::error::io_message(&error), words);
         }
     }
+
+    #[test]
+    fn val_bytes_accounts_for_nested_empty_string_values() {
+        let empty_tuple = Val::Tuple(vec![Val::String(String::new()), Val::String(String::new())]);
+        let nested_list = Val::List(vec![empty_tuple; 16]);
+        let accounted = val_bytes(&nested_list);
+        // Each Val node (outer list + 16 tuples + 32 empty strings = 49 Vals)
+        // must contribute at least `size_of::<Val>()` so nested empty strings
+        // cannot bypass output-budget accounting.
+        assert!(
+            accounted >= 49 * size_of::<Val>(),
+            "expected >= {} bytes, got {accounted}",
+            49 * size_of::<Val>()
+        );
+    }
 }

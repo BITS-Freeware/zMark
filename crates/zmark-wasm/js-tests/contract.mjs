@@ -272,6 +272,28 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       JSON.stringify(renderHtmlWith("- TODO: buy milk\n", todosOptions)),
     );
 
+    const checkClaim = new HostExtension({
+      name: "check-claim",
+      hooks: {
+        blockStart: (line) =>
+          line.startsWith("✓ ")
+            ? { consume: ["claim", 4], attrs: { "data-checked": true } }
+            : null,
+        renderOverride: (kind, attrs, children) => {
+          if (kind !== "item" || attrs["data-checked"] !== true) return null;
+          return `<li class="checked">${children.join("")}</li>\n`;
+        },
+      },
+    });
+    const checkClaimOptions = new Options();
+    checkClaimOptions.enableHost(checkClaim);
+    check(
+      "host claim omits kind and consumes UTF-8 bytes",
+      renderHtmlWith("- ✓ rest\n", checkClaimOptions) ===
+        '<ul>\n<li class="checked">rest</li>\n</ul>\n',
+      JSON.stringify(renderHtmlWith("- ✓ rest\n", checkClaimOptions)),
+    );
+
     const marks = new HostExtension({
       name: "marks",
       kinds: { mark: { inline_text: true } },
@@ -1195,6 +1217,154 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
         '<div class="box"><p class="title"><div>kept&lt;script>x&lt;/script></div></p><p>body</p>\n</div>',
       JSON.stringify(infoOut),
     );
+
+    // Unsafe declarative HTML templates (stray tag slash and comment/tag desync)
+    // are rejected at package-load time without hanging or leaking attributes.
+    const unsafeTemplates = [
+      [
+        "stray slash in start tag",
+        '[extension]\nname = "bad-slash"\nversion = "1.0.0"\nformat = "1.0"\n' +
+          'description = "t"\nlicense = "MIT"\n\n[[kinds]]\nkind = "t"\n' +
+          'container = true\ninline_text = true\n\n[[inline_span]]\nkind = "t"\n' +
+          'open = "=="\nclose = "=="\nhtml = "<span / >{children}</span>"\n',
+      ],
+      [
+        "comment with tag-like fragment before quoted attribute",
+        '[extension]\nname = "bad-comment-xss"\nversion = "1.0.0"\nformat = "1.0"\n' +
+          'description = "t"\nlicense = "MIT"\n\n[[kinds]]\nkind = "w"\n' +
+          'attrs = ["target", "children"]\n\n[[wiki_link]]\nkind = "w"\n' +
+          'prefix = "[["\nsuffix = "]]"\n' +
+          'html = "<!-- <x --><a href=\'{target}\' data-l=\'{children}\'>{children}</a>"\n',
+      ],
+      [
+        "URL attribute padded with Unicode NBSP",
+        '[extension]\nname = "bad-url-nbsp"\nversion = "1.0.0"\nformat = "1.0"\n' +
+          'description = "t"\nlicense = "MIT"\n\n[[kinds]]\nkind = "w"\n' +
+          'attrs = ["target", "children"]\n\n[[wiki_link]]\nkind = "w"\n' +
+          'prefix = "[["\nsuffix = "]]"\n' +
+          'html = "<a href=\\"\\u00A0{target}\\u00A0\\">{children}</a>"\n',
+      ],
+    ];
+    for (const [label, manifest] of unsafeTemplates) {
+      let rejected = false;
+      try {
+        new Options().enablePackage(manifest, "# Spec\n");
+      } catch (_err) {
+        rejected = true;
+      }
+      check(`enablePackage rejects unsafe template (${label})`, rejected);
+    }
+
+    // Declarative inline_span symmetric unwrap & asymmetric safety through Wasm.
+    {
+      const symMlOff =
+        '[extension]\nname = "sym-ml-off-js"\nversion = "1.0"\nformat = "1.0"\n' +
+        'description = "d"\nlicense = "MIT"\n\n[[kinds]]\nkind = "hl"\ncontainer = true\ninline_text = true\n\n' +
+        '[[inline_span]]\nkind = "hl"\nopen = "=="\nclose = "=="\nmultiline = false\nhtml = "<mark>{children}</mark>"\n';
+      const symOpts = new Options();
+      symOpts.enablePackage(symMlOff, "# Spec\n");
+      check(
+        "symmetric multiline=false unwraps 4-byte runs across soft break",
+        renderHtmlWith("====a\nb====\n", symOpts) === "<p>====a\nb====</p>\n",
+      );
+      check(
+        "symmetric multiline=false unwraps 4-byte runs across trailing-space hard break",
+        renderHtmlWith("====a  \nb====\n", symOpts) === "<p>====a<br />\nb====</p>\n",
+      );
+      check(
+        "symmetric multiline=false unwraps 4-byte runs across backslash hard break",
+        renderHtmlWith("====a\\\nb====\n", symOpts) === "<p>====a<br />\nb====</p>\n",
+      );
+      {
+        const doc = Document.parseWith("====a\nb====\n", symOpts);
+        check("Document.parseWith agrees on symmetric unwrap", doc.html() === "<p>====a\nb====</p>\n");
+        doc.free();
+      }
+
+      const symMath =
+        '[extension]\nname = "sym-math-js"\nversion = "1.0"\nformat = "1.0"\n' +
+        'description = "d"\nlicense = "MIT"\n\n[[kinds]]\nkind = "m"\ncontainer = true\ninline_text = true\n\n' +
+        '[[inline_span]]\nkind = "m"\nopen = "$"\nclose = "$"\nmath = true\nhtml = "<mark>{children}</mark>"\n';
+      const mathOpts = new Options();
+      mathOpts.enablePackage(symMath, "# Spec\n");
+      check("symmetric math $5$ stays literal", renderHtmlWith("$5$\n", mathOpts) === "<p>$5$</p>\n");
+      check("symmetric math 5$x$ stays literal", renderHtmlWith("5$x$\n", mathOpts) === "<p>5$x$</p>\n");
+      check("symmetric math 5a$x$ renders", renderHtmlWith("5a$x$\n", mathOpts) === "<p>5a<mark>x</mark></p>\n");
+
+      const asymSafe =
+        '[extension]\nname = "asym-safe-js"\nversion = "1.0"\nformat = "1.0"\n' +
+        'description = "d"\nlicense = "MIT"\n\n' +
+        '[[kinds]]\nkind = "a1"\ncontainer = true\ninline_text = true\n\n' +
+        '[[kinds]]\nkind = "a2"\ncontainer = true\ninline_text = true\n\n' +
+        '[[kinds]]\nkind = "a3"\ncontainer = true\ninline_text = true\n\n' +
+        '[[kinds]]\nkind = "a4"\ncontainer = true\ninline_text = true\n\n' +
+        '[[kinds]]\nkind = "a5"\ncontainer = true\ninline_text = true\n\n' +
+        '[[kinds]]\nkind = "a6"\ncontainer = true\ninline_text = true\n\n' +
+        '[[inline_span]]\nkind = "a1"\nopen = "=="\nclose = "++"\nmultiline = false\nhtml = "<mark>{children}</mark>"\n\n' +
+        '[[inline_span]]\nkind = "a2"\nopen = "=="\nclose = "=+"\nmultiline = false\nhtml = "<mark>{children}</mark>"\n\n' +
+        '[[inline_span]]\nkind = "a3"\nopen = "=="\nclose = "~~"\nhtml = "<mark>{children}</mark>"\n\n' +
+        '[[inline_span]]\nkind = "a4"\nopen = "=="\nclose = "**"\nhtml = "<mark>{children}</mark>"\n\n' +
+        '[[inline_span]]\nkind = "a5"\nopen = "=="\nclose = "&"\nhtml = "<mark>{children}</mark>"\n\n' +
+        '[[inline_span]]\nkind = "a6"\nopen = "=="\nclose = "]"\nhtml = "<mark>{children}</mark>"\n';
+      const asymOpts = new Options();
+      asymOpts.enablePackage(asymSafe, "# Spec\n");
+      asymOpts.enableBuiltin("strikethrough");
+      check(
+        "asymmetric declarations leave ====a\\nb==== literal without fabrication",
+        renderHtmlWith("====a\nb====\n", asymOpts) === "<p>====a\nb====</p>\n",
+      );
+      check(
+        "asymmetric declarations leave ==ab++ literal",
+        renderHtmlWith("==ab++\n", asymOpts) === "<p>==ab++</p>\n",
+      );
+      check(
+        "asymmetric ==/~~ before strikethrough preserves standalone ~~x~~",
+        renderHtmlWith("~~x~~\n", asymOpts) === "<p><del>x</del></p>\n",
+      );
+      check(
+        "asymmetric ==/~~ before strikethrough preserves inner link strike",
+        renderHtmlWith("==a [~~x~~](u) b~~\n", asymOpts) === '<p>==a <a href="u"><del>x</del></a> b~~</p>\n',
+      );
+      check(
+        "asymmetric ==/**, ==/&, ==/] never steal core Markdown",
+        renderHtmlWith("**bold** &copy; [a](u)\n", asymOpts) ===
+          '<p><strong>bold</strong> © <a href="u">a</a></p>\n',
+      );
+      {
+        const doc = Document.parseWith("~~x~~ **bold** &copy; [a](u)\n", asymOpts);
+        check(
+          "Document.parseWith agrees on asymmetric non-interference",
+          doc.html() === '<p><del>x</del> <strong>bold</strong> © <a href="u">a</a></p>\n',
+        );
+        doc.free();
+      }
+    }
+
+    // Host render-error capping with 64-char name + 64 distinct 100-char errors.
+    {
+      const { HostExtension } = glue;
+      let n = 0;
+      const hostExt = new HostExtension({
+        name: "e".repeat(64),
+        hooks: {
+          beginRender() {
+            throw new Error(String(n++).padStart(100, "0"));
+          },
+        },
+      });
+      const hostOpts = new Options();
+      hostOpts.enableHost(hostExt);
+      const doc = Document.parseWith("hello\n", hostOpts);
+      for (let i = 0; i < 64; i += 1) {
+        doc.html();
+      }
+      const probs = doc.problems();
+      check(
+        "host render-error cap holds 64 entries with sentinel",
+        probs.length === 64 && probs[63].message === "additional render errors omitted",
+      );
+      doc.free();
+    }
   }
   return { checks, failures };
 }
