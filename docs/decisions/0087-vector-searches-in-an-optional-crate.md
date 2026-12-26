@@ -93,7 +93,7 @@ decision record, Miri in CI, and its own fuzz target.
 
 ## Amendments
 
-- **Its own version (decision 0105).** `zmark-simd` is still published
+- **Its own version (decision 0106).** `zmark-simd` is still published
   by the same release workflow, but at its own version, below 1.0.0,
   which `zmark-core` pins exactly, so that its API can change with the
   core's needs without a new major version for every crate.

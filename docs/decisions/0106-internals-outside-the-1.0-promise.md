@@ -1,4 +1,4 @@
-# 0105 — Internals outside the 1.0 promise: `zmark-simd` and `_` features
+# 0106 — Internals outside the 1.0 promise: `zmark-simd` and `_` features
 
 ## Context
 

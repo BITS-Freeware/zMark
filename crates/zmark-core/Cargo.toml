@@ -33,7 +33,7 @@ native-gfm = []
 # the opt-in `html-simd` WebAssembly module.
 stage1 = []
 # A feature whose name starts with `_` is internal to zMark's own crates
-# (decision 0105): it is outside the semver promise and may change or go
+# (decision 0106): it is outside the semver promise and may change or go
 # in any release.
 #
 # Internal size optimization for the opt-in `html-simd` WebAssembly module:

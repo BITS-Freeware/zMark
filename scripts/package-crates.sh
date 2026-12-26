@@ -14,7 +14,7 @@
 # (under the target directory) for every later run at the same version
 # number. Once a crate changes after its version was set, a second run
 # would verify against the first run's crates. So the zMark crates at
-# this version, and zmark-simd at its own (decision 0105), are removed
+# this version, and zmark-simd at its own (decision 0106), are removed
 # from the extracted sources first, and the packages build in a target
 # directory of their own, emptied first. A fresh checkout in CI has
 # neither, so this changes nothing there.

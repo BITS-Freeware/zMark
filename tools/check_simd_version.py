@@ -2,7 +2,7 @@
 """Checks that a release gives zmark-simd a new version when it changed.
 
 zmark-simd keeps its own version, below 1.0.0, and zmark-core pins it
-exactly (decision 0105). crates.io keeps a version's code for good, so
+exactly (decision 0106). crates.io keeps a version's code for good, so
 a changed zmark-simd published under its old version would never reach
 anyone: the release workflow would skip it as already published, and
 zmark-core would build against the old code. So when anything under
@@ -92,7 +92,7 @@ def check(root: Path) -> tuple[bool, str]:
         return False, (
             f"zmark-simd changed since {previous}, which published it as {old}, "
             f"but its version is {new}: raise it in {MANIFEST} and its pin "
-            "in Cargo.toml (decision 0105)"
+            "in Cargo.toml (decision 0106)"
         )
     return True, f"zmark-simd changed since {previous} and goes from {old} to {new}"
 

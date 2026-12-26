@@ -133,5 +133,5 @@ Browser and `WKWebView` workloads split across two compatibility regimes:
 
 ## Amendments
 
-- **`no-fused` is `_no-fused` (decision 0105).** An internal feature's
+- **`no-fused` is `_no-fused` (decision 0106).** An internal feature's
   name starts with `_`, so 1.0.0 does not freeze it.

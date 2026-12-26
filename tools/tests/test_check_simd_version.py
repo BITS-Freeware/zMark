@@ -1,4 +1,4 @@
-"""Unit tests for tools/check_simd_version.py (decision 0105)."""
+"""Unit tests for tools/check_simd_version.py (decision 0106)."""
 
 import os
 import subprocess

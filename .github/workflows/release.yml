@@ -62,7 +62,7 @@ jobs:
             exit 1
           fi
       - name: Check that a changed zmark-simd has a new version
-        # zmark-simd keeps its own version (decision 0105). On the
+        # zmark-simd keeps its own version (decision 0106). On the
         # release pull request and on its tag, a crate that changed
         # since the previous release must have a higher one, or the
         # publish job below would skip it as already published.
@@ -286,7 +286,7 @@ jobs:
       # the crates scripts/package-crates.sh skips, and any crate whose
       # version is already on crates.io, so a re-run after a partial
       # failure publishes only the rest, and a zmark-simd this release
-      # did not change (decision 0105) stays as it was. Each crate is
+      # did not change (decision 0106) stays as it was. Each crate is
       # looked up at its own version.
       - name: Publish the crates
         env:
