@@ -1240,4 +1240,27 @@ mod tests {
         assert_eq!(arena.children(child), [inner]);
         assert_eq!(arena.parent(inner), Some(child));
     }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn kept_storage_counts_the_extension_nodes_it_pools() {
+        use super::{AttrValue, ExtNode, Name};
+        use core::mem::size_of;
+        let mut plain = Arena::new();
+        plain.alloc(Node::Paragraph, Span::new(0, 1));
+        let plain = plain.into_storage().retained_bytes();
+        // The same one node, but an extension node whose attribute list
+        // has room for four: the session keeps both for the next
+        // document, so both count.
+        let mut arena = Arena::new();
+        arena.alloc_extension("note", Vec::with_capacity(4), Span::new(0, 1));
+        let storage = arena.into_storage();
+        assert_eq!(storage.ext_pool.len(), 1);
+        let kept = size_of::<ExtNode>() + 4 * size_of::<(Name, AttrValue)>();
+        assert!(
+            storage.retained_bytes() >= plain + kept,
+            "{} retained, {plain} without the extension node, {kept} for it",
+            storage.retained_bytes()
+        );
+    }
 }

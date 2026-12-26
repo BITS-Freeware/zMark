@@ -402,6 +402,30 @@ impl TextMaps {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_reset_pool_still_counts_the_maps_it_keeps() {
+        use core::mem::size_of;
+        let mut maps = TextMaps::default();
+        let empty = maps.retained_bytes();
+        let id = maps.fresh();
+        for line in 0..8usize {
+            maps.get_mut(id)
+                .record(line * 4, LineAnchor::whole_line(line * 6, line * 6 + 5));
+        }
+        let anchors = maps.get(id).anchors.capacity();
+        assert!(anchors >= 8);
+        // A reset keeps the map and its anchors' room for the next
+        // parse, so they still count.
+        maps.reset();
+        let kept = size_of::<TextMap>() + anchors * size_of::<LineAnchor>();
+        assert!(
+            maps.retained_bytes() >= empty + kept,
+            "{} retained, {empty} empty, {kept} for the map",
+            maps.retained_bytes()
+        );
+    }
+
     #[test]
     fn setext_span_after_consumed_defs() {
         let mut map = TextMap::default();
