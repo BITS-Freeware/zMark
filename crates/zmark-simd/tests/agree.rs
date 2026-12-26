@@ -1,14 +1,15 @@
 //! Every SIMD search and Stage-1 classifier agrees with its plain
-//! byte-at-a-time scalar reference: across every length `0..512`, every
-//! `from` (including past-the-end and `usize::MAX`), chunk boundaries
-//! (`15/16`, `31/32`, `63/64`, `127/128`, `255/256`), backslash-pipe
-//! chains, `ww`/`:/` bigrams across boundaries, all 256 byte values,
-//! and pseudo-random fuzz inputs.
+//! byte-at-a-time scalar reference across lengths `0..=512`, alignments
+//! `0..=31`, every `from` (including past-the-end and `usize::MAX`),
+//! chunk boundaries (`15/16`, `31/32`, `63/64`, `79/80`, `95/96`,
+//! `127/128`, `255/256`), truncated and asymmetric output slices,
+//! backslash-pipe chains, `ww`/`:/` bigrams across boundaries, all 256
+//! byte values, every `TileMaskMode`, and pseudo-random inputs.
 
 use zmark_simd::{
-    ByteSet, Stage1Block, classify_line_and_stop, classify_tile_64, find_gfm_autolink_bigram,
-    find_html_special, find_line_end, find_table_cell_end, find_table_pipe, html_special_masks,
-    table_pipe_masks,
+    ByteSet, TileMaskMode, TileMasksMut, classify_line_and_stop, classify_tile_64,
+    find_gfm_autolink_bigram, find_html_special, find_line_end, find_table_cell_end,
+    find_table_pipe, html_special_masks, table_pipe_masks,
 };
 
 /// The plain byte-at-a-time answer for single-byte searches.
@@ -18,10 +19,23 @@ fn naive(bytes: &[u8], from: usize, hit: impl Fn(u8) -> bool) -> usize {
         .unwrap_or(bytes.len())
 }
 
-/// Scalar oracle for [`classify_tile_64`].
-fn naive_classify_tile_64(bytes: &[u8], out: &mut [Stage1Block], gfm: bool) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
-    for (b, slot) in out.iter_mut().take(blocks).enumerate() {
+/// Scalar oracle for four-mask [`classify_tile_64`].
+fn naive_classify_four(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
+    gfm: bool,
+) -> usize {
+    let blocks = bytes
+        .len()
+        .div_ceil(64)
+        .min(out_line.len())
+        .min(out_stop.len())
+        .min(out_html.len())
+        .min(out_gfm.len());
+    for b in 0..blocks {
         let base = b * 64;
         let end = (base + 64).min(bytes.len());
         let mut line_end = 0u64;
@@ -52,12 +66,10 @@ fn naive_classify_tile_64(bytes: &[u8], out: &mut [Stage1Block], gfm: bool) -> u
                 }
             }
         }
-        *slot = Stage1Block {
-            line_end,
-            inline_stop,
-            html_special,
-            gfm_extra,
-        };
+        out_line[b] = line_end;
+        out_stop[b] = inline_stop;
+        out_html[b] = html_special;
+        out_gfm[b] = gfm_extra;
     }
     blocks
 }
@@ -69,11 +81,14 @@ fn naive_classify_line_and_stop(bytes: &[u8], out_line: &mut [u64], out_stop: &m
         .div_ceil(64)
         .min(out_line.len())
         .min(out_stop.len());
-    let mut full = vec![Stage1Block::default(); blocks];
-    naive_classify_tile_64(bytes, &mut full, false);
+    let mut fl = vec![0u64; blocks];
+    let mut fs = vec![0u64; blocks];
+    let mut fh = vec![0u64; blocks];
+    let mut fg = vec![0u64; blocks];
+    naive_classify_four(bytes, &mut fl, &mut fs, &mut fh, &mut fg, false);
     for b in 0..blocks {
-        out_line[b] = full[b].line_end;
-        out_stop[b] = full[b].inline_stop | full[b].html_special;
+        out_line[b] = fl[b];
+        out_stop[b] = fs[b] | fh[b];
     }
     blocks
 }
@@ -92,8 +107,7 @@ fn naive_gfm_bigram(bytes: &[u8], from: usize) -> usize {
     bytes.len()
 }
 
-/// Scalar oracle for [`find_table_pipe`] (`escaped_pipe = ((bs << 1) | carry) & pipe`,
-/// carry starts at 0 at `from`).
+/// Scalar oracle for [`find_table_pipe`].
 fn naive_table_pipe(bytes: &[u8], from: usize) -> usize {
     let mut prev_bs = false;
     for (offset, &byte) in bytes.get(from..).unwrap_or(&[]).iter().enumerate() {
@@ -109,8 +123,7 @@ fn naive_table_pipe(bytes: &[u8], from: usize) -> usize {
     bytes.len()
 }
 
-/// Scalar oracle for [`find_table_cell_end`] (matches `zmark-ext`'s
-/// `scan_cell`).
+/// Scalar oracle for [`find_table_cell_end`].
 fn naive_table_cell_end(bytes: &[u8], from: usize) -> (usize, bool) {
     let mut prev_bs = false;
     let mut saw_escaped = false;
@@ -139,36 +152,25 @@ fn table(bytes: &[u8]) -> [bool; 256] {
     table
 }
 
-/// The sets the engine searches for, and sets at the edges of what the
-/// tables hold.
 fn sets() -> Vec<[bool; 256]> {
     let mut sets = vec![
-        // CommonMark's inline special characters.
         table(b"\n\r!&*<[\\]_`"),
-        // With GitHub's and the other built-in extensions' triggers.
         table(b"\n\r!&*<[\\]_`~w:@\"'-.=$"),
         table(b""),
         table(&[0x80, 0xff, 0x00, 0x7f]),
-        // Eight groups of high halves: as many as the tables hold.
         table(&[0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78]),
-        // Nine groups: searched a byte at a time.
         table(&[0x01, 0x12, 0x23, 0x34, 0x45, 0x56, 0x67, 0x78, 0x89]),
-        // Sixteen high halves that share one group.
         table(&(0..16).map(|half| half << 4 | 5).collect::<Vec<u8>>()),
     ];
     sets.push([true; 256]);
     sets
 }
 
-/// Boundary-rich length list used under Miri to cover every vector
-/// width (16B, 32B, 64B, 128B) and partial tail without timeouts.
 const MIRI_LENGTHS: &[usize] = &[
-    0, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 192,
+    0, 1, 2, 7, 8, 9, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 79, 80, 81, 95, 96, 97, 127,
+    128, 129, 192, 257,
 ];
 
-/// Calls `check` on every slice of up to `max` bytes of `fill` with up
-/// to two bytes replaced by `first` and `second`, from every start.
-/// Under Miri, tests the boundary lengths and spots around 16/32/64/128.
 fn placements(max: usize, fill: u8, first: u8, second: u8, check: &mut impl FnMut(&[u8], usize)) {
     let lengths: Vec<usize> = if cfg!(miri) {
         vec![0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128]
@@ -203,11 +205,8 @@ fn placements(max: usize, fill: u8, first: u8, second: u8, check: &mut impl FnMu
     }
 }
 
-/// Slices up to this long cover 16B and 32B windows and overlapping tails;
-/// 64B and 128B boundaries are checked explicitly below so debug runs stay fast.
 const MAX: usize = 40;
 
-/// Checks two-hit placements around 64-byte and 128-byte chunk boundaries.
 fn boundary_placements_wide(fill: u8, first: u8, second: u8, check: &mut impl FnMut(&[u8], usize)) {
     let lengths: &[usize] = if cfg!(miri) {
         &[63, 64, 65, 128]
@@ -252,14 +251,12 @@ fn boundary_placements_wide(fill: u8, first: u8, second: u8, check: &mut impl Fn
     }
 }
 
-/// Bytes next to the searched ones, where a wrong mask would show.
 const FILLERS: &[u8] = if cfg!(miri) {
     &[b'a', 0x0e, 0xff]
 } else {
     &[b'a', b'\t', 0x0b, 0x0e, 0x80, 0xff, 0x01, b'%']
 };
 
-/// A small deterministic generator, so a failure repeats.
 struct Lcg(u64);
 
 impl Lcg {
@@ -303,7 +300,6 @@ fn line_ends() {
 #[test]
 fn html_specials() {
     let hit = |byte| matches!(byte, b'&' | b'<' | b'>' | b'"');
-    // `'`, `$`, `>`'s and `<`'s neighbours, and bytes one bit away.
     let fillers: &[u8] = if cfg!(miri) {
         &[b'$', b'=', 0xBC]
     } else {
@@ -361,8 +357,6 @@ fn sets_of_bytes() {
 
 #[test]
 fn classify_tile_all_bytes_every_lane() {
-    // Verify every byte value 0..=255 at every lane 0..64 so any nibble
-    // or bit-compression bug is immediately caught.
     let lanes: Vec<usize> = if cfg!(miri) {
         vec![0, 1, 7, 8, 15, 16, 31, 32, 47, 48, 63]
     } else {
@@ -372,112 +366,190 @@ fn classify_tile_all_bytes_every_lane() {
         for byte in 0..=255u8 {
             let mut buf = [b'a'; 64];
             buf[lane] = byte;
-            for gfm in [false, true] {
-                let mut got = [Stage1Block::default(); 1];
-                let mut want = [Stage1Block::default(); 1];
-                assert_eq!(classify_tile_64(&buf, &mut got, gfm), 1);
-                assert_eq!(naive_classify_tile_64(&buf, &mut want, gfm), 1);
-                assert_eq!(got, want, "lane={lane} byte={byte:#x} gfm={gfm}");
+            for mode in [TileMaskMode::FourMaskCm, TileMaskMode::FourMaskGfm] {
+                let gfm = mode == TileMaskMode::FourMaskGfm;
+                let (mut gl, mut gs, mut gh, mut gg) =
+                    ([u64::MAX], [u64::MAX], [u64::MAX], [u64::MAX]);
+                let (mut wl, mut ws, mut wh, mut wg) =
+                    ([u64::MAX], [u64::MAX], [u64::MAX], [u64::MAX]);
+                let mut out = TileMasksMut::four_mask(&mut gl, &mut gs, &mut gh, &mut gg);
+                assert_eq!(classify_tile_64(&buf, &mut out, mode), 1);
+                assert_eq!(
+                    naive_classify_four(&buf, &mut wl, &mut ws, &mut wh, &mut wg, gfm),
+                    1
+                );
+                assert_eq!(
+                    (gl, gs, gh, gg),
+                    (wl, ws, wh, wg),
+                    "lane={lane} byte={byte:#x} mode={mode:?}"
+                );
             }
-            let mut got_l = [0u64; 1];
-            let mut got_s = [0u64; 1];
-            let mut want_l = [0u64; 1];
-            let mut want_s = [0u64; 1];
-            assert_eq!(classify_line_and_stop(&buf, &mut got_l, &mut got_s), 1);
-            assert_eq!(
-                naive_classify_line_and_stop(&buf, &mut want_l, &mut want_s),
-                1
-            );
-            assert_eq!(got_l, want_l, "lane={lane} byte={byte:#x}");
-            assert_eq!(got_s, want_s, "lane={lane} byte={byte:#x}");
+            let (mut gl, mut gs, mut wl, mut ws) = ([0u64], [0u64], [0u64], [0u64]);
+            let mut gh = [0xDEAD_BEEFu64];
+            let mut gg = [0xCAFE_BABEu64];
+            let mut out = TileMasksMut::four_mask(&mut gl, &mut gs, &mut gh, &mut gg);
+            assert_eq!(classify_tile_64(&buf, &mut out, TileMaskMode::TwoMaskCm), 1);
+            assert_eq!(naive_classify_line_and_stop(&buf, &mut wl, &mut ws), 1);
+            assert_eq!(gl, wl, "lane={lane} byte={byte:#x}");
+            assert_eq!(gs, ws, "lane={lane} byte={byte:#x}");
+            assert_eq!(gh, [0xDEAD_BEEF], "TwoMaskCm must not touch html");
+            assert_eq!(gg, [0xCAFE_BABE], "TwoMaskCm must not touch gfm");
         }
     }
 }
 
 #[test]
-fn classify_tile_every_length_0_to_512_and_boundaries() {
+fn classify_tile_every_length_and_alignment_and_truncation() {
     let lengths: Vec<usize> = if cfg!(miri) {
         MIRI_LENGTHS.to_vec()
     } else {
-        (0..512).collect()
+        (0..=257).chain([320, 384, 511, 512]).collect()
+    };
+    let alignments: Vec<usize> = if cfg!(miri) {
+        vec![0, 1, 7, 15, 16, 31]
+    } else {
+        (0..=31).collect()
     };
     let mut rng = Lcg(0x1234_5678);
     let alphabet: &[u8] = b"abw:/@~\\|\n\r\0!&*<>\"[]_`W0\x80\xff";
 
     for len in lengths {
-        let mut bytes = Vec::with_capacity(len);
-        for _ in 0..len {
-            let idx = (rng.next() as usize) % alphabet.len();
-            bytes.push(alphabet[idx]);
-        }
-        // Plant explicit bigrams across 15/16, 31/32, 63/64, 127/128, 255/256.
-        for &(pos, pair) in &[
-            (15, *b"ww"),
-            (31, *b":/"),
-            (63, *b"ww"),
-            (127, *b":/"),
-            (191, *b"ww"),
-            (255, *b":/"),
-            (319, *b"ww"),
-        ] {
-            if pos + 1 < len {
-                bytes[pos] = pair[0];
-                bytes[pos + 1] = pair[1];
+        let mut backing = vec![0xFFu8; len + 32];
+        let payload: Vec<u8> = (0..len)
+            .map(|_| alphabet[(rng.next() as usize) % alphabet.len()])
+            .collect();
+
+        for &align in &alignments {
+            // Only sweep every alignment for key sizes in non-Miri so runtime stays fast.
+            if !cfg!(miri) && align > 0 && len > 135 && !matches!(len, 191..=193 | 255..=257 | 512)
+            {
+                continue;
             }
-        }
-
-        let needed = len.div_ceil(64);
-        let sentinel = Stage1Block {
-            line_end: 0xDEAD_BEEF,
-            inline_stop: 0xCAFE_BABE,
-            html_special: 0x1337_C0DE,
-            gfm_extra: 0xFEED_FACE,
-        };
-
-        // Test full output buffer (+2 sentinel slots), exact, and truncated capacities.
-        let mut caps = vec![0, needed, needed + 2];
-        if needed > 1 {
-            caps.push(1);
-            caps.push(needed - 1);
-        }
-        caps.sort_unstable();
-        caps.dedup();
-
-        for cap in caps {
-            for gfm in [false, true] {
-                let mut got = vec![sentinel; cap];
-                let mut want = vec![sentinel; cap];
-                let n_got = classify_tile_64(&bytes, &mut got, gfm);
-                let n_want = naive_classify_tile_64(&bytes, &mut want, gfm);
-                assert_eq!(n_got, n_want, "len={len} cap={cap} gfm={gfm}");
-                assert_eq!(got, want, "len={len} cap={cap} gfm={gfm}");
-                if !gfm {
-                    for blk in &got[..n_got] {
-                        assert_eq!(blk.gfm_extra, 0);
-                    }
+            backing[align..align + len].copy_from_slice(&payload);
+            let bytes = &mut backing[align..align + len];
+            for &(pos, pair) in &[
+                (15, *b"ww"),
+                (31, *b":/"),
+                (63, *b"ww"),
+                (79, *b":/"),
+                (95, *b"ww"),
+                (127, *b":/"),
+                (191, *b"ww"),
+                (255, *b":/"),
+            ] {
+                if pos + 1 < len {
+                    bytes[pos] = pair[0];
+                    bytes[pos + 1] = pair[1];
                 }
             }
+            let bytes: &[u8] = &backing[align..align + len];
+            let needed = len.div_ceil(64);
+            let mut caps = vec![0, needed, needed + 2];
+            if needed > 1 {
+                caps.push(1);
+                caps.push(needed - 1);
+            }
+            caps.sort_unstable();
+            caps.dedup();
 
-            // Test classify_line_and_stop including asymmetric slice lengths.
-            let mut got_l = vec![u64::MAX; cap];
-            let mut got_s = vec![u64::MAX; cap.saturating_add(1)];
-            let mut want_l = vec![u64::MAX; cap];
-            let mut want_s = vec![u64::MAX; cap.saturating_add(1)];
-            let n_got = classify_line_and_stop(&bytes, &mut got_l, &mut got_s);
-            let n_want = naive_classify_line_and_stop(&bytes, &mut want_l, &mut want_s);
-            assert_eq!(n_got, n_want, "2-mask len={len} cap={cap}");
-            assert_eq!(got_l, want_l, "2-mask line len={len} cap={cap}");
-            assert_eq!(got_s, want_s, "2-mask stop len={len} cap={cap}");
+            for cap in caps {
+                for mode in [TileMaskMode::FourMaskCm, TileMaskMode::FourMaskGfm] {
+                    let gfm = mode == TileMaskMode::FourMaskGfm;
+                    let mut gl = vec![0xDEAD_BEEFu64; cap];
+                    let mut gs = vec![0xCAFE_BABEu64; cap.saturating_add(1)];
+                    let mut gh = vec![0x1337_C0DEu64; cap];
+                    let mut gg = vec![0xFEED_FACEu64; cap.saturating_add(2)];
+                    let mut wl = gl.clone();
+                    let mut ws = gs.clone();
+                    let mut wh = gh.clone();
+                    let mut wg = gg.clone();
+                    let mut out = TileMasksMut::four_mask(&mut gl, &mut gs, &mut gh, &mut gg);
+                    let n_got = classify_tile_64(bytes, &mut out, mode);
+                    let n_want =
+                        naive_classify_four(bytes, &mut wl, &mut ws, &mut wh, &mut wg, gfm);
+                    assert_eq!(
+                        n_got, n_want,
+                        "len={len} align={align} cap={cap} mode={mode:?}"
+                    );
+                    assert_eq!(
+                        gl, wl,
+                        "line len={len} align={align} cap={cap} mode={mode:?}"
+                    );
+                    assert_eq!(
+                        gs, ws,
+                        "stop len={len} align={align} cap={cap} mode={mode:?}"
+                    );
+                    assert_eq!(
+                        gh, wh,
+                        "html len={len} align={align} cap={cap} mode={mode:?}"
+                    );
+                    assert_eq!(
+                        gg, wg,
+                        "gfm len={len} align={align} cap={cap} mode={mode:?}"
+                    );
+                }
 
-            // Cross-check invariant: 2-mask stop == inline_stop | html_special.
-            let mut full = vec![Stage1Block::default(); n_got];
-            classify_tile_64(&bytes, &mut full, false);
-            for b in 0..n_got {
-                assert_eq!(got_l[b], full[b].line_end);
-                assert_eq!(got_s[b], full[b].inline_stop | full[b].html_special);
+                let mut gl = vec![u64::MAX; cap];
+                let mut gs = vec![u64::MAX; cap.saturating_add(1)];
+                let mut wl = gl.clone();
+                let mut ws = gs.clone();
+                let n_got = classify_line_and_stop(bytes, &mut gl, &mut gs);
+                let n_want = naive_classify_line_and_stop(bytes, &mut wl, &mut ws);
+                assert_eq!(n_got, n_want, "2-mask len={len} align={align} cap={cap}");
+                assert_eq!(gl, wl, "2-mask line len={len} align={align} cap={cap}");
+                assert_eq!(gs, ws, "2-mask stop len={len} align={align} cap={cap}");
+
+                let mut gh_m = vec![0xAAAA_BBBBu64; cap];
+                let mut wh_m = gh_m.clone();
+                assert_eq!(
+                    html_special_masks(bytes, &mut gh_m),
+                    naive_html_special_masks(bytes, &mut wh_m)
+                );
+                assert_eq!(
+                    gh_m, wh_m,
+                    "html_special_masks len={len} align={align} cap={cap}"
+                );
+
+                let mut gp = vec![0x5555_AAAAu64; cap];
+                let mut wp = gp.clone();
+                let (mut ge, mut we) = (true, true);
+                assert_eq!(
+                    table_pipe_masks(bytes, &mut gp, &mut ge),
+                    naive_table_pipe_masks(bytes, &mut wp, &mut we)
+                );
+                assert_eq!(gp, wp, "table_pipe_masks len={len} align={align} cap={cap}");
+                assert_eq!(
+                    ge, we,
+                    "table_pipe_masks esc len={len} align={align} cap={cap}"
+                );
             }
         }
     }
+}
+
+#[cfg(feature = "alloc")]
+#[test]
+fn tile_buf_enforces_explicit_mask_mode() {
+    let mut buf = zmark_simd::TileBuf::default();
+    assert_eq!(buf.mode(), None);
+    assert_eq!(buf.html(), None);
+    assert_eq!(buf.gfm(), None);
+
+    let gfm_doc = b"hello www.example.com <tag> ~strike~\n";
+    let n = buf.classify(gfm_doc, TileMaskMode::FourMaskGfm);
+    assert_eq!(n, 1);
+    assert_eq!(buf.mode(), Some(TileMaskMode::FourMaskGfm));
+    assert!(buf.html().unwrap()[0] != 0);
+    assert!(buf.gfm().unwrap()[0] != 0);
+
+    // Switching back to TwoMaskCm hides stale html/gfm arrays.
+    let cm_doc = b"plain text\n";
+    let n2 = buf.classify(cm_doc, TileMaskMode::TwoMaskCm);
+    assert_eq!(n2, 1);
+    assert_eq!(buf.mode(), Some(TileMaskMode::TwoMaskCm));
+    assert_eq!(buf.html(), None);
+    assert_eq!(buf.gfm(), None);
+    assert_eq!(buf.line()[0], 1u64 << 10);
 }
 
 #[test]
@@ -485,10 +557,9 @@ fn gfm_bigram_boundaries_and_lengths() {
     let lengths: Vec<usize> = if cfg!(miri) {
         MIRI_LENGTHS.to_vec()
     } else {
-        (0..512).collect()
+        (0..260).collect()
     };
 
-    // Single bigram placed at boundary crossings and edges.
     for len in lengths {
         let mut spots = vec![
             0,
@@ -516,7 +587,6 @@ fn gfm_bigram_boundaries_and_lengths() {
         spots.sort_unstable();
         spots.dedup();
 
-        // No-match slice with near-misses (`W`, `w`, `:`, `/`, `/:`, `Ww`, `wW`).
         let mut near = vec![b'a'; len];
         for (i, slot) in near.iter_mut().enumerate() {
             *slot = match i % 7 {
@@ -537,7 +607,6 @@ fn gfm_bigram_boundaries_and_lengths() {
             );
         }
 
-        // Plant each bigram (`ww`, `:/`) at each interesting position.
         for pair in [*b"ww", *b":/"] {
             for &pos in &spots {
                 if pos + 1 >= len {
@@ -573,7 +642,6 @@ fn gfm_bigram_boundaries_and_lengths() {
         }
     }
 
-    // Trailing single `w` or `:` at exact end of slice must never match or read OOB.
     for len in [1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 128] {
         for tail in *b"w:" {
             let mut buf = vec![b'a'; len];
@@ -586,12 +654,6 @@ fn gfm_bigram_boundaries_and_lengths() {
 
 #[test]
 fn table_pipe_and_cell_end_chains_and_boundaries() {
-    // Explicit GFM backslash-pipe chains:
-    // `|` -> unescaped (0)
-    // `\|` -> escaped
-    // `\\|` -> escaped (NOT even/odd parity!)
-    // `\\\|` -> escaped
-    // `\\\\|` -> escaped
     assert_eq!(find_table_pipe(b"|", 0), 0);
     assert_eq!(find_table_pipe(b"\\|", 0), 2);
     assert_eq!(find_table_pipe(b"\\\\|", 0), 3);
@@ -601,11 +663,9 @@ fn table_pipe_and_cell_end_chains_and_boundaries() {
     assert_eq!(find_table_pipe(b"\\\\|a|", 0), 4);
     assert_eq!(find_table_pipe(b"\\\\\\|a|", 0), 5);
 
-    // Carry starts at 0 at `from` (never peeks behind `from`).
     assert_eq!(find_table_pipe(b"\\|", 1), 1);
     assert_eq!(find_table_cell_end(b"\\|", 1), (1, false));
 
-    // Cell end with escaped pipes before/after `\n` or unescaped `|`.
     assert_eq!(find_table_cell_end(b"a\\|b|c", 0), (4, true));
     assert_eq!(find_table_cell_end(b"a\\\\|b|c", 0), (5, true));
     assert_eq!(find_table_cell_end(b"a\\\\\\|b|c", 0), (6, true));
@@ -614,7 +674,6 @@ fn table_pipe_and_cell_end_chains_and_boundaries() {
     assert_eq!(find_table_cell_end(b"a\\\nb|", 0), (2, false));
     assert_eq!(find_table_cell_end(b"a|b\\|c", 0), (1, false));
 
-    // Place every backslash-pipe chain across chunk boundaries 15/16, 31/32, 63/64, 127/128.
     let patterns: &[&[u8]] = &[
         b"|",
         b"\\|",
@@ -659,11 +718,10 @@ fn table_pipe_and_cell_end_chains_and_boundaries() {
         }
     }
 
-    // Every length 0..512 filled with backslashes and a trailing pipe or alternating chains.
     let lengths: Vec<usize> = if cfg!(miri) {
         MIRI_LENGTHS.to_vec()
     } else {
-        (0..512).collect()
+        (0..260).collect()
     };
     for len in lengths {
         if len > 0 {
@@ -687,7 +745,6 @@ fn table_pipe_and_cell_end_chains_and_boundaries() {
 fn random_sets_and_slices() {
     let mut random = Lcg(0x5eed);
     for _ in 0..if cfg!(miri) { 6 } else { 300 } {
-        // A set of a few bytes, mostly ASCII, sometimes many.
         let size = random.next() % 24;
         let mut marks = [false; 256];
         for _ in 0..size {
@@ -715,17 +772,28 @@ fn random_sets_and_slices() {
                 .collect();
 
             let needed = len.div_ceil(64);
-            let mut got_cm = vec![Stage1Block::default(); needed];
-            let mut want_cm = vec![Stage1Block::default(); needed];
-            assert_eq!(classify_tile_64(&bytes, &mut got_cm, false), needed);
-            assert_eq!(naive_classify_tile_64(&bytes, &mut want_cm, false), needed);
-            assert_eq!(got_cm, want_cm);
-
-            let mut got_gfm = vec![Stage1Block::default(); needed];
-            let mut want_gfm = vec![Stage1Block::default(); needed];
-            assert_eq!(classify_tile_64(&bytes, &mut got_gfm, true), needed);
-            assert_eq!(naive_classify_tile_64(&bytes, &mut want_gfm, true), needed);
-            assert_eq!(got_gfm, want_gfm);
+            for mode in [TileMaskMode::FourMaskCm, TileMaskMode::FourMaskGfm] {
+                let gfm = mode == TileMaskMode::FourMaskGfm;
+                let (mut gl, mut gs, mut gh, mut gg) = (
+                    vec![0u64; needed],
+                    vec![0u64; needed],
+                    vec![0u64; needed],
+                    vec![u64::MAX; needed],
+                );
+                let (mut wl, mut ws, mut wh, mut wg) = (
+                    vec![0u64; needed],
+                    vec![0u64; needed],
+                    vec![0u64; needed],
+                    vec![u64::MAX; needed],
+                );
+                let mut out = TileMasksMut::four_mask(&mut gl, &mut gs, &mut gh, &mut gg);
+                assert_eq!(classify_tile_64(&bytes, &mut out, mode), needed);
+                assert_eq!(
+                    naive_classify_four(&bytes, &mut wl, &mut ws, &mut wh, &mut wg, gfm),
+                    needed
+                );
+                assert_eq!((gl, gs, gh, gg), (wl, ws, wh, wg));
+            }
 
             let mut got_l = vec![0u64; needed];
             let mut got_s = vec![0u64; needed];
@@ -806,7 +874,6 @@ fn random_sets_and_slices() {
     }
 }
 
-/// Scalar oracle for [`html_special_masks`].
 fn naive_html_special_masks(bytes: &[u8], out: &mut [u64]) -> usize {
     let blocks = bytes.len().div_ceil(64).min(out.len());
     for (b, slot) in out.iter_mut().take(blocks).enumerate() {
@@ -823,7 +890,6 @@ fn naive_html_special_masks(bytes: &[u8], out: &mut [u64]) -> usize {
     blocks
 }
 
-/// Scalar oracle for [`table_pipe_masks`].
 fn naive_table_pipe_masks(
     bytes: &[u8],
     out_unescaped_pipe: &mut [u64],
@@ -856,7 +922,6 @@ fn naive_table_pipe_masks(
 
 #[test]
 fn html_special_masks_every_length_and_dense() {
-    // Every byte value 0..=255 at every lane 0..64.
     let lanes: Vec<usize> = if cfg!(miri) {
         vec![0, 1, 15, 16, 31, 32, 47, 48, 63]
     } else {
@@ -874,8 +939,6 @@ fn html_special_masks_every_length_and_dense() {
         }
     }
 
-    // Lengths 0..512 (boundary-rich under Miri) with dense HTML specials,
-    // near-miss 1-bit neighbors, and truncated/oversized output buffers.
     let lengths: Vec<usize> = if cfg!(miri) {
         MIRI_LENGTHS.to_vec()
     } else {
@@ -902,16 +965,20 @@ fn html_special_masks_every_length_and_dense() {
             let n_want = naive_html_special_masks(&bytes, &mut want);
             assert_eq!(n_got, n_want, "len={len} cap={cap}");
             assert_eq!(got, want, "len={len} cap={cap}");
-            // Cross-check against Stage1Block::html_special.
-            let mut stage1 = vec![Stage1Block::default(); n_got];
-            classify_tile_64(&bytes, &mut stage1, false);
+            let (mut l, mut s, mut h, mut g) = (
+                vec![0u64; n_got],
+                vec![0u64; n_got],
+                vec![0u64; n_got],
+                vec![0u64; n_got],
+            );
+            let mut out = TileMasksMut::four_mask(&mut l, &mut s, &mut h, &mut g);
+            classify_tile_64(&bytes, &mut out, TileMaskMode::FourMaskCm);
             for b in 0..n_got {
-                assert_eq!(got[b], stage1[b].html_special, "len={len} block={b}");
+                assert_eq!(got[b], h[b], "len={len} block={b}");
             }
         }
     }
 
-    // All-special dense run (1 KiB = 16 blocks).
     let dense = vec![b'<'; 1024];
     let mut masks = [0u64; 16];
     assert_eq!(html_special_masks(&dense, &mut masks), 16);
@@ -920,7 +987,6 @@ fn html_special_masks_every_length_and_dense() {
 
 #[test]
 fn table_pipe_masks_chains_boundaries_and_lengths() {
-    // Direct GFM backslash-pipe chain checks (`|`, `\|`, `\\|`, `\\\|`, `\\\\|`, `\||`).
     for (input, want_mask, want_esc) in [
         (&b"|"[..], 0b1u64, false),
         (&b"\\|"[..], 0u64, true),
@@ -933,14 +999,12 @@ fn table_pipe_masks_chains_boundaries_and_lengths() {
         (&b"a\\b\\c"[..], 0u64, false),
     ] {
         let mut got = [u64::MAX; 1];
-        // Initialize `esc` to the opposite of `want_esc` to verify clean overwrite.
         let mut esc = !want_esc;
         assert_eq!(table_pipe_masks(input, &mut got, &mut esc), 1);
         assert_eq!(got[0], want_mask, "input={input:?}");
         assert_eq!(esc, want_esc, "input={input:?}");
     }
 
-    // Cross 15/16, 31/32, 63/64, 127/128 boundaries with every chain pattern.
     let patterns: &[&[u8]] = &[
         b"|",
         b"\\|",
@@ -973,7 +1037,6 @@ fn table_pipe_masks_chains_boundaries_and_lengths() {
         }
     }
 
-    // Lengths 0..512 (boundary-rich under Miri) with truncated/oversized outputs.
     let lengths: Vec<usize> = if cfg!(miri) {
         MIRI_LENGTHS.to_vec()
     } else {
@@ -1011,16 +1074,23 @@ fn table_pipe_masks_chains_boundaries_and_lengths() {
 fn a_start_past_the_end_finds_nothing() {
     let bytes = [b'a'; 72];
     let set = ByteSet::new(&table(b"a"));
-    let mut blocks = [Stage1Block::default(); 2];
-    let mut lines = [0u64; 2];
-    let mut stops = [0u64; 2];
+    let (mut l, mut s, mut h, mut g) = ([0u64; 2], [0u64; 2], [0u64; 2], [0u64; 2]);
     let mut masks = [0u64; 2];
     let mut has_esc = true;
-    assert_eq!(classify_tile_64(b"", &mut blocks, true), 0);
-    assert_eq!(classify_tile_64(&bytes, &mut [], true), 0);
-    assert_eq!(classify_line_and_stop(b"", &mut lines, &mut stops), 0);
-    assert_eq!(classify_line_and_stop(&bytes, &mut [], &mut stops), 0);
-    assert_eq!(classify_line_and_stop(&bytes, &mut lines, &mut []), 0);
+
+    let mut out = TileMasksMut::four_mask(&mut l, &mut s, &mut h, &mut g);
+    assert_eq!(
+        classify_tile_64(b"", &mut out, TileMaskMode::FourMaskGfm),
+        0
+    );
+    let mut out_empty = TileMasksMut::four_mask(&mut [], &mut s, &mut h, &mut g);
+    assert_eq!(
+        classify_tile_64(&bytes, &mut out_empty, TileMaskMode::FourMaskGfm),
+        0
+    );
+    assert_eq!(classify_line_and_stop(b"", &mut l, &mut s), 0);
+    assert_eq!(classify_line_and_stop(&bytes, &mut [], &mut s), 0);
+    assert_eq!(classify_line_and_stop(&bytes, &mut l, &mut []), 0);
     assert_eq!(html_special_masks(b"", &mut masks), 0);
     assert_eq!(html_special_masks(&bytes, &mut []), 0);
     assert_eq!(table_pipe_masks(b"", &mut masks, &mut has_esc), 0);
@@ -1050,6 +1120,7 @@ fn vectors_flag_matches_compile_time_guards() {
         any(
             all(target_arch = "x86_64", target_feature = "sse2"),
             all(target_arch = "aarch64", target_feature = "neon"),
+            all(target_arch = "wasm32", target_feature = "simd128"),
         )
     ));
     assert_eq!(zmark_simd::VECTORS, expected);

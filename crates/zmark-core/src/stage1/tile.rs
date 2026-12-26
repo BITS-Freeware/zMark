@@ -1,8 +1,8 @@
 //! L1d-resident tiled 64-byte Stage-1 SIMD classifier driver.
 //!
-//! Consumes `zmark_simd::classify_line_and_stop` (CommonMark 2-mask lean
-//! path) and `zmark_simd::classify_tile_64` (GFM 4-mask path) when the
-//! `simd` feature is enabled, with an exact scalar fallback when `simd` is
+//! Consumes `zmark_simd::classify_tile_64` with Structure-of-Arrays
+//! buffers and explicit [`TileMaskLevel`] validity when the `simd`
+//! feature is enabled, with an exact scalar SoA fallback when `simd` is
 //! off. Tile sizes (`4 KiB`, `8 KiB`, `16 KiB`) are configurable via
 //! [`TileSize`].
 
@@ -14,13 +14,14 @@ use super::tape::TileSize;
 ///
 /// Guarantees that 2-mask CommonMark runs (including `TABLES`, `TASKLIST`,
 /// and `TAGFILTER` subsets without `STRIKETHROUGH | AUTOLINK`) read only
-/// `buf.line` / `buf.stop` and never touch stale or unallocated `buf.blocks`.
+/// `buf.line` / `buf.stop` and never touch stale or unallocated `buf.html`
+/// or `buf.gfm`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TileMaskLevel {
     /// 2-mask storage (`buf.line`, `buf.stop`).
     Cm2Mask,
-    /// 4-mask storage (`buf.blocks`), active iff
-    /// `mask.intersects(GfmMask::STRIKETHROUGH | GfmMask::AUTOLINK)`.
+    /// 4-mask storage (`buf.line`, `buf.stop`, `buf.html`, `buf.gfm`),
+    /// active iff `mask.intersects(GfmMask::STRIKETHROUGH | GfmMask::AUTOLINK)`.
     Gfm4Mask,
 }
 
@@ -36,28 +37,20 @@ impl TileMaskLevel {
     }
 }
 
-#[cfg(feature = "simd")]
-pub(crate) use zmark_simd::Stage1Block;
-
-/// Scalar mirror of `zmark_simd::Stage1Block` when the `simd` feature is off.
-#[cfg(not(feature = "simd"))]
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Stage1Block {
-    pub(crate) line_end: u64,
-    pub(crate) inline_stop: u64,
-    pub(crate) html_special: u64,
-    pub(crate) gfm_extra: u64,
-}
-
-const _: () = assert!(!core::mem::needs_drop::<Stage1Block>());
-
-/// Reusable tile mask storage held in [`TapeScratch`](super::tape::TapeScratch).
+/// Reusable Structure-of-Arrays tile mask storage held in
+/// [`TapeScratch`](super::tape::TapeScratch).
+///
+/// `line` is always valid for both [`TileMaskLevel::Cm2Mask`] and
+/// [`TileMaskLevel::Gfm4Mask`], so `TileCursor::next_line_end` reads
+/// `buf.line` with zero mode branching. `html` and `gfm` are populated
+/// only when `level == Some(TileMaskLevel::Gfm4Mask)`.
 #[derive(Default)]
 pub(crate) struct TileBuf {
     pub(crate) line: Vec<u64>,
     pub(crate) stop: Vec<u64>,
-    pub(crate) blocks: Vec<Stage1Block>,
+    pub(crate) html: Vec<u64>,
+    pub(crate) gfm: Vec<u64>,
+    pub(crate) level: Option<TileMaskLevel>,
 }
 
 impl TileBuf {
@@ -69,13 +62,24 @@ impl TileBuf {
         if self.stop.len() < blocks {
             self.stop.resize(blocks, 0);
         }
+        self.level = Some(TileMaskLevel::Cm2Mask);
     }
 
     #[inline]
     fn ensure_gfm(&mut self, blocks: usize) {
-        if self.blocks.len() < blocks {
-            self.blocks.resize(blocks, Stage1Block::default());
+        if self.line.len() < blocks {
+            self.line.resize(blocks, 0);
         }
+        if self.stop.len() < blocks {
+            self.stop.resize(blocks, 0);
+        }
+        if self.html.len() < blocks {
+            self.html.resize(blocks, 0);
+        }
+        if self.gfm.len() < blocks {
+            self.gfm.resize(blocks, 0);
+        }
+        self.level = Some(TileMaskLevel::Gfm4Mask);
     }
 }
 
@@ -92,7 +96,7 @@ pub(crate) struct RangeFlags {
 /// Maintains a live remaining-line `u64` mask (`cur_mask`) for the active
 /// 64-byte block (`cur_blk` at byte offset `cur_base`), so consecutive
 /// line-ending lookups consume bits directly via `trailing_zeros` without
-/// recomputing block indices or reloading mask tables.
+/// recomputing block indices or branching on [`TileMaskLevel`].
 pub(crate) struct TileCursor<'a, 'b> {
     bytes: &'a [u8],
     limit: usize,
@@ -178,9 +182,15 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             self.cur_mask = 0;
             return;
         }
+        let n = self.tile_blocks;
         if self.level == TileMaskLevel::Gfm4Mask {
-            let out = &mut self.buf.blocks[..self.tile_blocks];
-            let written = classify_tile_64_dispatch(slice, out);
+            let written = classify_gfm_4mask_dispatch(
+                slice,
+                &mut self.buf.line[..n],
+                &mut self.buf.stop[..n],
+                &mut self.buf.html[..n],
+                &mut self.buf.gfm[..n],
+            );
             self.active_blocks = written;
             // Fix up a `ww` or `:/` bigram straddling the end of this tile
             // into the first byte of the next tile (`end < self.limit`).
@@ -191,18 +201,16 @@ impl<'a, 'b> TileCursor<'a, 'b> {
                     let rel = end - 1 - from;
                     let blk = rel >> 6;
                     let bit = rel & 63;
-                    self.buf.blocks[blk].gfm_extra |= 1u64 << bit;
+                    self.buf.gfm[blk] |= 1u64 << bit;
                 }
             }
-            self.cur_mask = if written > 0 {
-                self.buf.blocks[0].line_end
-            } else {
-                0
-            };
+            self.cur_mask = if written > 0 { self.buf.line[0] } else { 0 };
         } else {
-            let out_line = &mut self.buf.line[..self.tile_blocks];
-            let out_stop = &mut self.buf.stop[..self.tile_blocks];
-            let written = classify_line_and_stop_dispatch(slice, out_line, out_stop);
+            let written = classify_line_and_stop_dispatch(
+                slice,
+                &mut self.buf.line[..n],
+                &mut self.buf.stop[..n],
+            );
             self.active_blocks = written;
             self.cur_mask = if written > 0 { self.buf.line[0] } else { 0 };
         }
@@ -217,45 +225,25 @@ impl<'a, 'b> TileCursor<'a, 'b> {
         let bit = rel & 63;
         self.cur_blk = blk;
         self.cur_base = self.tile_start + (blk << 6);
-        let raw = if self.level == TileMaskLevel::Gfm4Mask {
-            self.buf.blocks[blk].line_end
-        } else {
-            self.buf.line[blk]
-        };
-        self.cur_mask = raw & (u64::MAX << bit);
+        self.cur_mask = self.buf.line[blk] & (u64::MAX << bit);
     }
 
-    /// Scans forward across `self.buf.line` (CM) or `self.buf.blocks` (GFM)
-    /// from `self.cur_blk + 1` until a nonzero line-end mask is found,
-    /// keeping the `self.level` dispatch outside the inner loop.
+    /// Scans forward across `self.buf.line` from `self.cur_blk + 1` until a
+    /// nonzero line-end mask is found (mode-independent on SoA `TileBuf`).
     #[inline(always)]
     fn advance_next_nonzero_block(&mut self) -> bool {
         let active = self.active_blocks;
         let mut blk = self.cur_blk + 1;
-        if self.level == TileMaskLevel::Cm2Mask {
-            let line = &self.buf.line;
-            while blk < active {
-                let m = line[blk];
-                if m != 0 {
-                    self.cur_blk = blk;
-                    self.cur_base = self.tile_start + (blk << 6);
-                    self.cur_mask = m;
-                    return true;
-                }
-                blk += 1;
+        let line = &self.buf.line;
+        while blk < active {
+            let m = line[blk];
+            if m != 0 {
+                self.cur_blk = blk;
+                self.cur_base = self.tile_start + (blk << 6);
+                self.cur_mask = m;
+                return true;
             }
-        } else {
-            let blocks = &self.buf.blocks;
-            while blk < active {
-                let m = blocks[blk].line_end;
-                if m != 0 {
-                    self.cur_blk = blk;
-                    self.cur_base = self.tile_start + (blk << 6);
-                    self.cur_mask = m;
-                    return true;
-                }
-                blk += 1;
-            }
+            blk += 1;
         }
         self.cur_blk = active;
         self.cur_base = self.tile_end;
@@ -289,7 +277,6 @@ impl<'a, 'b> TileCursor<'a, 'b> {
                 self.cur_mask &= self.cur_mask - 1;
                 let hit = self.cur_base + tz;
                 if hit < line_start {
-                    // Skip `\n` already consumed by a preceding `\r\n`.
                     continue;
                 }
                 if self.bytes[hit] != 0 {
@@ -303,8 +290,6 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             if self.tile_end >= len {
                 return (len, has_nul);
             }
-            // Refill anchored at `line_start` once so lines crossing a tile
-            // boundary remain completely inside the active tile.
             if !anchored {
                 anchored = true;
                 let prev_end = self.tile_end;
@@ -336,6 +321,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             TileMaskLevel::Cm2Mask,
             "cm_range_clean requires TileMaskLevel::Cm2Mask"
         );
+        debug_assert_eq!(self.buf.level, Some(TileMaskLevel::Cm2Mask));
         if start == end {
             return true;
         }
@@ -380,6 +366,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             TileMaskLevel::Cm2Mask,
             "cm_classify_nonclean requires TileMaskLevel::Cm2Mask"
         );
+        debug_assert_eq!(self.buf.level, Some(TileMaskLevel::Cm2Mask));
         if start == end {
             return Some(false);
         }
@@ -435,6 +422,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             TileMaskLevel::Gfm4Mask,
             "gfm_range_flags requires TileMaskLevel::Gfm4Mask"
         );
+        debug_assert_eq!(self.buf.level, Some(TileMaskLevel::Gfm4Mask));
         if start == end {
             return Some(RangeFlags::default());
         }
@@ -451,29 +439,26 @@ impl<'a, 'b> TileCursor<'a, 'b> {
 
         if first_blk == last_blk {
             let mask = first_mask & last_mask;
-            let b = self.buf.blocks[first_blk];
             return Some(RangeFlags {
-                inline_stop: (b.inline_stop & mask) != 0,
-                html_special: (b.html_special & mask) != 0,
-                gfm_extra: (b.gfm_extra & mask) != 0,
+                inline_stop: (self.buf.stop[first_blk] & mask) != 0,
+                html_special: (self.buf.html[first_blk] & mask) != 0,
+                gfm_extra: (self.buf.gfm[first_blk] & mask) != 0,
             });
         }
 
-        let b0 = self.buf.blocks[first_blk];
-        let mut stop = b0.inline_stop & first_mask;
-        let mut html = b0.html_special & first_mask;
-        let mut gfm = b0.gfm_extra & first_mask;
+        let mut stop = self.buf.stop[first_blk] & first_mask;
+        let mut html = self.buf.html[first_blk] & first_mask;
+        let mut gfm = self.buf.gfm[first_blk] & first_mask;
 
-        for &b in &self.buf.blocks[(first_blk + 1)..last_blk] {
-            stop |= b.inline_stop;
-            html |= b.html_special;
-            gfm |= b.gfm_extra;
+        for blk in (first_blk + 1)..last_blk {
+            stop |= self.buf.stop[blk];
+            html |= self.buf.html[blk];
+            gfm |= self.buf.gfm[blk];
         }
 
-        let bn = self.buf.blocks[last_blk];
-        stop |= bn.inline_stop & last_mask;
-        html |= bn.html_special & last_mask;
-        gfm |= bn.gfm_extra & last_mask;
+        stop |= self.buf.stop[last_blk] & last_mask;
+        html |= self.buf.html[last_blk] & last_mask;
+        gfm |= self.buf.gfm[last_blk] & last_mask;
 
         Some(RangeFlags {
             inline_stop: stop != 0,
@@ -491,6 +476,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
             TileMaskLevel::Gfm4Mask,
             "gfm_only_intraword_underscore requires TileMaskLevel::Gfm4Mask"
         );
+        debug_assert_eq!(self.buf.level, Some(TileMaskLevel::Gfm4Mask));
         if start == end {
             return true;
         }
@@ -506,7 +492,7 @@ impl<'a, 'b> TileCursor<'a, 'b> {
         let last_mask = u64::MAX >> last_shift;
 
         for blk in first_blk..=last_blk {
-            let mut m = self.buf.blocks[blk].inline_stop;
+            let mut m = self.buf.stop[blk];
             if blk == first_blk {
                 m &= first_mask;
             }
@@ -540,7 +526,8 @@ fn classify_line_and_stop_dispatch(
 ) -> usize {
     #[cfg(feature = "simd")]
     {
-        zmark_simd::classify_line_and_stop(bytes, out_line, out_stop)
+        let mut out = zmark_simd::TileMasksMut::two_mask(out_line, out_stop);
+        zmark_simd::classify_tile_64(bytes, &mut out, zmark_simd::TileMaskMode::TwoMaskCm)
     }
     #[cfg(not(feature = "simd"))]
     {
@@ -549,14 +536,21 @@ fn classify_line_and_stop_dispatch(
 }
 
 #[inline]
-fn classify_tile_64_dispatch(bytes: &[u8], out: &mut [Stage1Block]) -> usize {
+fn classify_gfm_4mask_dispatch(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
+) -> usize {
     #[cfg(feature = "simd")]
     {
-        zmark_simd::classify_tile_64(bytes, out, true)
+        let mut out = zmark_simd::TileMasksMut::four_mask(out_line, out_stop, out_html, out_gfm);
+        zmark_simd::classify_tile_64(bytes, &mut out, zmark_simd::TileMaskMode::FourMaskGfm)
     }
     #[cfg(not(feature = "simd"))]
     {
-        classify_tile_64_scalar(bytes, out)
+        classify_gfm_4mask_scalar(bytes, out_line, out_stop, out_html, out_gfm)
     }
 }
 
@@ -608,9 +602,21 @@ fn classify_line_and_stop_scalar(
 }
 
 #[cfg(not(feature = "simd"))]
-fn classify_tile_64_scalar(bytes: &[u8], out: &mut [Stage1Block]) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
-    for (b, slot) in out.iter_mut().take(blocks).enumerate() {
+fn classify_gfm_4mask_scalar(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
+) -> usize {
+    let blocks = bytes
+        .len()
+        .div_ceil(64)
+        .min(out_line.len())
+        .min(out_stop.len())
+        .min(out_html.len())
+        .min(out_gfm.len());
+    for b in 0..blocks {
         let base = b * 64;
         let end = (base + 64).min(bytes.len());
         let mut line_end = 0u64;
@@ -636,12 +642,10 @@ fn classify_tile_64_scalar(bytes: &[u8], out: &mut [Stage1Block]) -> usize {
                 gfm_extra |= bit;
             }
         }
-        *slot = Stage1Block {
-            line_end,
-            inline_stop,
-            html_special,
-            gfm_extra,
-        };
+        out_line[b] = line_end;
+        out_stop[b] = inline_stop;
+        out_html[b] = html_special;
+        out_gfm[b] = gfm_extra;
     }
     blocks
 }
@@ -697,7 +701,6 @@ mod tests {
     fn tile_boundary_bigrams_match_across_all_tile_sizes() {
         for tile_size in [TileSize::Tile4K, TileSize::Tile8K, TileSize::Tile16K] {
             let boundary = tile_size.bytes();
-            // Place `www.` and `http://` straddling the exact tile boundary.
             for (pat, offset) in [("www.example.com", 1usize), ("http://example.com", 5usize)] {
                 let mut doc = vec![b'a'; boundary + 128];
                 doc[boundary - offset..boundary - offset + pat.len()]
@@ -706,13 +709,9 @@ mod tests {
                 let mut buf = TileBuf::default();
                 let mut cursor =
                     TileCursor::new(&doc, &mut buf, TileMaskLevel::Gfm4Mask, tile_size, 0);
-                // Force scanning a line that ends right before the bigram boundary,
-                // then check the tile containing the straddling bigram.
                 let (end, has_nul) = cursor.next_line_end(0);
                 assert_eq!(end, boundary + 64);
                 assert!(!has_nul);
-                // Re-anchor at `boundary - 64` so the bigram is inside the tile
-                // AND test exact boundary refill at `0` where `boundary - 1` is last byte!
                 let mut buf2 = TileBuf::default();
                 let cursor2 =
                     TileCursor::new(&doc, &mut buf2, TileMaskLevel::Gfm4Mask, tile_size, 0);
