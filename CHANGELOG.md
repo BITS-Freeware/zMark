@@ -17,7 +17,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   HTML byte for byte, and in Node converts the battery's 120 READMEs
   about a third faster than `./html`. It needs a runtime with
   WebAssembly SIMD, and holds its own size budget: 655,360 bytes raw
-  and 258,048 gzipped.
+  and 258,048 gzipped. The `./` and `./html` modules stay free of
+  WebAssembly SIMD.
 - `Session::retained_bytes`, outside WebAssembly: the heap a session
   keeps for its next document, in bytes.
 - `zmark_simd::escape_html_into`, which escapes text for HTML straight
@@ -41,10 +42,6 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `zmark_eager_edit_report` and `zmark_lazy_invalidation`, start with
   `struct_size` so a 1.x release can add fields to them (decision
   0069).
-- Opt-in `@bits-freeware/zmark/html-simd` WebAssembly module (`wasm32`
-  `simd128` + `stage1` + `native-gfm` + `no-fused`, decision 0104) with
-  identical API to `@bits-freeware/zmark/html`, while keeping `./` and
-  `./html` SIMD-free.
 - Opt-in `stage1` feature on `zmark-core` (off by default in
   `zmark-core`, decisions 0100 and 0104): arena-free 16-byte POD block
   tape and tiled 64-byte SIMD structural classifier for one-call HTML
@@ -56,7 +53,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   decisions 0099, 0104, and 0105): canonical GFM one-call HTML fast path
   identified by a core-owned non-delegable receiver-pointer token with
   zero global state; disabled via `default-features = false` in the lean
-  `@bits-freeware/zmark/html` bundle.
+  `@bits-freeware/zmark/html` bundle. The inline parser's text scan
+  finds GFM autolinks and email addresses, so on the battery's 120
+  package READMEs a GFM render takes 6% fewer instructions than through
+  the `zmark-ext` extensions, none more than 2% more, and plain
+  CommonMark takes as many as in a build without the feature.
 - `Arena::extension_node` and `Arena::alloc_extension` (decision 0097)
   make an extension node. In a session they take the storage of one an
   earlier document dropped instead of allocating; the built-in
@@ -292,7 +293,8 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   a code highlighter; with `native-gfm` alone it takes it for all five
   in any order, where both took only all five in the usual order
   (decision 0099, amended). The fast paths can be built for
-  WebAssembly (decision 0104); only the `html-simd` module uses them.
+  WebAssembly (decision 0104): the default module takes the native GFM
+  path, and the `html-simd` module takes both.
 - Footnote labels are folded with a Unicode 16.0.0 case-folding table
   generated into `zmark-ext`, in place of the `caseless` crate
   (decision 0102). It folds every scalar as `caseless` 0.2.2 did. The

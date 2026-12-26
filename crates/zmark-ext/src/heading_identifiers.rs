@@ -322,13 +322,13 @@ fn collect_text(arena: &zmark_core::arena::Arena<'_>, children: &[NodeId], out: 
 /// Overrides [`Extension::as_any`] so `zmark-incremental` can verify built-in
 /// identity via receiver-pointer equality without exposing a spoofable ZST or
 /// offset-0 embeddable type.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 struct CanonicalHeadingIdentifiers(#[allow(dead_code)] u8);
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 const _: () = assert!(std::mem::size_of::<CanonicalHeadingIdentifiers>() > 0);
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl Extension for CanonicalHeadingIdentifiers {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -368,14 +368,14 @@ impl Extension for CanonicalHeadingIdentifiers {
     }
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 pub(crate) fn is_canonical_heading_identifiers(any: &dyn std::any::Any) -> bool {
     any.downcast_ref::<CanonicalHeadingIdentifiers>().is_some()
 }
 
 /// Extracts the heading's decoded inline text content using the exact
 /// single-source-of-truth traversal (`S2.1.5`). Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn extract_heading_text(arena: &Arena<'_>, heading: NodeId, out: &mut String) {
     collect_text(arena, arena.children(heading), out);
@@ -383,7 +383,7 @@ pub fn extract_heading_text(arena: &Arena<'_>, heading: NodeId, out: &mut String
 
 /// Computes the unprefixed base slug for `heading` before deduplication.
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn heading_base_slug(arena: &Arena<'_>, heading: NodeId) -> String {
@@ -393,11 +393,11 @@ pub fn heading_base_slug(arena: &Arena<'_>, heading: NodeId) -> String {
 /// The heading identifiers extension as a shared extension value.
 #[must_use]
 pub fn heading_identifiers() -> std::sync::Arc<dyn Extension> {
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     {
         std::sync::Arc::new(CanonicalHeadingIdentifiers(0))
     }
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     {
         std::sync::Arc::new(HeadingIdentifiers)
     }

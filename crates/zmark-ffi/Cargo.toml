@@ -112,6 +112,6 @@ zmark-testing = { path = "../zmark-testing" }
 # component, which needs the loader's sandbox (tests only).
 zmark-ext-loader = { workspace = true, features = ["sandbox"] }
 # Mid-B-tree panic rollback testing across the C ABI (tests only).
-zmark-incremental = { workspace = true, features = ["panic-test-hook"] }
+zmark-incremental = { workspace = true, features = ["_panic-test-hook"] }
 # The property battery with loaded extensions (decision 0059).
 proptest = { version = "1", default-features = false, features = ["std"] }

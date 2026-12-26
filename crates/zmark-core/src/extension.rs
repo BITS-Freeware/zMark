@@ -691,7 +691,7 @@ pub trait Extension: Send + Sync {
 
     /// Internal identity hook for built-in extensions. Not part of the
     /// stable API.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     #[doc(hidden)]
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         None
@@ -1711,12 +1711,12 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
         kind: impl Into<Name>,
         state: Box<dyn std::any::Any + Send>,
     ) -> crate::arena::NodeId {
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         {
             self.inner
                 .open_extension_keep_rest_with_attrs(kind.into(), Vec::new(), state)
         }
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         {
             self.inner.open_extension_keep_rest(kind.into(), state)
         }
@@ -1725,7 +1725,7 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
     /// Like [`open_extension_keep_rest`](Self::open_extension_keep_rest),
     /// attaching `attrs` at open time so extensions need not box per-node
     /// state merely to carry attributes to `close`. Not part of the stable API.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     #[doc(hidden)]
     pub fn open_extension_keep_rest_with_attrs(
         &mut self,
@@ -2248,7 +2248,7 @@ impl Options {
     /// Whether these options configure a [`CodeHighlighter`], any
     /// `fills_slots` extension, or any `render_kinds` (`render_kind`) hook.
     /// Not part of the stable API.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     #[doc(hidden)]
     #[must_use]
     pub fn has_custom_render_hooks(&self) -> bool {

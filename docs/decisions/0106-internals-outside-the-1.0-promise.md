@@ -21,9 +21,13 @@ Cargo's own rules give a crate below 1.0.0 room for this: from `0.1.x`
 to `0.2.0` is a breaking change, and a dependent that asked for `0.1`
 never gets it.
 
-Three Cargo features of `zmark-core` have the same standing: `no-fused`
-for the `html-simd` module's size, `raw-def-labels` for `zmark-mdast`,
-and `deferred-close` for `zmark-ext-loader`'s block containers. A
+Five Cargo features have the same standing: in `zmark-core`,
+`no-fused` for the `html-simd` module's size, `raw-def-labels` for
+`zmark-mdast`, `deferred-close` for `zmark-ext-loader`'s block
+containers, and `incremental-seam`, also in `zmark-ext`, for
+`zmark-incremental`'s two-phase parse (decision 0105); and in
+`zmark-incremental`, `panic-test-hook`, which `zmark-ffi`'s tests use
+to panic in the middle of an edit. A
 feature is public API in Cargo's terms: once 1.0.0 is on crates.io,
 anyone can turn one on, and removing it would break their build.
 `cargo-semver-checks` checks every feature except those named as
@@ -52,10 +56,11 @@ unstable or private, with a leading `_` or an `unstable-` prefix.
   read from the crate's manifest, and skips one that crates.io already
   has, as it did before.
 - **An internal feature's name starts with `_`:** `_no-fused`,
-  `_raw-def-labels`, and `_deferred-close`. Such a feature is internal to
-  zMark's own crates, outside the semver promise, and may change or go
-  in any release; `zmark-core`'s manifest and README say so, and
-  `cargo-semver-checks` leaves it out of its check.
+  `_raw-def-labels`, `_deferred-close`, `_incremental-seam`, and
+  `_panic-test-hook`. Such a feature is internal to zMark's own crates,
+  outside the semver promise, and may change or go in any release; the
+  manifests and `zmark-core`'s README say so, and `cargo-semver-checks`
+  leaves it out of its check.
 
 ## Consequences
 

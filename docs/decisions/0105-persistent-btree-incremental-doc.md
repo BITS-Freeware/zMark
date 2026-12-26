@@ -46,11 +46,11 @@ keystroke cadence, three structural limits remained in `Editor`:
     and `IncrementalSnapshot` strictly `'static` with `#![forbid(unsafe_code)]`
     in `zmark-incremental`, `zmark-core`, and `zmark-ext`, and **zero
     `std::mem::transmute`** in `zmark-ffi`'s `IncrementalDoc` wrapper.
-  - **Two-phase incremental core seam (`incremental-seam` feature):** Gate
+  - **Two-phase incremental core seam (`_incremental-seam` feature):** Gate
     `parse_fragment_blocks`, `parse_fragment_blocks_until_sync`,
     `parse_fragment_inlines`, and `parse_fragment_inlines_range` in
     `zmark-core` (and verified built-in classification helpers in `zmark-ext`)
-    behind the internal `incremental-seam` feature enabled only by
+    behind the internal `_incremental-seam` feature enabled only by
     `zmark-incremental`, so non-incremental builds (`./html`, `./html-simd`,
     `zmark-ffi --no-default-features`) compile `0 B` of incremental code.
   - **Neutral-boundary convergence with dual probe cap and linear streaming

@@ -608,7 +608,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
 /// Reusable scratch storage for the two-phase incremental fragment seam,
 /// eliminating per-edit `Scratch::default()` allocations. Not part of the
 /// stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct FragmentScratch {
@@ -616,7 +616,7 @@ pub struct FragmentScratch {
     render: crate::basic_html::Scratch,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl FragmentScratch {
     /// Creates an empty reusable scratch pool.
     #[must_use]
@@ -651,7 +651,7 @@ impl FragmentScratch {
 
 /// Output of Phase-1 block parsing for a fragment or document. No Phase-2
 /// inline work has run yet. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub struct FragmentBlocks<'a> {
     /// The Phase-1 block tree (leaf blocks still hold raw `Node::Text`).
@@ -679,7 +679,7 @@ pub struct FragmentBlocks<'a> {
     reference_code_span_memo: bool,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl<'a> FragmentBlocks<'a> {
     /// Returns this Phase-1 parse's backing storage back into `scratch`
     /// when discarding a speculative probe.
@@ -722,7 +722,7 @@ impl<'a> FragmentBlocks<'a> {
 
 /// Output of Phase-2 inline parsing on a [`FragmentBlocks`]. Not part of the
 /// stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub struct FragmentInlinesResult<'a> {
     /// Finalized arena with inline nodes attached.
@@ -739,7 +739,7 @@ pub struct FragmentInlinesResult<'a> {
 
 /// Explicit CommonMark blank-line check (`\n`, `\r\n`, or lone `\r` preceded
 /// only by spaces and tabs since the previous line ending or start).
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 fn ends_with_blank_line_bytes(bytes: &[u8]) -> bool {
     let mut end = if bytes.ends_with(b"\r\n") {
         bytes.len() - 2
@@ -756,7 +756,7 @@ fn ends_with_blank_line_bytes(bytes: &[u8]) -> bool {
 
 /// Phase-1 block parse for the incremental seam: runs only block structure
 /// parsing (zero Phase-2 inline work), reusing `scratch`.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment_blocks<'a>(
@@ -771,7 +771,7 @@ pub fn parse_fragment_blocks<'a>(
 /// Phase-1 streaming block parse that stops early at the first boundary in
 /// `sync_boundaries` (`(byte_offset, page_idx)`) where the parser reaches a
 /// proven neutral state.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment_blocks_until_sync<'a>(
@@ -802,19 +802,19 @@ pub fn parse_fragment_blocks_until_sync<'a>(
 /// `exact_budget` and an optional candidate reference-label observer.
 ///
 /// Returns `(problems_tagged_by_block_idx, ref_expansion_bytes, ref_capped)`.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub use crate::inline::RefLabelBuf;
 
 /// Normalizes `label` into `out` (reusing `out`'s buffer without allocating).
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn normalize_label_into_buf(label: &str, out: &mut String) {
     normalize_label_into(label, out);
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn parse_fragment_inlines_range<'a>(
@@ -941,7 +941,7 @@ pub fn parse_fragment_inlines_range<'a>(
 
 /// Runs Phase-2 inline parsing on all top-level blocks of `phase1` against
 /// `global_link_defs` and returns `text_maps` back to `scratch`.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment_inlines<'a>(
@@ -976,7 +976,7 @@ pub fn parse_fragment_inlines<'a>(
 
 /// Renders `document` into `out` (which must be empty) reusing `scratch`'s
 /// internal render stack. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn render_document_reusing(
     document: &Document<'_>,
@@ -998,14 +998,14 @@ pub fn render_document_reusing(
 /// line-feed closer; the closer's own line ending and one following
 /// blank line belong to the prologue. An empty body does not close
 /// (the closer search needs a preceding line ending inside the body).
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
     split_off_front_matter_inner(src, delimiter)
 }
 
-#[cfg(not(feature = "incremental-seam"))]
+#[cfg(not(feature = "_incremental-seam"))]
 fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
     split_off_front_matter_inner(src, delimiter)
 }
@@ -1263,7 +1263,7 @@ struct Parser<'a, 'ext> {
     /// inline phase's trigger tables among them.
     /// True when the incremental Phase-1 seam discards `self.link_defs`
     /// (building a global `LinkDefIndex` from `self.defs` instead).
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     skip_local_link_defs: bool,
     prepared: &'ext crate::prepared::Prepared,
 }
@@ -1583,9 +1583,9 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         kind: crate::extension::Name,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         let id = self.open_extension_keep_rest_with_attrs(kind, Vec::new(), state);
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         let id = self.open_extension_keep_rest(kind, state);
         self.parser.line_consumed = true;
         self.cursor.bump_all();
@@ -1599,7 +1599,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// first line stays. The hook calls
     /// [`seek_content`](Self::seek_content) to move the cursor past
     /// its marker first.
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     pub(crate) fn open_extension_keep_rest(
         &mut self,
         kind: crate::extension::Name,
@@ -1633,7 +1633,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// Opens an extension block like
     /// [`open_extension`](Self::open_extension), attaching `attrs` at open
     /// time and leaving the line's remaining bytes at the cursor.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     pub(crate) fn open_extension_keep_rest_with_attrs(
         &mut self,
         kind: crate::extension::Name,
@@ -1753,7 +1753,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             extension_opens: 0,
             unmarked: 0,
             claim_prologue: true,
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             skip_local_link_defs: false,
             prepared: &crate::prepared::PLAIN,
         }
@@ -1965,7 +1965,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// `post_process`), optionally stopping early at the first sync
     /// boundary in `sync_boundaries` where the parser reaches a proven
     /// neutral state.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     fn run_blocks_only(
         mut self,
         scratch: &mut Scratch,
@@ -2091,14 +2091,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.problems = self.problems;
         #[cfg(all(
             feature = "native-gfm",
-            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
         ))]
         {
             scratch.tables = self.tables;
         }
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         let raw_def_labels = self.raw_def_labels;
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         let raw_def_labels = Vec::new();
         (
             FragmentBlocks {
@@ -2118,7 +2118,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         )
     }
 
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     fn is_neutral_sync_state(&self, bytes: &[u8], boundary: usize, reaches_back: bool) -> bool {
         if self.open.len() != 1 || self.definition_tail.is_some() {
             return false;
@@ -4877,9 +4877,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 };
                 self.raw_def_labels.push(raw_label);
             }
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             let populate_local = !self.skip_local_link_defs;
-            #[cfg(not(feature = "incremental-seam"))]
+            #[cfg(not(feature = "_incremental-seam"))]
             let populate_local = true;
             if populate_local {
                 let key = normalize_label(&def.label);

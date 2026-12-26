@@ -41,12 +41,12 @@ pub fn footnotes() -> Arc<dyn Extension> {
 }
 
 /// The open definition's parse state.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 struct DefState;
 
 /// The open definition's parse state: the label as written, kept for
 /// the close hook to put on the node.
-#[cfg(not(feature = "incremental-seam"))]
+#[cfg(not(feature = "_incremental-seam"))]
 struct DefState {
     label: String,
 }
@@ -102,7 +102,7 @@ struct RenderState {
 }
 
 /// One definition's rendering, kept until its place in the output.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct FootnoteItem {
@@ -114,11 +114,11 @@ pub struct FootnoteItem {
     pub children: Vec<(Option<&'static str>, String)>,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 type Item = FootnoteItem;
 
 /// One definition's rendering, kept until its place in the output.
-#[cfg(not(feature = "incremental-seam"))]
+#[cfg(not(feature = "_incremental-seam"))]
 struct Item {
     /// The name its `id` carries.
     name: String,
@@ -180,7 +180,7 @@ fn strip_placeholders(html: &str) -> std::borrow::Cow<'_, str> {
 }
 
 impl Extension for Footnotes {
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     fn as_any(&self) -> Option<&dyn Any> {
         Some(self)
     }
@@ -246,13 +246,13 @@ impl Extension for Footnotes {
             return;
         };
         let label = String::from_utf8_lossy(&ctx.line()[2..2 + label_len]).into_owned();
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         ctx.open_extension_keep_rest_with_attrs(
             Name::from_static("footnote_definition"),
             vec![(Name::from_static("label"), AttrValue::Str(label))],
             Box::new(DefState),
         );
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         {
             let state: Box<dyn Any + Send> = Box::new(DefState { label });
             ctx.open_extension_keep_rest(Name::from_static("footnote_definition"), state);
@@ -278,7 +278,7 @@ impl Extension for Footnotes {
     }
 
     fn close(&self, state: &mut dyn Any, ctx: &mut CloseCtx<'_, '_>) {
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         {
             let Some(state) = state.downcast_ref::<DefState>() else {
                 return;
@@ -290,7 +290,7 @@ impl Extension for Footnotes {
                 AttrValue::Str(state.label.clone()),
             );
         }
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         {
             let _ = (state, ctx);
         }
@@ -1045,19 +1045,19 @@ fn normalize_fold(label: &str) -> String {
     crate::fold_u16::case_fold_str(&normalize_preserve(label))
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 pub(crate) fn is_canonical_footnotes(any: &dyn Any) -> bool {
     any.downcast_ref::<Footnotes>().is_some()
 }
 
 /// The broken-reference problem message prefix. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub const BROKEN_REF_PREFIX: &str = BROKEN;
 
 /// Single-source-of-truth decoded footnote label validator (`S2.1.6`).
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn is_valid_decoded_label_bytes(bytes: &[u8]) -> bool {
@@ -1066,7 +1066,7 @@ pub fn is_valid_decoded_label_bytes(bytes: &[u8]) -> bool {
 
 /// Single-source-of-truth case-folded footnote label normalization.
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn normalize_label_fold(label: &str) -> String {
@@ -1075,7 +1075,7 @@ pub fn normalize_label_fold(label: &str) -> String {
 
 /// Single-source-of-truth case-preserved footnote label normalization.
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn normalize_label_preserve(label: &str) -> String {
@@ -1087,7 +1087,7 @@ pub fn normalize_label_preserve(label: &str) -> String {
 /// `(start_ix, start_written)` and returning `(end_ix, end_written)`.
 /// If `start_ix == 0`, opens `<section class="footnotes" data-footnotes>\n<ol>\n`.
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn render_footnote_item_with_ix(
     id_prefix: &str,
@@ -1111,19 +1111,19 @@ pub fn render_footnote_item_with_ix(
     (state.ix, state.written)
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 type CapturedFootnote = (Option<FootnoteItem>, Vec<Option<FootnoteItem>>);
 
 /// Internal capture extension reusing [`Footnotes`] rendering to extract a
 /// single footnote definition's [`FootnoteItem`] and any nested items from
 /// `basic_html::render_with` without emitting the final footer wrapper.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 struct CaptureFootnotes {
     inner: Footnotes,
     captured: Arc<Mutex<CapturedFootnote>>,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl Extension for CaptureFootnotes {
     fn name(&self) -> &str {
         self.inner.name()
@@ -1167,7 +1167,7 @@ impl Extension for CaptureFootnotes {
 /// Builds a temporary `Options` replacing the footnotes extension with a
 /// capture wrapper, renders `document`, and returns the captured top-level
 /// [`FootnoteItem`] and its nested items. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn capture_footnote_def_item(
     base_options: &zmark_core::extension::Options,

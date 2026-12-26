@@ -448,7 +448,7 @@ struct ExtBracket {
 
 /// Flat zero-allocation-per-label buffer for recording candidate reference
 /// labels during incremental Phase-2 inline parsing. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct RefLabelBuf {
@@ -456,7 +456,7 @@ pub struct RefLabelBuf {
     spans: Vec<(u32, u32)>,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl RefLabelBuf {
     /// Clears recorded labels while keeping buffer capacities.
     pub fn clear(&mut self) {
@@ -557,13 +557,13 @@ struct Parser<'defs, 'a, 'ext> {
     /// without finding a closer; only then do memo entries prove
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     link_defs: LinkDefsSource<'defs, 'a>,
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
     #[cfg(feature = "stage1")]
     external_budget: Option<&'ext dyn ReferenceBudget>,
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     ref_observer: Option<&'defs mut RefLabelBuf>,
     /// How many bytes of bracket groups this text may still offer the
     /// extensions' hooks (see [`BRACKET_OFFERS`]).
@@ -727,11 +727,11 @@ pub(crate) struct InlineSession {
     owned: String,
     /// The nodes of the pool's extension cells, by the number each cell
     /// holds; a node leaves when its cell is attached.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     exts: Vec<Option<crate::extension::ExtNode>>,
     /// The nodes of the pool's extension cells, by the number each cell
     /// holds; a node leaves when its cell is attached.
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     exts: Vec<Option<Box<crate::extension::ExtNode>>>,
     /// How many bytes of link destinations and titles the parse's
     /// reference links may still take from their definitions (see
@@ -767,7 +767,7 @@ pub trait ReferenceBudget {
 /// Resolution outcome returned by [`FragmentLinkDefs::resolve`]: either
 /// zero-alloc byte spans inside the active `source` slice or owned fallback
 /// strings for cross-page / decoded definitions. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub enum ResolvedLinkDef {
     /// Byte spans `(start, end)` into the `source` currently being parsed.
@@ -784,7 +784,7 @@ pub enum ResolvedLinkDef {
 /// External link-definition lookup used by `zmark-incremental`'s two-phase
 /// fragment seam to avoid cloning global definition maps and to check
 /// expansion byte costs BEFORE allocating destination/title strings.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub trait FragmentLinkDefs {
     /// Whether no definitions are present.
@@ -807,9 +807,9 @@ pub trait FragmentLinkDefs {
 }
 
 /// Source of link reference definitions for [`Parser`] on the `stage1` or
-/// `incremental-seam` builds (zero overhead on default and HTML-only `wasm32`
+/// `_incremental-seam` builds (zero overhead on default and HTML-only `wasm32`
 /// builds).
-#[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+#[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
 enum LinkDefsSource<'defs, 'a> {
     Map(&'defs HashMap<String, LinkDef<'a>>),
     #[cfg(feature = "stage1")]
@@ -817,14 +817,14 @@ enum LinkDefsSource<'defs, 'a> {
         defs: &'defs crate::stage1::parallel_seam::TapeLinkDefs,
         src: &'a str,
     },
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     External {
         ext: &'defs dyn FragmentLinkDefs,
         src: &'a str,
     },
 }
 
-#[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+#[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
 impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
     #[cfg(any(
         not(target_family = "wasm"),
@@ -837,7 +837,7 @@ impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
             LinkDefsSource::Map(map) => map.is_empty(),
             #[cfg(feature = "stage1")]
             LinkDefsSource::Tape { defs, .. } => defs.is_empty(),
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             LinkDefsSource::External { ext, .. } => ext.is_empty(),
         }
     }
@@ -852,7 +852,7 @@ impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
             }),
             #[cfg(feature = "stage1")]
             LinkDefsSource::Tape { defs, .. } => defs.get_cost(key),
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             LinkDefsSource::External { ext, .. } => ext.get_cost(key),
         }
     }
@@ -866,7 +866,7 @@ impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
                 .map(|def| (def.destination.clone(), def.title.clone())),
             #[cfg(feature = "stage1")]
             LinkDefsSource::Tape { defs, src } => defs.get_cow(key, src),
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             LinkDefsSource::External { ext, src } => ext.resolve(key).map(|r| match r {
                 ResolvedLinkDef::SrcSpans { dest, title } => (
                     Cow::Borrowed(&src[dest.0 as usize..dest.1 as usize]),
@@ -1051,7 +1051,7 @@ impl InlineSession {
     /// applying [`REFERENCE_EXPANSION_FLOOR`]), used when replaying a
     /// suffix after a committed prefix already spent part of the
     /// document's budget.
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     pub(crate) fn begin_parse_with_exact_budget(&mut self, exact_budget: usize) {
         self.reference_limit = exact_budget;
         self.reference_budget = exact_budget;
@@ -1067,14 +1067,14 @@ impl InlineSession {
 
     /// Exact bytes spent by this session since the last `begin_parse*`
     /// call, regardless of whether a later reference was capped.
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     pub(crate) fn reference_spent(&self) -> usize {
         self.reference_limit.saturating_sub(self.reference_budget)
     }
 
     /// Whether any reference link was denied by the budget since the
     /// last `begin_parse*` call.
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     pub(crate) fn reference_was_capped(&self) -> bool {
         self.reference_capped
     }
@@ -1131,9 +1131,9 @@ pub(crate) fn parse_inlines_into<'a>(
 ) -> bool {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(session, text, defs_src, extensions, dispatch, block_span);
     parser.run();
@@ -1168,7 +1168,7 @@ pub(crate) fn parse_inlines_into<'a>(
 
 /// Parses one leaf block's inline content against external global link
 /// definitions with an optional candidate reference-label observer.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_inlines_external<'a>(
     session: &mut InlineSession,
@@ -1302,9 +1302,9 @@ fn render_inlines_parse(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
@@ -1368,9 +1368,9 @@ pub(crate) fn render_inlines(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
@@ -1401,9 +1401,9 @@ struct Pool<'p, 'a> {
     cells: &'p [Cell<'a>],
     links: &'p [crate::node::LinkData<'a>],
     owned: &'p str,
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     exts: &'p [Option<crate::extension::ExtNode>],
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     exts: &'p [Option<Box<crate::extension::ExtNode>>],
 }
 
@@ -2233,9 +2233,9 @@ fn render_inlines_native_gfm_parse(
     may_have_bigram: bool,
     sink: &mut impl InlineSink,
 ) {
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let dispatch = native_dispatch(inline_gfm);
     let mut parser = Parser::begin(
@@ -3238,8 +3238,10 @@ fn attach_pool<'a, 'i>(
     pool: &[Cell<'i>],
     links: &mut [crate::node::LinkData<'_>],
     owned: &str,
-    #[cfg(feature = "incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
-    #[cfg(not(feature = "incremental-seam"))] exts: &mut [Option<Box<crate::extension::ExtNode>>],
+    #[cfg(feature = "_incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
+    #[cfg(not(feature = "_incremental-seam"))] exts: &mut [Option<
+        Box<crate::extension::ExtNode>,
+    >],
     head: Option<u32>,
     nested: bool,
     input: &'i str,
@@ -3354,7 +3356,7 @@ fn attach_pool<'a, 'i>(
             source,
             input,
             &span_map,
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             arena,
         );
         let id = match spare.take() {
@@ -3450,13 +3452,15 @@ fn node_from_kind<'a>(
     kind: Kind<'_>,
     links: &mut [crate::node::LinkData<'_>],
     owned: &str,
-    #[cfg(feature = "incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
-    #[cfg(not(feature = "incremental-seam"))] exts: &mut [Option<Box<crate::extension::ExtNode>>],
+    #[cfg(feature = "_incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
+    #[cfg(not(feature = "_incremental-seam"))] exts: &mut [Option<
+        Box<crate::extension::ExtNode>,
+    >],
     span: crate::span::Span,
     source: &'a str,
     input: &str,
     span_map: &crate::parser::SpanMap<'_>,
-    #[cfg(feature = "incremental-seam")] arena: &mut crate::arena::Arena<'a>,
+    #[cfg(feature = "_incremental-seam")] arena: &mut crate::arena::Arena<'a>,
 ) -> Node<'a> {
     match kind {
         Kind::Text(text) => Node::Text(whole(text.get(owned), source, span)),
@@ -3492,14 +3496,14 @@ fn node_from_kind<'a>(
         // would be a wrapper the walk skipped.
         Kind::Escaped => unreachable!("escaped wrapper survived to the arena"),
         Kind::Ext(index) => {
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             {
                 let ext = exts[index as usize]
                     .take()
                     .expect("an extension cell attaches once");
                 arena.extension_node(ext.kind, ext.attrs)
             }
-            #[cfg(not(feature = "incremental-seam"))]
+            #[cfg(not(feature = "_incremental-seam"))]
             {
                 Node::Extension(
                     exts[index as usize]
@@ -3543,12 +3547,12 @@ pub(crate) struct BracketInner<'p, 'defs, 'a, 'ext> {
     /// The group's text content, built on first use: `None` is not yet
     /// built, `Some(None)` is a group with a non-text node inside,
     /// `Some(Some)` is the built text.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     content: Option<Option<Cow<'a, str>>>,
     /// The group's text content, built on first use: `None` is not yet
     /// built, `Some(None)` is a group with a non-text node inside,
     /// `Some(Some)` is the built text.
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     content: Option<Option<String>>,
     /// Set by a claim: the kind and attributes of the node that
     /// replaces the group.
@@ -3590,7 +3594,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
             return;
         };
         self.parser.bracket_budget = left;
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         {
             let first = self.parser.pool[self.opener_node as usize].next.get();
             if let Some(only) = first {
@@ -3622,7 +3626,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
             }
             self.content = Some(ok.then_some(Cow::Owned(text)));
         }
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         {
             let mut text = String::new();
             let mut ok = true;
@@ -4350,11 +4354,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn begin(
         session: &'defs mut InlineSession,
         text: &'a str,
-        #[cfg(any(feature = "stage1", feature = "incremental-seam"))] link_defs: LinkDefsSource<
+        #[cfg(any(feature = "stage1", feature = "_incremental-seam"))] link_defs: LinkDefsSource<
             'defs,
             'a,
         >,
-        #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+        #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
         link_defs: &'defs HashMap<String, LinkDef<'a>>,
         extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
         dispatch: &'defs Dispatch,
@@ -4404,7 +4408,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             link_defs,
             #[cfg(feature = "stage1")]
             external_budget: None,
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             ref_observer: None,
             bracket_budget: text
                 .len()
@@ -4864,9 +4868,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Keeps an extension's node for a cell to name (see [`Kind::Ext`]).
     fn keep_ext(&mut self, node: crate::extension::ExtNode) -> u32 {
         let at = self.session.exts.len() as u32;
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         self.session.exts.push(Some(node));
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         self.session.exts.push(Some(Box::new(node)));
         at
     }
@@ -5573,7 +5577,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 let text_start = self.session.brackets[opener_index].position;
                 raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             if let (Some(label), Some(obs)) = (raw_label, self.ref_observer.as_deref_mut()) {
                 self.session.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
@@ -5598,11 +5602,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
                 // Compute reference cost WITHOUT cloning any destination/title;
                 // only resolve/clone payloads AFTER budget reservation succeeds.
-                #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+                #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
                 let found_cost = self.link_defs.get_cost(self.session.label_scratch.as_str());
-                #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                 let found_def = self.link_defs.get(self.session.label_scratch.as_str());
-                #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                 let found_cost = found_def.map(|def| {
                     def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
                 });
@@ -5635,11 +5639,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 over_budget = !reserved;
                 self.session.reference_capped |= over_budget;
                 if found_cost.is_some() && !over_budget {
-                    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+                    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
                     let parts = self
                         .link_defs
                         .get_parts(self.session.label_scratch.as_str());
-                    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                     let parts = found_def.map(|def| (def.destination.clone(), def.title.clone()));
                     if let Some((dest, title)) = parts {
                         matched = Some((dest, title));
@@ -7324,9 +7328,9 @@ impl InlineSession {
     /// bytes.
     #[must_use]
     pub(crate) fn retained_bytes(&self) -> usize {
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         let ext_slot_size = core::mem::size_of::<Option<crate::extension::ExtNode>>();
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         let ext_slot_size = core::mem::size_of::<Option<Box<crate::extension::ExtNode>>>();
 
         let total = self
@@ -7477,9 +7481,9 @@ mod memo_generation_tests {
             for _ in 0..6 {
                 // The unclosed run scans to the end and fills the memo;
                 // the single backticks after it must still pair.
-                #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+                #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
                 let defs_src = super::LinkDefsSource::Map(&defs);
-                #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                 let defs_src = &defs;
                 let mut parser = Parser::begin(
                     &mut session,
@@ -7869,9 +7873,9 @@ mod overflow_fallback_tests {
         dispatch: &Dispatch,
     ) -> (String, String, bool) {
         let defs = HashMap::new();
-        #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+        #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
         let defs_src = super::LinkDefsSource::Map(&defs);
-        #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+        #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
         let defs_src = &defs;
         let mut parser = Parser::begin(session, input, defs_src, exts, dispatch, Span::default());
         parser.run();

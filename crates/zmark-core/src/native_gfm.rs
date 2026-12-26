@@ -135,7 +135,7 @@ pub fn tagfilter() -> Arc<dyn Extension> {
 
 /// Returns `true` when `ext` is one of the five core-owned canonical GFM
 /// extensions verified by receiver-pointer identity.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn is_canonical_gfm_extension(ext: &dyn Extension) -> bool {

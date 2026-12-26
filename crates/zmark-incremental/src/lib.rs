@@ -87,7 +87,7 @@
 #![forbid(unsafe_code)]
 
 mod inc;
-#[cfg(any(test, feature = "panic-test-hook"))]
+#[cfg(any(test, feature = "_panic-test-hook"))]
 #[doc(hidden)]
 pub use inc::_set_test_panic_hook;
 pub use inc::{
