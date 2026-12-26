@@ -190,3 +190,31 @@ MSRV 1.85.0 workspace inheritance) so the lean page-load
 0075's budget. `zmark-core/simd` (containing `unsafe` vector intrinsics)
 and `zmark-core/stage1` (whose 4-mask GFM scalar fallback without `simd`
 is slower than fused scan) remain opt-in.
+
+## Amendment — The default, checked before 1.0.0 (2026-12-26)
+
+Decision 0105 turned `native-gfm` on by default. Before 1.0.0 kept it
+on, two checks had to come out clean, or the feature would have stayed
+opt-in as the 1.0.0 plan of December 24 had it.
+
+- **No document slower.** Measured in instructions on the battery's
+  120 package READMEs, the native path was level with the `zmark-ext`
+  extensions on average but up to 20% slower on some, and a build with
+  the feature was 4% slower on plain CommonMark. The causes were a
+  native GFM leaf read up to three times before parsing (a
+  classification pass, a search for autolink bigrams, and a search for
+  `@` or `&`), a tag filter that wrote kept raw HTML piece by piece,
+  and a CommonMark leaf scanned past its first stop byte. Now the
+  classification ends at the first stop byte, and the inline parser's
+  text scan stops at the autolink bigrams (`ww`, `:/`) and marks each
+  `@` it passes, as the extension path's dispatch does, so the email
+  walk reads only the leaves that hold one. A GFM render takes 6% fewer
+  instructions than through the extensions, none more than 2% more;
+  plain CommonMark takes as many as without the feature; table-heavy
+  pages take a third to a half as many.
+- **The same HTML.** With the feature and without it, the HTML is the
+  same on the 15,649 documents of the battery and the fuzz corpora,
+  under CommonMark, GFM, and every extension, with debug assertions on,
+  among them one that no unmarked leaf's text outside a link holds an
+  `@`; and on 107 million generated short documents over six
+  alphabets, where each build's one-call and tree HTML also agree.

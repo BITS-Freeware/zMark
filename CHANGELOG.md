@@ -302,8 +302,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   package carry its license, `LICENSE-UNICODE`.
 - The WebAssembly modules build the crates off the hot path (the
   bindings' glue, the package loader, the exporters, and the TOML
-  reader) for size (decision 0102). The full module is 412,669 bytes
-  gzipped, from 436,470.
+  reader) for size (decision 0102). The full module, which now also
+  holds `IncrementalDoc` and the native GFM path, is 586,879 bytes
+  gzipped (decision 0029, amended).
 - `Options.setMaxNesting`, `setMaxInputBytes`, and
   `setMaxHighlightBytes` in JavaScript throw on anything but a
   non-negative safe integer and leave the limit as it was. A value
