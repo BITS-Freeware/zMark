@@ -350,6 +350,66 @@ static void host_highlighter_free(void *ctx) {
     highlighter_frees++;
 }
 
+static int check_claim_start(void *ctx, const uint8_t *line, size_t line_len,
+                             int32_t indented, uint32_t column,
+                             const uint8_t *container_kind, size_t container_kind_len,
+                             zmark_start_decision *out) {
+    static zmark_attr attr;
+    (void)ctx;
+    (void)indented;
+    (void)column;
+    (void)container_kind;
+    (void)container_kind_len;
+    /* UTF-8 bytes for "✓ " are E2 9C 93 20 (4 bytes). */
+    if (line_len < 4 || line[0] != 0xE2 || line[1] != 0x9C || line[2] != 0x93 || line[3] != 0x20) {
+        return 0;
+    }
+    attr.name.data = (const uint8_t *)"data-checked";
+    attr.name.len = 12;
+    attr.tag = ZMARK_ATTR_BOOL;
+    attr.number = 1;
+    attr.text.data = NULL;
+    attr.text.len = 0;
+    out->tag = ZMARK_START_CLAIM;
+    out->kind.data = NULL;
+    out->kind.len = 0;
+    out->attrs = &attr;
+    out->attrs_len = 1;
+    out->columns = 4;
+    return 1;
+}
+
+static char check_claim_buf[256];
+
+static int check_claim_override(void *ctx, const uint8_t *kind, size_t kind_len,
+                                const zmark_attr *attrs, size_t attrs_len,
+                                uint32_t child_count, zmark_child_fetch get_child,
+                                void *child_ctx, zmark_rendered *out) {
+    (void)ctx;
+    const zmark_attr *flag = find_attr(attrs, attrs_len, "data-checked");
+    if (kind_len != 4 || memcmp(kind, "item", 4) != 0 || flag == NULL ||
+        flag->tag != ZMARK_ATTR_BOOL || flag->number == 0) {
+        return 0;
+    }
+    size_t used = (size_t)snprintf(check_claim_buf, sizeof(check_claim_buf),
+                                   "<li class=\"checked\">");
+    for (uint32_t i = 0; i < child_count && used < sizeof(check_claim_buf); i++) {
+        zmark_span piece = {NULL, 0};
+        if (get_child(child_ctx, i, &piece) == 0) {
+            used += (size_t)snprintf(check_claim_buf + used, sizeof(check_claim_buf) - used,
+                                     "%.*s", (int)piece.len, (const char *)piece.data);
+        }
+    }
+    if (used < sizeof(check_claim_buf)) {
+        used += (size_t)snprintf(check_claim_buf + used, sizeof(check_claim_buf) - used,
+                                 "</li>\n");
+    }
+    out->tag = ZMARK_OUT_HTML;
+    out->html.data = (const uint8_t *)check_claim_buf;
+    out->html.len = used < sizeof(check_claim_buf) ? used : sizeof(check_claim_buf) - 1;
+    return 1;
+}
+
 /* Renders `data` in `format` through a document handle and through the
  * one-shot call, checks the two agree, and returns the text in a static
  * buffer, or NULL on failure. */
@@ -1073,6 +1133,27 @@ int main(void) {
         zmark_status status = zmark_options_enable_host(options, &bad, err, sizeof(err));
         CHECK(status == ZMARK_ERR_INVALID,
               "vtable with NULL triggers and non-zero length is refused");
+        zmark_options_free(options);
+    }
+
+    /* ZMARK_START_CLAIM counts UTF-8 bytes and ignores empty kind. */
+    {
+        char err[256] = {0};
+        zmark_host_vtable vtable;
+        memset(&vtable, 0, sizeof(vtable));
+        vtable.struct_size = sizeof(vtable);
+        vtable.name.data = (const uint8_t *)"check-claim";
+        vtable.name.len = 11;
+        vtable.block_start = check_claim_start;
+        vtable.render_override = check_claim_override;
+        zmark_options *options = zmark_options_create();
+        zmark_status status = zmark_options_enable_host(options, &vtable, err, sizeof(err));
+        CHECK(status == ZMARK_OK, "check-claim host extension registers: %s", err);
+        const char *src = "- \xE2\x9C\x93 rest\n";
+        html = render_with(options, src, strlen(src), err, sizeof(err), &len);
+        CHECK(html != NULL && strcmp(html, "<ul>\n<li class=\"checked\">rest</li>\n</ul>\n") == 0,
+              "ZMARK_START_CLAIM consumes 4 UTF-8 bytes with empty kind: %s",
+              html ? html : err);
         zmark_options_free(options);
     }
 

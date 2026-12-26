@@ -790,13 +790,13 @@ fn tokenize_spdx(expr: &str) -> Result<Vec<SPDXToken>, ()> {
     Ok(tokens)
 }
 
-/// Check a render template: at most 1 KiB, and every `{..}` substitution
-/// a name `is_allowed` accepts.
+/// Check a render template: at most 1 KiB, valid OWASP-restricted HTML
+/// template contexts, and every `{..}` substitution a name `slot_kind` accepts.
 fn check_template(
     template: &str,
     span: Range<usize>,
     key: &str,
-    is_allowed: &dyn Fn(&str) -> bool,
+    slot_kind: &dyn Fn(&str) -> Option<crate::template::SlotKind>,
     allowed_desc: &str,
 ) -> Result<(), LoadError> {
     if template.len() > MAX_TEMPLATE_BYTES {
@@ -808,21 +808,8 @@ fn check_template(
             ),
         ));
     }
-    let mut rest = template;
-    while let Some((_, after)) = rest.split_once('{') {
-        let Some((name, after)) = after.split_once('}') else {
-            // No closing brace: the rest is literal text.
-            break;
-        };
-        if !is_allowed(name) {
-            return Err(err(
-                Some(span),
-                format!("{key}: unknown substitution \"{{{name}}}\"; allowed: {allowed_desc}"),
-            ));
-        }
-        rest = after;
-    }
-    Ok(())
+    crate::template::validate_template(template, slot_kind, allowed_desc)
+        .map_err(|reason| err(Some(span), format!("{key}: {reason}")))
 }
 
 /// The `[extension]` table: identity, hooks and ordering metadata.
@@ -1519,7 +1506,15 @@ fn validate_inline_span(
         "a render template is required",
     )?;
     let html = spanned_string(html_v, &format!("{key}.html"))?;
-    let allowed = |name: &str| name == "children" || attrs.iter().any(|a| a == name);
+    let allowed = |name: &str| {
+        if name == "children" {
+            Some(crate::template::SlotKind::RenderedHtml)
+        } else if attrs.iter().any(|a| a == name) {
+            Some(crate::template::SlotKind::PlainText)
+        } else {
+            None
+        }
+    };
     let allowed_desc = if attrs.is_empty() {
         "{children}".to_owned()
     } else {
@@ -1630,7 +1625,7 @@ fn validate_block_container(
                 info_html,
                 v.span(),
                 &format!("{key}.info_html"),
-                &|name: &str| name == "info",
+                &|name: &str| (name == "info").then_some(crate::template::SlotKind::RenderedHtml),
                 "{info}",
             )?;
             info_html.to_owned()
@@ -1649,7 +1644,9 @@ fn validate_block_container(
         html,
         html_v.span(),
         &format!("{key}.html"),
-        &|name: &str| name == "children" || name == "info",
+        &|name: &str| {
+            matches!(name, "children" | "info").then_some(crate::template::SlotKind::RenderedHtml)
+        },
         "{{children}} and {{info}}",
     )?;
 
@@ -1833,7 +1830,11 @@ fn validate_wiki_link(
         html,
         html_v.span(),
         &format!("{key}.html"),
-        &|name: &str| name == "target" || name == "children",
+        &|name: &str| match name {
+            "target" => Some(crate::template::SlotKind::Url),
+            "children" => Some(crate::template::SlotKind::PlainText),
+            _ => None,
+        },
         "{{target}} and {{children}}",
     )?;
 

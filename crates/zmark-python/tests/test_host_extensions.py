@@ -107,6 +107,32 @@ class Claim(unittest.TestCase):
             "list's paragraphs render bare",
         )
 
+    def test_claim_utf8_bytes_omitting_kind(self):
+        def block_start(line, indented, column, container):
+            if line.startswith("✓ "):
+                return {
+                    "consume": ("claim", 4),
+                    "attrs": {"data-checked": True},
+                }
+            return None
+
+        def render_override(kind, attrs, children):
+            if kind != "item" or attrs.get("data-checked") is not True:
+                return None
+            return f'<li class="checked">{"".join(children)}</li>\n'
+
+        ext = zmark.HostExtension(
+            "check-claim", block_start=block_start, render_override=render_override
+        )
+        options = zmark.Options()
+        options.enable_host(ext)
+        html = zmark.render_html("- ✓ rest\n", options)
+        self.assertEqual(
+            html,
+            '<ul>\n<li class="checked">rest</li>\n</ul>\n',
+            "claim(4) consumes the 3-byte checkmark plus space without requiring kind",
+        )
+
 
 class InlineTrigger(unittest.TestCase):
     def test_tags_a_run_and_renders(self):

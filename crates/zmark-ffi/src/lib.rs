@@ -2451,17 +2451,71 @@ pub mod safe {
         input: Arc<str>,
         /// The registration the document was parsed with.
         options: CoreOptions,
-        /// Errors the extensions latched during parsing/updating (the
-        /// first `parse_error_count` entries) followed by errors
-        /// latched during rendering; [`problems`](Self::problems)
-        /// appends all of them so every binding sees a failed hook
-        /// without new API, while incremental updates keep only the
-        /// parse-time prefix.
-        extension_errors: Mutex<Vec<String>>,
-        /// How many leading entries of `extension_errors` came from
-        /// parsing/updating rather than rendering.
-        #[cfg(feature = "incremental")]
-        parse_error_count: usize,
+        /// Errors extensions latched during parsing/updating (the leading
+        /// `parse_len` entries, never evicted) followed by bounded,
+        /// deduplicated render-time errors (capped by both entry count
+        /// and total bytes, including the truncation sentinel).
+        extension_errors: Mutex<ExtensionErrors>,
+    }
+
+    pub(super) const MAX_RENDER_ERRORS: usize = 64;
+    pub(super) const MAX_RENDER_ERROR_BYTES: usize = 16 * 1024;
+    pub(super) const MAX_SINGLE_RENDER_ERROR_BYTES: usize = 1024;
+    pub(super) const RENDER_ERRORS_OMITTED_SENTINEL: &str = "additional render errors omitted";
+
+    #[derive(Default)]
+    pub(super) struct ExtensionErrors {
+        pub(super) entries: Vec<String>,
+        parse_len: usize,
+        render_bytes: usize,
+        render_truncated: bool,
+    }
+
+    impl ExtensionErrors {
+        fn from_parse(entries: Vec<String>) -> Self {
+            let parse_len = entries.len();
+            Self {
+                entries,
+                parse_len,
+                render_bytes: 0,
+                render_truncated: false,
+            }
+        }
+
+        #[cold]
+        #[inline(never)]
+        pub(super) fn record_render(&mut self, error: String) {
+            if self.render_truncated {
+                return;
+            }
+            let mut end = error.len().min(MAX_SINGLE_RENDER_ERROR_BYTES);
+            while end > 0 && !error.is_char_boundary(end) {
+                end -= 1;
+            }
+            let trimmed = &error[..end];
+            let render_slice = &self.entries[self.parse_len..];
+            if render_slice.iter().any(|existing| existing == trimmed) {
+                return;
+            }
+            let max_bytes = MAX_RENDER_ERROR_BYTES - RENDER_ERRORS_OMITTED_SENTINEL.len();
+            if render_slice.len() >= MAX_RENDER_ERRORS - 1
+                || self.render_bytes.saturating_add(trimmed.len()) > max_bytes
+            {
+                self.render_truncated = true;
+                self.render_bytes += RENDER_ERRORS_OMITTED_SENTINEL.len();
+                self.entries.push(RENDER_ERRORS_OMITTED_SENTINEL.to_owned());
+                return;
+            }
+            // Reallocate whenever spare capacity exceeds `trimmed.len()` so
+            // aggregate retained string capacities never exceed the 16 KiB cap.
+            let stored = if error.len() == end && error.capacity() == end {
+                error
+            } else {
+                String::from(trimmed)
+            };
+            self.render_bytes += stored.len();
+            self.entries.push(stored);
+        }
     }
 
     #[cfg(feature = "incremental")]
@@ -2586,17 +2640,13 @@ pub mod safe {
             // real, for exactly that span (decision 0028).
             let document: Document<'static> =
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
-            let mut extension_errors = Vec::new();
-            drain_extension_errors(&call, &mut extension_errors);
-            #[cfg(feature = "incremental")]
-            let parse_error_count = extension_errors.len();
+            let mut parse_extension_errors = Vec::new();
+            drain_extension_errors(&call, &mut parse_extension_errors);
             Ok(Self {
                 document: Held::new(document),
                 input,
                 options: options.clone(),
-                extension_errors: Mutex::new(extension_errors),
-                #[cfg(feature = "incremental")]
-                parse_error_count,
+                extension_errors: Mutex::new(ExtensionErrors::from_parse(parse_extension_errors)),
             })
         }
 
@@ -2610,7 +2660,6 @@ pub mod safe {
                     let full = zmark_core::span::Span::new(0, fresh.input.len());
                     self.document = fresh.document;
                     self.input = fresh.input;
-                    self.parse_error_count = fresh.parse_error_count;
                     *self
                         .extension_errors
                         .get_mut()
@@ -2655,7 +2704,13 @@ pub mod safe {
             // the source changed, its reused blocks may be partially
             // transformed or hold errors outside the edit window; take
             // a fresh full parse so the result matches `parse(new_source)`.
-            if !identical && self.parse_error_count > 0 {
+            let has_parse_errors = self
+                .extension_errors
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .parse_len
+                > 0;
+            if !identical && has_parse_errors {
                 let owned = Self::parse_inner(new_source, &self.options)?;
                 return Ok(Updated {
                     spans: vec![zmark_core::span::Span::new(0, owned.input.len())],
@@ -2679,15 +2734,15 @@ pub mod safe {
                     }));
                 }
             };
-            let mut extension_errors = Vec::new();
-            drain_extension_errors(&call, &mut extension_errors);
+            let mut parse_extension_errors = Vec::new();
+            drain_extension_errors(&call, &mut parse_extension_errors);
             if identical && spans.is_empty() {
                 let kept = self
                     .extension_errors
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                extension_errors.extend_from_slice(&kept[..self.parse_error_count]);
-            } else if !extension_errors.is_empty() && !is_full_span(&spans, input.len()) {
+                parse_extension_errors.extend_from_slice(&kept.entries[..kept.parse_len]);
+            } else if !parse_extension_errors.is_empty() && !is_full_span(&spans, input.len()) {
                 // Defensive fallback if an incremental update latched an
                 // extension error without taking a full parse.
                 drop(document);
@@ -2698,7 +2753,6 @@ pub mod safe {
                     owned,
                 });
             }
-            let parse_error_count = extension_errors.len();
             // SAFETY: the new document borrows only `input`'s heap
             // allocation (`Editor::update` returns a document tied to
             // the new source alone, decision 0068), which the handle
@@ -2712,8 +2766,9 @@ pub mod safe {
                     document: Held::new(document),
                     input,
                     options: self.options.clone(),
-                    extension_errors: Mutex::new(extension_errors),
-                    parse_error_count,
+                    extension_errors: Mutex::new(ExtensionErrors::from_parse(
+                        parse_extension_errors,
+                    )),
                 },
                 spans,
             })
@@ -2743,7 +2798,13 @@ pub mod safe {
         ) -> Result<Vec<zmark_core::span::Span>, ParseError> {
             check_input(new_source, &self.options).map_err(ParseError::TooLarge)?;
             let identical = new_source == &*self.input;
-            if !identical && self.parse_error_count > 0 {
+            let has_parse_errors = self
+                .extension_errors
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .parse_len
+                > 0;
+            if !identical && has_parse_errors {
                 return self.replace_with_full_parse(new_source);
             }
             let input: Arc<str> = Arc::from(new_source);
@@ -2767,16 +2828,16 @@ pub mod safe {
                     return Err(ParseError::Panic(report));
                 }
             };
-            let mut extension_errors = Vec::new();
-            drain_extension_errors(&call, &mut extension_errors);
+            let mut parse_extension_errors = Vec::new();
+            drain_extension_errors(&call, &mut parse_extension_errors);
             drop(call);
             if identical && spans.is_empty() {
-                let existing = self
+                let kept = self
                     .extension_errors
                     .get_mut()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                extension_errors.extend_from_slice(&existing[..self.parse_error_count]);
-            } else if !extension_errors.is_empty() && !is_full_span(&spans, input.len()) {
+                parse_extension_errors.extend_from_slice(&kept.entries[..kept.parse_len]);
+            } else if !parse_extension_errors.is_empty() && !is_full_span(&spans, input.len()) {
                 drop(document);
                 return self.replace_with_full_parse(new_source);
             }
@@ -2791,11 +2852,11 @@ pub mod safe {
                 unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
             *self.document = document;
             self.input = input;
-            self.parse_error_count = extension_errors.len();
             *self
                 .extension_errors
                 .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = extension_errors;
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                ExtensionErrors::from_parse(parse_extension_errors);
             Ok(spans)
         }
 
@@ -2809,25 +2870,25 @@ pub mod safe {
             let input = Arc::clone(&self.input);
             let call = self.options.for_call();
             let parsed = catch_unwind(AssertUnwindSafe(|| parse_with(&input, &call)));
-            let mut extension_errors = Vec::new();
+            let mut parse_extension_errors = Vec::new();
             if let Ok(document) = parsed {
                 // SAFETY: the document borrows `input`, the same
                 // allocation `self.input` holds, which stays in place
                 // and outlives it.
                 *self.document =
                     unsafe { std::mem::transmute::<Document<'_>, Document<'static>>(document) };
-                drain_extension_errors(&call, &mut extension_errors);
+                drain_extension_errors(&call, &mut parse_extension_errors);
             } else {
                 discard_extension_errors(&call);
                 *self.document = parse_with("", &super::PLAIN);
                 self.input = Arc::from("");
             }
             drop(call);
-            self.parse_error_count = extension_errors.len();
             *self
                 .extension_errors
                 .get_mut()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = extension_errors;
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                ExtensionErrors::from_parse(parse_extension_errors);
         }
 
         /// Renders the document's HTML.
@@ -2882,20 +2943,23 @@ pub mod safe {
             // failed. A lock poisoned by a hook panic still holds
             // consistent data — the drain is a plain append loop — so
             // recover it.
+            self.drain_render_errors(&call);
+            Ok(text)
+        }
+
+        #[inline(never)]
+        fn drain_render_errors(&self, call: &CoreOptions) {
             let mut latched = Vec::new();
-            drain_extension_errors(&call, &mut latched);
-            let mut kept = self
-                .extension_errors
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A document rendered many times reports a hook that fails
-            // each time once, or its problems would grow without end.
-            for error in latched {
-                if !kept.contains(&error) {
-                    kept.push(error);
+            drain_extension_errors(call, &mut latched);
+            if !latched.is_empty() {
+                let mut kept = self
+                    .extension_errors
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for error in latched {
+                    kept.record_render(error);
                 }
             }
-            Ok(text)
         }
 
         /// The problems the parse noticed: broken references and
@@ -2917,14 +2981,11 @@ pub mod safe {
                     end: problem.span.end,
                 })
                 .collect();
-            // Same poisoned-lock rule as `render_html`: recover the
-            // vector; a panic mid-append cannot corrupt it.
-            for message in self
+            let errors = self
                 .extension_errors
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-            {
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for message in &errors.entries {
                 problems.push(ProblemReport {
                     message: message.clone(),
                     start: 0,
@@ -2932,6 +2993,19 @@ pub mod safe {
                 });
             }
             problems
+        }
+
+        #[cfg(test)]
+        pub(super) fn retained_extension_error_capacities(&self) -> Vec<(usize, usize)> {
+            let errors = self
+                .extension_errors
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            errors
+                .entries
+                .iter()
+                .map(|entry| (entry.len(), entry.capacity()))
+                .collect()
         }
     }
 
@@ -3176,5 +3250,141 @@ mod header_version {
         assert_eq!(ZMARK_VERSION_PATCH, number(env!("CARGO_PKG_VERSION_PATCH")));
         assert_eq!(zmark_version_major(), ZMARK_VERSION_MAJOR);
         assert_eq!(zmark_version_minor(), ZMARK_VERSION_MINOR);
+    }
+}
+
+#[cfg(test)]
+mod extension_error_bounds {
+    use super::safe::{
+        ExtensionErrors, MAX_RENDER_ERROR_BYTES, MAX_RENDER_ERRORS, MAX_SINGLE_RENDER_ERROR_BYTES,
+        RENDER_ERRORS_OMITTED_SENTINEL,
+    };
+
+    #[test]
+    fn truncation_releases_oversized_string_heap_capacity() {
+        let mut errors = ExtensionErrors::default();
+        for i in 0..100 {
+            let mut msg = format!("err-{i:03}-");
+            msg.reserve(4096);
+            while msg.len() < 4096 {
+                msg.push('x');
+            }
+            errors.record_render(msg);
+        }
+        assert!(errors.entries.len() <= MAX_RENDER_ERRORS);
+        assert_eq!(
+            errors.entries.last().map(String::as_str),
+            Some(RENDER_ERRORS_OMITTED_SENTINEL)
+        );
+        let total_len: usize = errors.entries.iter().map(String::len).sum();
+        let total_cap: usize = errors.entries.iter().map(String::capacity).sum();
+        assert!(total_len <= MAX_RENDER_ERROR_BYTES);
+        assert_eq!(total_cap, total_len);
+        for entry in &errors.entries {
+            assert!(
+                entry.capacity() <= MAX_SINGLE_RENDER_ERROR_BYTES,
+                "single entry retained oversized capacity: {}",
+                entry.capacity()
+            );
+            assert_eq!(entry.capacity(), entry.len());
+        }
+
+        // Also check short errors that arrive with huge spare capacity.
+        let mut sparse = ExtensionErrors::default();
+        for i in 0..10 {
+            use std::fmt::Write as _;
+            let mut s = String::with_capacity(65_536);
+            let _ = write!(s, "short-{i}");
+            sparse.record_render(s);
+        }
+        let sparse_cap: usize = sparse.entries.iter().map(String::capacity).sum();
+        assert!(
+            sparse_cap <= 512,
+            "short errors retained oversized spare capacity: {sparse_cap}"
+        );
+    }
+
+    #[test]
+    fn intermediate_formatted_host_errors_stay_within_16kib_capacity() {
+        use std::fmt::Write as _;
+
+        let mut errors = ExtensionErrors::default();
+        let ext_name = "e".repeat(64);
+        for i in 0..64 {
+            let mut msg = String::with_capacity(300);
+            let _ = write!(msg, "extension '{ext_name}': {i:0100}");
+            errors.record_render(msg);
+        }
+        assert_eq!(errors.entries.len(), MAX_RENDER_ERRORS);
+        assert_eq!(
+            errors.entries.last().map(String::as_str),
+            Some(RENDER_ERRORS_OMITTED_SENTINEL)
+        );
+        let total_len: usize = errors.entries.iter().map(String::len).sum();
+        let total_cap: usize = errors.entries.iter().map(String::capacity).sum();
+        assert_eq!(total_cap, total_len);
+        assert!(total_len <= MAX_RENDER_ERROR_BYTES);
+        assert!(
+            total_cap <= MAX_RENDER_ERROR_BYTES,
+            "aggregate retained capacity exceeded 16 KiB: {total_cap} > {MAX_RENDER_ERROR_BYTES}"
+        );
+    }
+
+    #[test]
+    fn formatted_host_render_error_path_bounds_retained_capacity() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        use zmark_core::extension::Extension;
+
+        struct FailingRenderExt {
+            name: String,
+            calls: AtomicUsize,
+            latched: Mutex<Option<String>>,
+        }
+
+        impl Extension for FailingRenderExt {
+            fn name(&self) -> &str {
+                &self.name
+            }
+
+            fn begin_render(&self) {
+                let n = self.calls.fetch_add(1, Ordering::SeqCst);
+                *self.latched.lock().unwrap() = Some(format!("{n:0100}"));
+            }
+
+            fn take_error(&self) -> Option<String> {
+                self.latched.lock().unwrap().take()
+            }
+        }
+
+        let mut opts = super::safe::Options::new();
+        opts.register_custom_extension(Arc::new(FailingRenderExt {
+            name: "e".repeat(64),
+            calls: AtomicUsize::new(0),
+            latched: Mutex::new(None),
+        }));
+        let doc = super::safe::OwnedDocument::parse("hello\n", Some(&opts)).unwrap();
+        for _ in 0..64 {
+            let _ = doc.render(super::safe::Format::Html, false).unwrap();
+        }
+        let problems = doc.problems();
+        assert_eq!(problems.len(), MAX_RENDER_ERRORS);
+        assert_eq!(
+            problems.last().map(|p| p.message.as_str()),
+            Some(RENDER_ERRORS_OMITTED_SENTINEL)
+        );
+        let kept = doc.retained_extension_error_capacities();
+        let total_cap: usize = kept.iter().map(|&(_, cap)| cap).sum();
+        let total_len: usize = kept.iter().map(|&(len, _)| len).sum();
+        assert_eq!(kept.len(), MAX_RENDER_ERRORS);
+        assert_eq!(total_cap, total_len);
+        assert!(
+            total_cap <= MAX_RENDER_ERROR_BYTES,
+            "formatted render-error path retained {total_cap} B > {MAX_RENDER_ERROR_BYTES} B"
+        );
+        for &(len, cap) in &kept {
+            assert_eq!(cap, len);
+            assert!(cap <= MAX_SINGLE_RENDER_ERROR_BYTES);
+        }
     }
 }

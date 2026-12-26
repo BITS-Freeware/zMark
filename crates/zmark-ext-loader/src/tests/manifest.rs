@@ -877,15 +877,15 @@ fn rejects_unknown_template_substitutions() {
         &(header() + &kind_decl("k") + &inline_span("k", "==", "==", "<b>{}</b>")),
         "unknown substitution",
     );
-    // An unterminated brace is literal text (on a non-inline kind, so
-    // the missing {children} does not matter).
+    // Malformed tags and unterminated placeholders are rejected by the
+    // restricted template grammar.
     assert!(
         parse(
             &(header()
                 + &kind_decl_extra("k", "inline_text = false")
                 + &inline_span("k", "==", "==", "<b{unclosed"))
         )
-        .is_ok()
+        .is_err()
     );
 }
 

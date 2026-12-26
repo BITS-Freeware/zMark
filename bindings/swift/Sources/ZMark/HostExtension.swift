@@ -77,6 +77,12 @@ public struct ZMarkStart {
         self.action = action
         self.attributes = attributes
     }
+
+    /// Claims `bytes` UTF-8 bytes of the line and marks the deepest plain
+    /// container without naming an extension kind.
+    public static func claim(_ bytes: Int, attributes: [ZMarkAttribute] = []) -> ZMarkStart {
+        ZMarkStart(kind: "", action: .claim(bytes), attributes: attributes)
+    }
 }
 
 /// A `block-continue` decision: keep the block open, or close it and

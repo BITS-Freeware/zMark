@@ -210,8 +210,8 @@ impl<'a> Cx<'a> {
         let mut next = 0usize;
         for &kid in kids {
             let kid_start = self.span(kid).start;
-            while next < homed.len() && homed[next].span.start <= kid_start {
-                out.push(self.def_node(homed[next]));
+            while next < homed.len() && homed[next].1.span.start <= kid_start {
+                out.push(self.def_node(homed[next].0, homed[next].1));
                 next += 1;
             }
             match self.kind(kid) {
@@ -220,8 +220,8 @@ impl<'a> Cx<'a> {
                 _ => out.push(self.block_entry(kid)),
             }
         }
-        for def in &homed[next..] {
-            out.push(self.def_node(def));
+        for &(index, def) in &homed[next..] {
+            out.push(self.def_node(index, def));
         }
         out
     }
@@ -229,7 +229,7 @@ impl<'a> Cx<'a> {
     /// The link reference definitions whose home is this container: the
     /// deepest one that encloses the definition's span. Every
     /// definition's home is found once, on the first call.
-    fn defs_homed_at(&self, id: NodeId) -> Vec<&'a SpannedDef<'a>> {
+    fn defs_homed_at(&self, id: NodeId) -> Vec<(usize, &'a SpannedDef<'a>)> {
         if self.doc.defs.is_empty() {
             return Vec::new();
         }
@@ -279,7 +279,7 @@ impl<'a> Cx<'a> {
             if home.index() != target {
                 break;
             }
-            out.push(&self.doc.defs[index]);
+            out.push((index, &self.doc.defs[index]));
         }
         out
     }
@@ -427,7 +427,7 @@ impl<'a> Cx<'a> {
         let homed: Vec<(usize, usize)> = self
             .defs_homed_at(id)
             .into_iter()
-            .map(|def| (def.span.start, def.span.end))
+            .map(|(_, def)| (def.span.start, def.span.end))
             .collect();
         let mut out = Vec::new();
         let mut next = 0usize;
@@ -561,15 +561,17 @@ impl<'a> Cx<'a> {
         })
     }
 
-    /// One link reference definition as mdast. The label is the source
-    /// text between the brackets, untrimmed across its lines, with
+    /// One link reference definition as mdast. The label is the parser-
+    /// gathered untrimmed label between the brackets (container prefixes
+    /// stripped, line endings normalized, NUL bytes replaced), with
     /// escapes and character references resolved; the identifier is the
     /// normalized form of the raw label.
-    fn def_node(&self, def: &SpannedDef<'a>) -> Mdast {
+    fn def_node(&self, index: usize, def: &SpannedDef<'a>) -> Mdast {
+        let raw = self.doc.raw_def_label(index).unwrap_or(&def.def.label);
         Mdast::Definition(Definition {
             type_: "definition",
             identifier: zmark_core::parser::normalize_label(&def.def.label),
-            label: zmark_core::parser::decode_label(&self.raw_def_label(def)),
+            label: zmark_core::parser::decode_label(raw),
             title: def
                 .titled
                 .then(|| def.def.title.as_deref().map(str::to_string))
@@ -577,19 +579,6 @@ impl<'a> Cx<'a> {
             url: def.def.destination.to_string(),
             position: self.position(def.span.start, def.span.end),
         })
-    }
-
-    /// The definition's label as the source has it, between the brackets:
-    /// to the first unescaped `]`, untrimmed.
-    fn raw_def_label(&self, def: &SpannedDef<'a>) -> String {
-        let after = &self.src[def.span.start + 1..def.span.end];
-        let mut escaped = false;
-        let close = after.bytes().position(|byte| {
-            let closes = byte == b']' && !escaped;
-            escaped = byte == b'\\' && !escaped;
-            closes
-        });
-        close.map_or(&*def.def.label, |at| &after[..at]).to_string()
     }
 
     /// Where a list ends whose items end at `end`: lines after them that

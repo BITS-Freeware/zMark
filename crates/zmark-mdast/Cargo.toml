@@ -16,7 +16,7 @@ rust-version.workspace = true
 workspace = true
 
 [dependencies]
-zmark-core.workspace = true
+zmark-core = { workspace = true, features = ["raw-def-labels"] }
 serde = { version = "1", default-features = false, features = ["derive", "std"], optional = true }
 
 [features]
