@@ -166,7 +166,7 @@ pub(crate) fn parse_to_tape(
     tile_size: TileSize,
     scratch: &mut TapeScratch,
 ) -> Option<()> {
-    if src.len() > u32::MAX as usize {
+    if u32::try_from(src.len()).is_err() {
         return None;
     }
     scratch.clear();
@@ -290,7 +290,7 @@ pub(crate) fn parse_chunk_into(
     def_text_buf: &mut String,
     sync_points: &mut Vec<RootSyncPoint>,
 ) -> Option<ChunkExitState> {
-    if src.len() > u32::MAX as usize || range.start > range.end || range.end > src.len() {
+    if u32::try_from(src.len()).is_err() || range.start > range.end || range.end > src.len() {
         return None;
     }
     scratch.clear();
@@ -1221,8 +1221,8 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
             ..
         } = &mut self.scratch.open[1].kind
         {
-            *p += columns.saturating_sub(found);
-            *b += line.len() + 1;
+            *p = p.saturating_add(columns.saturating_sub(found));
+            *b = b.saturating_add(line.len()).saturating_add(1);
         }
         self.scratch.open[1].last_line_blank = true;
         self.clear_blank_open(1);
@@ -1828,8 +1828,11 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         if pre_len > para_text.len() {
             pre_len = 0;
         }
-        let header_bytes_len =
-            para_text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2;
+        let header_bytes_len = para_text[pre_len..]
+            .trim_end_matches(['\n', '\r'])
+            .len()
+            .saturating_add(line.len())
+            .saturating_add(2);
 
         // Pop the paragraph frame; we replace it with `FrameKind::Table`.
         let para_frame = self.scratch.open.pop().expect("paragraph frame open");
@@ -2045,8 +2048,8 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
         if let FrameKind::Table { padded, bytes, .. } =
             &mut self.scratch.open.last_mut().unwrap().kind
         {
-            *padded += columns.saturating_sub(found);
-            *bytes += line.len() + 1;
+            *padded = padded.saturating_add(columns.saturating_sub(found));
+            *bytes = bytes.saturating_add(line.len()).saturating_add(1);
         }
         cursor.bump_all();
         true
@@ -2923,16 +2926,18 @@ impl<'a, 's, 'd> BlockBuilder<'a, 's, 'd> {
                         self.overflowed = true;
                         return None;
                     };
-                    if rem_end > u32::MAX as usize {
+                    let (Ok(rem_start_u32), Ok(rem_end_u32)) =
+                        (u32::try_from(rem_start), u32::try_from(rem_end))
+                    else {
                         self.overflowed = true;
                         return None;
-                    }
+                    };
                     self.scratch
                         .rebuilt_buf
                         .push_str(&self.scratch.def_join[consumed..]);
                     let Some(sl_idx) =
                         self.scratch
-                            .push_line_slice(rem_start as u32, rem_end as u32, true)
+                            .push_line_slice(rem_start_u32, rem_end_u32, true)
                     else {
                         self.overflowed = true;
                         return None;

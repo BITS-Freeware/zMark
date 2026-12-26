@@ -40,13 +40,13 @@ pub struct Session {
     /// one-off [`to_html`] uses it: what that document leaves is
     /// dropped, where a session keeps it for the next one.
     one_off: bool,
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     tape: crate::stage1::TapeScratch,
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     tile_size: crate::stage1::TileSize,
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     stage1_calls: usize,
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     native_gfm_calls: usize,
 }
 
@@ -71,26 +71,26 @@ impl Session {
             render: crate::basic_html::Scratch::default(),
             out: String::new(),
             one_off: false,
-            #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+            #[cfg(feature = "stage1")]
             tape: crate::stage1::TapeScratch::default(),
-            #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+            #[cfg(feature = "stage1")]
             tile_size: crate::stage1::TileSize::default_for_target(),
-            #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+            #[cfg(feature = "stage1")]
             stage1_calls: 0,
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             native_gfm_calls: 0,
         }
     }
 
     /// Sets the Stage-1 L1d tile size for this session (tests and benchmarks).
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     #[doc(hidden)]
     pub fn set_tile_size(&mut self, size: crate::stage1::TileSize) {
         self.tile_size = size;
     }
 
     /// Returns the Stage-1 L1d tile size configured on this session.
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     #[doc(hidden)]
     #[must_use]
     pub fn tile_size(&self) -> crate::stage1::TileSize {
@@ -99,7 +99,7 @@ impl Session {
 
     /// Number of `to_html` calls on this session executed via the `stage1`
     /// block-tape fast path (for parity tests proving activation).
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     #[doc(hidden)]
     #[must_use]
     pub fn stage1_call_count(&self) -> usize {
@@ -108,7 +108,7 @@ impl Session {
 
     /// Number of `to_html` calls on this session executed via the native GFM
     /// fast path (decision 0099, for parity tests proving promotion).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     #[doc(hidden)]
     #[must_use]
     pub fn native_gfm_call_count(&self) -> usize {
@@ -172,7 +172,7 @@ impl Session {
     /// [`InputTooLarge`] when the source is longer than the limit; nothing
     /// is parsed then.
     pub fn to_html(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
-        #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+        #[cfg(feature = "stage1")]
         if let Some(gfm_mask) = options.prepared().gfm_mask {
             if !options.uses_reference_code_span_memo() {
                 crate::parser::check_input(src, options)?;
@@ -204,13 +204,12 @@ impl Session {
     }
 
     #[allow(clippy::wrong_self_convention)]
-    #[cfg_attr(
-        all(feature = "stage1", not(target_family = "wasm")),
-        cold,
-        inline(never)
-    )]
+    #[cfg_attr(feature = "stage1", cold, inline(never))]
     fn to_html_fallback(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        ))]
         if options.prepared().gfm_mask == Some(crate::native_gfm::GfmMask::ALL)
             && !options.uses_reference_code_span_memo()
         {
@@ -240,6 +239,7 @@ impl Session {
             }
             self.finish(document);
         }
+        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
         if options.prepared().scan.is_some() && options.prepared().kind_hooks.is_empty() {
             // Where nothing reads a leaf's inline nodes, its inline
             // content renders straight from the scan (decision 0088);
@@ -364,5 +364,40 @@ mod tests {
         assert!(moved.is_empty());
         assert_eq!(moved.capacity(), 100);
         assert_eq!(moved.as_ptr().cast::<u8>(), pointer);
+    }
+
+    #[cfg(all(feature = "native-gfm", not(feature = "stage1")))]
+    #[test]
+    fn non_stage1_native_gfm_strictly_requires_gfm_mask_all() {
+        use crate::basic_html::render_with;
+        use crate::extension::Options;
+        use crate::parser::parse_with;
+
+        let src = "| a |\n| - |\n| ~~b~~ alice@example.com <script>x</script> |\n\n- [x] done\n";
+        let mut partial = Options::new();
+        partial.extension(crate::native_gfm::tables());
+
+        let mut full_gfm = Options::new();
+        full_gfm
+            .extension(crate::native_gfm::tables())
+            .extension(crate::native_gfm::strikethrough())
+            .extension(crate::native_gfm::autolink())
+            .extension(crate::native_gfm::tasklist())
+            .extension(crate::native_gfm::tagfilter());
+
+        let mut session = super::Session::new();
+        let got_partial = session.to_html(src, &partial).expect("partial").to_owned();
+        assert_eq!(session.native_gfm_call_count(), 0);
+        assert_eq!(
+            got_partial,
+            render_with(&parse_with(src, &partial), &partial)
+        );
+
+        let got_full = session.to_html(src, &full_gfm).expect("full").to_owned();
+        assert_eq!(session.native_gfm_call_count(), 1);
+        assert_eq!(
+            got_full,
+            render_with(&parse_with(src, &full_gfm), &full_gfm)
+        );
     }
 }

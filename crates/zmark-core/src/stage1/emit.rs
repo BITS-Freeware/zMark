@@ -65,7 +65,10 @@ impl<'o> HtmlBuf<'o> {
     /// single upfront capacity check and shared codegen across code/em/strong/del.
     #[inline(never)]
     fn push_wrapped(&mut self, open: &str, inner: &str, escape: bool, close: &str) {
-        let base_need = open.len() + inner.len() + close.len();
+        let base_need = open
+            .len()
+            .saturating_add(inner.len())
+            .saturating_add(close.len());
         self.ensure(base_need);
         self.0.push_str(open);
         if escape {
@@ -460,6 +463,19 @@ fn escape_html_dense_into(out: &mut String, text: &str) {
     escape_html_fast(out, text);
 }
 
+/// Overflow-safe upfront output capacity hint for Stage-3 tape emission.
+/// Saturates on 32-bit targets (such as `wasm32`) and caps at `isize::MAX`
+/// so hostile row counts can never wrap `usize` multiplication or addition.
+#[inline]
+pub(crate) fn initial_emit_reserve(src_len: usize, table_rows: usize) -> usize {
+    let table_reserve = table_rows.saturating_mul(64);
+    src_len
+        .saturating_add(src_len / 4)
+        .saturating_add(table_reserve)
+        .saturating_add(64)
+        .min(isize::MAX as usize)
+}
+
 /// Emits HTML for `scratch.tape` into `out` (which must be empty).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn emit_tape(
@@ -473,10 +489,10 @@ pub(crate) fn emit_tape(
 ) {
     debug_assert!(out.is_empty());
     #[cfg(feature = "native-gfm")]
-    let table_reserve = scratch.tables.rows.len() * 64;
+    let table_rows = scratch.tables.rows.len();
     #[cfg(not(feature = "native-gfm"))]
-    let table_reserve = 0usize;
-    out.reserve(src.len() + src.len() / 4 + table_reserve + 64);
+    let table_rows = 0usize;
+    out.reserve(initial_emit_reserve(src.len(), table_rows));
 
     inline.begin_parse(src.len());
     inline.reference_memo = false;
@@ -1452,10 +1468,7 @@ impl InlineSink for TapeSink<'_> {
         escape_html_fast(self.out, text);
     }
 
-    #[cfg(all(
-        any(feature = "native-gfm", feature = "stage1"),
-        not(target_family = "wasm")
-    ))]
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     #[inline]
     fn plain_text(&mut self, text: &str) {
         debug_assert!(
@@ -1692,6 +1705,20 @@ mod tests {
                 "register-cached table row parity mismatch on {label}"
             );
         }
+    }
+
+    #[test]
+    fn initial_emit_reserve_saturates_without_overflow_on_32bit_bounds() {
+        assert_eq!(super::initial_emit_reserve(0, 0), 64);
+        assert_eq!(super::initial_emit_reserve(1024, 10), 1024 + 256 + 640 + 64);
+        // Hostile row count that would overflow `rows * 64` on 32-bit wasm32.
+        let overflow_rows = (u32::MAX as usize) / 64 + 1;
+        let capped = super::initial_emit_reserve(1024, overflow_rows);
+        assert!(capped <= isize::MAX as usize);
+        assert_eq!(
+            super::initial_emit_reserve(usize::MAX, usize::MAX),
+            isize::MAX as usize
+        );
     }
 
     #[test]

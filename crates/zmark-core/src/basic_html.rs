@@ -55,10 +55,18 @@ pub(crate) fn render_reusing(
     scratch: &mut Scratch,
     out: &mut String,
 ) {
-    render_into(document, options, scratch, out, None);
+    render_into(
+        document,
+        options,
+        scratch,
+        out,
+        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+        None,
+    );
 }
 
 /// What [`render_fused`] scans the leaves with.
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 pub(crate) struct LeafScan<'a> {
     /// What the document parsed with
     /// ([`Options::begin_parse`](crate::extension::Options::begin_parse)),
@@ -79,6 +87,7 @@ pub(crate) struct LeafScan<'a> {
 /// [`render_reusing`] renders the document a full parse makes: each
 /// leaf's inline content parses as the leaf renders, straight into the
 /// output (decision 0088).
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 pub(crate) fn render_fused(
     document: &crate::parser::Document<'_>,
     options: &crate::extension::Options,
@@ -105,6 +114,7 @@ pub(crate) fn render_fused(
 
 /// What the one-call HTML path parses each leaf's inline content with
 /// (see [`render_fused`]).
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 pub(crate) struct Fused<'a> {
     session: &'a mut crate::inline::InlineSession,
     join: &'a mut String,
@@ -114,6 +124,7 @@ pub(crate) struct Fused<'a> {
     deferred: Option<&'a [u64]>,
 }
 
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 impl Fused<'_> {
     /// Whether the leaf `id` is left for the renderer to scan.
     fn scans(&self, id: NodeId) -> bool {
@@ -129,7 +140,11 @@ impl Fused<'_> {
 /// on the native GFM one-call fast path (decision 0099):
 /// flat-slice tables, native tasklists, fused strikethrough, autolink
 /// bigram prefilter + streaming email pass, and native tagfilter.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "native-gfm",
+    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+))]
+#[inline(never)]
 pub(crate) fn render_native_gfm<'a>(
     document: &'a crate::parser::Document<'_>,
     options: &crate::extension::Options,
@@ -186,11 +201,13 @@ pub(crate) fn render_native_gfm<'a>(
     *out = renderer.out;
 }
 
+#[allow(clippy::needless_lifetimes)]
 fn render_into<'a>(
     document: &'a crate::parser::Document<'_>,
     options: &crate::extension::Options,
     scratch: &mut Scratch,
     out: &mut String,
+    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
     fused: Option<Fused<'a>>,
 ) {
     debug_assert!(out.is_empty(), "the renderer writes into an empty buffer");
@@ -226,10 +243,16 @@ fn render_into<'a>(
         out: std::mem::take(out),
         saved: Vec::new(),
         captured: Vec::new(),
+        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
         fused,
+        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
         linkers: &prepared.linkers,
+        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
         stand_in: None,
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        ))]
         native_gfm: None,
     };
     let roots = document.arena.children(document.root);
@@ -461,17 +484,23 @@ pub(crate) struct Renderer<'a> {
     /// On the one-call HTML path, what each leaf's inline content
     /// parses with as the leaf renders (decision 0088); `None` when
     /// the document holds its inline nodes.
+    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
     pub(crate) fused: Option<Fused<'a>>,
     /// The extensions that link a scanned leaf's text (see
     /// `Extension::link_from_scan`), in registration order.
+    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
     pub(crate) linkers: &'a [usize],
     /// The arena and node the streaming hooks of a node rendered from
     /// the inline scan get for its place, made when the first such node
     /// renders (decision 0092).
+    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
     pub(crate) stand_in: Option<(Arena<'static>, NodeId)>,
     /// On the native GFM one-call fast path, the flat-slice tables and
     /// tasklist item states built during block parsing (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     pub(crate) native_gfm: Option<&'a crate::native_gfm::TableStore>,
 }
 
@@ -552,7 +581,10 @@ impl<'a> Renderer<'a> {
             }
         }
         if self.filters.is_empty() {
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(all(
+                feature = "native-gfm",
+                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            ))]
             if self.native_gfm.is_some() {
                 let bytes = literal.as_bytes();
                 let mut start = 0;
@@ -634,6 +666,7 @@ impl<'a> Renderer<'a> {
         };
         let inline = entry.inline;
         if let Some(entry) = entry.stream {
+            #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
             if inline && self.fused.as_ref().is_some_and(|fused| fused.scans(id)) {
                 // A leaf the scan renders takes no steps of its own, so
                 // it opens, renders, and closes here, as the steps
@@ -1239,7 +1272,10 @@ impl<'a> Renderer<'a> {
                 self.out.push_str("<hr />\n");
             }
             Node::Paragraph => {
-                #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                #[cfg(all(
+                    feature = "native-gfm",
+                    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                ))]
                 if let Some(tables) = self.native_gfm {
                     if let Some(table) = tables.table_for(id).copied() {
                         self.render_native_table(tables, table);
@@ -1346,13 +1382,19 @@ impl<'a> Renderer<'a> {
             // the item falls back to its built-in rendering.
         }
         self.cr();
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        ))]
         let open_tag = match self.native_gfm.map_or(0, |tables| tables.task_state(id)) {
             1 => "<li><input type=\"checkbox\" disabled=\"\" /> ",
             2 => "<li><input type=\"checkbox\" checked=\"\" disabled=\"\" /> ",
             _ => "<li>",
         };
-        #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+        #[cfg(not(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        )))]
         let open_tag = "<li>";
         self.out.push_str(open_tag);
         stack.push(Step::Static("</li>\n"));
@@ -1462,7 +1504,11 @@ impl<'a> Renderer<'a> {
 
     /// Streams one native GFM table directly from `tables` into `self.out`
     /// with zero per-row or per-cell allocations (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
+    #[inline(never)]
     fn render_native_table(
         &mut self,
         tables: &'a crate::native_gfm::TableStore,
@@ -1557,68 +1603,75 @@ impl<'a> Renderer<'a> {
     /// Renders a leaf block's inline content: its inline nodes, or on
     /// the one-call HTML path its text, parsed as it renders.
     fn leaf_inlines(&mut self, id: NodeId, stack: &mut Vec<Step>) {
-        let Some(fused) = self.fused.take_if(|fused| fused.scans(id)) else {
-            self.inline(id, 0, stack);
-            return;
-        };
-        let arena = self.arena;
-        // A leaf's one text part is its inline text; several join, as
-        // the parse joins them.
-        let kids = arena.children(id);
-        let text: &str = match kids {
-            [only] => match arena.kind(*only) {
-                Node::Text(text) => text,
-                _ => "",
-            },
-            _ => {
-                fused.join.clear();
-                for child in kids {
-                    if let Node::Text(part) = arena.kind(*child) {
-                        fused.join.push_str(part);
-                    }
-                }
-                fused.join
-            }
-        };
-        let mut marked = false;
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        if self.native_gfm.is_some() {
-            crate::inline::render_inlines_native_gfm(
-                fused.session,
-                text,
-                fused.link_defs,
-                crate::native_gfm::GfmMask::ALL,
-                self,
-            );
-            self.fused = Some(fused);
-            return;
-        }
-        let links_text = !self.linkers.is_empty();
-        #[cfg(all(
-            any(feature = "native-gfm", feature = "stage1"),
-            not(target_family = "wasm")
-        ))]
-        if fused.extensions.is_none()
-            && !links_text
-            && crate::inline::try_render_simple_leaf(text, crate::prepared::GfmMask::NONE, self)
+        #[cfg(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))]
         {
+            self.inline(id, 0, stack);
+        }
+        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+        {
+            let Some(fused) = self.fused.take_if(|fused| fused.scans(id)) else {
+                self.inline(id, 0, stack);
+                return;
+            };
+            let arena = self.arena;
+            // A leaf's one text part is its inline text; several join, as
+            // the parse joins them.
+            let kids = arena.children(id);
+            let text: &str = match kids {
+                [only] => match arena.kind(*only) {
+                    Node::Text(text) => text,
+                    _ => "",
+                },
+                _ => {
+                    fused.join.clear();
+                    for child in kids {
+                        if let Node::Text(part) = arena.kind(*child) {
+                            fused.join.push_str(part);
+                        }
+                    }
+                    fused.join
+                }
+            };
+            let mut marked = false;
+            #[cfg(feature = "native-gfm")]
+            if self.native_gfm.is_some() {
+                crate::inline::render_inlines_native_gfm(
+                    fused.session,
+                    text,
+                    fused.link_defs,
+                    crate::native_gfm::GfmMask::ALL,
+                    self,
+                );
+                self.fused = Some(fused);
+                return;
+            }
+            let links_text = !self.linkers.is_empty();
+            #[cfg(all(
+                any(feature = "native-gfm", feature = "stage1"),
+                not(target_family = "wasm")
+            ))]
+            if fused.extensions.is_none()
+                && !links_text
+                && crate::inline::try_render_simple_leaf(text, crate::prepared::GfmMask::NONE, self)
+            {
+                self.fused = Some(fused);
+                return;
+            }
+            match crate::inline::plain_run(text, fused.dispatch, &mut marked) {
+                Some(len) if marked && links_text => self.linked_text(&text[..len]),
+                Some(len) => escape_html_into(&mut self.out, &text[..len]),
+                None => crate::inline::render_inlines(
+                    fused.session,
+                    text,
+                    fused.link_defs,
+                    fused.extensions,
+                    fused.dispatch,
+                    links_text,
+                    self,
+                ),
+            }
             self.fused = Some(fused);
-            return;
         }
-        match crate::inline::plain_run(text, fused.dispatch, &mut marked) {
-            Some(len) if marked && links_text => self.linked_text(&text[..len]),
-            Some(len) => escape_html_into(&mut self.out, &text[..len]),
-            None => crate::inline::render_inlines(
-                fused.session,
-                text,
-                fused.link_defs,
-                fused.extensions,
-                fused.dispatch,
-                links_text,
-                self,
-            ),
-        }
-        self.fused = Some(fused);
     }
 
     /// Writes a link's opening tag.
@@ -1802,15 +1855,13 @@ impl<'a> Renderer<'a> {
 
 /// The one-call HTML path writes each construct as the steps for the
 /// node it stands for write it (decision 0088).
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 impl crate::inline::InlineSink for Renderer<'_> {
     fn text(&mut self, text: &str) {
         escape_html_into(&mut self.out, text);
     }
 
-    #[cfg(all(
-        any(feature = "native-gfm", feature = "stage1"),
-        not(target_family = "wasm")
-    ))]
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     #[inline]
     fn plain_text(&mut self, text: &str) {
         debug_assert!(
@@ -1855,17 +1906,17 @@ impl crate::inline::InlineSink for Renderer<'_> {
         self.out.push_str("</strong>");
     }
 
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn strike_open(&mut self) {
         self.out.push_str("<del>");
     }
 
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn strike_close(&mut self) {
         self.out.push_str("</del>");
     }
 
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn email_link(&mut self, addr: &str, auto_mailto: bool) {
         self.out.push_str("<a href=\"");
         if auto_mailto {
@@ -1877,7 +1928,7 @@ impl crate::inline::InlineSink for Renderer<'_> {
         self.out.push_str("</a>");
     }
 
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn www_link(&mut self, addr: &str) {
         self.out.push_str("<a href=\"http://");
         escape_href_into(&mut self.out, addr);
@@ -1923,6 +1974,7 @@ impl crate::inline::InlineSink for Renderer<'_> {
     }
 }
 
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 impl Renderer<'_> {
     /// Runs the streaming hooks of an extension node that one-call HTML
     /// renders straight from the inline scan, which has no place in the
@@ -2235,7 +2287,7 @@ fn html_entity(byte: u8) -> &'static str {
 /// Appends `text` to `out` with `&`, `<`, `>` and `"` escaped, as
 /// [`escape_html`] returns it, without a string of its own.
 pub fn escape_html_into(out: &mut String, text: &str) {
-    #[cfg(all(feature = "simd", not(target_family = "wasm")))]
+    #[cfg(feature = "simd")]
     if zmark_simd::VECTORS {
         zmark_simd::escape_html_into(text, out);
         return;
@@ -2428,7 +2480,10 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     #[test]
     fn direct_native_gfm_and_fused_paths_match_tree_even_with_stage1() {
         use crate::extension::{Options, RawHtml};

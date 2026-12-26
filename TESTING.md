@@ -87,7 +87,7 @@ Before 1.0.0 the same comparisons ran once on far more input than the suites hol
 | CommonMark writer | A written document reads back as the same document, and what is written is normalized | `crates/zmark-writer/tests/`; see [The CommonMark writer](#the-commonmark-writer) |
 | JSON tree | Every tree validates against the published schema, and the streamed text equals the tree's | `crates/zmark-json/tests/` |
 | Highlighting | Scopes become classes, and a highlighter that declines, fails, or meets a block over its budget leaves plain code (decisions 0043 and 0060) | `crates/zmark-highlight/tests/`, `crates/zmark-core/tests/highlight_budget.rs` |
-| Vector searches | `zmark-simd` gives the byte-at-a-time answer across SSE2, SSSE3, AVX2, and NEON for searches and 64-byte Stage-1 classifiers (decisions 0087 and 0100) | `crates/zmark-simd/tests/agree.rs` |
+| Vector searches | `zmark-simd` gives the byte-at-a-time answer across SSE2, SSSE3, AVX2, NEON, and `wasm32` `simd128` for searches, 64-byte Stage-1 classifiers, and fused HTML escaping (decisions 0087, 0100, 0103, and 0104) | `crates/zmark-simd/tests/agree.rs`, `crates/zmark-simd/tests/escape.rs`, `tools/wasm-simd-cliff/run.mjs` |
 | Stage-1 block tape | The opt-in arena-free block tape and native GFM path match `parse_with` and `render_with` byte for byte across tile sizes, raw-HTML policies, delegated-token spoof rejection, and deep nesting (decisions 0099 and 0100) | `crates/zmark-core/tests/stage1_tape.rs`, `crates/zmark-ext/tests/one_call_gfm.rs` |
 | Parallel rendering | `zmark-parallel` matches independent tree rendering (`parse_with` and `render_with`) across thread counts, forced chunk cuts, and reference-budget replay (`parity.rs`, `forced_cuts.rs`), and tests panic recovery and re-entrancy against serial one-call rendering (`lifecycle.rs`, decision 0101) | `crates/zmark-parallel/tests/parity.rs`, `crates/zmark-parallel/tests/forced_cuts.rs`, `crates/zmark-parallel/tests/lifecycle.rs` |
 
@@ -98,7 +98,7 @@ Before 1.0.0 the same comparisons ran once on far more input than the suites hol
 | Cross-binding | JavaScript, Swift, and Python give the core's output byte for byte, in all four formats | `tools/cross_binding.py` over `tests/bindings/cases.jsonl` |
 | Parity | Every C entry point has a counterpart in every binding, or a stated reason it needs none | `tools/parity.py`, which writes `docs/bindings.md` |
 | C ABI | The header matches the Rust source, and a C program gets the documented contract, including allocation-header and out-slot soundness checked under Miri | `crates/zmark-ffi/c-tests/`, `crates/zmark-ffi/tests/`, `crates/zmark-ffi/tests/soundness.rs` |
-| WebAssembly | The contract in every JavaScript runtime, current glue, and the size budgets | `crates/zmark-wasm/js-tests/` |
+| WebAssembly | The contract in every JavaScript runtime, current glue, size and SIMD opcode budgets, `WebAssembly.Memory` page-boundary cliffs, differential fuzz replay, and 32-mask GFM parity across the full, HTML, and `html-simd` modules (decisions 0029, 0075, and 0104) | `crates/zmark-wasm/js-tests/`, `tools/wasm-simd-cliff/run.mjs`, `crates/zmark-wasm/node-tests/wasm-simd-cliff.mjs`, `crates/zmark-wasm/node-tests/wasm-diff-replay.mjs`, `crates/zmark-wasm/node-tests/gfm-32mask.mjs` |
 | Swift | The contract on macOS and the iOS simulator | `bindings/swift/` |
 | Python | The contract from the wheel that `pip` installs | `crates/zmark-python/tests/` |
 
@@ -255,12 +255,13 @@ The C program checks nulls, UTF-8, ownership, and HTML byte for byte, and the he
 
 ### WebAssembly
 
-`crates/zmark-wasm/pkg/` is checked in and holds two modules: the full one, and the one that makes HTML for a page load, in `crates/zmark-wasm/pkg/html/` (decision 0075). The glue and types must be what the source generates. The `.wasm` files differ from machine to machine, so the contract runs against both a fresh build and the checked-in one. `check.sh` holds the size budgets (decision 0029), then packs the npm package, installs it into an empty project, and runs the contract against that (decision 0057).
+`crates/zmark-wasm/pkg/` is checked in and holds three modules: the full one (with baseline-compatible `native-gfm`, SIMD-free), the page-load HTML module in `crates/zmark-wasm/pkg/html/` (SIMD-free, decision 0075), and the opt-in `wasm32` `simd128` + Stage-1 HTML module in `crates/zmark-wasm/pkg/html-simd/` (decision 0104). The glue and types must be what the source generates. The `.wasm` files differ from machine to machine, so the contract runs against both a fresh build and the checked-in one. `check.sh` holds the size budgets (decisions 0029, 0075, and 0104) and enforces zero `simd128` opcodes in the full and HTML modules (and positive `simd128` presence in `html-simd`), runs the `WebAssembly.Memory` upper-page-boundary cliff suites (`tools/wasm-simd-cliff/run.mjs` over 4,128 length×alignment pairs with a 1-byte out-of-bounds trap probe, and `crates/zmark-wasm/node-tests/wasm-simd-cliff.mjs` over 1,087 `renderHtmlWith` cases), replays `fuzz/seeds/` plus 128 generated documents through `html-simd` vs scalar HTML (`crates/zmark-wasm/node-tests/wasm-diff-replay.mjs`, 7,798 SHA-256 checks), verifies all 32 (`2^5`) GFM extension subsets across all three bundles (`crates/zmark-wasm/node-tests/gfm-32mask.mjs`, 280 checks), then packs the npm package, installs it into an empty project, and runs all three contracts against that (decision 0057).
 
 ```sh
 sh scripts/build-wasm.sh crates/zmark-wasm/pkg
 node crates/zmark-wasm/node-tests/run.mjs
 node crates/zmark-wasm/node-tests/run.mjs html
+node crates/zmark-wasm/node-tests/run.mjs html-simd
 ```
 
 The checks use no runtime's own API, so the same ones run everywhere (decision 0062):

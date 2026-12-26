@@ -130,12 +130,12 @@ pub(crate) enum Kind<'a> {
     Strong,
     /// Native GFM strikethrough (`~foo~` / `~~foo~~`) on the one-call
     /// fast path (decision 0099); zero heap allocation.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     Strike,
     /// Native GFM `www.` autolink borrowing the matched domain/path slice
     /// directly from the leaf text (zero `format!("http://...")` heap
     /// allocation on the one-call fast path).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     WwwLink(Txt<'a>),
     /// A backslash-escaped character; its only child is the character
     /// as text. The wrapper keeps hooks that read the sibling chain —
@@ -227,7 +227,7 @@ fn keep_owned(owned: &mut String, text: &str) -> Txt<'static> {
 }
 
 const DELIM_EXT_NONE: u16 = u16::MAX;
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 const DELIM_EXT_NATIVE_STRIKE: u16 = u16::MAX - 1;
 const DELIM_EXT_OVERFLOW: u16 = u16::MAX - 2;
 const DELIM_EXT_MAX_INTERNED: usize = (u16::MAX - 3) as usize;
@@ -495,11 +495,11 @@ struct Parser<'defs, 'a, 'ext> {
     /// without finding a closer; only then do memo entries prove
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     link_defs: LinkDefsSource<'defs, 'a>,
-    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "stage1"))]
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     external_budget: Option<&'ext dyn ReferenceBudget>,
     /// How many bytes of bracket groups this text may still offer the
     /// extensions' hooks (see [`BRACKET_OFFERS`]).
@@ -515,7 +515,11 @@ struct Parser<'defs, 'a, 'ext> {
     /// into `problems`. Disabled on one-call HTML paths where problems
     /// are discarded, while keeping bracket recovery and reference
     /// budgets identical.
-    #[cfg(not(target_family = "wasm"))]
+    #[cfg(any(
+        not(target_family = "wasm"),
+        feature = "native-gfm",
+        feature = "stage1"
+    ))]
     collect_problems: bool,
     /// Where a failed bracket attempt rewound to, so the bracket the
     /// re-scan opens there is recognized as the parser's own retry —
@@ -541,20 +545,20 @@ struct Parser<'defs, 'a, 'ext> {
     transparent: (usize, usize),
     /// Cached line end for the native GFM autolink scanner (avoids
     /// allocating `line_breaks` while staying O(N) on multi-URL lines).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     native_line_end: usize,
     /// Cached `(scan_from, stop_pos)` for `handle_text` on the native
     /// GFM path so failed autolink bigrams (`ww`/`:/`) never rescan the
     /// remaining suffix quadratically.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     native_stop_span: (usize, usize),
     /// Whether the current native-GFM leaf may contain a `ww` or `:/`
     /// autolink bigram; when `false`, `handle_text` skips bigram scans.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     native_has_bigram: bool,
     /// Active native GFM inline bits (`STRIKETHROUGH` and/or `AUTOLINK`) for
     /// this leaf parse; `GfmMask::NONE` on the standard extension/CM paths.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     gfm_mask: crate::prepared::GfmMask,
 }
 
@@ -653,6 +657,7 @@ pub(crate) struct InlineSession {
     walk: Vec<Walk>,
     /// A run of adjacent text the one-call walk hands its sink to
     /// link, joined (decision 0092).
+    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
     run: String,
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
@@ -676,14 +681,14 @@ pub(crate) struct InlineSession {
     pub(crate) reference_memo: bool,
     /// Reusable buffer for merging adjacent decoded text cells during
     /// the native GFM streaming email pass (0 warm allocs).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     email_buf: String,
 }
 
 /// Thread-independent reference-expansion budget hook used by external
 /// callers (such as `zmark-parallel`) to perform pre-expansion atomic
 /// reservations without adding threading primitives to `zmark-core`.
-#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[cfg(feature = "stage1")]
 pub trait ReferenceBudget {
     /// Attempts to reserve `cost` bytes from the shared document budget
     /// BEFORE expanding a reference link. Returns `true` if reserved, or
@@ -696,7 +701,7 @@ pub trait ReferenceBudget {
 
 /// Source of link reference definitions for [`Parser`] on the `stage1`
 /// non-WebAssembly build (zero overhead on default and `wasm32` builds).
-#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[cfg(feature = "stage1")]
 enum LinkDefsSource<'defs, 'a> {
     Map(&'defs HashMap<String, LinkDef<'a>>),
     Tape {
@@ -705,7 +710,7 @@ enum LinkDefsSource<'defs, 'a> {
     },
 }
 
-#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[cfg(feature = "stage1")]
 impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
     #[inline]
     fn is_empty(&self) -> bool {
@@ -912,7 +917,7 @@ impl InlineSession {
     /// applying [`REFERENCE_EXPANSION_FLOOR`]), used when replaying a
     /// suffix after a committed prefix already spent part of the
     /// document's budget.
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     pub(crate) fn begin_parse_with_exact_budget(&mut self, exact_budget: usize) {
         self.reference_limit = exact_budget;
         self.reference_budget = exact_budget;
@@ -928,14 +933,14 @@ impl InlineSession {
 
     /// Exact bytes spent by this session since the last `begin_parse*`
     /// call, regardless of whether a later reference was capped.
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     pub(crate) fn reference_spent(&self) -> usize {
         self.reference_limit.saturating_sub(self.reference_budget)
     }
 
     /// Whether any reference link was denied by the budget since the
     /// last `begin_parse*` call.
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     pub(crate) fn reference_was_capped(&self) -> bool {
         self.reference_capped
     }
@@ -992,9 +997,9 @@ pub(crate) fn parse_inlines_into<'a>(
 ) -> bool {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "stage1"))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(session, text, defs_src, extensions, dispatch, block_span);
     parser.run();
@@ -1040,10 +1045,7 @@ pub(crate) trait InlineSink {
     fn text(&mut self, text: &str);
     /// Literal text provably free of HTML-special bytes (`&`, `<`, `>`,
     /// `"`), written verbatim without rescanning for escapes.
-    #[cfg(all(
-        any(feature = "native-gfm", feature = "stage1"),
-        not(target_family = "wasm")
-    ))]
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     #[inline]
     fn plain_text(&mut self, text: &str) {
         self.text(text);
@@ -1058,15 +1060,15 @@ pub(crate) trait InlineSink {
     fn emph_close(&mut self);
     fn strong_open(&mut self);
     fn strong_close(&mut self);
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn strike_open(&mut self);
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn strike_close(&mut self);
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn email_link(&mut self, addr: &str, auto_mailto: bool);
     /// Streams a native GFM `www.` autolink (`http://<addr>`) with full
     /// href and HTML escaping and zero intermediate `String` allocation.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn www_link(&mut self, addr: &str);
     fn link_open(&mut self, link: &crate::node::LinkData<'_>);
     fn link_close(&mut self);
@@ -1092,7 +1094,7 @@ pub(crate) enum Walk {
     Resume(Option<u32>),
     EmphClose,
     StrongClose,
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     StrikeClose,
     LinkClose,
     ImageClose(u32),
@@ -1113,9 +1115,9 @@ fn render_inlines_parse(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "stage1"))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
@@ -1179,7 +1181,10 @@ pub(crate) fn render_inlines(
 
 /// Parses one leaf block's inline content and writes it into `sink`,
 /// without building tree nodes (compact WebAssembly build).
-#[cfg(target_family = "wasm")]
+#[cfg(all(
+    target_family = "wasm",
+    not(all(feature = "no-fused", feature = "stage1"))
+))]
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
     text: &str,
@@ -1190,9 +1195,9 @@ pub(crate) fn render_inlines(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "stage1"))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
@@ -1202,6 +1207,10 @@ pub(crate) fn render_inlines(
         dispatch,
         crate::span::Span::default(),
     );
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
+    {
+        parser.collect_problems = false;
+    }
     parser.run();
     let pool = Pool {
         cells: &parser.pool,
@@ -1253,7 +1262,7 @@ impl Pool<'_, '_> {
 /// Variant of [`render_inlines`] resolving reference definitions against
 /// a `'static` [`TapeLinkDefs`] table and optional thread-independent
 /// [`ReferenceBudget`].
-#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[cfg(feature = "stage1")]
 #[inline]
 pub(crate) fn render_inlines_with_tape_defs<'a>(
     session: &mut InlineSession,
@@ -1278,7 +1287,7 @@ pub(crate) fn render_inlines_with_tape_defs<'a>(
     render_inlines_parse_tape(session, trimmed, defs, src, dispatch, budget, sink);
 }
 
-#[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+#[cfg(feature = "stage1")]
 #[inline(never)]
 fn render_inlines_parse_tape<'a>(
     session: &mut InlineSession,
@@ -1312,48 +1321,24 @@ fn render_inlines_parse_tape<'a>(
 
 /// Single-byte classification flags for the shared CommonMark / GFM
 /// fast clean-leaf and simple-construct classifiers.
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_CM_STOP: u8 = 1 << 0;
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_USCORE: u8 = 1 << 1;
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_HTML: u8 = 1 << 2;
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_TILDE: u8 = 1 << 3;
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_AT: u8 = 1 << 4;
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_BIGRAM: u8 = 1 << 5;
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_BIT_AMP: u8 = 1 << 6;
 
 /// Branchless 256-byte lookup table for single-pass CommonMark / GFM
 /// classification on short leaves, table cells, and non-SIMD targets.
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const LEAF_SHORT_CLASS: [u8; 256] = {
     let mut table = [0u8; 256];
     table[b'\n' as usize] = LEAF_BIT_CM_STOP;
@@ -1393,7 +1378,7 @@ static CM_CLEAN_SET: zmark_simd::ByteSet = {
 /// Combined byte set for vector clean-leaf detection on native GFM:
 /// `SPECIAL_CHARS ∪ {'~', '@', '>', '"'}` (7 high-nibble groups <= 8,
 /// so it fits in one SIMD `ByteSet`).
-#[cfg(all(feature = "native-gfm", feature = "simd", not(target_family = "wasm")))]
+#[cfg(all(feature = "native-gfm", feature = "simd"))]
 static NATIVE_GFM_CLEAN_SET: zmark_simd::ByteSet = {
     let mut table = SPECIAL_CHARS;
     table[b'~' as usize] = true;
@@ -1405,7 +1390,7 @@ static NATIVE_GFM_CLEAN_SET: zmark_simd::ByteSet = {
 
 /// Two-byte vector set (`@` and `&`) to check whether a parsed leaf
 /// can ever contain a literal or entity-decoded `@` for GFM emails.
-#[cfg(all(feature = "native-gfm", feature = "simd", not(target_family = "wasm")))]
+#[cfg(all(feature = "native-gfm", feature = "simd"))]
 static NATIVE_GFM_EMAIL_SET: zmark_simd::ByteSet = {
     let mut table = [false; 256];
     table[b'@' as usize] = true;
@@ -1415,10 +1400,7 @@ static NATIVE_GFM_EMAIL_SET: zmark_simd::ByteSet = {
 
 /// Fast trailing-whitespace trim matching [`rtrimmed_len`]: every
 /// trimmable byte (` `, `\t`, `\x0B`, `\x0C`, `\r`, `\n`) is `<= b' '`.
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 #[inline(always)]
 fn rtrimmed_len_fast(text: &str) -> usize {
     let bytes = text.as_bytes();
@@ -1437,10 +1419,7 @@ fn rtrimmed_len_fast(text: &str) -> usize {
 /// and right-flanking with neither adjacent character being punctuation,
 /// so `can_open == false` and `can_close == false`: it can never open
 /// or close emphasis.
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 #[inline]
 fn all_underscores_intraword(bytes: &[u8], from: usize) -> bool {
     let len = bytes.len();
@@ -1471,10 +1450,7 @@ fn all_underscores_intraword(bytes: &[u8], from: usize) -> bool {
 /// - single emphasis/strong: `*...*`, `**...**`
 /// - single strikethrough (when `GFM` is `true` and `native-gfm` is on): `~~...~~`
 /// - single simple inline link: `[label](url)` (via `sink.link_open`)
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 #[inline(never)]
 fn try_render_simple_construct<S: InlineSink>(
     text: &str,
@@ -1789,7 +1765,7 @@ pub(crate) fn try_render_simple_leaf<S: InlineSink>(
 
 /// Emits a clean GFM text run (no inline stops, no `ww`/`:/`, all `_`
 /// intraword) into `sink`, avoiding `escape_html_into` when `!has_html`.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 #[inline]
 fn emit_clean_gfm_run(text: &str, has_html: bool, has_at: bool, sink: &mut impl InlineSink) {
     if text.is_empty() {
@@ -1811,7 +1787,7 @@ fn emit_clean_gfm_run(text: &str, has_html: bool, has_at: bool, sink: &mut impl 
 /// Scans `bytes[from..]` with `NATIVE_GFM_CLEAN_SET`, stepping over
 /// HTML-only specials (`>`, `"`), `@`, and CommonMark §6.2 intraword
 /// ASCII `_` runs. Returns `(stop_index, has_html, has_at)`.
-#[cfg(all(feature = "native-gfm", feature = "simd", not(target_family = "wasm")))]
+#[cfg(all(feature = "native-gfm", feature = "simd"))]
 #[inline]
 fn scan_clean_gfm_simd(bytes: &[u8], from: usize) -> (usize, bool, bool) {
     let len = bytes.len();
@@ -1849,7 +1825,7 @@ fn scan_clean_gfm_simd(bytes: &[u8], from: usize) -> (usize, bool, bool) {
 
 /// Scalar counterpart of [`scan_clean_gfm_simd`] for short slices and
 /// non-SIMD targets.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 #[inline]
 fn scan_clean_gfm_segment(bytes: &[u8], from: usize) -> (usize, bool, bool) {
     #[cfg(feature = "simd")]
@@ -1893,7 +1869,7 @@ fn scan_clean_gfm_segment(bytes: &[u8], from: usize) -> (usize, bool, bool) {
 /// Conservative direct path for a GFM leaf containing clean text
 /// (optionally with email autolinks and/or HTML-only specials) around a
 /// single unambiguous `~~strike~~` pair and no `ww`/`:/` bigrams.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 #[inline(never)]
 fn try_render_single_strike_gfm_leaf(
     text: &str,
@@ -1961,7 +1937,7 @@ fn try_render_single_strike_gfm_leaf(
 /// `inline_gfm` (a subset of `STRIKETHROUGH | AUTOLINK`). Returns `None` if
 /// already emitted into `sink`, or `Some((may_have_email, may_have_bigram))`
 /// when the full inline parser must run.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 #[inline]
 fn classify_or_emit_gfm_fast(
     text: &str,
@@ -2004,11 +1980,23 @@ fn classify_or_emit_gfm_fast(
             && (has_at
                 || (at < len
                     && (bytes[at] == b'&' || NATIVE_GFM_EMAIL_SET.find(bytes, at + 1) < len)));
-        return Some((email, has_autolink));
+        let bigram = has_autolink && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) < len;
+        return Some((email, bigram));
     }
 
     let mut flags = 0u8;
-    for &b in bytes {
+    let mut chunks = bytes.chunks_exact(8);
+    for chunk in chunks.by_ref() {
+        flags |= LEAF_SHORT_CLASS[usize::from(chunk[0])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[1])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[2])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[3])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[4])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[5])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[6])]
+            | LEAF_SHORT_CLASS[usize::from(chunk[7])];
+    }
+    for &b in chunks.remainder() {
         flags |= LEAF_SHORT_CLASS[usize::from(b)];
     }
     if flags == 0 {
@@ -2038,16 +2026,22 @@ fn classify_or_emit_gfm_fast(
             return None;
         }
     }
+    let may_have_bigram = has_autolink
+        && (flags & LEAF_BIT_BIGRAM) != 0
+        && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) < len;
     Some((
         has_autolink && (flags & (LEAF_BIT_AT | LEAF_BIT_AMP)) != 0,
-        has_autolink && (flags & LEAF_BIT_BIGRAM) != 0,
+        may_have_bigram,
     ))
 }
 
 /// Full inline parser fallback for [`render_inlines_native_gfm`], kept
 /// out of line so the clean-leaf and clean-cell fast paths do not
 /// reserve `Parser`'s stack frame or bloat `render_native_table`.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "native-gfm",
+    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+))]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn render_inlines_native_gfm_parse(
@@ -2059,9 +2053,9 @@ fn render_inlines_native_gfm_parse(
     may_have_bigram: bool,
     sink: &mut impl InlineSink,
 ) {
-    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+    #[cfg(feature = "stage1")]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "stage1"))]
     let defs_src = link_defs;
     let dispatch = if inline_gfm.contains(crate::prepared::GfmMask::STRIKETHROUGH) {
         &NATIVE_GFM_DISPATCH
@@ -2105,7 +2099,10 @@ fn render_inlines_native_gfm_parse(
 /// Parses one leaf block's inline content with native GFM semantics
 /// gated per-bit by `gfm_mask` (`STRIKETHROUGH` and/or `AUTOLINK`) and
 /// streams directly into `sink` without building tree nodes (decision 0099).
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "native-gfm",
+    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+))]
 #[inline]
 pub(crate) fn render_inlines_native_gfm(
     session: &mut InlineSession,
@@ -2139,11 +2136,7 @@ pub(crate) fn render_inlines_native_gfm(
 /// Variant of [`render_inlines_native_gfm`] resolving reference
 /// definitions against a `'static` [`TapeLinkDefs`] table and optional
 /// thread-independent [`ReferenceBudget`].
-#[cfg(all(
-    feature = "stage1",
-    feature = "native-gfm",
-    not(target_family = "wasm")
-))]
+#[cfg(all(feature = "stage1", feature = "native-gfm"))]
 #[inline]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_inlines_native_gfm_with_tape_defs<'a>(
@@ -2179,11 +2172,7 @@ pub(crate) fn render_inlines_native_gfm_with_tape_defs<'a>(
     );
 }
 
-#[cfg(all(
-    feature = "stage1",
-    feature = "native-gfm",
-    not(target_family = "wasm")
-))]
+#[cfg(all(feature = "stage1", feature = "native-gfm"))]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn render_inlines_native_gfm_parse_tape<'a>(
@@ -2241,7 +2230,7 @@ fn render_inlines_native_gfm_parse_tape<'a>(
 /// email autolink scanning over merged runs of adjacent decoded text
 /// cells (including unwrapped `Kind::Escaped` wrappers) outside links
 /// and images, matching `Autolink::split_run` without allocating AST nodes.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 fn walk_pool_gfm(
     pool: &[Cell<'_>],
     links: &[crate::node::LinkData<'_>],
@@ -2441,7 +2430,7 @@ fn walk_pool(
                 Some(Walk::Resume(at)) => next = at,
                 Some(Walk::EmphClose) => sink.emph_close(),
                 Some(Walk::StrongClose) => sink.strong_close(),
-                #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                #[cfg(feature = "native-gfm")]
                 Some(Walk::StrikeClose) => sink.strike_close(),
                 Some(Walk::LinkClose) => {
                     in_links -= 1;
@@ -2503,12 +2492,12 @@ fn walk_pool(
                 sink.hard_break();
                 continue;
             }
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             Kind::WwwLink(text) if images > 0 => {
                 sink.text(text.get(owned));
                 continue;
             }
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             Kind::WwwLink(text) => {
                 sink.www_link(text.get(owned));
                 continue;
@@ -2532,7 +2521,7 @@ fn walk_pool(
                 sink.strong_open();
                 Some(Walk::StrongClose)
             }
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             Kind::Strike => {
                 sink.strike_open();
                 Some(Walk::StrikeClose)
@@ -2588,7 +2577,7 @@ pub(crate) const PLAIN_DISPATCH: Dispatch = Dispatch {
 
 /// Stop bytes for native GFM strikethrough: CommonMark specials plus `~` only
 /// (no `w`, `:`, or `@`, so prose never stalls on single trigger bytes).
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 const NATIVE_GFM_STOPS: [bool; 256] = {
     let mut table = SPECIAL_CHARS;
     table[b'~' as usize] = true;
@@ -2596,7 +2585,7 @@ const NATIVE_GFM_STOPS: [bool; 256] = {
 };
 
 /// Flanking skip bytes for native GFM strikethrough: UTF-8 continuations plus `~`.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 const NATIVE_GFM_WALK_THROUGH: [bool; 256] = {
     let mut table = CONTINUATION_BYTES;
     table[b'~' as usize] = true;
@@ -2604,7 +2593,7 @@ const NATIVE_GFM_WALK_THROUGH: [bool; 256] = {
 };
 
 /// Compile-time dispatch table for native GFM leaves with `STRIKETHROUGH` enabled.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(feature = "native-gfm")]
 static NATIVE_GFM_DISPATCH: Dispatch = Dispatch {
     triggers: Vec::new(),
     follows: Vec::new(),
@@ -3189,9 +3178,9 @@ fn node_from_kind<'a>(
         Kind::HardBreak => Node::HardBreak,
         Kind::Emph => Node::Emphasis,
         Kind::Strong => Node::Strong,
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         Kind::Strike => unreachable!("native strike cell never attaches to tree"),
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         Kind::WwwLink(_) => unreachable!("native www link cell never attaches to tree"),
         // Dissolved in `attach_pool` before this match; a stray one
         // would be a wrapper the walk skipped.
@@ -4002,14 +3991,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn begin(
         session: &'defs mut InlineSession,
         text: &'a str,
-        #[cfg(all(feature = "stage1", not(target_family = "wasm")))] link_defs: LinkDefsSource<
-            'defs,
-            'a,
-        >,
-        #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))] link_defs: &'defs HashMap<
-            String,
-            LinkDef<'a>,
-        >,
+        #[cfg(feature = "stage1")] link_defs: LinkDefsSource<'defs, 'a>,
+        #[cfg(not(feature = "stage1"))] link_defs: &'defs HashMap<String, LinkDef<'a>>,
         extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
         dispatch: &'defs Dispatch,
         block_span: crate::span::Span,
@@ -4056,7 +4039,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             memo_gen,
             scanned_for_backticks: false,
             link_defs,
-            #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+            #[cfg(feature = "stage1")]
             external_budget: None,
             bracket_budget: text
                 .len()
@@ -4064,19 +4047,23 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 .saturating_add(BRACKET_OFFER_FLOOR),
             block_span,
             problems: Vec::new(),
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(any(
+                not(target_family = "wasm"),
+                feature = "native-gfm",
+                feature = "stage1"
+            ))]
             collect_problems: true,
             rescue_position: None,
             line_breaks: std::cell::OnceCell::new(),
             marked: false,
             transparent: (0, 0),
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             native_line_end: 0,
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             native_stop_span: (0, 0),
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-            native_has_bigram: true,
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
+            native_has_bigram: false,
+            #[cfg(feature = "native-gfm")]
             gfm_mask: crate::prepared::GfmMask::NONE,
         }
     }
@@ -4168,7 +4155,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// asked. The byte is literal text when none took it.
     fn handle_text_or_trigger(&mut self) {
         let byte = self.bytes[self.pos];
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         if !self.gfm_mask.is_empty() {
             if byte == b'~'
                 && self
@@ -4179,7 +4166,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 return;
             }
             if (byte == b'w' || byte == b':')
-                && self.gfm_mask.contains(crate::prepared::GfmMask::AUTOLINK)
+                && self.native_has_bigram
                 && self.try_native_autolink(byte)
             {
                 return;
@@ -4197,7 +4184,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Scans a native GFM strikethrough `~` delimiter run without
     /// calling `dyn Extension` hooks.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn handle_native_strike(&mut self) {
         let start = self.pos;
         let (length, can_open, can_close) = self.scan_delims(b'~');
@@ -4224,7 +4211,8 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Attempts a native GFM `www.` or scheme (`http://`/`https://`/`ftp://`)
     /// autolink at the cursor, declining inside link/image brackets.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
+    #[inline(never)]
     fn try_native_autolink(&mut self, byte: u8) -> bool {
         if self.session.brackets.last().is_some_and(|b| b.linkish) {
             return false;
@@ -4268,7 +4256,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// The rest of the current line from `self.pos` and whether a line
     /// break follows, using a single cached endpoint (O(N), 0 allocs).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     #[inline]
     fn native_rest_of_line(&mut self) -> (&'a [u8], bool) {
         if self.pos >= self.native_line_end {
@@ -4280,7 +4268,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
 
     /// Emits a native autolink cell, matching `TriggerInner::emit_link`
     /// with zero allocation for borrowed URLs.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     fn emit_native_link(&mut self, rewind: usize, take: usize, url: Cow<'a, str>) {
         let mut actual_rewind = if rewind > 0 {
             let mut inner = TriggerInner {
@@ -4615,11 +4603,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let scan_from = start + 1;
         #[allow(unused_mut)]
         let mut end = {
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             {
-                if self.gfm_mask.contains(crate::prepared::GfmMask::AUTOLINK)
-                    && self.native_has_bigram
-                {
+                if self.native_has_bigram {
                     let (cached_from, cached_end) = self.native_stop_span;
                     if scan_from >= cached_from && scan_from <= cached_end {
                         cached_end
@@ -4635,15 +4621,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         .next_stop(self.bytes, scan_from, &mut self.marked)
                 }
             }
-            #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+            #[cfg(not(feature = "native-gfm"))]
             {
                 self.dispatch
                     .next_stop(self.bytes, scan_from, &mut self.marked)
             }
         };
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        if self.gfm_mask.contains(crate::prepared::GfmMask::AUTOLINK)
-            && self.native_has_bigram
+        #[cfg(feature = "native-gfm")]
+        if self.native_has_bigram
             && end.saturating_sub(scan_from) >= 2
             && !self.session.brackets.last().is_some_and(|b| b.linkish)
         {
@@ -5209,26 +5194,34 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 let text_start = self.session.brackets[opener_index].position;
                 raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(any(
+                not(target_family = "wasm"),
+                feature = "native-gfm",
+                feature = "stage1"
+            ))]
             let lookup_label = raw_label.filter(|_| !self.link_defs.is_empty());
-            #[cfg(target_family = "wasm")]
+            #[cfg(not(any(
+                not(target_family = "wasm"),
+                feature = "native-gfm",
+                feature = "stage1"
+            )))]
             let lookup_label = raw_label;
             if let Some(label) = lookup_label {
                 self.session.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
                 // Compute reference cost WITHOUT cloning any destination/title;
                 // only resolve/clone payloads AFTER budget reservation succeeds.
-                #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                #[cfg(feature = "stage1")]
                 let found_cost = self.link_defs.get_cost(self.session.label_scratch.as_str());
-                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                #[cfg(not(feature = "stage1"))]
                 let found_def = self.link_defs.get(self.session.label_scratch.as_str());
-                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                #[cfg(not(feature = "stage1"))]
                 let found_cost = found_def.map(|def| {
                     def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
                 });
 
                 let cost = found_cost.unwrap_or(0);
-                #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                #[cfg(feature = "stage1")]
                 let reserved = if let Some(ext) = self.external_budget {
                     if cost == 0 {
                         true
@@ -5245,7 +5238,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     self.session.reference_budget -= cost;
                     true
                 };
-                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                #[cfg(not(feature = "stage1"))]
                 let reserved = if cost > self.session.reference_budget {
                     false
                 } else {
@@ -5255,11 +5248,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 over_budget = !reserved;
                 self.session.reference_capped |= over_budget;
                 if found_cost.is_some() && !over_budget {
-                    #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                    #[cfg(feature = "stage1")]
                     let parts = self
                         .link_defs
                         .get_parts(self.session.label_scratch.as_str());
-                    #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                    #[cfg(not(feature = "stage1"))]
                     let parts = found_def.map(|def| (def.destination.clone(), def.title.clone()));
                     if let Some((dest, title)) = parts {
                         matched = Some((dest, title));
@@ -5576,9 +5569,17 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                         // silent, while anything further away is
                         // reported as the fresh mistake it is.
                         self.rescue_position = Some(initial_pos);
-                        #[cfg(not(target_family = "wasm"))]
+                        #[cfg(any(
+                            not(target_family = "wasm"),
+                            feature = "native-gfm",
+                            feature = "stage1"
+                        ))]
                         let emit_problem = self.collect_problems;
-                        #[cfg(target_family = "wasm")]
+                        #[cfg(not(any(
+                            not(target_family = "wasm"),
+                            feature = "native-gfm",
+                            feature = "stage1"
+                        )))]
                         let emit_problem = true;
                         if emit_problem {
                             let message = match broken_label.filter(|label| !label.is_empty()) {
@@ -5620,7 +5621,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     #[cfg_attr(not(target_family = "wasm"), inline(never))]
     fn process_emphasis_nonempty(&mut self, stack_bottom: usize) {
         let mut openers_bottom = [stack_bottom; 15];
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         let mut strike_bottom = [stack_bottom; 4];
         // Extensions and non-ASCII-quote custom quotes key their bottoms by
         // `(delimiter byte, deduplicated ext_idx, (len % 3) + 3 * can_open)`.
@@ -5665,9 +5666,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             let closer_ext_idx = closer_cell.ext_idx;
             let is_ext = closer_cell.is_ext();
             let closer_has_quote = closer_cell.has_quote();
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             let is_native_strike = closer_ext_idx == DELIM_EXT_NATIVE_STRIKE;
-            #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+            #[cfg(not(feature = "native-gfm"))]
             let is_native_strike = false;
             if !closer_cell.can_close() {
                 if use_ext_opener_index && is_ext && !is_native_strike && closer_can_open {
@@ -5698,14 +5699,14 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             let ext_bottom_slot = (closer_mod3 + if closer_can_open { 3 } else { 0 }) as u8;
             let uses_ext_bottom =
                 is_ext || (closer_has_quote && !matches!(closer_ch, b'"' | b'\''));
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             let strike_slot = usize::from(closer_len >= 2) | (usize::from(closer_can_open) << 1);
             let bottom = if is_native_strike {
-                #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                #[cfg(feature = "native-gfm")]
                 {
                     strike_bottom[strike_slot]
                 }
-                #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+                #[cfg(not(feature = "native-gfm"))]
                 {
                     stack_bottom
                 }
@@ -5833,7 +5834,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             }
             if !opener_found {
                 if is_native_strike {
-                    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                    #[cfg(feature = "native-gfm")]
                     {
                         strike_bottom[strike_slot] = closer_position;
                     }
@@ -6082,7 +6083,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             }
             // The opener's text node becomes the extension container.
             self.nested = true;
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(feature = "native-gfm")]
             let cell_kind = if ext_idx == DELIM_EXT_NATIVE_STRIKE {
                 Kind::Strike
             } else {
@@ -6107,7 +6108,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                     }))
                 }
             };
-            #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+            #[cfg(not(feature = "native-gfm"))]
             let cell_kind = {
                 let kind = if ext_idx == DELIM_EXT_OVERFLOW {
                     self.session
@@ -7086,9 +7087,9 @@ mod memo_generation_tests {
             for _ in 0..6 {
                 // The unclosed run scans to the end and fills the memo;
                 // the single backticks after it must still pair.
-                #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+                #[cfg(feature = "stage1")]
                 let defs_src = super::LinkDefsSource::Map(&defs);
-                #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+                #[cfg(not(feature = "stage1"))]
                 let defs_src = &defs;
                 let mut parser = Parser::begin(
                     &mut session,
@@ -7365,19 +7366,19 @@ mod overflow_fallback_tests {
         fn strong_close(&mut self) {
             self.0.push_str("</strong>");
         }
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         fn strike_open(&mut self) {
             self.0.push_str("<del>");
         }
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         fn strike_close(&mut self) {
             self.0.push_str("</del>");
         }
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         fn email_link(&mut self, addr: &str, _auto_mailto: bool) {
             self.0.push_str(addr);
         }
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         fn www_link(&mut self, addr: &str) {
             self.0.push_str(addr);
         }
@@ -7478,9 +7479,9 @@ mod overflow_fallback_tests {
         dispatch: &Dispatch,
     ) -> (String, String, bool) {
         let defs = HashMap::new();
-        #[cfg(all(feature = "stage1", not(target_family = "wasm")))]
+        #[cfg(feature = "stage1")]
         let defs_src = super::LinkDefsSource::Map(&defs);
-        #[cfg(not(all(feature = "stage1", not(target_family = "wasm"))))]
+        #[cfg(not(feature = "stage1"))]
         let defs_src = &defs;
         let mut parser = Parser::begin(session, input, defs_src, exts, dispatch, Span::default());
         parser.run();

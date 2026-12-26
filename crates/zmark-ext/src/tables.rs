@@ -41,11 +41,11 @@ impl Tables {
     /// Tables as a shared extension value.
     #[must_use]
     pub fn extension() -> Arc<dyn Extension> {
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         {
             zmark_core::native_gfm::tables()
         }
-        #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+        #[cfg(not(feature = "native-gfm"))]
         Arc::new(Tables)
     }
 }

@@ -97,7 +97,10 @@ enum OpenKind<'a> {
     },
     /// A native GFM pipe table on the one-call HTML
     /// path (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     NativeTable {
         table_idx: u32,
         columns: usize,
@@ -111,7 +114,10 @@ enum OpenKind<'a> {
 }
 
 /// Outcome of the native GFM block-start step inside `open_new_blocks`.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "native-gfm",
+    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+))]
 enum NativeStart {
     /// Opened or continued a native GFM table block.
     Opened(NodeId),
@@ -363,6 +369,7 @@ pub(crate) fn parse_reusing<'a>(
 /// parse: `options` is what
 /// [`Options::begin_parse`](crate::extension::Options::begin_parse)
 /// gave.
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 pub(crate) fn parse_blocks_reusing<'a>(
     src: &'a str,
     options: &crate::extension::Options,
@@ -380,14 +387,20 @@ pub(crate) fn parse_blocks_reusing<'a>(
 /// items run directly into `scratch.tables` without `dyn Extension`
 /// hooks or per-cell heap allocations, and all leaf blocks defer their
 /// inline scan to `render_native_gfm` in strict document order.
-#[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+#[cfg(all(
+    feature = "native-gfm",
+    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+))]
+#[inline(never)]
 pub(crate) fn parse_native_gfm_blocks_reusing<'a>(
     src: &'a str,
     options: &crate::extension::Options,
     scratch: &mut Scratch,
 ) -> Document<'a> {
+    #[allow(clippy::absurd_extreme_comparisons)]
+    let fits = src.len() <= MAX_INPUT_BYTES;
     assert!(
-        src.len() <= MAX_INPUT_BYTES,
+        fits,
         "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
         src.len()
     );
@@ -418,8 +431,10 @@ fn parse_reusing_as<'a>(
     scratch: &mut Scratch,
     defer_inlines: bool,
 ) -> Document<'a> {
+    #[allow(clippy::absurd_extreme_comparisons)]
+    let fits = src.len() <= MAX_INPUT_BYTES;
     assert!(
-        src.len() <= MAX_INPUT_BYTES,
+        fits,
         "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
         src.len()
     );
@@ -472,6 +487,7 @@ impl std::error::Error for InputTooLarge {}
 /// [`InputTooLarge`] when the source is longer than either limit; the
 /// error names the lower.
 pub fn check_input(src: &str, options: &crate::extension::Options) -> Result<(), InputTooLarge> {
+    #[allow(clippy::unnecessary_min_or_max)]
     let limit = options
         .input_limit()
         .map_or(MAX_INPUT_BYTES, |limit| limit.min(MAX_INPUT_BYTES));
@@ -704,7 +720,10 @@ pub(crate) struct Scratch {
     every_leaf_deferred: bool,
     /// Reusable flat-slice tables and tasklist states for the native
     /// GFM one-call fast path (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     tables: crate::native_gfm::TableStore,
 }
 
@@ -725,7 +744,10 @@ impl Scratch {
 
     /// The inline parser's buffers, join buffer, and native GFM table /
     /// tasklist store for `render_native_gfm` (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     pub(crate) fn native_gfm_parts(
         &mut self,
     ) -> (
@@ -812,10 +834,16 @@ struct Parser<'a, 'ext> {
     defer_inlines: bool,
     /// Whether this parse runs the native GFM fast path
     /// (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     native_gfm: bool,
     /// Flat-slice tables and tasklist states for the native GFM fast path.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
     tables: crate::native_gfm::TableStore,
     /// The problems the parse noticed, drained from the inline phase
     /// and handed to the document.
@@ -1271,9 +1299,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             thematic_dead: std::cell::Cell::new((0, 0)),
             reference_code_span_memo: false,
             defer_inlines: false,
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(all(
+                feature = "native-gfm",
+                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            ))]
             native_gfm: false,
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(all(
+                feature = "native-gfm",
+                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            ))]
             tables: std::mem::take(&mut scratch.tables),
             extension_frames: std::mem::take(&mut scratch.extension_frames),
             problems: std::mem::take(&mut scratch.problems),
@@ -1470,7 +1504,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.text_maps = self.text_maps;
         self.extension_frames.clear();
         scratch.extension_frames = self.extension_frames;
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        ))]
         {
             scratch.tables = self.tables;
         }
@@ -1710,7 +1747,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         if self.prepared.start_bytes[usize::from(first)] != 0 {
             return false;
         }
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        ))]
         if self.native_gfm {
             match self.open.last().unwrap().kind {
                 OpenKind::Paragraph { visited: false, .. }
@@ -1831,24 +1871,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 }
                 continue;
             }
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-            if let OpenKind::NativeTable {
-                padded,
-                bytes,
-                scanned_ptr,
-                scanned_len,
-                ..
-            } = &mut self.open[depth].kind
-            {
-                let (pos, _) = cursor.find_nonspace();
-                let line = &cursor.line()[pos..];
-                if line.is_empty() || *padded > crate::native_gfm::padding_limit(*bytes) {
-                    failed_at = Some(depth);
-                    break;
-                }
-                if crate::native_gfm::scan_row_into(line, &mut self.tables.scan_cells).is_some() {
-                    *scanned_ptr = line.as_ptr() as usize;
-                    *scanned_len = line.len();
+            #[cfg(all(
+                feature = "native-gfm",
+                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            ))]
+            if self.native_gfm && matches!(self.open[depth].kind, OpenKind::NativeTable { .. }) {
+                if self.continue_native_table(depth, cursor) {
                     continue;
                 }
                 failed_at = Some(depth);
@@ -1974,7 +2002,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 // Extension frames were handled above, with mutable
                 // access to their state.
                 OpenKind::Extension { .. } => unreachable!("handled above"),
-                #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+                #[cfg(all(
+                    feature = "native-gfm",
+                    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                ))]
                 OpenKind::NativeTable { .. } => unreachable!("handled above"),
             };
             if !matched {
@@ -2332,7 +2363,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     continue;
                 }
             }
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(all(
+                feature = "native-gfm",
+                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            ))]
             if self.native_gfm && indent < 4 {
                 match self.native_gfm_starts(cursor, line_offset, line_stop, indent, pos) {
                     NativeStart::Opened(id) => {
@@ -2350,9 +2384,44 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         opened
     }
 
+    /// Checks whether the open native GFM table at `depth` continues on `cursor`'s line.
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
+    #[inline(never)]
+    fn continue_native_table(&mut self, depth: usize, cursor: &mut Cursor<'_>) -> bool {
+        let OpenKind::NativeTable {
+            padded,
+            bytes,
+            scanned_ptr,
+            scanned_len,
+            ..
+        } = &mut self.open[depth].kind
+        else {
+            return false;
+        };
+        let (pos, _) = cursor.find_nonspace();
+        let line = &cursor.line()[pos..];
+        if line.is_empty() || *padded > crate::native_gfm::padding_limit(*bytes) {
+            return false;
+        }
+        if crate::native_gfm::scan_row_into(line, &mut self.tables.scan_cells).is_some() {
+            *scanned_ptr = line.as_ptr() as usize;
+            *scanned_len = line.len();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Native GFM block starts (tables and tasklists) on the
     /// one-call fast path (decision 0099).
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
+    #[inline(never)]
     fn native_gfm_starts(
         &mut self,
         cursor: &mut Cursor<'_>,
@@ -2399,7 +2468,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
 
     /// Converts the open paragraph into a native GFM table when `line`
     /// is a valid delimiter row matching the paragraph's header row.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
+    #[inline(never)]
     fn try_native_table_header(
         &mut self,
         cursor: &mut Cursor<'_>,
@@ -2427,8 +2500,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 *visited = true;
                 return None;
             }
-            let header_bytes_len =
-                text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2;
+            let header_bytes_len = text[pre_len..]
+                .trim_end_matches(['\n', '\r'])
+                .len()
+                .saturating_add(line.len())
+                .saturating_add(2);
             (pre_len, header_bytes_len)
         };
 
@@ -2516,7 +2592,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     }
 
     /// Appends a body row to the currently open native GFM table.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(all(
+        feature = "native-gfm",
+        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    ))]
+    #[inline(never)]
     fn try_native_table_row(
         &mut self,
         cursor: &mut Cursor<'_>,
@@ -2587,8 +2667,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         self.tables.tables[table_idx as usize].row_len = next_row_len;
         if let OpenKind::NativeTable { padded, bytes, .. } = &mut self.open.last_mut().unwrap().kind
         {
-            *padded += columns.saturating_sub(found);
-            *bytes += line.len() + 1;
+            *padded = padded.saturating_add(columns.saturating_sub(found));
+            *bytes = bytes.saturating_add(line.len()).saturating_add(1);
         }
         self.set_frame_end(line_stop);
         self.line_consumed = true;
@@ -3422,7 +3502,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                     Some(id)
                 }
             }
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+            #[cfg(all(
+                feature = "native-gfm",
+                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            ))]
             OpenKind::NativeTable { .. } => {
                 cursor.bump_all();
                 self.set_frame_end(line_stop);

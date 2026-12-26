@@ -143,9 +143,9 @@ impl<'t> LineCursor<'t> {
             return;
         };
         if byte == b'\t' {
-            self.col = (self.col / 4 + 1) * 4;
+            self.col = self.col.saturating_add(4 - (self.col & 3));
         } else {
-            self.col += usize::from(byte & 0xC0 != 0x80);
+            self.col = self.col.saturating_add(usize::from(byte & 0xC0 != 0x80));
         }
         self.pos += 1;
         self.partial_tab = 0;
@@ -183,9 +183,9 @@ impl<'t> LineCursor<'t> {
         let mut col = self.col;
         while let Some(&b) = self.line.get(pos) {
             if b == b' ' {
-                col += 1;
+                col = col.saturating_add(1);
             } else if b == b'\t' {
-                col = (col / 4 + 1) * 4;
+                col = col.saturating_add(4 - (col & 3));
             } else {
                 break;
             }
@@ -222,23 +222,23 @@ impl<'t> LineCursor<'t> {
             };
             if b == b' ' {
                 self.pos += 1;
-                self.col += 1;
+                self.col = self.col.saturating_add(1);
                 left -= 1;
                 self.partial_tab = 0;
             } else if b == b'\t' {
-                let chars_to_tab = 4 - self.col % 4;
+                let chars_to_tab = 4 - (self.col & 3);
                 if chars_to_tab > left {
-                    self.col += left;
+                    self.col = self.col.saturating_add(left);
                     self.partial_tab = chars_to_tab - left;
                     return true;
                 }
-                self.col += chars_to_tab;
+                self.col = self.col.saturating_add(chars_to_tab);
                 self.pos += 1;
                 left -= chars_to_tab;
                 self.partial_tab = 0;
             } else {
                 self.pos += 1;
-                self.col += 1;
+                self.col = self.col.saturating_add(1);
                 left -= 1;
                 self.partial_tab = 0;
                 while self.line.get(self.pos).is_some_and(|&b| b & 0xC0 == 0x80) {
@@ -274,14 +274,13 @@ impl<'t> LineCursor<'t> {
     #[inline]
     pub(crate) fn push_rest_into(&self, out: &mut String) -> Option<(u32, u32)> {
         let start = out.len();
+        let start_u32 = u32::try_from(start).ok()?;
         if self.partial_tab > 0 {
             let tail = &self.line[self.pos + 1..];
             let end = start
                 .checked_add(self.partial_tab)?
                 .checked_add(tail.len())?;
-            if end > u32::MAX as usize {
-                return None;
-            }
+            u32::try_from(end).ok()?;
             for _ in 0..self.partial_tab {
                 out.push(' ');
             }
@@ -292,19 +291,14 @@ impl<'t> LineCursor<'t> {
         } else {
             let tail = &self.line[self.pos..];
             let end = start.checked_add(tail.len())?;
-            if end > u32::MAX as usize {
-                return None;
-            }
+            u32::try_from(end).ok()?;
             match std::str::from_utf8(tail) {
                 Ok(s) => out.push_str(s),
                 Err(_) => out.push_str(&String::from_utf8_lossy(tail)),
             }
         }
-        let actual_end = out.len();
-        if actual_end > u32::MAX as usize {
-            return None;
-        }
-        Some((start as u32, actual_end as u32))
+        let actual_end = u32::try_from(out.len()).ok()?;
+        Some((start_u32, actual_end))
     }
 }
 
@@ -1269,5 +1263,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn line_cursor_tab_columns_saturate_without_overflow() {
+        let mut cursor = super::LineCursor::new(b"\t  a");
+        cursor.set_pos_col(0, usize::MAX - 2);
+        let (ns_pos, ns_col) = cursor.find_nonspace();
+        assert_eq!(ns_pos, 3);
+        assert_eq!(ns_col, usize::MAX);
+        cursor.bump();
+        assert_eq!(cursor.col(), usize::MAX);
+        assert!(cursor.advance_cols(2));
+        assert_eq!(cursor.col(), usize::MAX);
     }
 }

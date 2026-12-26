@@ -14,19 +14,25 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-# Searches text sixteen bytes at a time on x86-64 and AArch64 through
-# zmark-simd, the one crate whose vector code needs `unsafe`. Off by
-# default: the safe search stays the default and the WebAssembly path
-# (decision 0087).
+# Searches text sixteen bytes at a time on x86-64, AArch64, and `wasm32`
+# with `simd128` through `zmark-simd`, the one crate whose vector code
+# needs `unsafe`. Off by default: the safe search stays the default and
+# the default WebAssembly modules stay SIMD-free (decisions 0087 and 0104).
 simd = ["dep:zmark-simd"]
-# Native GFM one-call HTML fast path (decision 0099).
-# Off by default and excluded on WebAssembly so browser size budgets
-# are unaffected.
+# Native GFM one-call HTML fast path (decisions 0099 and 0104).
+# Off by default; enabled in the full WebAssembly module and opt-in
+# `html-simd` module while keeping the lean `/html` module untouched.
 native-gfm = []
 # Arena-free one-call HTML block-tape pipeline consuming 64-byte Stage-1
-# SIMD classifiers (decision 0100). Off by default and excluded on
-# WebAssembly so browser size budgets are unaffected.
+# SIMD classifiers (decisions 0100 and 0104). Off by default; enabled in
+# the opt-in `html-simd` WebAssembly module.
 stage1 = []
+# Internal size optimization for the opt-in `html-simd` WebAssembly module:
+# when combined with `stage1` on `target_family = "wasm"`, omits the
+# redundant fused-scan and arena native-GFM arms from `basic_html::Renderer`
+# and `parser::Parser` (leaving native builds and `--all-features` tests
+# unchanged).
+no-fused = []
 # Internal parser side table preserving untrimmed link-definition labels
 # for `zmark-mdast`. Enabled automatically by `zmark-mdast` so HTML-only
 # WebAssembly builds pay zero code size for mdast-only metadata.

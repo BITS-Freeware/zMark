@@ -30,8 +30,13 @@
       "types": "./html/zmark.d.ts",
       "default": "./html/zmark.js"
     },
+    "./html-simd": {
+      "types": "./html-simd/zmark.d.ts",
+      "default": "./html-simd/zmark.js"
+    },
     "./zmark_bg.wasm": "./zmark_bg.wasm",
     "./html/zmark_bg.wasm": "./html/zmark_bg.wasm",
+    "./html-simd/zmark_bg.wasm": "./html-simd/zmark_bg.wasm",
     "./package.json": "./package.json"
   },
   "files": [
@@ -43,6 +48,10 @@
     "html/zmark.d.ts",
     "html/zmark_bg.wasm",
     "html/zmark_bg.wasm.d.ts",
+    "html-simd/zmark.js",
+    "html-simd/zmark.d.ts",
+    "html-simd/zmark_bg.wasm",
+    "html-simd/zmark_bg.wasm.d.ts",
     "LICENSE-APACHE",
     "LICENSE-MIT",
     "LICENSE-UNICODE"

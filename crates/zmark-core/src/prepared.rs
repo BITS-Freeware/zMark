@@ -19,25 +19,16 @@ pub(crate) const EXTENSION_START_BITS: usize = 31;
 /// Runtime 1-byte bitmask identifying which of the five canonical GFM
 /// extensions are active without monomorphizing across the 32 subsets
 /// (decision 0099 amendment).
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(transparent)]
 pub struct GfmMask(u8);
 
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 const _: () = assert!(core::mem::size_of::<GfmMask>() == 1);
 
-#[cfg(all(
-    any(feature = "native-gfm", feature = "stage1"),
-    not(target_family = "wasm")
-))]
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
 impl GfmMask {
     /// Plain CommonMark (0 GFM extensions).
     pub const NONE: Self = Self(0);
@@ -156,10 +147,7 @@ pub(crate) struct Prepared {
     /// canonical GFM extensions with no mutated extension options, or `None`
     /// otherwise. Callers still check `!uses_reference_code_span_memo()` at
     /// call time, and non-`stage1` `render_native_gfm` requires `Some(ALL)`.
-    #[cfg(all(
-        any(feature = "native-gfm", feature = "stage1"),
-        not(target_family = "wasm")
-    ))]
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     pub(crate) gfm_mask: Option<GfmMask>,
 }
 
@@ -178,10 +166,7 @@ pub(crate) static PLAIN: Prepared = Prepared {
     scan: Some(TreeBytes::NONE),
     linkers: Vec::new(),
     scans_every_leaf: true,
-    #[cfg(all(
-        any(feature = "native-gfm", feature = "stage1"),
-        not(target_family = "wasm")
-    ))]
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     gfm_mask: Some(GfmMask::NONE),
 };
 
@@ -223,17 +208,13 @@ impl Prepared {
         };
         let scans_every_leaf = scan.as_ref().is_some_and(TreeBytes::is_empty)
             && inline_kinds.iter().all(|kind| kind_scans(&kinds, kind));
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+        #[cfg(feature = "native-gfm")]
         let gfm_mask = if options.has_no_extension_options() {
             crate::native_gfm::canonical_gfm_mask(extensions)
         } else {
             None
         };
-        #[cfg(all(
-            feature = "stage1",
-            not(feature = "native-gfm"),
-            not(target_family = "wasm")
-        ))]
+        #[cfg(all(feature = "stage1", not(feature = "native-gfm")))]
         let gfm_mask =
             (extensions.is_empty() && options.has_no_extension_options()).then_some(GfmMask::NONE);
         Prepared {
@@ -254,10 +235,7 @@ impl Prepared {
             scan,
             linkers,
             scans_every_leaf,
-            #[cfg(all(
-                any(feature = "native-gfm", feature = "stage1"),
-                not(target_family = "wasm")
-            ))]
+            #[cfg(any(feature = "native-gfm", feature = "stage1"))]
             gfm_mask,
         }
     }
@@ -545,7 +523,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     #[test]
     fn gfm_mask_rejects_duplicates_and_mutated_extension_options() {
         use super::{GfmMask, Prepared};

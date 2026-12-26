@@ -176,6 +176,7 @@ fn eq_exact(word: u64, byte: u8) -> u64 {
 // ---------------------------------------------------------------------------
 
 /// One table stored flat in [`TableStore`].
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTable {
     /// Start index in `TableStore::align_words` (32 cols per `u64`, 2 bits/col).
@@ -189,6 +190,7 @@ pub(crate) struct NativeTable {
 }
 
 /// One row stored flat in [`TableStore`].
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTableRow {
     /// Start index in `TableStore::cells`.
@@ -198,6 +200,7 @@ pub(crate) struct NativeTableRow {
 }
 
 /// One cell stored flat in [`TableStore`].
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTableCell {
     /// Start byte offset in `src` (if `!in_buf`) or `TableStore::buf` (if `in_buf`).
@@ -218,6 +221,7 @@ pub(crate) struct ScannedCell {
 
 /// Reusable storage for native GFM tables and tasklist item states
 /// during a one-call parse + render.
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Default)]
 pub(crate) struct TableStore {
     pub(crate) tables: Vec<NativeTable>,
@@ -245,6 +249,7 @@ pub(crate) struct TableStore {
 }
 
 /// Checked conversion of a `[start, end)` byte range into `u32` offsets.
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[inline]
 pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> {
     let start = u32::try_from(start).ok()?;
@@ -252,6 +257,7 @@ pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> 
     (start <= end).then_some((start, end))
 }
 
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 impl TableStore {
     /// Empties all vectors while keeping their heap capacities for reuse.
     pub(crate) fn clear(&mut self) {
@@ -851,7 +857,7 @@ fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
     let mut uscore2 = 0usize;
     let mut i = decode_char(data).map_or(1, |(_, len)| len);
     while i < size.saturating_sub(1) {
-        if data.get(i) == Some(&b'\\') && i < size - 2 {
+        if data.get(i) == Some(&b'\\') && i < size.saturating_sub(2) {
             i += 1;
         }
         let Some(&byte) = data.get(i) else {
@@ -917,12 +923,16 @@ fn autolink_delim(data: &[u8], mut link_end: usize, in_extension_bracket: bool) 
                 link_end -= 1;
             }
             b';' => {
-                let mut new_end = link_end - 2;
-                while new_end > 0 && data[new_end].is_ascii_alphabetic() {
-                    new_end -= 1;
-                }
-                if new_end < link_end - 2 && data[new_end] == b'&' {
-                    link_end = new_end;
+                if link_end >= 2 {
+                    let mut new_end = link_end - 2;
+                    while new_end > 0 && data[new_end].is_ascii_alphabetic() {
+                        new_end -= 1;
+                    }
+                    if new_end < link_end - 2 && data[new_end] == b'&' {
+                        link_end = new_end;
+                    } else {
+                        link_end -= 1;
+                    }
                 } else {
                     link_end -= 1;
                 }
@@ -949,7 +959,7 @@ pub(crate) fn match_www(
     if !data.starts_with(b"www.") {
         return None;
     }
-    let size = data.len() + usize::from(line_break_follows);
+    let size = data.len().saturating_add(usize::from(line_break_follows));
     let mut link_end = check_domain(data, size, false);
     if link_end == 0 {
         return None;
@@ -980,8 +990,8 @@ pub(crate) fn match_url(
         return None;
     }
     let mut link_end = 3;
-    let size = data.len() + usize::from(line_break_follows);
-    let domain_len = check_domain(&data[link_end..], size - link_end, true);
+    let size = data.len().saturating_add(usize::from(line_break_follows));
+    let domain_len = check_domain(&data[link_end..], size.saturating_sub(link_end), true);
     if domain_len == 0 {
         return None;
     }
@@ -1843,7 +1853,7 @@ impl Extension for CanonicalAutolink {
                 if !data.starts_with(b"www.") {
                     return;
                 }
-                let size = data.len() + usize::from(line_break);
+                let size = data.len().saturating_add(usize::from(line_break));
                 let mut link_end = check_domain(data, size, false);
                 if link_end == 0 {
                     return;
@@ -1873,8 +1883,9 @@ impl Extension for CanonicalAutolink {
                     return;
                 }
                 let mut link_end = 3;
-                let size = data.len() + usize::from(line_break);
-                let domain_len = check_domain(&data[link_end..], size - link_end, true);
+                let size = data.len().saturating_add(usize::from(line_break));
+                let domain_len =
+                    check_domain(&data[link_end..], size.saturating_sub(link_end), true);
                 if domain_len == 0 {
                     return;
                 }
@@ -2209,7 +2220,11 @@ impl CanonicalTables {
                 columns: delim_cells.len(),
                 aligns: aligns.clone(),
                 padded: 0,
-                bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
+                bytes: text[pre_len..]
+                    .trim_end_matches(['\n', '\r'])
+                    .len()
+                    .saturating_add(line.len())
+                    .saturating_add(2),
                 scanned: None,
                 cells: Vec::new(),
             }),
@@ -2260,8 +2275,10 @@ impl CanonicalTables {
         let mut cells = std::mem::take(&mut state.cells);
         let aligns = std::mem::take(&mut state.aligns);
         let columns = aligns.len();
-        state.padded += columns.saturating_sub(cells.len());
-        state.bytes += line_len + 1;
+        state.padded = state
+            .padded
+            .saturating_add(columns.saturating_sub(cells.len()));
+        state.bytes = state.bytes.saturating_add(line_len).saturating_add(1);
         let source_line = ctx.source_line();
         let copied;
         let row_text: &str = match source_line {
@@ -2524,5 +2541,16 @@ mod tests {
         assert!(store.buf.is_empty());
         store.clear();
         assert!(!store.overflow);
+    }
+
+    #[test]
+    fn autolink_delim_and_domain_handle_short_and_boundary_inputs() {
+        assert_eq!(autolink_delim(b";", 1, false), 0);
+        assert_eq!(autolink_delim(b"&a;", 3, false), 0);
+        assert_eq!(autolink_delim(b"x;", 2, false), 1);
+        assert_eq!(check_domain(b"\\", 1, true), 1);
+        assert_eq!(check_domain(b"a\\", 2, true), 1);
+        assert_eq!(match_www(None, b"www.example.com", true), Some(15));
+        assert_eq!(match_url(b"https", b"://example.com", true), Some((5, 14)));
     }
 }
