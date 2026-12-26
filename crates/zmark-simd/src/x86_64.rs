@@ -4,71 +4,68 @@
 //!
 //! Runtime ISA selection uses private per-function `OnceLock<unsafe fn(...)>`
 //! slots resolved once via `std::is_x86_feature_detected!`:
-//! - **AVX2** (`32 B` / `64 B` stride, duplicated 128-bit nibble tables,
-//!   VEX-encoded 128-bit tails; no AVX-512),
-//! - **SSSE3** (`16 B` stride with `pshufb` nibble tables),
+//! - **AVX2** (`32 B` / `64 B` stride, unified 8-bit `vpshufb` LUT,
+//!   carry-safe `vperm2i128` + `vpalignr` lookahead, VEX-encoded 128-bit
+//!   tails; no AVX-512),
+//! - **SSSE3** (`16 B` stride with unified 8-bit `pshufb` LUT and
+//!   `palignr` lookahead),
 //! - **SSE2** (`16 B` fixed-class comparisons and movemasks, scalar
 //!   fallback for arbitrary `ByteSet`).
 //!
-//! Every loop and its helpers stay inside matching `#[target_feature]`
-//! boundaries with hoisted tables and zero indirect calls or SSE/AVX
-//! transitions inside hot loops.
+//! All inner loops use bounds-free pointer arithmetic and zero-`memcpy`
+//! overlapping tails.
 
 use core::arch::x86_64::{
-    __m128i, __m256i, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128, _mm_movemask_epi8,
-    _mm_or_si128, _mm_set1_epi8, _mm_setzero_si128, _mm_shuffle_epi8, _mm_srli_epi16,
-    _mm256_and_si256, _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
-    _mm256_set_m128i, _mm256_set1_epi8, _mm256_setzero_si256, _mm256_shuffle_epi8,
-    _mm256_srli_epi16,
+    __m128i, __m256i, _mm_alignr_epi8, _mm_and_si128, _mm_cmpeq_epi8, _mm_loadu_si128,
+    _mm_movemask_epi8, _mm_or_si128, _mm_set1_epi8, _mm_setzero_si128, _mm_shuffle_epi8,
+    _mm_slli_si128, _mm_srli_epi16, _mm_srli_si128, _mm256_alignr_epi8, _mm256_and_si256,
+    _mm256_cmpeq_epi8, _mm256_loadu_si256, _mm256_movemask_epi8, _mm256_or_si256,
+    _mm256_permute2x128_si256, _mm256_set_m128i, _mm256_set1_epi8, _mm256_setzero_si256,
+    _mm256_shuffle_epi8, _mm256_slli_epi16, _mm256_srli_epi16,
 };
+#[cfg(feature = "alloc")]
+use core::arch::x86_64::{_mm_storeu_si128, _mm256_storeu_si256};
 use std::sync::OnceLock;
 
 use crate::{
-    CM_INLINE_STOP_SET, CM_LINE_STOP_SET, Stage1Block, find_table_cell_end_scalar,
-    find_table_pipe_scalar, scalar,
+    CM_LINE_STOP_SET, UNIFIED_HI, UNIFIED_LO, UNIFIED_MASK_HTML, UNIFIED_MASK_STOP,
+    find_table_cell_end_scalar, find_table_pipe_scalar, scalar, swar,
 };
 
 // =========================================================================
-// Low-level vector load helpers
+// Low-level pointer load & shift helpers
 // =========================================================================
 
-/// Sixteen bytes of `bytes` from `at`, as a 128-bit vector (SSE2).
+/// # Safety
+///
+/// `ptr` must point to at least 16 readable bytes.
 #[inline(always)]
-fn load128(bytes: &[u8], at: usize) -> __m128i {
-    let window = &bytes[at..at + 16];
-    // SAFETY: `window` is sixteen readable bytes, and an unaligned load
-    // reads exactly those. SSE2 is part of every x86-64 processor.
-    unsafe { _mm_loadu_si128(window.as_ptr().cast()) }
+unsafe fn load128_ptr(ptr: *const u8) -> __m128i {
+    // SAFETY: caller guarantees 16 readable bytes; SSE2 is baseline on x86-64.
+    unsafe { _mm_loadu_si128(ptr.cast()) }
 }
 
-/// Sixteen bytes of `bytes` from `at`, VEX-encoded inside AVX2 functions.
-///
 /// # Safety
 ///
-/// The processor must support AVX2.
+/// `ptr` must point to at least 16 readable bytes and the CPU must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load128_avx2(bytes: &[u8], at: usize) -> __m128i {
-    let window = &bytes[at..at + 16];
-    // SAFETY: `window` is sixteen readable bytes and caller promises AVX2.
-    unsafe { _mm_loadu_si128(window.as_ptr().cast()) }
+unsafe fn load128_ptr_avx2(ptr: *const u8) -> __m128i {
+    // SAFETY: caller guarantees 16 readable bytes and AVX2.
+    unsafe { _mm_loadu_si128(ptr.cast()) }
 }
 
-/// Thirty-two bytes of `bytes` from `at`, as a 256-bit vector (AVX2).
-///
 /// # Safety
 ///
-/// The processor must support AVX2.
+/// `ptr` must point to at least 32 readable bytes and the CPU must support AVX2.
 #[inline]
 #[target_feature(enable = "avx2")]
-unsafe fn load256(bytes: &[u8], at: usize) -> __m256i {
-    let window = &bytes[at..at + 32];
-    // SAFETY: `window` is thirty-two readable bytes and caller promises AVX2.
-    unsafe { _mm256_loadu_si256(window.as_ptr().cast()) }
+unsafe fn load256_ptr(ptr: *const u8) -> __m256i {
+    // SAFETY: caller guarantees 32 readable bytes and AVX2.
+    unsafe { _mm256_loadu_si256(ptr.cast()) }
 }
 
-/// Duplicates a 16-byte nibble table into both 128-bit lanes of a
-/// 256-bit AVX2 vector without requiring 16-byte alignment on `table`.
+/// Duplicates a 16-byte nibble table into both 128-bit lanes of a 256-bit vector.
 ///
 /// # Safety
 ///
@@ -77,22 +74,58 @@ unsafe fn load256(bytes: &[u8], at: usize) -> __m256i {
 #[target_feature(enable = "avx2")]
 unsafe fn broadcast_table_avx2(table: &[u8; 16]) -> __m256i {
     #[allow(unused_unsafe)]
-    // SAFETY: `table` is 16 readable bytes (unaligned load) and caller
-    // promises AVX2.
+    // SAFETY: `table` is 16 readable bytes and caller promises AVX2.
     unsafe {
         let half = _mm_loadu_si128(table.as_ptr().cast());
         _mm256_set_m128i(half, half)
     }
 }
 
+/// Shifts 16-byte `v` left by 1 byte, pulling byte 0 of `next` into lane 15 (SSE2).
+#[inline(always)]
+fn shift_left_1_sse2(v: __m128i, next: __m128i) -> __m128i {
+    // SAFETY: SSE2 is baseline on x86-64.
+    unsafe { _mm_or_si128(_mm_srli_si128::<1>(v), _mm_slli_si128::<15>(next)) }
+}
+
+/// Shifts 16-byte `v` left by 1 byte, pulling byte 0 of `next` into lane 15 (SSSE3).
+///
+/// # Safety
+///
+/// The processor must support SSSE3.
+#[inline]
+#[target_feature(enable = "ssse3")]
+unsafe fn shift_left_1_ssse3(v: __m128i, next: __m128i) -> __m128i {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises SSSE3.
+    unsafe {
+        _mm_alignr_epi8::<1>(next, v)
+    }
+}
+
+/// Shifts 32-byte `v` left by 1 byte, pulling byte 0 of `next` into lane 31 (AVX2).
+///
+/// # Safety
+///
+/// The processor must support AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn shift_left_1_avx2(v: __m256i, next: __m256i) -> __m256i {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    unsafe {
+        let cross = _mm256_permute2x128_si256::<0x21>(v, next);
+        _mm256_alignr_epi8::<1>(cross, v)
+    }
+}
+
 // =========================================================================
-// SSE2 / SSSE3 / AVX2 classification primitives
+// Classification primitives
 // =========================================================================
 
-/// One bit per lane of `v` for `\n`, `\r`, or `\0` (SSE2, bits `0..16`).
 #[inline(always)]
 fn line_end_bits_128(v: __m128i, nl: __m128i, cr: __m128i, zero: __m128i) -> u64 {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let lanes = unsafe {
         let m = _mm_or_si128(
             _mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, cr)),
@@ -103,11 +136,21 @@ fn line_end_bits_128(v: __m128i, nl: __m128i, cr: __m128i, zero: __m128i) -> u64
     u64::from(lanes as u16)
 }
 
-/// One bit per lane of `v` for `\n`, `\r`, or `\0` (AVX2, bits `0..32`).
-///
-/// # Safety
-///
-/// The processor must support AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn line_end_bits_128_avx2(v: __m128i, nl: __m128i, cr: __m128i, zero: __m128i) -> u64 {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2 (VEX-encoded 128-bit ops).
+    let lanes = unsafe {
+        let m = _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, cr)),
+            _mm_cmpeq_epi8(v, zero),
+        );
+        _mm_movemask_epi8(m)
+    };
+    u64::from(lanes as u16)
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn line_end_bits_256(v: __m256i, nl: __m256i, cr: __m256i, zero: __m256i) -> u64 {
@@ -123,7 +166,6 @@ unsafe fn line_end_bits_256(v: __m256i, nl: __m256i, cr: __m256i, zero: __m256i)
     u64::from(lanes as u32)
 }
 
-/// One bit per lane of `v` for `&`, `<`, `>`, or `"` (SSE2, bits `0..16`).
 #[inline(always)]
 fn html_special_bits_128(
     v: __m128i,
@@ -132,7 +174,7 @@ fn html_special_bits_128(
     mask_ang: __m128i,
     cmp_ang: __m128i,
 ) -> u64 {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let lanes = unsafe {
         let quote_or_amp = _mm_cmpeq_epi8(_mm_and_si128(v, mask_qamp), cmp_qamp);
         let angle = _mm_cmpeq_epi8(_mm_and_si128(v, mask_ang), cmp_ang);
@@ -141,11 +183,25 @@ fn html_special_bits_128(
     u64::from(lanes as u16)
 }
 
-/// One bit per lane of `v` for `&`, `<`, `>`, or `"` (AVX2, bits `0..32`).
-///
-/// # Safety
-///
-/// The processor must support AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn html_special_bits_128_avx2(
+    v: __m128i,
+    mask_qamp: __m128i,
+    cmp_qamp: __m128i,
+    mask_ang: __m128i,
+    cmp_ang: __m128i,
+) -> u64 {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    let lanes = unsafe {
+        let quote_or_amp = _mm_cmpeq_epi8(_mm_and_si128(v, mask_qamp), cmp_qamp);
+        let angle = _mm_cmpeq_epi8(_mm_and_si128(v, mask_ang), cmp_ang);
+        _mm_movemask_epi8(_mm_or_si128(quote_or_amp, angle))
+    };
+    u64::from(lanes as u16)
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn html_special_bits_256(
@@ -165,11 +221,6 @@ unsafe fn html_special_bits_256(
     u64::from(lanes as u32)
 }
 
-/// One bit per lane of `v` in the nibble-table set (SSSE3, bits `0..16`).
-///
-/// # Safety
-///
-/// The processor must support SSSE3.
 #[inline]
 #[target_feature(enable = "ssse3")]
 unsafe fn set_bits_128(
@@ -180,7 +231,7 @@ unsafe fn set_bits_128(
     zero: __m128i,
 ) -> u64 {
     #[allow(unused_unsafe)]
-    // SAFETY: caller promises SSSE3, and SSE2 is baseline on x86-64.
+    // SAFETY: caller promises SSSE3.
     let lanes = unsafe {
         let lo = _mm_and_si128(v, nibble);
         let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), nibble);
@@ -192,13 +243,28 @@ unsafe fn set_bits_128(
     u64::from(lanes)
 }
 
-/// One bit per lane of `v` in the nibble-table set (AVX2, bits `0..32`).
-/// Both low and shifted high nibbles are masked with `0x0F` before
-/// lane-local `vpshufb`.
-///
-/// # Safety
-///
-/// The processor must support AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+unsafe fn set_bits_128_avx2(
+    v: __m128i,
+    low: __m128i,
+    high: __m128i,
+    nibble: __m128i,
+    zero: __m128i,
+) -> u64 {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2 (which includes SSSE3, VEX-encoded).
+    let lanes = unsafe {
+        let lo = _mm_and_si128(v, nibble);
+        let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), nibble);
+        let by_low = _mm_shuffle_epi8(low, lo);
+        let by_high = _mm_shuffle_epi8(high, hi);
+        let miss = _mm_cmpeq_epi8(_mm_and_si128(by_low, by_high), zero);
+        !(_mm_movemask_epi8(miss) as u16)
+    };
+    u64::from(lanes)
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 unsafe fn set_bits_256(
@@ -221,11 +287,104 @@ unsafe fn set_bits_256(
     u64::from(lanes)
 }
 
-/// Fixed-class SSE2 CommonMark `inline_stop` bits (`\n`, `\r`, `!`,
-/// `&`, `*`, `<`, `[`, `\`, `]`, `_`, `` ` ``).
+/// Unified 8-bit `pshufb` LUT returning `(line_end, inline_stop, html_special)`
+/// over 16 bytes (SSSE3).
+#[inline]
+#[target_feature(enable = "ssse3")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn unified_3_masks_128(
+    v: __m128i,
+    u_lo: __m128i,
+    u_hi: __m128i,
+    nibble: __m128i,
+    zero: __m128i,
+    mask_stop: __m128i,
+    mask_html: __m128i,
+) -> (u64, u64, u64) {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises SSSE3.
+    unsafe {
+        let lo = _mm_and_si128(v, nibble);
+        let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), nibble);
+        let cls = _mm_and_si128(_mm_shuffle_epi8(u_lo, lo), _mm_shuffle_epi8(u_hi, hi));
+        let l = u64::from(_mm_movemask_epi8(cls) as u16);
+        let s = u64::from(
+            !(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(cls, mask_stop), zero)) as u16),
+        );
+        let h = u64::from(
+            !(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(cls, mask_html), zero)) as u16),
+        );
+        (l, s, h)
+    }
+}
+
+/// Unified 8-bit `vpshufb` LUT returning `(line_end, inline_stop, html_special)`
+/// over 16 bytes (VEX-encoded inside AVX2).
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn unified_3_masks_128_avx2(
+    v: __m128i,
+    u_lo: __m128i,
+    u_hi: __m128i,
+    nibble: __m128i,
+    zero: __m128i,
+    mask_stop: __m128i,
+    mask_html: __m128i,
+) -> (u64, u64, u64) {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    unsafe {
+        let lo = _mm_and_si128(v, nibble);
+        let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), nibble);
+        let cls = _mm_and_si128(_mm_shuffle_epi8(u_lo, lo), _mm_shuffle_epi8(u_hi, hi));
+        let l = u64::from(_mm_movemask_epi8(cls) as u16);
+        let s = u64::from(
+            !(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(cls, mask_stop), zero)) as u16),
+        );
+        let h = u64::from(
+            !(_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_and_si128(cls, mask_html), zero)) as u16),
+        );
+        (l, s, h)
+    }
+}
+
+/// Unified 8-bit `vpshufb` LUT returning `(line_end, inline_stop, html_special)`
+/// over 32 bytes (AVX2). Extracts `line_end` from bit 7 directly and
+/// `html_special` from bits 6 and 5 via `vpsllw $1 | vpsllw $2` so only
+/// 5 YMM constants (`u_lo, u_hi, nibble, zero, mask_stop`) are needed,
+/// keeping all 10 AVX2 GFM constants resident with zero reloads.
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn unified_3_masks_256(
+    v: __m256i,
+    u_lo: __m256i,
+    u_hi: __m256i,
+    nibble: __m256i,
+    zero: __m256i,
+    mask_stop: __m256i,
+) -> (u64, u64, u64) {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    unsafe {
+        let lo = _mm256_and_si256(v, nibble);
+        let hi = _mm256_and_si256(_mm256_srli_epi16::<4>(v), nibble);
+        let cls = _mm256_and_si256(_mm256_shuffle_epi8(u_lo, lo), _mm256_shuffle_epi8(u_hi, hi));
+        let l = u64::from(_mm256_movemask_epi8(cls) as u32);
+        let s = u64::from(
+            !(_mm256_movemask_epi8(_mm256_cmpeq_epi8(_mm256_and_si256(cls, mask_stop), zero))
+                as u32),
+        );
+        let h_bits = _mm256_or_si256(_mm256_slli_epi16::<1>(cls), _mm256_slli_epi16::<2>(cls));
+        let h = u64::from(_mm256_movemask_epi8(h_bits) as u32);
+        (l, s, h)
+    }
+}
+
 #[inline(always)]
 fn inline_stop_bits_sse2(v: __m128i) -> u64 {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let lanes = unsafe {
         let m0 = _mm_or_si128(
             _mm_cmpeq_epi8(v, _mm_set1_epi8(b'\n' as i8)),
@@ -240,12 +399,10 @@ fn inline_stop_bits_sse2(v: __m128i) -> u64 {
             _mm_cmpeq_epi8(v, _mm_set1_epi8(b'<' as i8)),
         );
         let m3 = _mm_or_si128(
-            // `[` (0x5B) and `_` (0x5F) differ only in bit 2 (0x04).
             _mm_cmpeq_epi8(
                 _mm_and_si128(v, _mm_set1_epi8(!0x04u8 as i8)),
                 _mm_set1_epi8(b'[' as i8),
             ),
-            // `\` (0x5C) and `]` (0x5D) differ only in bit 0 (0x01).
             _mm_cmpeq_epi8(
                 _mm_and_si128(v, _mm_set1_epi8(!0x01u8 as i8)),
                 _mm_set1_epi8(b'\\' as i8),
@@ -258,11 +415,9 @@ fn inline_stop_bits_sse2(v: __m128i) -> u64 {
     u64::from(lanes as u16)
 }
 
-/// Fixed-class SSE2 union of CommonMark `inline_stop` and `html_special`
-/// (`\n`, `\r`, `!`, `"`, `&`, `*`, `<`, `>`, `[`, `\`, `]`, `_`, `` ` ``).
 #[inline(always)]
 fn line_stop_bits_sse2(v: __m128i) -> u64 {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let lanes = unsafe {
         let m0 = _mm_or_si128(
             _mm_cmpeq_epi8(v, _mm_set1_epi8(b'\n' as i8)),
@@ -273,24 +428,20 @@ fn line_stop_bits_sse2(v: __m128i) -> u64 {
             _mm_cmpeq_epi8(v, _mm_set1_epi8(b'*' as i8)),
         );
         let m2 = _mm_or_si128(
-            // `"` (0x22) and `&` (0x26) differ only in bit 2 (0x04).
             _mm_cmpeq_epi8(
                 _mm_and_si128(v, _mm_set1_epi8(!0x04u8 as i8)),
                 _mm_set1_epi8(b'"' as i8),
             ),
-            // `<` (0x3C) and `>` (0x3E) differ only in bit 1 (0x02).
             _mm_cmpeq_epi8(
                 _mm_and_si128(v, _mm_set1_epi8(!0x02u8 as i8)),
                 _mm_set1_epi8(b'<' as i8),
             ),
         );
         let m3 = _mm_or_si128(
-            // `[` (0x5B) and `_` (0x5F) differ only in bit 2 (0x04).
             _mm_cmpeq_epi8(
                 _mm_and_si128(v, _mm_set1_epi8(!0x04u8 as i8)),
                 _mm_set1_epi8(b'[' as i8),
             ),
-            // `\` (0x5C) and `]` (0x5D) differ only in bit 0 (0x01).
             _mm_cmpeq_epi8(
                 _mm_and_si128(v, _mm_set1_epi8(!0x01u8 as i8)),
                 _mm_set1_epi8(b'\\' as i8),
@@ -303,7 +454,6 @@ fn line_stop_bits_sse2(v: __m128i) -> u64 {
     u64::from(lanes as u16)
 }
 
-/// GFM extra bits (`@`, `~`, `ww`, `:/`) for 16 bytes (SSE2/SSSE3).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn gfm_extra_bits_128(
@@ -315,7 +465,7 @@ fn gfm_extra_bits_128(
     ch_colon: __m128i,
     ch_slash: __m128i,
 ) -> u64 {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let lanes = unsafe {
         let at_or_tilde = _mm_or_si128(_mm_cmpeq_epi8(v, ch_at), _mm_cmpeq_epi8(v, ch_tilde));
         let ww = _mm_and_si128(_mm_cmpeq_epi8(v, ch_w), _mm_cmpeq_epi8(v_next, ch_w));
@@ -328,11 +478,32 @@ fn gfm_extra_bits_128(
     u64::from(lanes as u16)
 }
 
-/// GFM extra bits (`@`, `~`, `ww`, `:/`) for 32 bytes (AVX2).
-///
-/// # Safety
-///
-/// The processor must support AVX2.
+#[inline]
+#[target_feature(enable = "avx2")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn gfm_extra_bits_128_avx2(
+    v: __m128i,
+    v_next: __m128i,
+    ch_at: __m128i,
+    ch_tilde: __m128i,
+    ch_w: __m128i,
+    ch_colon: __m128i,
+    ch_slash: __m128i,
+) -> u64 {
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    let lanes = unsafe {
+        let at_or_tilde = _mm_or_si128(_mm_cmpeq_epi8(v, ch_at), _mm_cmpeq_epi8(v, ch_tilde));
+        let ww = _mm_and_si128(_mm_cmpeq_epi8(v, ch_w), _mm_cmpeq_epi8(v_next, ch_w));
+        let cs = _mm_and_si128(
+            _mm_cmpeq_epi8(v, ch_colon),
+            _mm_cmpeq_epi8(v_next, ch_slash),
+        );
+        _mm_movemask_epi8(_mm_or_si128(at_or_tilde, _mm_or_si128(ww, cs)))
+    };
+    u64::from(lanes as u16)
+}
+
 #[inline]
 #[target_feature(enable = "avx2")]
 #[allow(clippy::too_many_arguments)]
@@ -375,13 +546,12 @@ pub(crate) fn find_line_end(bytes: &[u8], from: usize) -> usize {
             find_line_end_sse2
         }
     });
-    // SAFETY: `func` was chosen by checking CPU features above, and
-    // `bytes.len() >= 16` is checked by `crate::find_line_end`.
+    // SAFETY: `func` was chosen via CPU feature detection; `bytes.len() >= 16`.
     unsafe { func(bytes, from) }
 }
 
 unsafe fn find_line_end_sse2(bytes: &[u8], from: usize) -> usize {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (nl, cr, zero) = unsafe {
         (
             _mm_set1_epi8(b'\n' as i8),
@@ -389,7 +559,10 @@ unsafe fn find_line_end_sse2(bytes: &[u8], from: usize) -> usize {
             _mm_setzero_si128(),
         )
     };
-    crate::search!(bytes, from, 0, v => line_end_bits_128(load128(bytes, v), nl, cr, zero))
+    crate::search_ptr!(bytes, from, 0, ptr => {
+        // SAFETY: `search_ptr!` guarantees 16 readable bytes at `ptr`.
+        line_end_bits_128(unsafe { load128_ptr(ptr) }, nl, cr, zero)
+    })
 }
 
 #[target_feature(enable = "avx2")]
@@ -398,9 +571,10 @@ unsafe fn find_line_end_avx2(bytes: &[u8], from: usize) -> usize {
     if from >= len {
         return len;
     }
+    let src_base = bytes.as_ptr();
     if len < 32 {
         #[allow(unused_unsafe)]
-        // SAFETY: caller promises AVX2; 128-bit intrinsics here are VEX-encoded.
+        // SAFETY: caller promises AVX2.
         let (nl, cr, zero) = unsafe {
             (
                 _mm_set1_epi8(b'\n' as i8),
@@ -410,18 +584,9 @@ unsafe fn find_line_end_avx2(bytes: &[u8], from: usize) -> usize {
         };
         let mut at = from;
         if len - at >= 16 {
-            #[allow(unused_unsafe)]
             // SAFETY: `at + 16 <= len` and caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, at) };
-            #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2 (VEX-encoded 128-bit ops).
-            let hits = unsafe {
-                let m = _mm_or_si128(
-                    _mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, cr)),
-                    _mm_cmpeq_epi8(v, zero),
-                );
-                u64::from(_mm_movemask_epi8(m) as u16)
-            };
+            let hits =
+                unsafe { line_end_bits_128_avx2(load128_ptr_avx2(src_base.add(at)), nl, cr, zero) };
             if hits != 0 {
                 return at + hits.trailing_zeros() as usize;
             }
@@ -429,17 +594,9 @@ unsafe fn find_line_end_avx2(bytes: &[u8], from: usize) -> usize {
         }
         if at < len {
             let tail = len - 16;
-            #[allow(unused_unsafe)]
-            // SAFETY: `len >= 16` so `tail + 16 == len`; caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, tail) };
-            #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2.
+            // SAFETY: `len >= 16` and caller promises AVX2.
             let hits = unsafe {
-                let m = _mm_or_si128(
-                    _mm_or_si128(_mm_cmpeq_epi8(v, nl), _mm_cmpeq_epi8(v, cr)),
-                    _mm_cmpeq_epi8(v, zero),
-                );
-                u64::from(_mm_movemask_epi8(m) as u16)
+                line_end_bits_128_avx2(load128_ptr_avx2(src_base.add(tail)), nl, cr, zero)
             } >> (at - tail);
             if hits != 0 {
                 return at + hits.trailing_zeros() as usize;
@@ -460,10 +617,11 @@ unsafe fn find_line_end_avx2(bytes: &[u8], from: usize) -> usize {
     let mut at = from;
     while len - at >= 64 {
         // SAFETY: `at + 64 <= len` and caller promises AVX2.
-        let m0 = unsafe { line_end_bits_256(load256(bytes, at), nl, cr, zero) };
-        // SAFETY: `at + 64 <= len` and caller promises AVX2.
-        let m1 = unsafe { line_end_bits_256(load256(bytes, at + 32), nl, cr, zero) };
-        let hits = m0 | (m1 << 32);
+        let hits = unsafe {
+            let p = src_base.add(at);
+            line_end_bits_256(load256_ptr(p), nl, cr, zero)
+                | (line_end_bits_256(load256_ptr(p.add(32)), nl, cr, zero) << 32)
+        };
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -471,7 +629,7 @@ unsafe fn find_line_end_avx2(bytes: &[u8], from: usize) -> usize {
     }
     while len - at >= 32 {
         // SAFETY: `at + 32 <= len` and caller promises AVX2.
-        let hits = unsafe { line_end_bits_256(load256(bytes, at), nl, cr, zero) };
+        let hits = unsafe { line_end_bits_256(load256_ptr(src_base.add(at)), nl, cr, zero) };
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -479,8 +637,9 @@ unsafe fn find_line_end_avx2(bytes: &[u8], from: usize) -> usize {
     }
     if at < len {
         let tail = len - 32;
-        // SAFETY: `len >= 32` so `tail + 32 == len`; caller promises AVX2.
-        let hits = unsafe { line_end_bits_256(load256(bytes, tail), nl, cr, zero) } >> (at - tail);
+        // SAFETY: `len >= 32` and caller promises AVX2.
+        let hits = unsafe { line_end_bits_256(load256_ptr(src_base.add(tail)), nl, cr, zero) }
+            >> (at - tail);
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -503,13 +662,12 @@ pub(crate) fn find_html_special(bytes: &[u8], from: usize) -> usize {
             find_html_special_sse2
         }
     });
-    // SAFETY: `func` was chosen by checking CPU features above, and
-    // `bytes.len() >= 16` is checked by `crate::find_html_special`.
+    // SAFETY: `func` was chosen via CPU feature detection; `bytes.len() >= 16`.
     unsafe { func(bytes, from) }
 }
 
 unsafe fn find_html_special_sse2(bytes: &[u8], from: usize) -> usize {
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (mask_qamp, cmp_qamp, mask_ang, cmp_ang) = unsafe {
         (
             _mm_set1_epi8(!0x04u8 as i8),
@@ -518,12 +676,10 @@ unsafe fn find_html_special_sse2(bytes: &[u8], from: usize) -> usize {
             _mm_set1_epi8(b'<' as i8),
         )
     };
-    crate::search!(
-        bytes,
-        from,
-        0,
-        v => html_special_bits_128(load128(bytes, v), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-    )
+    crate::search_ptr!(bytes, from, 0, ptr => {
+        // SAFETY: `search_ptr!` guarantees 16 readable bytes at `ptr`.
+        html_special_bits_128(unsafe { load128_ptr(ptr) }, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+    })
 }
 
 #[target_feature(enable = "avx2")]
@@ -532,9 +688,10 @@ unsafe fn find_html_special_avx2(bytes: &[u8], from: usize) -> usize {
     if from >= len {
         return len;
     }
+    let src_base = bytes.as_ptr();
     if len < 32 {
         #[allow(unused_unsafe)]
-        // SAFETY: caller promises AVX2 (VEX-encoded 128-bit ops).
+        // SAFETY: caller promises AVX2.
         let (mask_qamp, cmp_qamp, mask_ang, cmp_ang) = unsafe {
             (
                 _mm_set1_epi8(!0x04u8 as i8),
@@ -545,15 +702,15 @@ unsafe fn find_html_special_avx2(bytes: &[u8], from: usize) -> usize {
         };
         let mut at = from;
         if len - at >= 16 {
-            #[allow(unused_unsafe)]
             // SAFETY: `at + 16 <= len` and caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, at) };
-            #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2.
             let hits = unsafe {
-                let qa = _mm_cmpeq_epi8(_mm_and_si128(v, mask_qamp), cmp_qamp);
-                let ang = _mm_cmpeq_epi8(_mm_and_si128(v, mask_ang), cmp_ang);
-                u64::from(_mm_movemask_epi8(_mm_or_si128(qa, ang)) as u16)
+                html_special_bits_128_avx2(
+                    load128_ptr_avx2(src_base.add(at)),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                )
             };
             if hits != 0 {
                 return at + hits.trailing_zeros() as usize;
@@ -562,15 +719,15 @@ unsafe fn find_html_special_avx2(bytes: &[u8], from: usize) -> usize {
         }
         if at < len {
             let tail = len - 16;
-            #[allow(unused_unsafe)]
-            // SAFETY: `len >= 16` so `tail + 16 == len`; caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, tail) };
-            #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2.
+            // SAFETY: `len >= 16` and caller promises AVX2.
             let hits = unsafe {
-                let qa = _mm_cmpeq_epi8(_mm_and_si128(v, mask_qamp), cmp_qamp);
-                let ang = _mm_cmpeq_epi8(_mm_and_si128(v, mask_ang), cmp_ang);
-                u64::from(_mm_movemask_epi8(_mm_or_si128(qa, ang)) as u16)
+                html_special_bits_128_avx2(
+                    load128_ptr_avx2(src_base.add(tail)),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                )
             } >> (at - tail);
             if hits != 0 {
                 return at + hits.trailing_zeros() as usize;
@@ -592,20 +749,17 @@ unsafe fn find_html_special_avx2(bytes: &[u8], from: usize) -> usize {
     let mut at = from;
     while len - at >= 64 {
         // SAFETY: `at + 64 <= len` and caller promises AVX2.
-        let m0 = unsafe {
-            html_special_bits_256(load256(bytes, at), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+        let hits = unsafe {
+            let p = src_base.add(at);
+            html_special_bits_256(load256_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                | (html_special_bits_256(
+                    load256_ptr(p.add(32)),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                ) << 32)
         };
-        // SAFETY: `at + 64 <= len` and caller promises AVX2.
-        let m1 = unsafe {
-            html_special_bits_256(
-                load256(bytes, at + 32),
-                mask_qamp,
-                cmp_qamp,
-                mask_ang,
-                cmp_ang,
-            )
-        };
-        let hits = m0 | (m1 << 32);
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -614,7 +768,13 @@ unsafe fn find_html_special_avx2(bytes: &[u8], from: usize) -> usize {
     while len - at >= 32 {
         // SAFETY: `at + 32 <= len` and caller promises AVX2.
         let hits = unsafe {
-            html_special_bits_256(load256(bytes, at), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+            html_special_bits_256(
+                load256_ptr(src_base.add(at)),
+                mask_qamp,
+                cmp_qamp,
+                mask_ang,
+                cmp_ang,
+            )
         };
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
@@ -623,9 +783,15 @@ unsafe fn find_html_special_avx2(bytes: &[u8], from: usize) -> usize {
     }
     if at < len {
         let tail = len - 32;
-        // SAFETY: `len >= 32` so `tail + 32 == len`; caller promises AVX2.
+        // SAFETY: `len >= 32` and caller promises AVX2.
         let hits = unsafe {
-            html_special_bits_256(load256(bytes, tail), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+            html_special_bits_256(
+                load256_ptr(src_base.add(tail)),
+                mask_qamp,
+                cmp_qamp,
+                mask_ang,
+                cmp_ang,
+            )
         } >> (at - tail);
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
@@ -659,8 +825,7 @@ pub(crate) fn find_in_set(
             find_in_set_scalar
         }
     });
-    // SAFETY: `func` was selected via runtime CPU feature detection and
-    // `bytes.len() >= 16` is checked by `ByteSet::find`.
+    // SAFETY: `func` was chosen via CPU feature detection; `bytes.len() >= 16`.
     unsafe { func(low, high, table, bytes, from) }
 }
 
@@ -682,19 +847,19 @@ unsafe fn find_in_set_ssse3(
     bytes: &[u8],
     from: usize,
 ) -> usize {
-    let (low, high) = (load128(low, 0), load128(high, 0));
-    #[allow(unused_unsafe)]
-    // SAFETY: SSE2 is part of every x86-64 processor.
-    let (nibble, zero) = unsafe { (_mm_set1_epi8(0x0F), _mm_setzero_si128()) };
-    crate::search!(
-        bytes,
-        from,
-        0,
-        v => {
-            // SAFETY: caller promises SSSE3.
-            unsafe { set_bits_128(load128(bytes, v), low, high, nibble, zero) }
-        }
-    )
+    // SAFETY: `low` and `high` are 16 readable bytes; SSE2 is baseline.
+    let (low_v, high_v, nibble, zero) = unsafe {
+        (
+            load128_ptr(low.as_ptr()),
+            load128_ptr(high.as_ptr()),
+            _mm_set1_epi8(0x0F),
+            _mm_setzero_si128(),
+        )
+    };
+    crate::search_ptr!(bytes, from, 0, ptr => {
+        // SAFETY: `search_ptr!` guarantees 16 readable bytes; caller promises SSSE3.
+        unsafe { set_bits_128(load128_ptr(ptr), low_v, high_v, nibble, zero) }
+    })
 }
 
 #[target_feature(enable = "avx2")]
@@ -709,27 +874,29 @@ unsafe fn find_in_set_avx2(
     if from >= len {
         return len;
     }
+    let src_base = bytes.as_ptr();
     if len < 32 {
-        // SAFETY: `low` and `high` are 16 bytes; caller promises AVX2
-        // (which includes SSSE3, VEX-encoded).
-        let (low128, high128) = unsafe { (load128_avx2(low, 0), load128_avx2(high, 0)) };
         #[allow(unused_unsafe)]
-        // SAFETY: caller promises AVX2.
-        let (nibble, zero) = unsafe { (_mm_set1_epi8(0x0F), _mm_setzero_si128()) };
+        // SAFETY: `low`/`high` are 16 bytes; caller promises AVX2.
+        let (low128, high128, nibble, zero) = unsafe {
+            (
+                load128_ptr_avx2(low.as_ptr()),
+                load128_ptr_avx2(high.as_ptr()),
+                _mm_set1_epi8(0x0F),
+                _mm_setzero_si128(),
+            )
+        };
         let mut at = from;
         if len - at >= 16 {
             // SAFETY: `at + 16 <= len` and caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, at) };
-            #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2 (VEX-encoded `vpshufb`).
             let hits = unsafe {
-                let lo = _mm_and_si128(v, nibble);
-                let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), nibble);
-                let miss = _mm_cmpeq_epi8(
-                    _mm_and_si128(_mm_shuffle_epi8(low128, lo), _mm_shuffle_epi8(high128, hi)),
+                set_bits_128_avx2(
+                    load128_ptr_avx2(src_base.add(at)),
+                    low128,
+                    high128,
+                    nibble,
                     zero,
-                );
-                u64::from(!(_mm_movemask_epi8(miss) as u16))
+                )
             };
             if hits != 0 {
                 return at + hits.trailing_zeros() as usize;
@@ -738,18 +905,15 @@ unsafe fn find_in_set_avx2(
         }
         if at < len {
             let tail = len - 16;
-            // SAFETY: `len >= 16` so `tail + 16 == len`; caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, tail) };
-            #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2.
+            // SAFETY: `len >= 16` and caller promises AVX2.
             let hits = unsafe {
-                let lo = _mm_and_si128(v, nibble);
-                let hi = _mm_and_si128(_mm_srli_epi16::<4>(v), nibble);
-                let miss = _mm_cmpeq_epi8(
-                    _mm_and_si128(_mm_shuffle_epi8(low128, lo), _mm_shuffle_epi8(high128, hi)),
+                set_bits_128_avx2(
+                    load128_ptr_avx2(src_base.add(tail)),
+                    low128,
+                    high128,
+                    nibble,
                     zero,
-                );
-                u64::from(!(_mm_movemask_epi8(miss) as u16))
+                )
             } >> (at - tail);
             if hits != 0 {
                 return at + hits.trailing_zeros() as usize;
@@ -758,19 +922,24 @@ unsafe fn find_in_set_avx2(
         return len;
     }
 
-    // SAFETY: caller promises AVX2.
-    let (low256, high256) = unsafe { (broadcast_table_avx2(low), broadcast_table_avx2(high)) };
     #[allow(unused_unsafe)]
     // SAFETY: caller promises AVX2.
-    let (nibble, zero) = unsafe { (_mm256_set1_epi8(0x0F), _mm256_setzero_si256()) };
-
+    let (low256, high256, nibble, zero) = unsafe {
+        (
+            broadcast_table_avx2(low),
+            broadcast_table_avx2(high),
+            _mm256_set1_epi8(0x0F),
+            _mm256_setzero_si256(),
+        )
+    };
     let mut at = from;
     while len - at >= 64 {
         // SAFETY: `at + 64 <= len` and caller promises AVX2.
-        let m0 = unsafe { set_bits_256(load256(bytes, at), low256, high256, nibble, zero) };
-        // SAFETY: `at + 64 <= len` and caller promises AVX2.
-        let m1 = unsafe { set_bits_256(load256(bytes, at + 32), low256, high256, nibble, zero) };
-        let hits = m0 | (m1 << 32);
+        let hits = unsafe {
+            let p = src_base.add(at);
+            set_bits_256(load256_ptr(p), low256, high256, nibble, zero)
+                | (set_bits_256(load256_ptr(p.add(32)), low256, high256, nibble, zero) << 32)
+        };
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -778,7 +947,8 @@ unsafe fn find_in_set_avx2(
     }
     while len - at >= 32 {
         // SAFETY: `at + 32 <= len` and caller promises AVX2.
-        let hits = unsafe { set_bits_256(load256(bytes, at), low256, high256, nibble, zero) };
+        let hits =
+            unsafe { set_bits_256(load256_ptr(src_base.add(at)), low256, high256, nibble, zero) };
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -786,9 +956,16 @@ unsafe fn find_in_set_avx2(
     }
     if at < len {
         let tail = len - 32;
-        // SAFETY: `len >= 32` so `tail + 32 == len`; caller promises AVX2.
-        let hits = unsafe { set_bits_256(load256(bytes, tail), low256, high256, nibble, zero) }
-            >> (at - tail);
+        // SAFETY: `len >= 32` and caller promises AVX2.
+        let hits = unsafe {
+            set_bits_256(
+                load256_ptr(src_base.add(tail)),
+                low256,
+                high256,
+                nibble,
+                zero,
+            )
+        } >> (at - tail);
         if hits != 0 {
             return at + hits.trailing_zeros() as usize;
         }
@@ -797,15 +974,23 @@ unsafe fn find_in_set_avx2(
 }
 
 // =========================================================================
-// classify_tile_64: AVX2 (2 × 32B) -> SSSE3 (4 × 16B) -> SSE2 (4 × 16B)
+// classify_tile_64 (SoA): AVX2 -> SSSE3 -> SSE2
 // =========================================================================
 
-type ClassifyTileFn = unsafe fn(&[u8], &mut [Stage1Block], bool) -> usize;
+type ClassifyTileFn =
+    unsafe fn(&[u8], &mut [u64], &mut [u64], &mut [u64], &mut [u64], bool) -> usize;
 
 static CLASSIFY_TILE_64: OnceLock<ClassifyTileFn> = OnceLock::new();
 
 #[inline]
-pub(crate) fn classify_tile_64(bytes: &[u8], out: &mut [Stage1Block], gfm: bool) -> usize {
+pub(crate) fn classify_tile_64(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
+    gfm: bool,
+) -> usize {
     let func = *CLASSIFY_TILE_64.get_or_init(|| {
         if std::is_x86_feature_detected!("avx2") {
             classify_tile_64_avx2
@@ -816,17 +1001,16 @@ pub(crate) fn classify_tile_64(bytes: &[u8], out: &mut [Stage1Block], gfm: bool)
         }
     });
     // SAFETY: `func` was chosen via runtime CPU feature detection.
-    unsafe { func(bytes, out, gfm) }
+    unsafe { func(bytes, out_line, out_stop, out_html, out_gfm, gfm) }
 }
 
-/// Helper: classifies one 64-byte slice `src[base..base+64]` (and
-/// `src[base+1..base+65]` when `gfm` is true) on SSE2.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn classify_block_sse2(
-    src: &[u8],
-    base: usize,
-    gfm: bool,
+fn classify_3_masks_sse2_64(
+    v0: __m128i,
+    v1: __m128i,
+    v2: __m128i,
+    v3: __m128i,
     nl: __m128i,
     cr: __m128i,
     zero: __m128i,
@@ -834,245 +1018,43 @@ fn classify_block_sse2(
     cmp_qamp: __m128i,
     mask_ang: __m128i,
     cmp_ang: __m128i,
-    ch_at: __m128i,
-    ch_tilde: __m128i,
-    ch_w: __m128i,
-    ch_colon: __m128i,
-    ch_slash: __m128i,
-) -> Stage1Block {
-    let v0 = load128(src, base);
-    let v1 = load128(src, base + 16);
-    let v2 = load128(src, base + 32);
-    let v3 = load128(src, base + 48);
-
-    let line_end = line_end_bits_128(v0, nl, cr, zero)
+) -> (u64, u64, u64) {
+    let l = line_end_bits_128(v0, nl, cr, zero)
         | (line_end_bits_128(v1, nl, cr, zero) << 16)
         | (line_end_bits_128(v2, nl, cr, zero) << 32)
         | (line_end_bits_128(v3, nl, cr, zero) << 48);
-
-    let inline_stop = inline_stop_bits_sse2(v0)
+    let s = inline_stop_bits_sse2(v0)
         | (inline_stop_bits_sse2(v1) << 16)
         | (inline_stop_bits_sse2(v2) << 32)
         | (inline_stop_bits_sse2(v3) << 48);
-
-    let html_special = html_special_bits_128(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+    let h = html_special_bits_128(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
         | (html_special_bits_128(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 16)
         | (html_special_bits_128(v2, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32)
         | (html_special_bits_128(v3, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 48);
-
-    let gfm_extra = if gfm {
-        let n0 = load128(src, base + 1);
-        let n1 = load128(src, base + 17);
-        let n2 = load128(src, base + 33);
-        let n3 = load128(src, base + 49);
-        gfm_extra_bits_128(v0, n0, ch_at, ch_tilde, ch_w, ch_colon, ch_slash)
-            | (gfm_extra_bits_128(v1, n1, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 16)
-            | (gfm_extra_bits_128(v2, n2, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 32)
-            | (gfm_extra_bits_128(v3, n3, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 48)
-    } else {
-        0
-    };
-
-    Stage1Block {
-        line_end,
-        inline_stop,
-        html_special,
-        gfm_extra,
-    }
+    (l, s, h)
 }
 
-unsafe fn classify_tile_64_sse2(bytes: &[u8], out: &mut [Stage1Block], gfm: bool) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
-    if blocks == 0 {
-        return 0;
-    }
-    let fast_blocks = if gfm {
-        blocks.min((bytes.len() - 1) / 64)
-    } else {
-        blocks.min(bytes.len() / 64)
-    };
-
-    // SAFETY: SSE2 is part of every x86-64 processor.
-    let (
-        nl,
-        cr,
-        zero,
-        mask_qamp,
-        cmp_qamp,
-        mask_ang,
-        cmp_ang,
-        ch_at,
-        ch_tilde,
-        ch_w,
-        ch_colon,
-        ch_slash,
-    ) = unsafe {
-        (
-            _mm_set1_epi8(b'\n' as i8),
-            _mm_set1_epi8(b'\r' as i8),
-            _mm_setzero_si128(),
-            _mm_set1_epi8(!0x04u8 as i8),
-            _mm_set1_epi8(b'"' as i8),
-            _mm_set1_epi8(!0x02u8 as i8),
-            _mm_set1_epi8(b'<' as i8),
-            _mm_set1_epi8(b'@' as i8),
-            _mm_set1_epi8(b'~' as i8),
-            _mm_set1_epi8(b'w' as i8),
-            _mm_set1_epi8(b':' as i8),
-            _mm_set1_epi8(b'/' as i8),
-        )
-    };
-
-    for (b, slot) in out.iter_mut().take(fast_blocks).enumerate() {
-        *slot = classify_block_sse2(
-            bytes,
-            b * 64,
-            gfm,
-            nl,
-            cr,
-            zero,
-            mask_qamp,
-            cmp_qamp,
-            mask_ang,
-            cmp_ang,
-            ch_at,
-            ch_tilde,
-            ch_w,
-            ch_colon,
-            ch_slash,
-        );
-    }
-
-    if fast_blocks < blocks {
-        let base = fast_blocks * 64;
-        let rem = (bytes.len() - base).min(64);
-        let mut buf = [b'a'; 65];
-        buf[..rem].copy_from_slice(&bytes[base..base + rem]);
-        if base + rem < bytes.len() {
-            buf[rem] = bytes[base + rem];
-        }
-        let mut blk = classify_block_sse2(
-            &buf, 0, gfm, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, ch_at, ch_tilde,
-            ch_w, ch_colon, ch_slash,
-        );
-        let valid = if rem == 64 {
-            u64::MAX
-        } else {
-            (1u64 << rem) - 1
-        };
-        blk.line_end &= valid;
-        blk.inline_stop &= valid;
-        blk.html_special &= valid;
-        blk.gfm_extra &= valid;
-        out[fast_blocks] = blk;
-    }
-
-    blocks
-}
-
-/// Helper: classifies one 64-byte slice on SSSE3.
-///
-/// # Safety
-///
-/// The processor must support SSSE3.
-#[inline]
-#[target_feature(enable = "ssse3")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn classify_block_ssse3(
-    src: &[u8],
-    base: usize,
+unsafe fn classify_tile_64_sse2(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
     gfm: bool,
-    nl: __m128i,
-    cr: __m128i,
-    zero: __m128i,
-    mask_qamp: __m128i,
-    cmp_qamp: __m128i,
-    mask_ang: __m128i,
-    cmp_ang: __m128i,
-    nibble: __m128i,
-    inl_lo: __m128i,
-    inl_hi: __m128i,
-    ch_at: __m128i,
-    ch_tilde: __m128i,
-    ch_w: __m128i,
-    ch_colon: __m128i,
-    ch_slash: __m128i,
-) -> Stage1Block {
-    let v0 = load128(src, base);
-    let v1 = load128(src, base + 16);
-    let v2 = load128(src, base + 32);
-    let v3 = load128(src, base + 48);
-
-    let line_end = line_end_bits_128(v0, nl, cr, zero)
-        | (line_end_bits_128(v1, nl, cr, zero) << 16)
-        | (line_end_bits_128(v2, nl, cr, zero) << 32)
-        | (line_end_bits_128(v3, nl, cr, zero) << 48);
-
-    // SAFETY: caller promises SSSE3.
-    let inline_stop = unsafe {
-        set_bits_128(v0, inl_lo, inl_hi, nibble, zero)
-            | (set_bits_128(v1, inl_lo, inl_hi, nibble, zero) << 16)
-            | (set_bits_128(v2, inl_lo, inl_hi, nibble, zero) << 32)
-            | (set_bits_128(v3, inl_lo, inl_hi, nibble, zero) << 48)
-    };
-
-    let html_special = html_special_bits_128(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-        | (html_special_bits_128(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 16)
-        | (html_special_bits_128(v2, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32)
-        | (html_special_bits_128(v3, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 48);
-
-    let gfm_extra = if gfm {
-        let n0 = load128(src, base + 1);
-        let n1 = load128(src, base + 17);
-        let n2 = load128(src, base + 33);
-        let n3 = load128(src, base + 49);
-        gfm_extra_bits_128(v0, n0, ch_at, ch_tilde, ch_w, ch_colon, ch_slash)
-            | (gfm_extra_bits_128(v1, n1, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 16)
-            | (gfm_extra_bits_128(v2, n2, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 32)
-            | (gfm_extra_bits_128(v3, n3, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 48)
-    } else {
-        0
-    };
-
-    Stage1Block {
-        line_end,
-        inline_stop,
-        html_special,
-        gfm_extra,
-    }
-}
-
-#[target_feature(enable = "ssse3")]
-unsafe fn classify_tile_64_ssse3(bytes: &[u8], out: &mut [Stage1Block], gfm: bool) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
+) -> usize {
+    let len = bytes.len();
+    let blocks = len
+        .div_ceil(64)
+        .min(out_line.len())
+        .min(out_stop.len())
+        .min(out_html.len())
+        .min(out_gfm.len());
     if blocks == 0 {
         return 0;
     }
-    let fast_blocks = if gfm {
-        blocks.min((bytes.len() - 1) / 64)
-    } else {
-        blocks.min(bytes.len() / 64)
-    };
 
-    let inl_lo = load128(&CM_INLINE_STOP_SET.low, 0);
-    let inl_hi = load128(&CM_INLINE_STOP_SET.high, 0);
-    #[allow(unused_unsafe)]
-    // SAFETY: SSE2 is part of every x86-64 processor.
-    let (
-        nl,
-        cr,
-        zero,
-        mask_qamp,
-        cmp_qamp,
-        mask_ang,
-        cmp_ang,
-        nibble,
-        ch_at,
-        ch_tilde,
-        ch_w,
-        ch_colon,
-        ch_slash,
-    ) = unsafe {
+    // SAFETY: SSE2 is baseline on x86-64.
+    let (nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang) = unsafe {
         (
             _mm_set1_epi8(b'\n' as i8),
             _mm_set1_epi8(b'\r' as i8),
@@ -1081,7 +1063,104 @@ unsafe fn classify_tile_64_ssse3(bytes: &[u8], out: &mut [Stage1Block], gfm: boo
             _mm_set1_epi8(b'"' as i8),
             _mm_set1_epi8(!0x02u8 as i8),
             _mm_set1_epi8(b'<' as i8),
-            _mm_set1_epi8(0x0F),
+        )
+    };
+
+    let full_blocks = blocks.min(len / 64);
+    let src_base = bytes.as_ptr();
+    let dst_line = out_line.as_mut_ptr();
+    let dst_stop = out_stop.as_mut_ptr();
+    let dst_html = out_html.as_mut_ptr();
+    let dst_gfm = out_gfm.as_mut_ptr();
+
+    if !gfm {
+        for b in 0..full_blocks {
+            // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out_*.len()`.
+            unsafe {
+                let p = src_base.add(b * 64);
+                let (l, s, h) = classify_3_masks_sse2_64(
+                    load128_ptr(p),
+                    load128_ptr(p.add(16)),
+                    load128_ptr(p.add(32)),
+                    load128_ptr(p.add(48)),
+                    nl,
+                    cr,
+                    zero,
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                );
+                *dst_line.add(b) = l;
+                *dst_stop.add(b) = s;
+                *dst_html.add(b) = h;
+                *dst_gfm.add(b) = 0;
+            }
+        }
+        if full_blocks < blocks {
+            let rem = len - full_blocks * 64;
+            let (l, s, h) = if len >= 64 {
+                let shift = 64 - rem;
+                // SAFETY: `len >= 64`.
+                let (l, s, h) = unsafe {
+                    let p = src_base.add(len - 64);
+                    classify_3_masks_sse2_64(
+                        load128_ptr(p),
+                        load128_ptr(p.add(16)),
+                        load128_ptr(p.add(32)),
+                        load128_ptr(p.add(48)),
+                        nl,
+                        cr,
+                        zero,
+                        mask_qamp,
+                        cmp_qamp,
+                        mask_ang,
+                        cmp_ang,
+                    )
+                };
+                (l >> shift, s >> shift, h >> shift)
+            } else if len >= 16 {
+                let mut l = 0u64;
+                let mut s = 0u64;
+                let mut h = 0u64;
+                let mut off = 0usize;
+                while off + 16 <= len {
+                    // SAFETY: `off + 16 <= len`.
+                    let v = unsafe { load128_ptr(src_base.add(off)) };
+                    l |= line_end_bits_128(v, nl, cr, zero) << off;
+                    s |= inline_stop_bits_sse2(v) << off;
+                    h |= html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << off;
+                    off += 16;
+                }
+                if off < len {
+                    let shift = 16 - (len - off);
+                    // SAFETY: `len >= 16`.
+                    let v = unsafe { load128_ptr(src_base.add(len - 16)) };
+                    l |= (line_end_bits_128(v, nl, cr, zero) >> shift) << off;
+                    s |= (inline_stop_bits_sse2(v) >> shift) << off;
+                    h |= (html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                        >> shift)
+                        << off;
+                }
+                (l, s, h)
+            } else {
+                let (l, s, h, _) = swar::four_masks_short(bytes, false);
+                (l, s, h)
+            };
+            // SAFETY: `full_blocks < blocks <= out_*.len()`.
+            unsafe {
+                *dst_line.add(full_blocks) = l;
+                *dst_stop.add(full_blocks) = s;
+                *dst_html.add(full_blocks) = h;
+                *dst_gfm.add(full_blocks) = 0;
+            }
+        }
+        return blocks;
+    }
+
+    // SAFETY: SSE2 is baseline on x86-64.
+    let (ch_at, ch_tilde, ch_w, ch_colon, ch_slash) = unsafe {
+        (
             _mm_set1_epi8(b'@' as i8),
             _mm_set1_epi8(b'~' as i8),
             _mm_set1_epi8(b'w' as i8),
@@ -1090,168 +1169,877 @@ unsafe fn classify_tile_64_ssse3(bytes: &[u8], out: &mut [Stage1Block], gfm: boo
         )
     };
 
-    for (b, slot) in out.iter_mut().take(fast_blocks).enumerate() {
-        // SAFETY: caller promises SSSE3.
-        *slot = unsafe {
-            classify_block_ssse3(
-                bytes,
-                b * 64,
-                gfm,
-                nl,
-                cr,
-                zero,
-                mask_qamp,
-                cmp_qamp,
-                mask_ang,
-                cmp_ang,
-                nibble,
-                inl_lo,
-                inl_hi,
+    let fast_blocks = blocks.min(len.saturating_sub(16) / 64);
+    if fast_blocks > 0 {
+        // SAFETY: `fast_blocks > 0` implies `len >= 80 >= 16`.
+        let mut v0 = unsafe { load128_ptr(src_base) };
+        for b in 0..fast_blocks {
+            // SAFETY: `b < fast_blocks` guarantees `(b + 1) * 64 + 16 <= len` and `b < out_*.len()`.
+            unsafe {
+                let p = src_base.add(b * 64);
+                let v1 = load128_ptr(p.add(16));
+                let v2 = load128_ptr(p.add(32));
+                let v3 = load128_ptr(p.add(48));
+                let v_next = load128_ptr(p.add(64));
+
+                let (l, s, h) = classify_3_masks_sse2_64(
+                    v0, v1, v2, v3, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang,
+                );
+                let g = gfm_extra_bits_128(
+                    v0,
+                    shift_left_1_sse2(v0, v1),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                ) | (gfm_extra_bits_128(
+                    v1,
+                    shift_left_1_sse2(v1, v2),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                ) << 16)
+                    | (gfm_extra_bits_128(
+                        v2,
+                        shift_left_1_sse2(v2, v3),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    ) << 32)
+                    | (gfm_extra_bits_128(
+                        v3,
+                        shift_left_1_sse2(v3, v_next),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    ) << 48);
+
+                *dst_line.add(b) = l;
+                *dst_stop.add(b) = s;
+                *dst_html.add(b) = h;
+                *dst_gfm.add(b) = g;
+                v0 = v_next;
+            }
+        }
+    }
+
+    for b in fast_blocks..full_blocks {
+        let base = b * 64;
+        // SAFETY: `b < full_blocks` guarantees `base + 64 <= len` and `b < out_*.len()`.
+        unsafe {
+            let p = src_base.add(base);
+            let v0 = load128_ptr(p);
+            let v1 = load128_ptr(p.add(16));
+            let v2 = load128_ptr(p.add(32));
+            let v3 = load128_ptr(p.add(48));
+            let next_byte = if base + 64 < len {
+                *src_base.add(base + 64)
+            } else {
+                b'a'
+            };
+            let (l, s, h) = classify_3_masks_sse2_64(
+                v0, v1, v2, v3, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang,
+            );
+            let g = gfm_extra_bits_128(
+                v0,
+                shift_left_1_sse2(v0, v1),
                 ch_at,
                 ch_tilde,
                 ch_w,
                 ch_colon,
                 ch_slash,
-            )
-        };
+            ) | (gfm_extra_bits_128(
+                v1,
+                shift_left_1_sse2(v1, v2),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
+            ) << 16)
+                | (gfm_extra_bits_128(
+                    v2,
+                    shift_left_1_sse2(v2, v3),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                ) << 32)
+                | (gfm_extra_bits_128(
+                    v3,
+                    shift_left_1_sse2(v3, _mm_set1_epi8(next_byte as i8)),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                ) << 48);
+            *dst_line.add(b) = l;
+            *dst_stop.add(b) = s;
+            *dst_html.add(b) = h;
+            *dst_gfm.add(b) = g;
+        }
     }
 
-    if fast_blocks < blocks {
-        let base = fast_blocks * 64;
-        let rem = (bytes.len() - base).min(64);
-        let mut buf = [b'a'; 65];
-        buf[..rem].copy_from_slice(&bytes[base..base + rem]);
-        if base + rem < bytes.len() {
-            buf[rem] = bytes[base + rem];
-        }
-        // SAFETY: caller promises SSSE3.
-        let mut blk = unsafe {
-            classify_block_ssse3(
-                &buf, 0, gfm, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, nibble, inl_lo,
-                inl_hi, ch_at, ch_tilde, ch_w, ch_colon, ch_slash,
-            )
-        };
-        let valid = if rem == 64 {
-            u64::MAX
+    if full_blocks < blocks {
+        let rem = len - full_blocks * 64;
+        let (l, s, h, g) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64`.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load128_ptr(p);
+                let v1 = load128_ptr(p.add(16));
+                let v2 = load128_ptr(p.add(32));
+                let v3 = load128_ptr(p.add(48));
+                let (l, s, h) = classify_3_masks_sse2_64(
+                    v0, v1, v2, v3, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang,
+                );
+                let g = gfm_extra_bits_128(
+                    v0,
+                    shift_left_1_sse2(v0, v1),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                ) | (gfm_extra_bits_128(
+                    v1,
+                    shift_left_1_sse2(v1, v2),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                ) << 16)
+                    | (gfm_extra_bits_128(
+                        v2,
+                        shift_left_1_sse2(v2, v3),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    ) << 32)
+                    | (gfm_extra_bits_128(
+                        v3,
+                        shift_left_1_sse2(v3, _mm_set1_epi8(b'a' as i8)),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    ) << 48);
+                (l >> shift, s >> shift, h >> shift, g >> shift)
+            }
+        } else if len >= 16 {
+            let mut l = 0u64;
+            let mut s = 0u64;
+            let mut h = 0u64;
+            let mut g = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= len {
+                // SAFETY: `off + 16 <= len`.
+                unsafe {
+                    let v = load128_ptr(src_base.add(off));
+                    let next_byte = if off + 16 < len {
+                        *src_base.add(off + 16)
+                    } else {
+                        b'a'
+                    };
+                    l |= line_end_bits_128(v, nl, cr, zero) << off;
+                    s |= inline_stop_bits_sse2(v) << off;
+                    h |= html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << off;
+                    g |= gfm_extra_bits_128(
+                        v,
+                        shift_left_1_sse2(v, _mm_set1_epi8(next_byte as i8)),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    ) << off;
+                }
+                off += 16;
+            }
+            if off < len {
+                let shift = 16 - (len - off);
+                // SAFETY: `len >= 16`.
+                unsafe {
+                    let v = load128_ptr(src_base.add(len - 16));
+                    l |= (line_end_bits_128(v, nl, cr, zero) >> shift) << off;
+                    s |= (inline_stop_bits_sse2(v) >> shift) << off;
+                    h |= (html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                        >> shift)
+                        << off;
+                    g |= (gfm_extra_bits_128(
+                        v,
+                        shift_left_1_sse2(v, _mm_set1_epi8(b'a' as i8)),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    ) >> shift)
+                        << off;
+                }
+            }
+            (l, s, h, g)
         } else {
-            (1u64 << rem) - 1
+            swar::four_masks_short(bytes, true)
         };
-        blk.line_end &= valid;
-        blk.inline_stop &= valid;
-        blk.html_special &= valid;
-        blk.gfm_extra &= valid;
-        out[fast_blocks] = blk;
+        // SAFETY: `full_blocks < blocks <= out_*.len()`.
+        unsafe {
+            *dst_line.add(full_blocks) = l;
+            *dst_stop.add(full_blocks) = s;
+            *dst_html.add(full_blocks) = h;
+            *dst_gfm.add(full_blocks) = g;
+        }
     }
 
     blocks
 }
 
-/// Helper: classifies one 64-byte slice (`2 × 32B`) on AVX2 without GFM.
-///
-/// # Safety
-///
-/// The processor must support AVX2.
-#[inline]
-#[target_feature(enable = "avx2")]
-#[allow(clippy::too_many_arguments)]
-unsafe fn classify_block_cm_avx2(
-    v0: __m256i,
-    v1: __m256i,
-    nl: __m256i,
-    cr: __m256i,
-    zero: __m256i,
-    mask_qamp: __m256i,
-    cmp_qamp: __m256i,
-    mask_ang: __m256i,
-    cmp_ang: __m256i,
-    nibble: __m256i,
-    inl_lo: __m256i,
-    inl_hi: __m256i,
-) -> Stage1Block {
-    // SAFETY: caller promises AVX2.
-    unsafe {
-        let line_end =
-            line_end_bits_256(v0, nl, cr, zero) | (line_end_bits_256(v1, nl, cr, zero) << 32);
-        let inline_stop = set_bits_256(v0, inl_lo, inl_hi, nibble, zero)
-            | (set_bits_256(v1, inl_lo, inl_hi, nibble, zero) << 32);
-        let html_special = html_special_bits_256(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-            | (html_special_bits_256(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32);
-        Stage1Block {
-            line_end,
-            inline_stop,
-            html_special,
-            gfm_extra: 0,
-        }
-    }
-}
-
-#[target_feature(enable = "avx2")]
-unsafe fn classify_tile_64_avx2(bytes: &[u8], out: &mut [Stage1Block], gfm: bool) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
+#[target_feature(enable = "ssse3")]
+unsafe fn classify_tile_64_ssse3(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
+    gfm: bool,
+) -> usize {
+    let len = bytes.len();
+    let blocks = len
+        .div_ceil(64)
+        .min(out_line.len())
+        .min(out_stop.len())
+        .min(out_html.len())
+        .min(out_gfm.len());
     if blocks == 0 {
         return 0;
     }
 
-    // SAFETY: caller promises AVX2.
-    let (inl_lo, inl_hi) = unsafe {
-        (
-            broadcast_table_avx2(&CM_INLINE_STOP_SET.low),
-            broadcast_table_avx2(&CM_INLINE_STOP_SET.high),
-        )
-    };
     #[allow(unused_unsafe)]
-    // SAFETY: caller promises AVX2.
-    let (nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, nibble) = unsafe {
+    // SAFETY: static tables are 16 bytes; SSE2 is baseline.
+    let (u_lo, u_hi, nibble, zero, mask_stop, mask_html) = unsafe {
         (
-            _mm256_set1_epi8(b'\n' as i8),
-            _mm256_set1_epi8(b'\r' as i8),
-            _mm256_setzero_si256(),
-            _mm256_set1_epi8(!0x04u8 as i8),
-            _mm256_set1_epi8(b'"' as i8),
-            _mm256_set1_epi8(!0x02u8 as i8),
-            _mm256_set1_epi8(b'<' as i8),
-            _mm256_set1_epi8(0x0F),
+            load128_ptr(UNIFIED_LO.as_ptr()),
+            load128_ptr(UNIFIED_HI.as_ptr()),
+            _mm_set1_epi8(0x0F),
+            _mm_setzero_si128(),
+            _mm_set1_epi8(UNIFIED_MASK_STOP as i8),
+            _mm_set1_epi8(UNIFIED_MASK_HTML as i8),
         )
     };
 
+    let full_blocks = blocks.min(len / 64);
+    let src_base = bytes.as_ptr();
+    let dst_line = out_line.as_mut_ptr();
+    let dst_stop = out_stop.as_mut_ptr();
+    let dst_html = out_html.as_mut_ptr();
+    let dst_gfm = out_gfm.as_mut_ptr();
+
     if !gfm {
-        let full_blocks = blocks.min(bytes.len() / 64);
-        for (b, slot) in out.iter_mut().take(full_blocks).enumerate() {
-            let base = b * 64;
-            // SAFETY: `base + 64 <= bytes.len()` and caller promises AVX2.
-            *slot = unsafe {
-                let v0 = load256(bytes, base);
-                let v1 = load256(bytes, base + 32);
-                classify_block_cm_avx2(
-                    v0, v1, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, nibble, inl_lo,
-                    inl_hi,
-                )
-            };
+        for b in 0..full_blocks {
+            // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out_*.len()`.
+            unsafe {
+                let p = src_base.add(b * 64);
+                let (l0, s0, h0) = unified_3_masks_128(
+                    load128_ptr(p),
+                    u_lo,
+                    u_hi,
+                    nibble,
+                    zero,
+                    mask_stop,
+                    mask_html,
+                );
+                let (l1, s1, h1) = unified_3_masks_128(
+                    load128_ptr(p.add(16)),
+                    u_lo,
+                    u_hi,
+                    nibble,
+                    zero,
+                    mask_stop,
+                    mask_html,
+                );
+                let (l2, s2, h2) = unified_3_masks_128(
+                    load128_ptr(p.add(32)),
+                    u_lo,
+                    u_hi,
+                    nibble,
+                    zero,
+                    mask_stop,
+                    mask_html,
+                );
+                let (l3, s3, h3) = unified_3_masks_128(
+                    load128_ptr(p.add(48)),
+                    u_lo,
+                    u_hi,
+                    nibble,
+                    zero,
+                    mask_stop,
+                    mask_html,
+                );
+                *dst_line.add(b) = l0 | (l1 << 16) | (l2 << 32) | (l3 << 48);
+                *dst_stop.add(b) = s0 | (s1 << 16) | (s2 << 32) | (s3 << 48);
+                *dst_html.add(b) = h0 | (h1 << 16) | (h2 << 32) | (h3 << 48);
+                *dst_gfm.add(b) = 0;
+            }
         }
         if full_blocks < blocks {
-            let base = full_blocks * 64;
-            let rem = bytes.len() - base;
-            let mut buf = [b'a'; 64];
-            buf[..rem].copy_from_slice(&bytes[base..]);
-            // SAFETY: `buf` is 64 bytes and caller promises AVX2.
-            let mut blk = unsafe {
-                let v0 = load256(&buf, 0);
-                let v1 = load256(&buf, 32);
-                classify_block_cm_avx2(
-                    v0, v1, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, nibble, inl_lo,
-                    inl_hi,
-                )
+            let rem = len - full_blocks * 64;
+            let (l, s, h) = if len >= 64 {
+                let shift = 64 - rem;
+                // SAFETY: `len >= 64` and caller promises SSSE3.
+                unsafe {
+                    let p = src_base.add(len - 64);
+                    let (l0, s0, h0) = unified_3_masks_128(
+                        load128_ptr(p),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                        mask_html,
+                    );
+                    let (l1, s1, h1) = unified_3_masks_128(
+                        load128_ptr(p.add(16)),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                        mask_html,
+                    );
+                    let (l2, s2, h2) = unified_3_masks_128(
+                        load128_ptr(p.add(32)),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                        mask_html,
+                    );
+                    let (l3, s3, h3) = unified_3_masks_128(
+                        load128_ptr(p.add(48)),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                        mask_html,
+                    );
+                    (
+                        (l0 | (l1 << 16) | (l2 << 32) | (l3 << 48)) >> shift,
+                        (s0 | (s1 << 16) | (s2 << 32) | (s3 << 48)) >> shift,
+                        (h0 | (h1 << 16) | (h2 << 32) | (h3 << 48)) >> shift,
+                    )
+                }
+            } else if len >= 16 {
+                let mut l = 0u64;
+                let mut s = 0u64;
+                let mut h = 0u64;
+                let mut off = 0usize;
+                while off + 16 <= len {
+                    // SAFETY: `off + 16 <= len` and caller promises SSSE3.
+                    let (ll, ss, hh) = unsafe {
+                        unified_3_masks_128(
+                            load128_ptr(src_base.add(off)),
+                            u_lo,
+                            u_hi,
+                            nibble,
+                            zero,
+                            mask_stop,
+                            mask_html,
+                        )
+                    };
+                    l |= ll << off;
+                    s |= ss << off;
+                    h |= hh << off;
+                    off += 16;
+                }
+                if off < len {
+                    let shift = 16 - (len - off);
+                    // SAFETY: `len >= 16` and caller promises SSSE3.
+                    let (ll, ss, hh) = unsafe {
+                        unified_3_masks_128(
+                            load128_ptr(src_base.add(len - 16)),
+                            u_lo,
+                            u_hi,
+                            nibble,
+                            zero,
+                            mask_stop,
+                            mask_html,
+                        )
+                    };
+                    l |= (ll >> shift) << off;
+                    s |= (ss >> shift) << off;
+                    h |= (hh >> shift) << off;
+                }
+                (l, s, h)
+            } else {
+                let (l, s, h, _) = swar::four_masks_short(bytes, false);
+                (l, s, h)
             };
-            let valid = (1u64 << rem) - 1;
-            blk.line_end &= valid;
-            blk.inline_stop &= valid;
-            blk.html_special &= valid;
-            out[full_blocks] = blk;
+            // SAFETY: `full_blocks < blocks <= out_*.len()`.
+            unsafe {
+                *dst_line.add(full_blocks) = l;
+                *dst_stop.add(full_blocks) = s;
+                *dst_html.add(full_blocks) = h;
+                *dst_gfm.add(full_blocks) = 0;
+            }
         }
         return blocks;
     }
 
-    let fast_blocks = blocks.min((bytes.len() - 1) / 64);
+    #[allow(unused_unsafe)]
+    // SAFETY: SSE2 is baseline on x86-64.
+    let (ch_at, ch_tilde, ch_w, ch_colon, ch_slash) = unsafe {
+        (
+            _mm_set1_epi8(b'@' as i8),
+            _mm_set1_epi8(b'~' as i8),
+            _mm_set1_epi8(b'w' as i8),
+            _mm_set1_epi8(b':' as i8),
+            _mm_set1_epi8(b'/' as i8),
+        )
+    };
+
+    let fast_blocks = blocks.min(len.saturating_sub(16) / 64);
+    if fast_blocks > 0 {
+        // SAFETY: `fast_blocks > 0` implies `len >= 80 >= 16`.
+        let mut v0 = unsafe { load128_ptr(src_base) };
+        for b in 0..fast_blocks {
+            // SAFETY: `b < fast_blocks` guarantees `(b + 1) * 64 + 16 <= len` and `b < out_*.len()`.
+            unsafe {
+                let p = src_base.add(b * 64);
+                let (l0, s0, h0) =
+                    unified_3_masks_128(v0, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let v1 = load128_ptr(p.add(16));
+                let g0 = gfm_extra_bits_128(
+                    v0,
+                    shift_left_1_ssse3(v0, v1),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let (l1, s1, h1) =
+                    unified_3_masks_128(v1, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let v2 = load128_ptr(p.add(32));
+                let g1 = gfm_extra_bits_128(
+                    v1,
+                    shift_left_1_ssse3(v1, v2),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let (l2, s2, h2) =
+                    unified_3_masks_128(v2, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let v3 = load128_ptr(p.add(48));
+                let g2 = gfm_extra_bits_128(
+                    v2,
+                    shift_left_1_ssse3(v2, v3),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let (l3, s3, h3) =
+                    unified_3_masks_128(v3, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let v_next = load128_ptr(p.add(64));
+                let g3 = gfm_extra_bits_128(
+                    v3,
+                    shift_left_1_ssse3(v3, v_next),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+
+                *dst_line.add(b) = l0 | (l1 << 16) | (l2 << 32) | (l3 << 48);
+                *dst_stop.add(b) = s0 | (s1 << 16) | (s2 << 32) | (s3 << 48);
+                *dst_html.add(b) = h0 | (h1 << 16) | (h2 << 32) | (h3 << 48);
+                *dst_gfm.add(b) = g0 | (g1 << 16) | (g2 << 32) | (g3 << 48);
+                v0 = v_next;
+            }
+        }
+    }
+
+    for b in fast_blocks..full_blocks {
+        let base = b * 64;
+        // SAFETY: `b < full_blocks` guarantees `base + 64 <= len` and `b < out_*.len()`.
+        unsafe {
+            let p = src_base.add(base);
+            let v0 = load128_ptr(p);
+            let v1 = load128_ptr(p.add(16));
+            let v2 = load128_ptr(p.add(32));
+            let v3 = load128_ptr(p.add(48));
+            let next_byte = if base + 64 < len {
+                *src_base.add(base + 64)
+            } else {
+                b'a'
+            };
+            let (l0, s0, h0) =
+                unified_3_masks_128(v0, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+            let (l1, s1, h1) =
+                unified_3_masks_128(v1, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+            let (l2, s2, h2) =
+                unified_3_masks_128(v2, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+            let (l3, s3, h3) =
+                unified_3_masks_128(v3, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+            let g0 = gfm_extra_bits_128(
+                v0,
+                shift_left_1_ssse3(v0, v1),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
+            );
+            let g1 = gfm_extra_bits_128(
+                v1,
+                shift_left_1_ssse3(v1, v2),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
+            );
+            let g2 = gfm_extra_bits_128(
+                v2,
+                shift_left_1_ssse3(v2, v3),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
+            );
+            let g3 = gfm_extra_bits_128(
+                v3,
+                shift_left_1_ssse3(v3, _mm_set1_epi8(next_byte as i8)),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
+            );
+            *dst_line.add(b) = l0 | (l1 << 16) | (l2 << 32) | (l3 << 48);
+            *dst_stop.add(b) = s0 | (s1 << 16) | (s2 << 32) | (s3 << 48);
+            *dst_html.add(b) = h0 | (h1 << 16) | (h2 << 32) | (h3 << 48);
+            *dst_gfm.add(b) = g0 | (g1 << 16) | (g2 << 32) | (g3 << 48);
+        }
+    }
+
+    if full_blocks < blocks {
+        let rem = len - full_blocks * 64;
+        let (l, s, h, g) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64` and caller promises SSSE3.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load128_ptr(p);
+                let v1 = load128_ptr(p.add(16));
+                let v2 = load128_ptr(p.add(32));
+                let v3 = load128_ptr(p.add(48));
+                let (l0, s0, h0) =
+                    unified_3_masks_128(v0, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let (l1, s1, h1) =
+                    unified_3_masks_128(v1, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let (l2, s2, h2) =
+                    unified_3_masks_128(v2, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let (l3, s3, h3) =
+                    unified_3_masks_128(v3, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                let g0 = gfm_extra_bits_128(
+                    v0,
+                    shift_left_1_ssse3(v0, v1),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let g1 = gfm_extra_bits_128(
+                    v1,
+                    shift_left_1_ssse3(v1, v2),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let g2 = gfm_extra_bits_128(
+                    v2,
+                    shift_left_1_ssse3(v2, v3),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let g3 = gfm_extra_bits_128(
+                    v3,
+                    shift_left_1_ssse3(v3, _mm_set1_epi8(b'a' as i8)),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                (
+                    (l0 | (l1 << 16) | (l2 << 32) | (l3 << 48)) >> shift,
+                    (s0 | (s1 << 16) | (s2 << 32) | (s3 << 48)) >> shift,
+                    (h0 | (h1 << 16) | (h2 << 32) | (h3 << 48)) >> shift,
+                    (g0 | (g1 << 16) | (g2 << 32) | (g3 << 48)) >> shift,
+                )
+            }
+        } else if len >= 16 {
+            let mut l = 0u64;
+            let mut s = 0u64;
+            let mut h = 0u64;
+            let mut g = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= len {
+                // SAFETY: `off + 16 <= len` and caller promises SSSE3.
+                unsafe {
+                    let v = load128_ptr(src_base.add(off));
+                    let next_byte = if off + 16 < len {
+                        *src_base.add(off + 16)
+                    } else {
+                        b'a'
+                    };
+                    let (ll, ss, hh) =
+                        unified_3_masks_128(v, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                    let gg = gfm_extra_bits_128(
+                        v,
+                        shift_left_1_ssse3(v, _mm_set1_epi8(next_byte as i8)),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    );
+                    l |= ll << off;
+                    s |= ss << off;
+                    h |= hh << off;
+                    g |= gg << off;
+                }
+                off += 16;
+            }
+            if off < len {
+                let shift = 16 - (len - off);
+                // SAFETY: `len >= 16` and caller promises SSSE3.
+                unsafe {
+                    let v = load128_ptr(src_base.add(len - 16));
+                    let (ll, ss, hh) =
+                        unified_3_masks_128(v, u_lo, u_hi, nibble, zero, mask_stop, mask_html);
+                    let gg = gfm_extra_bits_128(
+                        v,
+                        shift_left_1_ssse3(v, _mm_set1_epi8(b'a' as i8)),
+                        ch_at,
+                        ch_tilde,
+                        ch_w,
+                        ch_colon,
+                        ch_slash,
+                    );
+                    l |= (ll >> shift) << off;
+                    s |= (ss >> shift) << off;
+                    h |= (hh >> shift) << off;
+                    g |= (gg >> shift) << off;
+                }
+            }
+            (l, s, h, g)
+        } else {
+            swar::four_masks_short(bytes, true)
+        };
+        // SAFETY: `full_blocks < blocks <= out_*.len()`.
+        unsafe {
+            *dst_line.add(full_blocks) = l;
+            *dst_stop.add(full_blocks) = s;
+            *dst_html.add(full_blocks) = h;
+            *dst_gfm.add(full_blocks) = g;
+        }
+    }
+
+    blocks
+}
+
+#[target_feature(enable = "avx2")]
+unsafe fn classify_tile_64_avx2(
+    bytes: &[u8],
+    out_line: &mut [u64],
+    out_stop: &mut [u64],
+    out_html: &mut [u64],
+    out_gfm: &mut [u64],
+    gfm: bool,
+) -> usize {
+    let len = bytes.len();
+    let blocks = len
+        .div_ceil(64)
+        .min(out_line.len())
+        .min(out_stop.len())
+        .min(out_html.len())
+        .min(out_gfm.len());
+    if blocks == 0 {
+        return 0;
+    }
+
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    let (u_lo, u_hi, nibble, zero, mask_stop) = unsafe {
+        (
+            broadcast_table_avx2(&UNIFIED_LO),
+            broadcast_table_avx2(&UNIFIED_HI),
+            _mm256_set1_epi8(0x0F),
+            _mm256_setzero_si256(),
+            _mm256_set1_epi8(UNIFIED_MASK_STOP as i8),
+        )
+    };
+
+    let full_blocks = blocks.min(len / 64);
+    let src_base = bytes.as_ptr();
+    let dst_line = out_line.as_mut_ptr();
+    let dst_stop = out_stop.as_mut_ptr();
+    let dst_html = out_html.as_mut_ptr();
+    let dst_gfm = out_gfm.as_mut_ptr();
+
+    if !gfm {
+        for b in 0..full_blocks {
+            // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out_*.len()`.
+            unsafe {
+                let p = src_base.add(b * 64);
+                let (l0, s0, h0) =
+                    unified_3_masks_256(load256_ptr(p), u_lo, u_hi, nibble, zero, mask_stop);
+                let (l1, s1, h1) = unified_3_masks_256(
+                    load256_ptr(p.add(32)),
+                    u_lo,
+                    u_hi,
+                    nibble,
+                    zero,
+                    mask_stop,
+                );
+                *dst_line.add(b) = l0 | (l1 << 32);
+                *dst_stop.add(b) = s0 | (s1 << 32);
+                *dst_html.add(b) = h0 | (h1 << 32);
+                *dst_gfm.add(b) = 0;
+            }
+        }
+        if full_blocks < blocks {
+            let rem = len - full_blocks * 64;
+            let (l, s, h) = if len >= 64 {
+                let shift = 64 - rem;
+                // SAFETY: `len >= 64` and caller promises AVX2.
+                unsafe {
+                    let p = src_base.add(len - 64);
+                    let (l0, s0, h0) =
+                        unified_3_masks_256(load256_ptr(p), u_lo, u_hi, nibble, zero, mask_stop);
+                    let (l1, s1, h1) = unified_3_masks_256(
+                        load256_ptr(p.add(32)),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                    );
+                    (
+                        (l0 | (l1 << 32)) >> shift,
+                        (s0 | (s1 << 32)) >> shift,
+                        (h0 | (h1 << 32)) >> shift,
+                    )
+                }
+            } else if len >= 32 {
+                let shift = 64 - len;
+                // SAFETY: `32 <= len < 64` and caller promises AVX2.
+                unsafe {
+                    let (l0, s0, h0) = unified_3_masks_256(
+                        load256_ptr(src_base),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                    );
+                    let (l1, s1, h1) = unified_3_masks_256(
+                        load256_ptr(src_base.add(len - 32)),
+                        u_lo,
+                        u_hi,
+                        nibble,
+                        zero,
+                        mask_stop,
+                    );
+                    (
+                        l0 | ((l1 >> shift) << 32),
+                        s0 | ((s1 >> shift) << 32),
+                        h0 | ((h1 >> shift) << 32),
+                    )
+                }
+            } else if len >= 16 {
+                #[allow(unused_unsafe)]
+                // SAFETY: `16 <= len < 32` and caller promises AVX2 (VEX-encoded 128-bit ops).
+                unsafe {
+                    let u_lo128 = load128_ptr_avx2(UNIFIED_LO.as_ptr());
+                    let u_hi128 = load128_ptr_avx2(UNIFIED_HI.as_ptr());
+                    let nib128 = _mm_set1_epi8(0x0F);
+                    let z128 = _mm_setzero_si128();
+                    let ms128 = _mm_set1_epi8(UNIFIED_MASK_STOP as i8);
+                    let mh128 = _mm_set1_epi8(UNIFIED_MASK_HTML as i8);
+                    let (l0, s0, h0) = unified_3_masks_128_avx2(
+                        load128_ptr_avx2(src_base),
+                        u_lo128,
+                        u_hi128,
+                        nib128,
+                        z128,
+                        ms128,
+                        mh128,
+                    );
+                    if len == 16 {
+                        (l0, s0, h0)
+                    } else {
+                        let shift = 32 - len;
+                        let (l1, s1, h1) = unified_3_masks_128_avx2(
+                            load128_ptr_avx2(src_base.add(len - 16)),
+                            u_lo128,
+                            u_hi128,
+                            nib128,
+                            z128,
+                            ms128,
+                            mh128,
+                        );
+                        (
+                            l0 | ((l1 >> shift) << 16),
+                            s0 | ((s1 >> shift) << 16),
+                            h0 | ((h1 >> shift) << 16),
+                        )
+                    }
+                }
+            } else {
+                let (l, s, h, _) = swar::four_masks_short(bytes, false);
+                (l, s, h)
+            };
+            // SAFETY: `full_blocks < blocks <= out_*.len()`.
+            unsafe {
+                *dst_line.add(full_blocks) = l;
+                *dst_stop.add(full_blocks) = s;
+                *dst_html.add(full_blocks) = h;
+                *dst_gfm.add(full_blocks) = 0;
+            }
+        }
+        return blocks;
+    }
+
     #[allow(unused_unsafe)]
     // SAFETY: caller promises AVX2.
     let (ch_at, ch_tilde, ch_w, ch_colon, ch_slash) = unsafe {
@@ -1264,66 +2052,229 @@ unsafe fn classify_tile_64_avx2(bytes: &[u8], out: &mut [Stage1Block], gfm: bool
         )
     };
 
-    for (b, slot) in out.iter_mut().take(fast_blocks).enumerate() {
-        let base = b * 64;
-        // SAFETY: `b < fast_blocks` guarantees `base + 65 <= bytes.len()`,
-        // so loads at `base`, `base + 1`, `base + 32`, `base + 33` are
-        // strictly in bounds; caller promises AVX2.
-        *slot = unsafe {
-            let v0 = load256(bytes, base);
-            let v1 = load256(bytes, base + 32);
-            let mut blk = classify_block_cm_avx2(
-                v0, v1, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, nibble, inl_lo,
-                inl_hi,
-            );
-            let n0 = load256(bytes, base + 1);
-            let n1 = load256(bytes, base + 33);
-            blk.gfm_extra = gfm_extra_bits_256(v0, n0, ch_at, ch_tilde, ch_w, ch_colon, ch_slash)
-                | (gfm_extra_bits_256(v1, n1, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 32);
-            blk
-        };
+    // Every `b < fast_blocks` satisfies `(b + 1) * 64 + 32 <= len`, so
+    // `v_next = load256_ptr(p.add(64))` is strictly in bounds and carries
+    // into the next iteration without reloading or split-line `+1`/`+33` loads.
+    let fast_blocks = blocks.min(len.saturating_sub(32) / 64);
+    if fast_blocks > 0 {
+        // SAFETY: `fast_blocks > 0` implies `len >= 96 >= 32` and caller promises AVX2.
+        let mut v0 = unsafe { load256_ptr(src_base) };
+        for b in 0..fast_blocks {
+            // SAFETY: `b < fast_blocks` guarantees `(b + 1) * 64 + 32 <= len` and `b < out_*.len()`.
+            unsafe {
+                let p = src_base.add(b * 64);
+                let (l0, s0, h0) = unified_3_masks_256(v0, u_lo, u_hi, nibble, zero, mask_stop);
+                let v1 = load256_ptr(p.add(32));
+                let g0 = gfm_extra_bits_256(
+                    v0,
+                    shift_left_1_avx2(v0, v1),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let (l1, s1, h1) = unified_3_masks_256(v1, u_lo, u_hi, nibble, zero, mask_stop);
+                let v_next = load256_ptr(p.add(64));
+                let g1 = gfm_extra_bits_256(
+                    v1,
+                    shift_left_1_avx2(v1, v_next),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+
+                *dst_line.add(b) = l0 | (l1 << 32);
+                *dst_stop.add(b) = s0 | (s1 << 32);
+                *dst_html.add(b) = h0 | (h1 << 32);
+                *dst_gfm.add(b) = g0 | (g1 << 32);
+                v0 = v_next;
+            }
+        }
     }
 
-    if fast_blocks < blocks {
-        let base = fast_blocks * 64;
-        let rem = (bytes.len() - base).min(64);
-        let mut buf = [b'a'; 65];
-        buf[..rem].copy_from_slice(&bytes[base..base + rem]);
-        if base + rem < bytes.len() {
-            buf[rem] = bytes[base + rem];
-        }
-        // SAFETY: `buf` is 65 bytes so loads at 0, 1, 32, 33 are strictly
-        // in bounds; caller promises AVX2.
-        let mut blk = unsafe {
-            let v0 = load256(&buf, 0);
-            let v1 = load256(&buf, 32);
-            let mut blk = classify_block_cm_avx2(
-                v0, v1, nl, cr, zero, mask_qamp, cmp_qamp, mask_ang, cmp_ang, nibble, inl_lo,
-                inl_hi,
+    // At most one remaining full 64-byte block where `base + 64 + 32 > len`.
+    for b in fast_blocks..full_blocks {
+        let base = b * 64;
+        // SAFETY: `b < full_blocks` guarantees `base + 64 <= len` and `b < out_*.len()`.
+        unsafe {
+            let p = src_base.add(base);
+            let v0 = load256_ptr(p);
+            let v1 = load256_ptr(p.add(32));
+            let next_byte = if base + 64 < len {
+                *src_base.add(base + 64)
+            } else {
+                b'a'
+            };
+            let (l0, s0, h0) = unified_3_masks_256(v0, u_lo, u_hi, nibble, zero, mask_stop);
+            let (l1, s1, h1) = unified_3_masks_256(v1, u_lo, u_hi, nibble, zero, mask_stop);
+            let g0 = gfm_extra_bits_256(
+                v0,
+                shift_left_1_avx2(v0, v1),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
             );
-            let n0 = load256(&buf, 1);
-            let n1 = load256(&buf, 33);
-            blk.gfm_extra = gfm_extra_bits_256(v0, n0, ch_at, ch_tilde, ch_w, ch_colon, ch_slash)
-                | (gfm_extra_bits_256(v1, n1, ch_at, ch_tilde, ch_w, ch_colon, ch_slash) << 32);
-            blk
-        };
-        let valid = if rem == 64 {
-            u64::MAX
+            let g1 = gfm_extra_bits_256(
+                v1,
+                shift_left_1_avx2(v1, _mm256_set1_epi8(next_byte as i8)),
+                ch_at,
+                ch_tilde,
+                ch_w,
+                ch_colon,
+                ch_slash,
+            );
+            *dst_line.add(b) = l0 | (l1 << 32);
+            *dst_stop.add(b) = s0 | (s1 << 32);
+            *dst_html.add(b) = h0 | (h1 << 32);
+            *dst_gfm.add(b) = g0 | (g1 << 32);
+        }
+    }
+
+    if full_blocks < blocks {
+        let rem = len - full_blocks * 64;
+        let (l, s, h, g) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64` and caller promises AVX2.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load256_ptr(p);
+                let v1 = load256_ptr(p.add(32));
+                let (l0, s0, h0) = unified_3_masks_256(v0, u_lo, u_hi, nibble, zero, mask_stop);
+                let (l1, s1, h1) = unified_3_masks_256(v1, u_lo, u_hi, nibble, zero, mask_stop);
+                let g0 = gfm_extra_bits_256(
+                    v0,
+                    shift_left_1_avx2(v0, v1),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let g1 = gfm_extra_bits_256(
+                    v1,
+                    shift_left_1_avx2(v1, _mm256_set1_epi8(b'a' as i8)),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                (
+                    (l0 | (l1 << 32)) >> shift,
+                    (s0 | (s1 << 32)) >> shift,
+                    (h0 | (h1 << 32)) >> shift,
+                    (g0 | (g1 << 32)) >> shift,
+                )
+            }
+        } else if len >= 32 {
+            let shift = 64 - len;
+            // SAFETY: `32 <= len < 64` and caller promises AVX2.
+            unsafe {
+                let v0 = load256_ptr(src_base);
+                let v1 = load256_ptr(src_base.add(len - 32));
+                let next32 = if len > 32 { *src_base.add(32) } else { b'a' };
+                let (l0, s0, h0) = unified_3_masks_256(v0, u_lo, u_hi, nibble, zero, mask_stop);
+                let (l1, s1, h1) = unified_3_masks_256(v1, u_lo, u_hi, nibble, zero, mask_stop);
+                let g0 = gfm_extra_bits_256(
+                    v0,
+                    shift_left_1_avx2(v0, _mm256_set1_epi8(next32 as i8)),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                let g1 = gfm_extra_bits_256(
+                    v1,
+                    shift_left_1_avx2(v1, _mm256_set1_epi8(b'a' as i8)),
+                    ch_at,
+                    ch_tilde,
+                    ch_w,
+                    ch_colon,
+                    ch_slash,
+                );
+                (
+                    l0 | ((l1 >> shift) << 32),
+                    s0 | ((s1 >> shift) << 32),
+                    h0 | ((h1 >> shift) << 32),
+                    g0 | ((g1 >> shift) << 32),
+                )
+            }
+        } else if len >= 16 {
+            #[allow(unused_unsafe)]
+            // SAFETY: `16 <= len < 32` and caller promises AVX2 (VEX-encoded 128-bit ops).
+            unsafe {
+                let u_lo128 = load128_ptr_avx2(UNIFIED_LO.as_ptr());
+                let u_hi128 = load128_ptr_avx2(UNIFIED_HI.as_ptr());
+                let nib128 = _mm_set1_epi8(0x0F);
+                let z128 = _mm_setzero_si128();
+                let ms128 = _mm_set1_epi8(UNIFIED_MASK_STOP as i8);
+                let mh128 = _mm_set1_epi8(UNIFIED_MASK_HTML as i8);
+                let at128 = _mm_set1_epi8(b'@' as i8);
+                let tilde128 = _mm_set1_epi8(b'~' as i8);
+                let w128 = _mm_set1_epi8(b'w' as i8);
+                let col128 = _mm_set1_epi8(b':' as i8);
+                let sl128 = _mm_set1_epi8(b'/' as i8);
+
+                let v0 = load128_ptr_avx2(src_base);
+                let next16 = if len > 16 { *src_base.add(16) } else { b'a' };
+                let (l0, s0, h0) =
+                    unified_3_masks_128_avx2(v0, u_lo128, u_hi128, nib128, z128, ms128, mh128);
+                let g0 = gfm_extra_bits_128_avx2(
+                    v0,
+                    _mm_alignr_epi8::<1>(_mm_set1_epi8(next16 as i8), v0),
+                    at128,
+                    tilde128,
+                    w128,
+                    col128,
+                    sl128,
+                );
+                if len == 16 {
+                    (l0, s0, h0, g0)
+                } else {
+                    let shift = 32 - len;
+                    let v1 = load128_ptr_avx2(src_base.add(len - 16));
+                    let (l1, s1, h1) =
+                        unified_3_masks_128_avx2(v1, u_lo128, u_hi128, nib128, z128, ms128, mh128);
+                    let g1 = gfm_extra_bits_128_avx2(
+                        v1,
+                        _mm_alignr_epi8::<1>(_mm_set1_epi8(b'a' as i8), v1),
+                        at128,
+                        tilde128,
+                        w128,
+                        col128,
+                        sl128,
+                    );
+                    (
+                        l0 | ((l1 >> shift) << 16),
+                        s0 | ((s1 >> shift) << 16),
+                        h0 | ((h1 >> shift) << 16),
+                        g0 | ((g1 >> shift) << 16),
+                    )
+                }
+            }
         } else {
-            (1u64 << rem) - 1
+            swar::four_masks_short(bytes, true)
         };
-        blk.line_end &= valid;
-        blk.inline_stop &= valid;
-        blk.html_special &= valid;
-        blk.gfm_extra &= valid;
-        out[fast_blocks] = blk;
+        // SAFETY: `full_blocks < blocks <= out_*.len()`.
+        unsafe {
+            *dst_line.add(full_blocks) = l;
+            *dst_stop.add(full_blocks) = s;
+            *dst_html.add(full_blocks) = h;
+            *dst_gfm.add(full_blocks) = g;
+        }
     }
 
     blocks
 }
 
 // =========================================================================
-// classify_line_and_stop: AVX2 (2 × 32B) -> SSSE3 (4 × 16B) -> SSE2 (4 × 16B)
+// classify_line_and_stop: AVX2 -> SSSE3 -> SSE2
 // =========================================================================
 
 type ClassifyLineAndStopFn = unsafe fn(&[u8], &mut [u64], &mut [u64]) -> usize;
@@ -1345,7 +2296,7 @@ pub(crate) fn classify_line_and_stop(
             classify_line_and_stop_sse2
         }
     });
-    // SAFETY: `func` was selected via runtime CPU feature detection.
+    // SAFETY: `func` was chosen via runtime CPU feature detection.
     unsafe { func(bytes, out_line, out_stop) }
 }
 
@@ -1354,14 +2305,14 @@ unsafe fn classify_line_and_stop_sse2(
     out_line: &mut [u64],
     out_stop: &mut [u64],
 ) -> usize {
-    let blocks = bytes
-        .len()
-        .div_ceil(64)
-        .min(out_line.len())
-        .min(out_stop.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out_line.len()).min(out_stop.len());
+    if blocks == 0 {
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (nl, cr, zero) = unsafe {
         (
             _mm_set1_epi8(b'\n' as i8),
@@ -1370,43 +2321,77 @@ unsafe fn classify_line_and_stop_sse2(
         )
     };
 
-    for b in 0..full_blocks {
-        let base = b * 64;
-        let v0 = load128(bytes, base);
-        let v1 = load128(bytes, base + 16);
-        let v2 = load128(bytes, base + 32);
-        let v3 = load128(bytes, base + 48);
+    let src_base = bytes.as_ptr();
+    let dst_line = out_line.as_mut_ptr();
+    let dst_stop = out_stop.as_mut_ptr();
 
-        out_line[b] = line_end_bits_128(v0, nl, cr, zero)
-            | (line_end_bits_128(v1, nl, cr, zero) << 16)
-            | (line_end_bits_128(v2, nl, cr, zero) << 32)
-            | (line_end_bits_128(v3, nl, cr, zero) << 48);
-        out_stop[b] = line_stop_bits_sse2(v0)
-            | (line_stop_bits_sse2(v1) << 16)
-            | (line_stop_bits_sse2(v2) << 32)
-            | (line_stop_bits_sse2(v3) << 48);
+    for b in 0..full_blocks {
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out_*.len()`.
+        unsafe {
+            let p = src_base.add(b * 64);
+            let v0 = load128_ptr(p);
+            let v1 = load128_ptr(p.add(16));
+            let v2 = load128_ptr(p.add(32));
+            let v3 = load128_ptr(p.add(48));
+            *dst_line.add(b) = line_end_bits_128(v0, nl, cr, zero)
+                | (line_end_bits_128(v1, nl, cr, zero) << 16)
+                | (line_end_bits_128(v2, nl, cr, zero) << 32)
+                | (line_end_bits_128(v3, nl, cr, zero) << 48);
+            *dst_stop.add(b) = line_stop_bits_sse2(v0)
+                | (line_stop_bits_sse2(v1) << 16)
+                | (line_stop_bits_sse2(v2) << 32)
+                | (line_stop_bits_sse2(v3) << 48);
+        }
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        let v0 = load128(&buf, 0);
-        let v1 = load128(&buf, 16);
-        let v2 = load128(&buf, 32);
-        let v3 = load128(&buf, 48);
-        let valid = (1u64 << rem) - 1;
-        out_line[full_blocks] = (line_end_bits_128(v0, nl, cr, zero)
-            | (line_end_bits_128(v1, nl, cr, zero) << 16)
-            | (line_end_bits_128(v2, nl, cr, zero) << 32)
-            | (line_end_bits_128(v3, nl, cr, zero) << 48))
-            & valid;
-        out_stop[full_blocks] = (line_stop_bits_sse2(v0)
-            | (line_stop_bits_sse2(v1) << 16)
-            | (line_stop_bits_sse2(v2) << 32)
-            | (line_stop_bits_sse2(v3) << 48))
-            & valid;
+        let rem = len - full_blocks * 64;
+        let (l, s) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64`.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load128_ptr(p);
+                let v1 = load128_ptr(p.add(16));
+                let v2 = load128_ptr(p.add(32));
+                let v3 = load128_ptr(p.add(48));
+                let l = line_end_bits_128(v0, nl, cr, zero)
+                    | (line_end_bits_128(v1, nl, cr, zero) << 16)
+                    | (line_end_bits_128(v2, nl, cr, zero) << 32)
+                    | (line_end_bits_128(v3, nl, cr, zero) << 48);
+                let s = line_stop_bits_sse2(v0)
+                    | (line_stop_bits_sse2(v1) << 16)
+                    | (line_stop_bits_sse2(v2) << 32)
+                    | (line_stop_bits_sse2(v3) << 48);
+                (l >> shift, s >> shift)
+            }
+        } else if len >= 16 {
+            let mut l = 0u64;
+            let mut s = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= len {
+                // SAFETY: `off + 16 <= len`.
+                let v = unsafe { load128_ptr(src_base.add(off)) };
+                l |= line_end_bits_128(v, nl, cr, zero) << off;
+                s |= line_stop_bits_sse2(v) << off;
+                off += 16;
+            }
+            if off < len {
+                let shift = 16 - (len - off);
+                // SAFETY: `len >= 16`.
+                let v = unsafe { load128_ptr(src_base.add(len - 16)) };
+                l |= (line_end_bits_128(v, nl, cr, zero) >> shift) << off;
+                s |= (line_stop_bits_sse2(v) >> shift) << off;
+            }
+            (l, s)
+        } else {
+            swar::line_and_stop_masks_short(bytes)
+        };
+        // SAFETY: `full_blocks < blocks <= out_*.len()`.
+        unsafe {
+            *dst_line.add(full_blocks) = l;
+            *dst_stop.add(full_blocks) = s;
+        }
     }
 
     blocks
@@ -1418,19 +2403,19 @@ unsafe fn classify_line_and_stop_ssse3(
     out_line: &mut [u64],
     out_stop: &mut [u64],
 ) -> usize {
-    let blocks = bytes
-        .len()
-        .div_ceil(64)
-        .min(out_line.len())
-        .min(out_stop.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out_line.len()).min(out_stop.len());
+    if blocks == 0 {
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
-    let stop_lo = load128(&CM_LINE_STOP_SET.low, 0);
-    let stop_hi = load128(&CM_LINE_STOP_SET.high, 0);
     #[allow(unused_unsafe)]
-    // SAFETY: SSE2 is part of every x86-64 processor.
-    let (nl, cr, zero, nibble) = unsafe {
+    // SAFETY: static tables are 16 bytes; SSE2 is baseline.
+    let (stop_lo, stop_hi, nl, cr, zero, nibble) = unsafe {
         (
+            load128_ptr(CM_LINE_STOP_SET.low.as_ptr()),
+            load128_ptr(CM_LINE_STOP_SET.high.as_ptr()),
             _mm_set1_epi8(b'\n' as i8),
             _mm_set1_epi8(b'\r' as i8),
             _mm_setzero_si128(),
@@ -1438,48 +2423,81 @@ unsafe fn classify_line_and_stop_ssse3(
         )
     };
 
-    for b in 0..full_blocks {
-        let base = b * 64;
-        let v0 = load128(bytes, base);
-        let v1 = load128(bytes, base + 16);
-        let v2 = load128(bytes, base + 32);
-        let v3 = load128(bytes, base + 48);
+    let src_base = bytes.as_ptr();
+    let dst_line = out_line.as_mut_ptr();
+    let dst_stop = out_stop.as_mut_ptr();
 
-        out_line[b] = line_end_bits_128(v0, nl, cr, zero)
-            | (line_end_bits_128(v1, nl, cr, zero) << 16)
-            | (line_end_bits_128(v2, nl, cr, zero) << 32)
-            | (line_end_bits_128(v3, nl, cr, zero) << 48);
-        // SAFETY: caller promises SSSE3.
-        out_stop[b] = unsafe {
-            set_bits_128(v0, stop_lo, stop_hi, nibble, zero)
+    for b in 0..full_blocks {
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out_*.len()`.
+        unsafe {
+            let p = src_base.add(b * 64);
+            let v0 = load128_ptr(p);
+            let v1 = load128_ptr(p.add(16));
+            let v2 = load128_ptr(p.add(32));
+            let v3 = load128_ptr(p.add(48));
+            *dst_line.add(b) = line_end_bits_128(v0, nl, cr, zero)
+                | (line_end_bits_128(v1, nl, cr, zero) << 16)
+                | (line_end_bits_128(v2, nl, cr, zero) << 32)
+                | (line_end_bits_128(v3, nl, cr, zero) << 48);
+            *dst_stop.add(b) = set_bits_128(v0, stop_lo, stop_hi, nibble, zero)
                 | (set_bits_128(v1, stop_lo, stop_hi, nibble, zero) << 16)
                 | (set_bits_128(v2, stop_lo, stop_hi, nibble, zero) << 32)
-                | (set_bits_128(v3, stop_lo, stop_hi, nibble, zero) << 48)
-        };
+                | (set_bits_128(v3, stop_lo, stop_hi, nibble, zero) << 48);
+        }
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        let v0 = load128(&buf, 0);
-        let v1 = load128(&buf, 16);
-        let v2 = load128(&buf, 32);
-        let v3 = load128(&buf, 48);
-        let valid = (1u64 << rem) - 1;
-        out_line[full_blocks] = (line_end_bits_128(v0, nl, cr, zero)
-            | (line_end_bits_128(v1, nl, cr, zero) << 16)
-            | (line_end_bits_128(v2, nl, cr, zero) << 32)
-            | (line_end_bits_128(v3, nl, cr, zero) << 48))
-            & valid;
-        // SAFETY: caller promises SSSE3.
-        out_stop[full_blocks] = unsafe {
-            set_bits_128(v0, stop_lo, stop_hi, nibble, zero)
-                | (set_bits_128(v1, stop_lo, stop_hi, nibble, zero) << 16)
-                | (set_bits_128(v2, stop_lo, stop_hi, nibble, zero) << 32)
-                | (set_bits_128(v3, stop_lo, stop_hi, nibble, zero) << 48)
-        } & valid;
+        let rem = len - full_blocks * 64;
+        let (l, s) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64` and caller promises SSSE3.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load128_ptr(p);
+                let v1 = load128_ptr(p.add(16));
+                let v2 = load128_ptr(p.add(32));
+                let v3 = load128_ptr(p.add(48));
+                let l = line_end_bits_128(v0, nl, cr, zero)
+                    | (line_end_bits_128(v1, nl, cr, zero) << 16)
+                    | (line_end_bits_128(v2, nl, cr, zero) << 32)
+                    | (line_end_bits_128(v3, nl, cr, zero) << 48);
+                let s = set_bits_128(v0, stop_lo, stop_hi, nibble, zero)
+                    | (set_bits_128(v1, stop_lo, stop_hi, nibble, zero) << 16)
+                    | (set_bits_128(v2, stop_lo, stop_hi, nibble, zero) << 32)
+                    | (set_bits_128(v3, stop_lo, stop_hi, nibble, zero) << 48);
+                (l >> shift, s >> shift)
+            }
+        } else if len >= 16 {
+            let mut l = 0u64;
+            let mut s = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= len {
+                // SAFETY: `off + 16 <= len` and caller promises SSSE3.
+                unsafe {
+                    let v = load128_ptr(src_base.add(off));
+                    l |= line_end_bits_128(v, nl, cr, zero) << off;
+                    s |= set_bits_128(v, stop_lo, stop_hi, nibble, zero) << off;
+                }
+                off += 16;
+            }
+            if off < len {
+                let shift = 16 - (len - off);
+                // SAFETY: `len >= 16` and caller promises SSSE3.
+                unsafe {
+                    let v = load128_ptr(src_base.add(len - 16));
+                    l |= (line_end_bits_128(v, nl, cr, zero) >> shift) << off;
+                    s |= (set_bits_128(v, stop_lo, stop_hi, nibble, zero) >> shift) << off;
+                }
+            }
+            (l, s)
+        } else {
+            swar::line_and_stop_masks_short(bytes)
+        };
+        // SAFETY: `full_blocks < blocks <= out_*.len()`.
+        unsafe {
+            *dst_line.add(full_blocks) = l;
+            *dst_stop.add(full_blocks) = s;
+        }
     }
 
     blocks
@@ -1491,24 +2509,19 @@ unsafe fn classify_line_and_stop_avx2(
     out_line: &mut [u64],
     out_stop: &mut [u64],
 ) -> usize {
-    let blocks = bytes
-        .len()
-        .div_ceil(64)
-        .min(out_line.len())
-        .min(out_stop.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out_line.len()).min(out_stop.len());
+    if blocks == 0 {
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
+    #[allow(unused_unsafe)]
     // SAFETY: caller promises AVX2.
-    let (stop_lo, stop_hi) = unsafe {
+    let (stop_lo, stop_hi, nl, cr, zero, nibble) = unsafe {
         (
             broadcast_table_avx2(&CM_LINE_STOP_SET.low),
             broadcast_table_avx2(&CM_LINE_STOP_SET.high),
-        )
-    };
-    #[allow(unused_unsafe)]
-    // SAFETY: caller promises AVX2.
-    let (nl, cr, zero, nibble) = unsafe {
-        (
             _mm256_set1_epi8(b'\n' as i8),
             _mm256_set1_epi8(b'\r' as i8),
             _mm256_setzero_si256(),
@@ -1516,35 +2529,80 @@ unsafe fn classify_line_and_stop_avx2(
         )
     };
 
+    let src_base = bytes.as_ptr();
+    let dst_line = out_line.as_mut_ptr();
+    let dst_stop = out_stop.as_mut_ptr();
+
     for b in 0..full_blocks {
-        let base = b * 64;
-        // SAFETY: `base + 64 <= bytes.len()` and caller promises AVX2.
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out_*.len()`.
         unsafe {
-            let v0 = load256(bytes, base);
-            let v1 = load256(bytes, base + 32);
-            out_line[b] =
+            let p = src_base.add(b * 64);
+            let v0 = load256_ptr(p);
+            let v1 = load256_ptr(p.add(32));
+            *dst_line.add(b) =
                 line_end_bits_256(v0, nl, cr, zero) | (line_end_bits_256(v1, nl, cr, zero) << 32);
-            out_stop[b] = set_bits_256(v0, stop_lo, stop_hi, nibble, zero)
+            *dst_stop.add(b) = set_bits_256(v0, stop_lo, stop_hi, nibble, zero)
                 | (set_bits_256(v1, stop_lo, stop_hi, nibble, zero) << 32);
         }
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        let valid = (1u64 << rem) - 1;
-        // SAFETY: `buf` is 64 bytes and caller promises AVX2.
+        let rem = len - full_blocks * 64;
+        let (l, s) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64` and caller promises AVX2.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load256_ptr(p);
+                let v1 = load256_ptr(p.add(32));
+                let l = line_end_bits_256(v0, nl, cr, zero)
+                    | (line_end_bits_256(v1, nl, cr, zero) << 32);
+                let s = set_bits_256(v0, stop_lo, stop_hi, nibble, zero)
+                    | (set_bits_256(v1, stop_lo, stop_hi, nibble, zero) << 32);
+                (l >> shift, s >> shift)
+            }
+        } else if len >= 32 {
+            let shift = 64 - len;
+            // SAFETY: `32 <= len < 64` and caller promises AVX2.
+            unsafe {
+                let v0 = load256_ptr(src_base);
+                let v1 = load256_ptr(src_base.add(len - 32));
+                let l = line_end_bits_256(v0, nl, cr, zero)
+                    | ((line_end_bits_256(v1, nl, cr, zero) >> shift) << 32);
+                let s = set_bits_256(v0, stop_lo, stop_hi, nibble, zero)
+                    | ((set_bits_256(v1, stop_lo, stop_hi, nibble, zero) >> shift) << 32);
+                (l, s)
+            }
+        } else if len >= 16 {
+            #[allow(unused_unsafe)]
+            // SAFETY: `16 <= len < 32` and caller promises AVX2 (VEX-encoded 128-bit ops).
+            unsafe {
+                let slo128 = load128_ptr_avx2(CM_LINE_STOP_SET.low.as_ptr());
+                let shi128 = load128_ptr_avx2(CM_LINE_STOP_SET.high.as_ptr());
+                let nl128 = _mm_set1_epi8(b'\n' as i8);
+                let cr128 = _mm_set1_epi8(b'\r' as i8);
+                let z128 = _mm_setzero_si128();
+                let nib128 = _mm_set1_epi8(0x0F);
+                let v0 = load128_ptr_avx2(src_base);
+                let l0 = line_end_bits_128_avx2(v0, nl128, cr128, z128);
+                let s0 = set_bits_128_avx2(v0, slo128, shi128, nib128, z128);
+                if len == 16 {
+                    (l0, s0)
+                } else {
+                    let shift = 32 - len;
+                    let v1 = load128_ptr_avx2(src_base.add(len - 16));
+                    let l1 = line_end_bits_128_avx2(v1, nl128, cr128, z128);
+                    let s1 = set_bits_128_avx2(v1, slo128, shi128, nib128, z128);
+                    (l0 | ((l1 >> shift) << 16), s0 | ((s1 >> shift) << 16))
+                }
+            }
+        } else {
+            swar::line_and_stop_masks_short(bytes)
+        };
+        // SAFETY: `full_blocks < blocks <= out_*.len()`.
         unsafe {
-            let v0 = load256(&buf, 0);
-            let v1 = load256(&buf, 32);
-            out_line[full_blocks] = (line_end_bits_256(v0, nl, cr, zero)
-                | (line_end_bits_256(v1, nl, cr, zero) << 32))
-                & valid;
-            out_stop[full_blocks] = (set_bits_256(v0, stop_lo, stop_hi, nibble, zero)
-                | (set_bits_256(v1, stop_lo, stop_hi, nibble, zero) << 32))
-                & valid;
+            *dst_line.add(full_blocks) = l;
+            *dst_stop.add(full_blocks) = s;
         }
     }
 
@@ -1566,8 +2624,7 @@ pub(crate) fn find_gfm_autolink_bigram(bytes: &[u8], from: usize) -> usize {
             find_gfm_autolink_bigram_sse2
         }
     });
-    // SAFETY: `func` was chosen via runtime CPU feature detection and
-    // `bytes.len() >= 17` is checked by `crate::find_gfm_autolink_bigram`.
+    // SAFETY: `func` was chosen via CPU feature detection; `bytes.len() >= 17`.
     unsafe { func(bytes, from) }
 }
 
@@ -1576,7 +2633,7 @@ unsafe fn find_gfm_autolink_bigram_sse2(bytes: &[u8], from: usize) -> usize {
     if from >= len || len - from < 2 {
         return len;
     }
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (ch_w, ch_colon, ch_slash) = unsafe {
         (
             _mm_set1_epi8(b'w' as i8),
@@ -1584,12 +2641,14 @@ unsafe fn find_gfm_autolink_bigram_sse2(bytes: &[u8], from: usize) -> usize {
             _mm_set1_epi8(b'/' as i8),
         )
     };
+    let src_base = bytes.as_ptr();
     let mut at = from;
     while len - at >= 17 {
-        let v = load128(bytes, at);
-        let v_next = load128(bytes, at + 1);
-        // SAFETY: SSE2 is part of every x86-64 processor.
+        // SAFETY: `at + 17 <= len`.
         let hits = unsafe {
+            let p = src_base.add(at);
+            let v = load128_ptr(p);
+            let v_next = load128_ptr(p.add(1));
             let ww = _mm_and_si128(_mm_cmpeq_epi8(v, ch_w), _mm_cmpeq_epi8(v_next, ch_w));
             let cs = _mm_and_si128(
                 _mm_cmpeq_epi8(v, ch_colon),
@@ -1604,10 +2663,11 @@ unsafe fn find_gfm_autolink_bigram_sse2(bytes: &[u8], from: usize) -> usize {
     }
     if at + 1 < len {
         let tail = len - 17;
-        let v = load128(bytes, tail);
-        let v_next = load128(bytes, tail + 1);
-        // SAFETY: SSE2 is part of every x86-64 processor.
+        // SAFETY: `len >= 17`.
         let hits = unsafe {
+            let p = src_base.add(tail);
+            let v = load128_ptr(p);
+            let v_next = load128_ptr(p.add(1));
             let ww = _mm_and_si128(_mm_cmpeq_epi8(v, ch_w), _mm_cmpeq_epi8(v_next, ch_w));
             let cs = _mm_and_si128(
                 _mm_cmpeq_epi8(v, ch_colon),
@@ -1628,9 +2688,10 @@ unsafe fn find_gfm_autolink_bigram_avx2(bytes: &[u8], from: usize) -> usize {
     if from >= len || len - from < 2 {
         return len;
     }
+    let src_base = bytes.as_ptr();
     if len < 33 {
         #[allow(unused_unsafe)]
-        // SAFETY: caller promises AVX2 (VEX-encoded 128-bit ops).
+        // SAFETY: caller promises AVX2.
         let (ch_w, ch_colon, ch_slash) = unsafe {
             (
                 _mm_set1_epi8(b'w' as i8),
@@ -1640,13 +2701,12 @@ unsafe fn find_gfm_autolink_bigram_avx2(bytes: &[u8], from: usize) -> usize {
         };
         let mut at = from;
         while len - at >= 17 {
-            // SAFETY: `at + 17 <= len` and caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, at) };
-            // SAFETY: `at + 17 <= len` and caller promises AVX2.
-            let v_next = unsafe { load128_avx2(bytes, at + 1) };
             #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2.
+            // SAFETY: `at + 17 <= len` and caller promises AVX2.
             let hits = unsafe {
+                let p = src_base.add(at);
+                let v = load128_ptr_avx2(p);
+                let v_next = load128_ptr_avx2(p.add(1));
                 let ww = _mm_and_si128(_mm_cmpeq_epi8(v, ch_w), _mm_cmpeq_epi8(v_next, ch_w));
                 let cs = _mm_and_si128(
                     _mm_cmpeq_epi8(v, ch_colon),
@@ -1661,13 +2721,12 @@ unsafe fn find_gfm_autolink_bigram_avx2(bytes: &[u8], from: usize) -> usize {
         }
         if at + 1 < len {
             let tail = len - 17;
-            // SAFETY: `len >= 17` so `tail + 17 == len`; caller promises AVX2.
-            let v = unsafe { load128_avx2(bytes, tail) };
-            // SAFETY: `tail + 17 == len`; caller promises AVX2.
-            let v_next = unsafe { load128_avx2(bytes, tail + 1) };
             #[allow(unused_unsafe)]
-            // SAFETY: caller promises AVX2.
+            // SAFETY: `len >= 17` and caller promises AVX2.
             let hits = unsafe {
+                let p = src_base.add(tail);
+                let v = load128_ptr_avx2(p);
+                let v_next = load128_ptr_avx2(p.add(1));
                 let ww = _mm_and_si128(_mm_cmpeq_epi8(v, ch_w), _mm_cmpeq_epi8(v_next, ch_w));
                 let cs = _mm_and_si128(
                     _mm_cmpeq_epi8(v, ch_colon),
@@ -1695,8 +2754,9 @@ unsafe fn find_gfm_autolink_bigram_avx2(bytes: &[u8], from: usize) -> usize {
     while len - at >= 33 {
         // SAFETY: `at + 33 <= len` and caller promises AVX2.
         let hits = unsafe {
-            let v = load256(bytes, at);
-            let v_next = load256(bytes, at + 1);
+            let p = src_base.add(at);
+            let v = load256_ptr(p);
+            let v_next = load256_ptr(p.add(1));
             let ww = _mm256_and_si256(_mm256_cmpeq_epi8(v, ch_w), _mm256_cmpeq_epi8(v_next, ch_w));
             let cs = _mm256_and_si256(
                 _mm256_cmpeq_epi8(v, ch_colon),
@@ -1711,10 +2771,11 @@ unsafe fn find_gfm_autolink_bigram_avx2(bytes: &[u8], from: usize) -> usize {
     }
     if at + 1 < len {
         let tail = len - 33;
-        // SAFETY: `len >= 33` so `tail + 33 == len`; caller promises AVX2.
+        // SAFETY: `len >= 33` and caller promises AVX2.
         let hits = unsafe {
-            let v = load256(bytes, tail);
-            let v_next = load256(bytes, tail + 1);
+            let p = src_base.add(tail);
+            let v = load256_ptr(p);
+            let v_next = load256_ptr(p.add(1));
             let ww = _mm256_and_si256(_mm256_cmpeq_epi8(v, ch_w), _mm256_cmpeq_epi8(v_next, ch_w));
             let cs = _mm256_and_si256(
                 _mm256_cmpeq_epi8(v, ch_colon),
@@ -1747,7 +2808,7 @@ pub(crate) fn find_table_pipe(bytes: &[u8], from: usize) -> usize {
             find_table_pipe_sse2
         }
     });
-    // SAFETY: `func` was chosen via runtime CPU feature detection.
+    // SAFETY: `func` was chosen via CPU feature detection.
     unsafe { func(bytes, from) }
 }
 
@@ -1760,21 +2821,22 @@ pub(crate) fn find_table_cell_end(bytes: &[u8], from: usize) -> (usize, bool) {
             find_table_cell_end_sse2
         }
     });
-    // SAFETY: `func` was chosen via runtime CPU feature detection.
+    // SAFETY: `func` was chosen via CPU feature detection.
     unsafe { func(bytes, from) }
 }
 
 unsafe fn find_table_pipe_sse2(bytes: &[u8], from: usize) -> usize {
     let len = bytes.len();
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (ch_pipe, ch_bs) = unsafe { (_mm_set1_epi8(b'|' as i8), _mm_set1_epi8(b'\\' as i8)) };
+    let src_base = bytes.as_ptr();
     let mut at = from;
     let mut carry = 0u64;
 
     while len - at >= 16 {
-        let v = load128(bytes, at);
-        // SAFETY: SSE2 is part of every x86-64 processor.
+        // SAFETY: `at + 16 <= len`.
         let (pipe, bs) = unsafe {
+            let v = load128_ptr(src_base.add(at));
             (
                 u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_pipe)) as u16),
                 u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_bs)) as u16),
@@ -1798,14 +2860,16 @@ unsafe fn find_table_pipe_avx2(bytes: &[u8], from: usize) -> usize {
     #[allow(unused_unsafe)]
     // SAFETY: caller promises AVX2.
     let (ch_pipe, ch_bs) = unsafe { (_mm256_set1_epi8(b'|' as i8), _mm256_set1_epi8(b'\\' as i8)) };
+    let src_base = bytes.as_ptr();
     let mut at = from;
     let mut carry = 0u64;
 
     while len - at >= 64 {
         // SAFETY: `at + 64 <= len` and caller promises AVX2.
         let (pipe, bs) = unsafe {
-            let v0 = load256(bytes, at);
-            let v1 = load256(bytes, at + 32);
+            let p = src_base.add(at);
+            let v0 = load256_ptr(p);
+            let v1 = load256_ptr(p.add(32));
             let p0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_pipe)) as u32);
             let p1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_pipe)) as u32);
             let b0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_bs)) as u32);
@@ -1824,7 +2888,7 @@ unsafe fn find_table_pipe_avx2(bytes: &[u8], from: usize) -> usize {
     while len - at >= 32 {
         // SAFETY: `at + 32 <= len` and caller promises AVX2.
         let (pipe, bs) = unsafe {
-            let v = load256(bytes, at);
+            let v = load256_ptr(src_base.add(at));
             (
                 u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, ch_pipe)) as u32),
                 u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, ch_bs)) as u32),
@@ -1841,9 +2905,9 @@ unsafe fn find_table_pipe_avx2(bytes: &[u8], from: usize) -> usize {
 
     if len - at >= 16 {
         #[allow(unused_unsafe)]
-        // SAFETY: `at + 16 <= len` and caller promises AVX2 (VEX-encoded 128-bit ops).
+        // SAFETY: `at + 16 <= len` and caller promises AVX2.
         let (pipe, bs) = unsafe {
-            let v = load128_avx2(bytes, at);
+            let v = load128_ptr_avx2(src_base.add(at));
             let p128 = _mm_set1_epi8(b'|' as i8);
             let b128 = _mm_set1_epi8(b'\\' as i8);
             (
@@ -1865,7 +2929,7 @@ unsafe fn find_table_pipe_avx2(bytes: &[u8], from: usize) -> usize {
 
 unsafe fn find_table_cell_end_sse2(bytes: &[u8], from: usize) -> (usize, bool) {
     let len = bytes.len();
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (ch_pipe, ch_bs, ch_nl) = unsafe {
         (
             _mm_set1_epi8(b'|' as i8),
@@ -1873,14 +2937,15 @@ unsafe fn find_table_cell_end_sse2(bytes: &[u8], from: usize) -> (usize, bool) {
             _mm_set1_epi8(b'\n' as i8),
         )
     };
+    let src_base = bytes.as_ptr();
     let mut at = from;
     let mut carry = 0u64;
     let mut saw_escaped = false;
 
     while len - at >= 16 {
-        let v = load128(bytes, at);
-        // SAFETY: SSE2 is part of every x86-64 processor.
+        // SAFETY: `at + 16 <= len`.
         let (pipe, bs, nl) = unsafe {
+            let v = load128_ptr(src_base.add(at));
             (
                 u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_pipe)) as u16),
                 u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_bs)) as u16),
@@ -1915,6 +2980,7 @@ unsafe fn find_table_cell_end_avx2(bytes: &[u8], from: usize) -> (usize, bool) {
             _mm256_set1_epi8(b'\n' as i8),
         )
     };
+    let src_base = bytes.as_ptr();
     let mut at = from;
     let mut carry = 0u64;
     let mut saw_escaped = false;
@@ -1922,8 +2988,9 @@ unsafe fn find_table_cell_end_avx2(bytes: &[u8], from: usize) -> (usize, bool) {
     while len - at >= 64 {
         // SAFETY: `at + 64 <= len` and caller promises AVX2.
         let (pipe, bs, nl) = unsafe {
-            let v0 = load256(bytes, at);
-            let v1 = load256(bytes, at + 32);
+            let p = src_base.add(at);
+            let v0 = load256_ptr(p);
+            let v1 = load256_ptr(p.add(32));
             let p0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_pipe)) as u32);
             let p1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_pipe)) as u32);
             let b0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_bs)) as u32);
@@ -1948,7 +3015,7 @@ unsafe fn find_table_cell_end_avx2(bytes: &[u8], from: usize) -> (usize, bool) {
     while len - at >= 32 {
         // SAFETY: `at + 32 <= len` and caller promises AVX2.
         let (pipe, bs, nl) = unsafe {
-            let v = load256(bytes, at);
+            let v = load256_ptr(src_base.add(at));
             (
                 u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, ch_pipe)) as u32),
                 u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v, ch_bs)) as u32),
@@ -1970,9 +3037,9 @@ unsafe fn find_table_cell_end_avx2(bytes: &[u8], from: usize) -> (usize, bool) {
 
     if len - at >= 16 {
         #[allow(unused_unsafe)]
-        // SAFETY: `at + 16 <= len` and caller promises AVX2 (VEX-encoded 128-bit ops).
+        // SAFETY: `at + 16 <= len` and caller promises AVX2.
         let (pipe, bs, nl) = unsafe {
-            let v = load128_avx2(bytes, at);
+            let v = load128_ptr_avx2(src_base.add(at));
             let p128 = _mm_set1_epi8(b'|' as i8);
             let b128 = _mm_set1_epi8(b'\\' as i8);
             let n128 = _mm_set1_epi8(b'\n' as i8);
@@ -2015,15 +3082,19 @@ pub(crate) fn html_special_masks(bytes: &[u8], out: &mut [u64]) -> usize {
             html_special_masks_sse2
         }
     });
-    // SAFETY: `func` was selected via runtime CPU feature detection.
+    // SAFETY: `func` was chosen via runtime CPU feature detection.
     unsafe { func(bytes, out) }
 }
 
 unsafe fn html_special_masks_sse2(bytes: &[u8], out: &mut [u64]) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out.len());
+    if blocks == 0 {
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (mask_qamp, cmp_qamp, mask_ang, cmp_ang) = unsafe {
         (
             _mm_set1_epi8(!0x04u8 as i8),
@@ -2033,33 +3104,95 @@ unsafe fn html_special_masks_sse2(bytes: &[u8], out: &mut [u64]) -> usize {
         )
     };
 
-    for (b, slot) in out.iter_mut().take(full_blocks).enumerate() {
-        let base = b * 64;
-        let v0 = load128(bytes, base);
-        let v1 = load128(bytes, base + 16);
-        let v2 = load128(bytes, base + 32);
-        let v3 = load128(bytes, base + 48);
-        *slot = html_special_bits_128(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-            | (html_special_bits_128(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 16)
-            | (html_special_bits_128(v2, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32)
-            | (html_special_bits_128(v3, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 48);
+    let src_base = bytes.as_ptr();
+    let dst_base = out.as_mut_ptr();
+
+    for b in 0..full_blocks {
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out.len()`.
+        unsafe {
+            let p = src_base.add(b * 64);
+            *dst_base.add(b) =
+                html_special_bits_128(load128_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                    | (html_special_bits_128(
+                        load128_ptr(p.add(16)),
+                        mask_qamp,
+                        cmp_qamp,
+                        mask_ang,
+                        cmp_ang,
+                    ) << 16)
+                    | (html_special_bits_128(
+                        load128_ptr(p.add(32)),
+                        mask_qamp,
+                        cmp_qamp,
+                        mask_ang,
+                        cmp_ang,
+                    ) << 32)
+                    | (html_special_bits_128(
+                        load128_ptr(p.add(48)),
+                        mask_qamp,
+                        cmp_qamp,
+                        mask_ang,
+                        cmp_ang,
+                    ) << 48);
+        }
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        let v0 = load128(&buf, 0);
-        let v1 = load128(&buf, 16);
-        let v2 = load128(&buf, 32);
-        let v3 = load128(&buf, 48);
-        let valid = (1u64 << rem) - 1;
-        out[full_blocks] = (html_special_bits_128(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-            | (html_special_bits_128(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 16)
-            | (html_special_bits_128(v2, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32)
-            | (html_special_bits_128(v3, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 48))
-            & valid;
+        let rem = len - full_blocks * 64;
+        let mask = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64`.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let raw =
+                    html_special_bits_128(load128_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                        | (html_special_bits_128(
+                            load128_ptr(p.add(16)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 16)
+                        | (html_special_bits_128(
+                            load128_ptr(p.add(32)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 32)
+                        | (html_special_bits_128(
+                            load128_ptr(p.add(48)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 48);
+                raw >> shift
+            }
+        } else if len >= 16 {
+            let mut m = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= len {
+                // SAFETY: `off + 16 <= len`.
+                let v = unsafe { load128_ptr(src_base.add(off)) };
+                m |= html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << off;
+                off += 16;
+            }
+            if off < len {
+                let shift = 16 - (len - off);
+                // SAFETY: `len >= 16`.
+                let v = unsafe { load128_ptr(src_base.add(len - 16)) };
+                m |= (html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang) >> shift)
+                    << off;
+            }
+            m
+        } else {
+            swar::html_special_mask_short(bytes)
+        };
+        // SAFETY: `full_blocks < blocks <= out.len()`.
+        unsafe {
+            *dst_base.add(full_blocks) = mask;
+        }
     }
 
     blocks
@@ -2067,8 +3200,12 @@ unsafe fn html_special_masks_sse2(bytes: &[u8], out: &mut [u64]) -> usize {
 
 #[target_feature(enable = "avx2")]
 unsafe fn html_special_masks_avx2(bytes: &[u8], out: &mut [u64]) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out.len());
+    if blocks == 0 {
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
     #[allow(unused_unsafe)]
     // SAFETY: caller promises AVX2.
@@ -2081,31 +3218,93 @@ unsafe fn html_special_masks_avx2(bytes: &[u8], out: &mut [u64]) -> usize {
         )
     };
 
-    for (b, slot) in out.iter_mut().take(full_blocks).enumerate() {
-        let base = b * 64;
-        // SAFETY: `base + 64 <= bytes.len()` and caller promises AVX2.
-        *slot = unsafe {
-            let v0 = load256(bytes, base);
-            let v1 = load256(bytes, base + 32);
-            html_special_bits_256(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-                | (html_special_bits_256(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32)
-        };
+    let src_base = bytes.as_ptr();
+    let dst_base = out.as_mut_ptr();
+
+    for b in 0..full_blocks {
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out.len()`.
+        unsafe {
+            let p = src_base.add(b * 64);
+            *dst_base.add(b) =
+                html_special_bits_256(load256_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                    | (html_special_bits_256(
+                        load256_ptr(p.add(32)),
+                        mask_qamp,
+                        cmp_qamp,
+                        mask_ang,
+                        cmp_ang,
+                    ) << 32);
+        }
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        let valid = (1u64 << rem) - 1;
-        // SAFETY: `buf` is 64 bytes and caller promises AVX2.
-        out[full_blocks] = unsafe {
-            let v0 = load256(&buf, 0);
-            let v1 = load256(&buf, 32);
-            (html_special_bits_256(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
-                | (html_special_bits_256(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32))
-                & valid
+        let rem = len - full_blocks * 64;
+        let mask = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64` and caller promises AVX2.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let raw =
+                    html_special_bits_256(load256_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                        | (html_special_bits_256(
+                            load256_ptr(p.add(32)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 32);
+                raw >> shift
+            }
+        } else if len >= 32 {
+            let shift = 64 - len;
+            // SAFETY: `32 <= len < 64` and caller promises AVX2.
+            unsafe {
+                let m0 = html_special_bits_256(
+                    load256_ptr(src_base),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                );
+                let m1 = html_special_bits_256(
+                    load256_ptr(src_base.add(len - 32)),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                );
+                m0 | ((m1 >> shift) << 32)
+            }
+        } else if len >= 16 {
+            #[allow(unused_unsafe)]
+            // SAFETY: `16 <= len < 32` and caller promises AVX2 (VEX-encoded 128-bit ops).
+            unsafe {
+                let mq = _mm_set1_epi8(!0x04u8 as i8);
+                let cq = _mm_set1_epi8(b'"' as i8);
+                let ma = _mm_set1_epi8(!0x02u8 as i8);
+                let ca = _mm_set1_epi8(b'<' as i8);
+                let m0 = html_special_bits_128_avx2(load128_ptr_avx2(src_base), mq, cq, ma, ca);
+                if len == 16 {
+                    m0
+                } else {
+                    let shift = 32 - len;
+                    let m1 = html_special_bits_128_avx2(
+                        load128_ptr_avx2(src_base.add(len - 16)),
+                        mq,
+                        cq,
+                        ma,
+                        ca,
+                    );
+                    m0 | ((m1 >> shift) << 16)
+                }
+            }
+        } else {
+            swar::html_special_mask_short(bytes)
         };
+        // SAFETY: `full_blocks < blocks <= out.len()`.
+        unsafe {
+            *dst_base.add(full_blocks) = mask;
+        }
     }
 
     blocks
@@ -2132,7 +3331,7 @@ pub(crate) fn table_pipe_masks(
             table_pipe_masks_sse2
         }
     });
-    // SAFETY: `func` was selected via runtime CPU feature detection.
+    // SAFETY: `func` was chosen via runtime CPU feature detection.
     unsafe { func(bytes, out_unescaped_pipe, out_has_escaped) }
 }
 
@@ -2141,24 +3340,30 @@ unsafe fn table_pipe_masks_sse2(
     out_unescaped_pipe: &mut [u64],
     out_has_escaped: &mut bool,
 ) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out_unescaped_pipe.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out_unescaped_pipe.len());
+    if blocks == 0 {
+        *out_has_escaped = false;
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
-    // SAFETY: SSE2 is part of every x86-64 processor.
+    // SAFETY: SSE2 is baseline on x86-64.
     let (ch_pipe, ch_bs) = unsafe { (_mm_set1_epi8(b'|' as i8), _mm_set1_epi8(b'\\' as i8)) };
 
+    let src_base = bytes.as_ptr();
+    let dst_base = out_unescaped_pipe.as_mut_ptr();
     let mut carry = 0u64;
     let mut any_escaped = 0u64;
 
-    for (b, slot) in out_unescaped_pipe.iter_mut().take(full_blocks).enumerate() {
-        let base = b * 64;
-        let v0 = load128(bytes, base);
-        let v1 = load128(bytes, base + 16);
-        let v2 = load128(bytes, base + 32);
-        let v3 = load128(bytes, base + 48);
-
-        // SAFETY: SSE2 is part of every x86-64 processor.
+    for b in 0..full_blocks {
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out.len()`.
         let (pipe, bs) = unsafe {
+            let p = src_base.add(b * 64);
+            let v0 = load128_ptr(p);
+            let v1 = load128_ptr(p.add(16));
+            let v2 = load128_ptr(p.add(32));
+            let v3 = load128_ptr(p.add(48));
             let p0 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, ch_pipe)) as u16);
             let p1 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, ch_pipe)) as u16);
             let p2 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v2, ch_pipe)) as u16);
@@ -2174,42 +3379,70 @@ unsafe fn table_pipe_masks_sse2(
         };
         let prev_bs = (bs << 1) | carry;
         let escaped = prev_bs & pipe;
-        *slot = pipe & !escaped;
+        // SAFETY: `b < full_blocks <= out.len()`.
+        unsafe {
+            *dst_base.add(b) = pipe & !escaped;
+        }
         any_escaped |= escaped;
         carry = bs >> 63;
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        let v0 = load128(&buf, 0);
-        let v1 = load128(&buf, 16);
-        let v2 = load128(&buf, 32);
-        let v3 = load128(&buf, 48);
-
-        // SAFETY: SSE2 is part of every x86-64 processor.
-        let (pipe, bs) = unsafe {
-            let p0 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, ch_pipe)) as u16);
-            let p1 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, ch_pipe)) as u16);
-            let p2 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v2, ch_pipe)) as u16);
-            let p3 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v3, ch_pipe)) as u16);
-            let b0 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, ch_bs)) as u16);
-            let b1 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, ch_bs)) as u16);
-            let b2 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v2, ch_bs)) as u16);
-            let b3 = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v3, ch_bs)) as u16);
-            (
-                p0 | (p1 << 16) | (p2 << 32) | (p3 << 48),
-                b0 | (b1 << 16) | (b2 << 32) | (b3 << 48),
-            )
+        let rem = len - full_blocks * 64;
+        let (pipe, bs) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64`.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load128_ptr(p);
+                let v1 = load128_ptr(p.add(16));
+                let v2 = load128_ptr(p.add(32));
+                let v3 = load128_ptr(p.add(48));
+                let p_raw = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, ch_pipe)) as u16)
+                    | (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, ch_pipe)) as u16) << 16)
+                    | (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v2, ch_pipe)) as u16) << 32)
+                    | (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v3, ch_pipe)) as u16) << 48);
+                let b_raw = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, ch_bs)) as u16)
+                    | (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, ch_bs)) as u16) << 16)
+                    | (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v2, ch_bs)) as u16) << 32)
+                    | (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v3, ch_bs)) as u16) << 48);
+                (p_raw >> shift, b_raw >> shift)
+            }
+        } else if len >= 16 {
+            let mut pipe = 0u64;
+            let mut bs = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= len {
+                // SAFETY: `off + 16 <= len`.
+                unsafe {
+                    let v = load128_ptr(src_base.add(off));
+                    pipe |= u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_pipe)) as u16) << off;
+                    bs |= u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_bs)) as u16) << off;
+                }
+                off += 16;
+            }
+            if off < len {
+                let shift = 16 - (len - off);
+                // SAFETY: `len >= 16`.
+                unsafe {
+                    let v = load128_ptr(src_base.add(len - 16));
+                    pipe |= (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_pipe)) as u16)
+                        >> shift)
+                        << off;
+                    bs |= (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v, ch_bs)) as u16) >> shift)
+                        << off;
+                }
+            }
+            (pipe, bs)
+        } else {
+            swar::pipe_and_bs_masks_short(bytes)
         };
-        let valid = (1u64 << rem) - 1;
-        let pipe = pipe & valid;
-        let bs = bs & valid;
         let prev_bs = (bs << 1) | carry;
         let escaped = prev_bs & pipe;
-        out_unescaped_pipe[full_blocks] = (pipe & !escaped) & valid;
+        // SAFETY: `full_blocks < blocks <= out.len()`.
+        unsafe {
+            *dst_base.add(full_blocks) = pipe & !escaped;
+        }
         any_escaped |= escaped;
     }
 
@@ -2223,22 +3456,29 @@ unsafe fn table_pipe_masks_avx2(
     out_unescaped_pipe: &mut [u64],
     out_has_escaped: &mut bool,
 ) -> usize {
-    let blocks = bytes.len().div_ceil(64).min(out_unescaped_pipe.len());
-    let full_blocks = blocks.min(bytes.len() / 64);
+    let len = bytes.len();
+    let blocks = len.div_ceil(64).min(out_unescaped_pipe.len());
+    if blocks == 0 {
+        *out_has_escaped = false;
+        return 0;
+    }
+    let full_blocks = blocks.min(len / 64);
 
     #[allow(unused_unsafe)]
     // SAFETY: caller promises AVX2.
     let (ch_pipe, ch_bs) = unsafe { (_mm256_set1_epi8(b'|' as i8), _mm256_set1_epi8(b'\\' as i8)) };
 
+    let src_base = bytes.as_ptr();
+    let dst_base = out_unescaped_pipe.as_mut_ptr();
     let mut carry = 0u64;
     let mut any_escaped = 0u64;
 
-    for (b, slot) in out_unescaped_pipe.iter_mut().take(full_blocks).enumerate() {
-        let base = b * 64;
-        // SAFETY: `base + 64 <= bytes.len()` and caller promises AVX2.
+    for b in 0..full_blocks {
+        // SAFETY: `b < full_blocks` guarantees `b * 64 + 64 <= len` and `b < out.len()`.
         let (pipe, bs) = unsafe {
-            let v0 = load256(bytes, base);
-            let v1 = load256(bytes, base + 32);
+            let p = src_base.add(b * 64);
+            let v0 = load256_ptr(p);
+            let v1 = load256_ptr(p.add(32));
             let p0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_pipe)) as u32);
             let p1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_pipe)) as u32);
             let b0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_bs)) as u32);
@@ -2247,32 +3487,71 @@ unsafe fn table_pipe_masks_avx2(
         };
         let prev_bs = (bs << 1) | carry;
         let escaped = prev_bs & pipe;
-        *slot = pipe & !escaped;
+        // SAFETY: `b < full_blocks <= out.len()`.
+        unsafe {
+            *dst_base.add(b) = pipe & !escaped;
+        }
         any_escaped |= escaped;
         carry = bs >> 63;
     }
 
     if full_blocks < blocks {
-        let base = full_blocks * 64;
-        let rem = bytes.len() - base;
-        let mut buf = [b'a'; 64];
-        buf[..rem].copy_from_slice(&bytes[base..]);
-        // SAFETY: `buf` is 64 bytes and caller promises AVX2.
-        let (pipe, bs) = unsafe {
-            let v0 = load256(&buf, 0);
-            let v1 = load256(&buf, 32);
-            let p0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_pipe)) as u32);
-            let p1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_pipe)) as u32);
-            let b0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_bs)) as u32);
-            let b1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_bs)) as u32);
-            (p0 | (p1 << 32), b0 | (b1 << 32))
+        let rem = len - full_blocks * 64;
+        let (pipe, bs) = if len >= 64 {
+            let shift = 64 - rem;
+            // SAFETY: `len >= 64` and caller promises AVX2.
+            unsafe {
+                let p = src_base.add(len - 64);
+                let v0 = load256_ptr(p);
+                let v1 = load256_ptr(p.add(32));
+                let p_raw = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_pipe)) as u32)
+                    | (u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_pipe)) as u32)
+                        << 32);
+                let b_raw = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_bs)) as u32)
+                    | (u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_bs)) as u32) << 32);
+                (p_raw >> shift, b_raw >> shift)
+            }
+        } else if len >= 32 {
+            let shift = 64 - len;
+            // SAFETY: `32 <= len < 64` and caller promises AVX2.
+            unsafe {
+                let v0 = load256_ptr(src_base);
+                let v1 = load256_ptr(src_base.add(len - 32));
+                let p0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_pipe)) as u32);
+                let p1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_pipe)) as u32);
+                let b0 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v0, ch_bs)) as u32);
+                let b1 = u64::from(_mm256_movemask_epi8(_mm256_cmpeq_epi8(v1, ch_bs)) as u32);
+                (p0 | ((p1 >> shift) << 32), b0 | ((b1 >> shift) << 32))
+            }
+        } else if len >= 16 {
+            #[allow(unused_unsafe)]
+            // SAFETY: `16 <= len < 32` and caller promises AVX2 (VEX-encoded 128-bit ops).
+            unsafe {
+                let p128 = _mm_set1_epi8(b'|' as i8);
+                let b128 = _mm_set1_epi8(b'\\' as i8);
+                let v0 = load128_ptr_avx2(src_base);
+                let mut pipe = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, p128)) as u16);
+                let mut bs = u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v0, b128)) as u16);
+                if len > 16 {
+                    let shift = 32 - len;
+                    let v1 = load128_ptr_avx2(src_base.add(len - 16));
+                    pipe |= (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, p128)) as u16)
+                        >> shift)
+                        << 16;
+                    bs |= (u64::from(_mm_movemask_epi8(_mm_cmpeq_epi8(v1, b128)) as u16) >> shift)
+                        << 16;
+                }
+                (pipe, bs)
+            }
+        } else {
+            swar::pipe_and_bs_masks_short(bytes)
         };
-        let valid = (1u64 << rem) - 1;
-        let pipe = pipe & valid;
-        let bs = bs & valid;
         let prev_bs = (bs << 1) | carry;
         let escaped = prev_bs & pipe;
-        out_unescaped_pipe[full_blocks] = (pipe & !escaped) & valid;
+        // SAFETY: `full_blocks < blocks <= out.len()`.
+        unsafe {
+            *dst_base.add(full_blocks) = pipe & !escaped;
+        }
         any_escaped |= escaped;
     }
 
@@ -2280,9 +3559,318 @@ unsafe fn table_pipe_masks_avx2(
     blocks
 }
 
+// =========================================================================
+// escape_html_into: AVX2 (2 × 32B) -> SSE2 (4 × 16B)
+// =========================================================================
+
+#[cfg(feature = "alloc")]
+type EscapeHtmlFn = unsafe fn(&str, &mut alloc::string::String);
+
+#[cfg(feature = "alloc")]
+static ESCAPE_HTML_INTO: OnceLock<EscapeHtmlFn> = OnceLock::new();
+
+#[cfg(feature = "alloc")]
+#[inline]
+pub(crate) fn escape_html_into(src: &str, out: &mut alloc::string::String) {
+    let func = *ESCAPE_HTML_INTO.get_or_init(|| {
+        if std::is_x86_feature_detected!("avx2") {
+            escape_html_into_avx2
+        } else {
+            escape_html_into_sse2
+        }
+    });
+    // SAFETY: `func` was chosen via runtime CPU feature detection.
+    unsafe { func(src, out) }
+}
+
+#[cfg(feature = "alloc")]
+unsafe fn escape_html_into_sse2(src: &str, out: &mut alloc::string::String) {
+    use crate::escape::{BLOCK_SLACK, drain_block_64, drain_tail_exact, grow_utf8_safe};
+
+    let bytes = src.as_bytes();
+    let src_len = bytes.len();
+    let src_base = bytes.as_ptr();
+
+    // SAFETY: SSE2 is baseline on x86-64.
+    let (mask_qamp, cmp_qamp, mask_ang, cmp_ang) = unsafe {
+        (
+            _mm_set1_epi8(!0x04u8 as i8),
+            _mm_set1_epi8(b'"' as i8),
+            _mm_set1_epi8(!0x02u8 as i8),
+            _mm_set1_epi8(b'<' as i8),
+        )
+    };
+
+    // SAFETY: every written byte comes from valid UTF-8 `src` with ASCII
+    // specials replaced by ASCII entities, and `set_len` is only ever called
+    // on a complete UTF-8 scalar boundary.
+    let out_vec = unsafe { out.as_mut_vec() };
+    let mut out_len = out_vec.len();
+    let mut cap = out_vec.capacity();
+    if src_len >= 64 && cap - out_len < src_len {
+        out_vec.reserve(src_len.max(BLOCK_SLACK));
+        cap = out_vec.capacity();
+    }
+    let mut dst_base = out_vec.as_mut_ptr();
+
+    let mut src_pos = 0usize;
+    while src_pos + 64 <= src_len {
+        if cap - out_len < BLOCK_SLACK {
+            // SAFETY: `out_vec.len() <= out_len <= cap` and `0..out_len` is a valid UTF-8 prefix.
+            (dst_base, cap) = unsafe { grow_utf8_safe(out_vec, out_len, BLOCK_SLACK) };
+        }
+        // SAFETY: `src_pos + 64 <= src_len` and `out_len + BLOCK_SLACK <= cap`.
+        unsafe {
+            let p = src_base.add(src_pos);
+            let v0 = load128_ptr(p);
+            let v1 = load128_ptr(p.add(16));
+            let v2 = load128_ptr(p.add(32));
+            let v3 = load128_ptr(p.add(48));
+            let mask = html_special_bits_128(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                | (html_special_bits_128(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 16)
+                | (html_special_bits_128(v2, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32)
+                | (html_special_bits_128(v3, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 48);
+            if mask == 0 {
+                let d = dst_base.add(out_len);
+                _mm_storeu_si128(d.cast(), v0);
+                _mm_storeu_si128(d.add(16).cast(), v1);
+                _mm_storeu_si128(d.add(32).cast(), v2);
+                _mm_storeu_si128(d.add(48).cast(), v3);
+                out_len += 64;
+            } else {
+                out_len = drain_block_64(src_base, src_pos, src_len, dst_base, out_len, mask);
+            }
+        }
+        src_pos += 64;
+    }
+
+    let tail_len = src_len - src_pos;
+    if tail_len > 0 {
+        let tail_mask = if src_len >= 64 {
+            let shift = 64 - tail_len;
+            // SAFETY: `src_len >= 64`.
+            unsafe {
+                let p = src_base.add(src_len - 64);
+                let raw =
+                    html_special_bits_128(load128_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                        | (html_special_bits_128(
+                            load128_ptr(p.add(16)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 16)
+                        | (html_special_bits_128(
+                            load128_ptr(p.add(32)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 32)
+                        | (html_special_bits_128(
+                            load128_ptr(p.add(48)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 48);
+                raw >> shift
+            }
+        } else if tail_len >= 16 {
+            let mut m = 0u64;
+            let mut off = 0usize;
+            while off + 16 <= tail_len {
+                // SAFETY: `off + 16 <= tail_len == src_len`.
+                let v = unsafe { load128_ptr(src_base.add(off)) };
+                m |= html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << off;
+                off += 16;
+            }
+            if off < tail_len {
+                let shift = 16 - (tail_len - off);
+                // SAFETY: `tail_len >= 16`.
+                let v = unsafe { load128_ptr(src_base.add(tail_len - 16)) };
+                m |= (html_special_bits_128(v, mask_qamp, cmp_qamp, mask_ang, cmp_ang) >> shift)
+                    << off;
+            }
+            m
+        } else {
+            swar::html_special_mask_short(bytes)
+        };
+
+        let tail_need = tail_len + (tail_mask.count_ones() as usize) * 5;
+        if cap - out_len < tail_need {
+            // SAFETY: `out_vec.len() <= out_len <= cap` and `0..out_len` is a valid UTF-8 prefix.
+            (dst_base, cap) = unsafe { grow_utf8_safe(out_vec, out_len, tail_need) };
+        }
+        debug_assert!(cap - out_len >= tail_need);
+        // SAFETY: `src_pos + tail_len == src_len` and `out_len + tail_need <= cap`.
+        out_len = unsafe {
+            drain_tail_exact(
+                src_base.add(src_pos),
+                tail_len,
+                dst_base,
+                out_len,
+                tail_mask,
+            )
+        };
+    }
+
+    // SAFETY: `0..out_len` is fully initialized and valid UTF-8, and `dst_base` is no longer used.
+    unsafe {
+        out_vec.set_len(out_len);
+    }
+}
+
+#[cfg(feature = "alloc")]
+#[target_feature(enable = "avx2")]
+unsafe fn escape_html_into_avx2(src: &str, out: &mut alloc::string::String) {
+    use crate::escape::{BLOCK_SLACK, drain_block_64, drain_tail_exact, grow_utf8_safe};
+
+    let bytes = src.as_bytes();
+    let src_len = bytes.len();
+    let src_base = bytes.as_ptr();
+
+    #[allow(unused_unsafe)]
+    // SAFETY: caller promises AVX2.
+    let (mask_qamp, cmp_qamp, mask_ang, cmp_ang) = unsafe {
+        (
+            _mm256_set1_epi8(!0x04u8 as i8),
+            _mm256_set1_epi8(b'"' as i8),
+            _mm256_set1_epi8(!0x02u8 as i8),
+            _mm256_set1_epi8(b'<' as i8),
+        )
+    };
+
+    // SAFETY: every written byte comes from valid UTF-8 `src` with ASCII
+    // specials replaced by ASCII entities, and `set_len` is only ever called
+    // on a complete UTF-8 scalar boundary.
+    let out_vec = unsafe { out.as_mut_vec() };
+    let mut out_len = out_vec.len();
+    let mut cap = out_vec.capacity();
+    if src_len >= 64 && cap - out_len < src_len {
+        out_vec.reserve(src_len.max(BLOCK_SLACK));
+        cap = out_vec.capacity();
+    }
+    let mut dst_base = out_vec.as_mut_ptr();
+
+    let mut src_pos = 0usize;
+    while src_pos + 64 <= src_len {
+        if cap - out_len < BLOCK_SLACK {
+            // SAFETY: `out_vec.len() <= out_len <= cap` and `0..out_len` is a valid UTF-8 prefix.
+            (dst_base, cap) = unsafe { grow_utf8_safe(out_vec, out_len, BLOCK_SLACK) };
+        }
+        // SAFETY: `src_pos + 64 <= src_len`, `out_len + BLOCK_SLACK <= cap`, and caller promises AVX2.
+        unsafe {
+            let p = src_base.add(src_pos);
+            let v0 = load256_ptr(p);
+            let v1 = load256_ptr(p.add(32));
+            let mask = html_special_bits_256(v0, mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                | (html_special_bits_256(v1, mask_qamp, cmp_qamp, mask_ang, cmp_ang) << 32);
+            if mask == 0 {
+                let d = dst_base.add(out_len);
+                _mm256_storeu_si256(d.cast(), v0);
+                _mm256_storeu_si256(d.add(32).cast(), v1);
+                out_len += 64;
+            } else {
+                out_len = drain_block_64(src_base, src_pos, src_len, dst_base, out_len, mask);
+            }
+        }
+        src_pos += 64;
+    }
+
+    let tail_len = src_len - src_pos;
+    if tail_len > 0 {
+        let tail_mask = if src_len >= 64 {
+            let shift = 64 - tail_len;
+            // SAFETY: `src_len >= 64` and caller promises AVX2.
+            unsafe {
+                let p = src_base.add(src_len - 64);
+                let raw =
+                    html_special_bits_256(load256_ptr(p), mask_qamp, cmp_qamp, mask_ang, cmp_ang)
+                        | (html_special_bits_256(
+                            load256_ptr(p.add(32)),
+                            mask_qamp,
+                            cmp_qamp,
+                            mask_ang,
+                            cmp_ang,
+                        ) << 32);
+                raw >> shift
+            }
+        } else if tail_len >= 32 {
+            let shift = 64 - tail_len;
+            // SAFETY: `32 <= tail_len < 64` and caller promises AVX2.
+            unsafe {
+                let m0 = html_special_bits_256(
+                    load256_ptr(src_base),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                );
+                let m1 = html_special_bits_256(
+                    load256_ptr(src_base.add(tail_len - 32)),
+                    mask_qamp,
+                    cmp_qamp,
+                    mask_ang,
+                    cmp_ang,
+                );
+                m0 | ((m1 >> shift) << 32)
+            }
+        } else if tail_len >= 16 {
+            #[allow(unused_unsafe)]
+            // SAFETY: `16 <= tail_len < 32` and caller promises AVX2 (VEX-encoded 128-bit ops).
+            unsafe {
+                let mq = _mm_set1_epi8(!0x04u8 as i8);
+                let cq = _mm_set1_epi8(b'"' as i8);
+                let ma = _mm_set1_epi8(!0x02u8 as i8);
+                let ca = _mm_set1_epi8(b'<' as i8);
+                let m0 = html_special_bits_128_avx2(load128_ptr_avx2(src_base), mq, cq, ma, ca);
+                if tail_len == 16 {
+                    m0
+                } else {
+                    let shift = 32 - tail_len;
+                    let m1 = html_special_bits_128_avx2(
+                        load128_ptr_avx2(src_base.add(tail_len - 16)),
+                        mq,
+                        cq,
+                        ma,
+                        ca,
+                    );
+                    m0 | ((m1 >> shift) << 16)
+                }
+            }
+        } else {
+            swar::html_special_mask_short(bytes)
+        };
+
+        let tail_need = tail_len + (tail_mask.count_ones() as usize) * 5;
+        if cap - out_len < tail_need {
+            // SAFETY: `out_vec.len() <= out_len <= cap` and `0..out_len` is a valid UTF-8 prefix.
+            (dst_base, cap) = unsafe { grow_utf8_safe(out_vec, out_len, tail_need) };
+        }
+        debug_assert!(cap - out_len >= tail_need);
+        // SAFETY: `src_pos + tail_len == src_len` and `out_len + tail_need <= cap`.
+        out_len = unsafe {
+            drain_tail_exact(
+                src_base.add(src_pos),
+                tail_len,
+                dst_base,
+                out_len,
+                tail_mask,
+            )
+        };
+    }
+
+    // SAFETY: `0..out_len` is fully initialized and valid UTF-8, and `dst_base` is no longer used.
+    unsafe {
+        out_vec.set_len(out_len);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{TileMaskMode, TileMasksMut};
     use std::vec;
 
     /// Exercises every compiled x86-64 ISA tier (SSE2 always, plus
@@ -2321,8 +3909,18 @@ mod tests {
         let set = crate::ByteSet::new(&marks);
         let needed = bytes.len().div_ceil(64);
 
-        let mut sse2_cm = vec![Stage1Block::default(); needed];
-        let mut sse2_gfm = vec![Stage1Block::default(); needed];
+        let mut sse2_cm = (
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![u64::MAX; needed],
+        );
+        let mut sse2_gfm = (
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![0u64; needed],
+        );
         let mut sse2_l = vec![0u64; needed];
         let mut sse2_s = vec![0u64; needed];
         let mut sse2_html = vec![0u64; needed];
@@ -2331,8 +3929,28 @@ mod tests {
 
         // SAFETY: SSE2 is guaranteed on x86-64.
         unsafe {
-            assert_eq!(classify_tile_64_sse2(&bytes, &mut sse2_cm, false), needed);
-            assert_eq!(classify_tile_64_sse2(&bytes, &mut sse2_gfm, true), needed);
+            assert_eq!(
+                classify_tile_64_sse2(
+                    &bytes,
+                    &mut sse2_cm.0,
+                    &mut sse2_cm.1,
+                    &mut sse2_cm.2,
+                    &mut sse2_cm.3,
+                    false
+                ),
+                needed
+            );
+            assert_eq!(
+                classify_tile_64_sse2(
+                    &bytes,
+                    &mut sse2_gfm.0,
+                    &mut sse2_gfm.1,
+                    &mut sse2_gfm.2,
+                    &mut sse2_gfm.3,
+                    true
+                ),
+                needed
+            );
             assert_eq!(
                 classify_line_and_stop_sse2(&bytes, &mut sse2_l, &mut sse2_s),
                 needed
@@ -2370,17 +3988,43 @@ mod tests {
             }
         }
 
-        // Cross-check SSE2 tile output against public dispatch.
-        let mut pub_cm = vec![Stage1Block::default(); needed];
-        let mut pub_gfm = vec![Stage1Block::default(); needed];
+        let mut pub_cm = (
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![u64::MAX; needed],
+        );
+        let mut pub_gfm = (
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![0u64; needed],
+            vec![0u64; needed],
+        );
         let mut pub_l = vec![0u64; needed];
         let mut pub_s = vec![0u64; needed];
         let mut pub_html = vec![0u64; needed];
         let mut pub_pipe = vec![0u64; needed];
         let mut pub_esc = false;
-        crate::classify_tile_64(&bytes, &mut pub_cm, false);
-        crate::classify_tile_64(&bytes, &mut pub_gfm, true);
-        crate::classify_line_and_stop(&bytes, &mut pub_l, &mut pub_s);
+        let mut out_cm =
+            TileMasksMut::four_mask(&mut pub_cm.0, &mut pub_cm.1, &mut pub_cm.2, &mut pub_cm.3);
+        let mut out_gfm = TileMasksMut::four_mask(
+            &mut pub_gfm.0,
+            &mut pub_gfm.1,
+            &mut pub_gfm.2,
+            &mut pub_gfm.3,
+        );
+        assert_eq!(
+            crate::classify_tile_64(&bytes, &mut out_cm, TileMaskMode::FourMaskCm),
+            needed
+        );
+        assert_eq!(
+            crate::classify_tile_64(&bytes, &mut out_gfm, TileMaskMode::FourMaskGfm),
+            needed
+        );
+        assert_eq!(
+            crate::classify_line_and_stop(&bytes, &mut pub_l, &mut pub_s),
+            needed
+        );
         assert_eq!(crate::html_special_masks(&bytes, &mut pub_html), needed);
         assert_eq!(
             crate::table_pipe_masks(&bytes, &mut pub_pipe, &mut pub_esc),
@@ -2395,14 +4039,44 @@ mod tests {
         assert_eq!(sse2_esc, pub_esc);
 
         if std::is_x86_feature_detected!("ssse3") {
-            let mut ssse3_cm = vec![Stage1Block::default(); needed];
-            let mut ssse3_gfm = vec![Stage1Block::default(); needed];
+            let mut ssse3_cm = (
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![u64::MAX; needed],
+            );
+            let mut ssse3_gfm = (
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![0u64; needed],
+            );
             let mut ssse3_l = vec![0u64; needed];
             let mut ssse3_s = vec![0u64; needed];
             // SAFETY: SSSE3 was just detected at runtime.
             unsafe {
-                assert_eq!(classify_tile_64_ssse3(&bytes, &mut ssse3_cm, false), needed);
-                assert_eq!(classify_tile_64_ssse3(&bytes, &mut ssse3_gfm, true), needed);
+                assert_eq!(
+                    classify_tile_64_ssse3(
+                        &bytes,
+                        &mut ssse3_cm.0,
+                        &mut ssse3_cm.1,
+                        &mut ssse3_cm.2,
+                        &mut ssse3_cm.3,
+                        false
+                    ),
+                    needed
+                );
+                assert_eq!(
+                    classify_tile_64_ssse3(
+                        &bytes,
+                        &mut ssse3_gfm.0,
+                        &mut ssse3_gfm.1,
+                        &mut ssse3_gfm.2,
+                        &mut ssse3_gfm.3,
+                        true
+                    ),
+                    needed
+                );
                 assert_eq!(
                     classify_line_and_stop_ssse3(&bytes, &mut ssse3_l, &mut ssse3_s),
                     needed
@@ -2421,8 +4095,18 @@ mod tests {
         }
 
         if std::is_x86_feature_detected!("avx2") {
-            let mut avx2_cm = vec![Stage1Block::default(); needed];
-            let mut avx2_gfm = vec![Stage1Block::default(); needed];
+            let mut avx2_cm = (
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![u64::MAX; needed],
+            );
+            let mut avx2_gfm = (
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![0u64; needed],
+                vec![0u64; needed],
+            );
             let mut avx2_l = vec![0u64; needed];
             let mut avx2_s = vec![0u64; needed];
             let mut avx2_html = vec![0u64; needed];
@@ -2430,8 +4114,28 @@ mod tests {
             let mut avx2_esc = false;
             // SAFETY: AVX2 was just detected at runtime.
             unsafe {
-                assert_eq!(classify_tile_64_avx2(&bytes, &mut avx2_cm, false), needed);
-                assert_eq!(classify_tile_64_avx2(&bytes, &mut avx2_gfm, true), needed);
+                assert_eq!(
+                    classify_tile_64_avx2(
+                        &bytes,
+                        &mut avx2_cm.0,
+                        &mut avx2_cm.1,
+                        &mut avx2_cm.2,
+                        &mut avx2_cm.3,
+                        false
+                    ),
+                    needed
+                );
+                assert_eq!(
+                    classify_tile_64_avx2(
+                        &bytes,
+                        &mut avx2_gfm.0,
+                        &mut avx2_gfm.1,
+                        &mut avx2_gfm.2,
+                        &mut avx2_gfm.3,
+                        true
+                    ),
+                    needed
+                );
                 assert_eq!(
                     classify_line_and_stop_avx2(&bytes, &mut avx2_l, &mut avx2_s),
                     needed
@@ -2475,6 +4179,30 @@ mod tests {
             assert_eq!(avx2_html, pub_html);
             assert_eq!(avx2_pipe, pub_pipe);
             assert_eq!(avx2_esc, pub_esc);
+        }
+
+        #[cfg(feature = "alloc")]
+        {
+            let quotes67 = "\"".repeat(67);
+            let mut seam = "\"".repeat(62);
+            seam.push('😀');
+            seam.push_str("\"&<>\"\"");
+            for sample in [quotes67.as_str(), seam.as_str(), "plain <a & \"b\"> end"] {
+                let mut want = alloc::string::String::new();
+                crate::escape::escape_html_into_scalar(sample, &mut want);
+
+                let mut got_sse2 = alloc::string::String::with_capacity(400);
+                // SAFETY: SSE2 is guaranteed on x86-64.
+                unsafe { escape_html_into_sse2(sample, &mut got_sse2) };
+                assert_eq!(got_sse2, want);
+
+                if std::is_x86_feature_detected!("avx2") {
+                    let mut got_avx2 = alloc::string::String::with_capacity(400);
+                    // SAFETY: AVX2 was just detected at runtime.
+                    unsafe { escape_html_into_avx2(sample, &mut got_avx2) };
+                    assert_eq!(got_avx2, want);
+                }
+            }
         }
     }
 }

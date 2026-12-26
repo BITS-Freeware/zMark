@@ -37,3 +37,12 @@ cargo package --workspace --allow-dirty --target-dir "$verify" \
 mkdir -p target/package
 rm -f target/package/*.crate
 cp "$verify"/package/*.crate target/package/
+ext_crate="target/package/zmark-ext-$version.crate"
+[ -f "$ext_crate" ] || {
+    echo "missing $ext_crate" >&2
+    exit 1
+}
+tar -xOf "$ext_crate" "zmark-ext-$version/LICENSE-UNICODE" | cmp -s - tools/data/UNICODE-LICENSE-V3.txt || {
+    echo "$ext_crate is missing LICENSE-UNICODE matching tools/data/UNICODE-LICENSE-V3.txt" >&2
+    exit 1
+}

@@ -8,11 +8,11 @@ use std::sync::Arc;
 use zmark_core::extension::Options;
 use zmark_core::stage1::TileSize;
 use zmark_core::stage1::parallel_seam::{
-    BoundaryOutcome, ParsedChunk, merge_link_defs, reconcile_boundary,
+    BoundaryOutcome, GfmMask, ParsedChunk, merge_link_defs, reconcile_boundary,
 };
 
 use crate::pool::{
-    EpochJob, PanicPayloads, ParallelPool, PoolControl, SharedInput, WorkerLocal, WorkerOutput,
+    EpochError, EpochJob, ParallelPool, PoolControl, SharedInput, WorkerLocal, WorkerOutput,
     WorkerSlot,
 };
 use crate::stats::{ExecutionTier, ParallelStats};
@@ -29,7 +29,7 @@ pub(crate) struct ParseChunksJob {
     pub(crate) input: SharedInput,
     pub(crate) ranges: Vec<Range<usize>>,
     pub(crate) max_nesting: Option<usize>,
-    pub(crate) gfm: bool,
+    pub(crate) gfm_mask: GfmMask,
     pub(crate) tile_size: TileSize,
 }
 
@@ -59,7 +59,7 @@ pub(crate) fn worker_parse_chunk(
         tid == 0,
         true,
         job.max_nesting,
-        job.gfm,
+        job.gfm_mask,
         job.tile_size,
     );
     local.store_output(
@@ -211,10 +211,10 @@ pub(crate) fn render_tier2(
     control: &mut PoolControl,
     input: SharedInput,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     forced_cuts: Option<&[usize]>,
     keep_chunks: bool,
-) -> Result<Option<(Vec<String>, ParallelStats)>, PanicPayloads> {
+) -> Result<Option<(Vec<String>, ParallelStats)>, EpochError> {
     let src = input.as_str();
     let max_chunks = pool.thread_count();
     let ranges = match forced_cuts {
@@ -222,7 +222,7 @@ pub(crate) fn render_tier2(
         None => select_candidate_ranges(src, max_chunks),
     };
     if ranges.len() <= 1 {
-        return tier1::render_tier1(pool, control, input, options, gfm, keep_chunks);
+        return tier1::render_tier1(pool, control, input, options, gfm_mask, keep_chunks);
     }
 
     let num_chunks = ranges.len();
@@ -251,10 +251,14 @@ pub(crate) fn render_tier2(
         input: input.clone(),
         ranges,
         max_nesting,
-        gfm,
+        gfm_mask,
         tile_size: active_tile,
     });
-    pool.run_epoch(control, Arc::new(EpochJob::ParseChunks(parse_job)))?;
+    pool.run_epoch_subset(
+        control,
+        Arc::new(EpochJob::ParseChunks(parse_job)),
+        num_chunks,
+    )?;
 
     // Collect `num_chunks` parsed chunks in deterministic index order.
     let mut slot_chunks: Vec<Option<ParsedChunk>> = (0..num_chunks).map(|_| None).collect();
@@ -306,7 +310,7 @@ pub(crate) fn render_tier2(
             &mut left[active],
             &mut right[0],
             max_nesting,
-            gfm,
+            gfm_mask,
             active_tile,
         );
         repaired_bytes = repaired_bytes.saturating_add(res.repaired_bytes);
@@ -325,14 +329,14 @@ pub(crate) fn render_tier2(
     }
 
     // Seal the final active chunk at EOF.
-    if !chunks[active].finish(src, max_nesting, gfm, active_tile) {
+    if !chunks[active].finish(src, max_nesting, gfm_mask, active_tile) {
         return Ok(None);
     }
 
     // Merge surviving duplicate-preserving definition logs once in document order.
     let mut link_defs = std::mem::take(&mut control.reusable_defs);
-    if !merge_link_defs(&chunks, &mut link_defs) {
-        control.reusable_defs = link_defs;
+    if !merge_link_defs(src, &chunks, &mut link_defs) {
+        control.return_defs(link_defs);
         return Ok(None);
     }
 
@@ -367,8 +371,9 @@ pub(crate) fn render_tier2(
     }
 
     // Step 4: parallel Stage 3 + reference-budget transaction.
-    let (outputs, replayed) =
-        tier1::execute_stage3_shards(pool, control, input, options, gfm, chunks, link_defs, tasks)?;
+    let (outputs, replayed) = tier1::execute_stage3_shards(
+        pool, control, input, options, gfm_mask, chunks, link_defs, tasks,
+    )?;
 
     let shards_emitted = outputs.len();
     Ok(Some((

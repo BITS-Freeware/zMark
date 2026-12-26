@@ -999,7 +999,7 @@ fn normalize_preserve(label: &str) -> String {
 }
 
 fn normalize_fold(label: &str) -> String {
-    caseless::default_case_fold_str(&normalize_preserve(label))
+    crate::fold_u16::case_fold_str(&normalize_preserve(label))
 }
 
 #[cfg(test)]

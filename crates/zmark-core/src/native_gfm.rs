@@ -9,17 +9,21 @@
 //! `zmark-ext`'s canonical GFM constructors return the five private
 //! non-ZST `Arc<dyn Extension>` values defined here, each returning an
 //! opaque [`NativeGfmToken`] binding both its private discriminant and
-//! the live data pointer of `self`. `Prepared` activates the native
-//! fast path only when each registered extension returns the matching
-//! token AND that token's pointer equals the registered trait object's
-//! own data pointer, in canonical order (`tables`, `strikethrough`,
-//! `autolink`, `tasklist`, `tagfilter`) with no extra extensions, no
-//! non-canonical extension options, no highlighter, and no reference
-//! backtick memo. Because the canonical types are private non-ZST
-//! values only handed out behind `Arc<dyn Extension>`, an external
-//! wrapper that delegates `native_gfm_token()` returns the inner
-//! allocation's pointer, which cannot equal the wrapper's own
-//! allocation pointer.
+//! the live data pointer of `self`. `Prepared` computes a runtime
+//! [`GfmMask`] over the registered extensions when every registered
+//! extension returns a matching token whose pointer equals the trait
+//! object's own data pointer, with no duplicate GFM extensions, no
+//! extra extensions, no non-canonical extension options, and no
+//! reference backtick memo. Under `stage1`, any non-empty subset (`31`
+//! masks in any registration order) promotes to the masked fast path;
+//! without `stage1`, `render_native_gfm` requires `GfmMask::ALL`.
+//! Single-core `Session::to_html` and `to_html` also promote when a
+//! `CodeHighlighter` is installed (after pre-render overflow checks),
+//! while parallel worker dispatch keeps highlighters on the serial path.
+//! Because the canonical types are private non-ZST values only handed
+//! out behind `Arc<dyn Extension>`, an external wrapper that delegates
+//! `native_gfm_token()` returns the inner allocation's pointer, which
+//! cannot equal the wrapper's own allocation pointer.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -32,7 +36,15 @@ use crate::extension::{
 };
 use crate::inline::unicode::{is_punct_or_symbol, is_space};
 use crate::node::{LinkData, Node};
+#[doc(hidden)]
+pub use crate::prepared::GfmMask;
 use crate::span::Span;
+
+/// Whether the `stage1` block-tape pipeline is compiled into this build
+/// (used by integration tests verifying partial-GFM promotion vs the
+/// non-`stage1` `GfmMask::ALL` guard).
+#[doc(hidden)]
+pub const HAS_STAGE1: bool = cfg!(feature = "stage1");
 
 // ---------------------------------------------------------------------------
 // Core-owned non-delegable identity tokens (zero global state)
@@ -70,9 +82,18 @@ impl<'a> NativeGfmToken<'a> {
     }
 
     #[inline]
-    fn matches(self, expected_kind: u8, ext: &dyn Extension) -> bool {
-        self.kind == expected_kind
-            && std::ptr::eq(self.receiver, std::ptr::from_ref(ext).cast::<()>())
+    fn verified_bit(self, ext: &dyn Extension) -> Option<u8> {
+        if !std::ptr::eq(self.receiver, std::ptr::from_ref(ext).cast::<()>()) {
+            return None;
+        }
+        match self.kind {
+            KIND_TABLES => Some(GfmMask::TABLES.bits()),
+            KIND_STRIKETHROUGH => Some(GfmMask::STRIKETHROUGH.bits()),
+            KIND_AUTOLINK => Some(GfmMask::AUTOLINK.bits()),
+            KIND_TASKLIST => Some(GfmMask::TASKLIST.bits()),
+            KIND_TAGFILTER => Some(GfmMask::TAGFILTER.bits()),
+            _ => None,
+        }
     }
 }
 
@@ -111,24 +132,27 @@ pub fn tagfilter() -> Arc<dyn Extension> {
     Arc::new(CanonicalTagfilter(KIND_TAGFILTER))
 }
 
-#[inline]
-fn is_canonical_slot(ext: &Arc<dyn Extension>, expected_kind: u8) -> bool {
-    let ext_ref = ext.as_ref();
-    ext_ref
-        .native_gfm_token()
-        .is_some_and(|token| token.matches(expected_kind, ext_ref))
-}
-
-/// Whether `extensions` is the exact five-element canonical GFM
-/// registration sequence (`tables`, `strikethrough`, `autolink`,
-/// `tasklist`, `tagfilter`) created by this module.
-pub(crate) fn is_canonical_gfm(extensions: &[Arc<dyn Extension>]) -> bool {
-    extensions.len() == 5
-        && is_canonical_slot(&extensions[0], KIND_TABLES)
-        && is_canonical_slot(&extensions[1], KIND_STRIKETHROUGH)
-        && is_canonical_slot(&extensions[2], KIND_AUTOLINK)
-        && is_canonical_slot(&extensions[3], KIND_TASKLIST)
-        && is_canonical_slot(&extensions[4], KIND_TAGFILTER)
+/// Returns `Some(mask)` when `extensions` consists solely of `0..=5`
+/// distinct canonical GFM extensions with receiver-pointer-verified
+/// [`NativeGfmToken`]s (in any order, with zero duplicates), or `None`
+/// otherwise.
+pub(crate) fn canonical_gfm_mask(extensions: &[Arc<dyn Extension>]) -> Option<GfmMask> {
+    if extensions.is_empty() {
+        return Some(GfmMask::NONE);
+    }
+    if extensions.len() > 5 {
+        return None;
+    }
+    let mut mask = 0u8;
+    for ext in extensions {
+        let ext_ref = ext.as_ref();
+        let bit = ext_ref.native_gfm_token()?.verified_bit(ext_ref)?;
+        if (mask & bit) != 0 {
+            return None;
+        }
+        mask |= bit;
+    }
+    Some(GfmMask::from_bits(mask))
 }
 
 // ---------------------------------------------------------------------------
@@ -152,6 +176,7 @@ fn eq_exact(word: u64, byte: u8) -> u64 {
 // ---------------------------------------------------------------------------
 
 /// One table stored flat in [`TableStore`].
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTable {
     /// Start index in `TableStore::align_words` (32 cols per `u64`, 2 bits/col).
@@ -165,6 +190,7 @@ pub(crate) struct NativeTable {
 }
 
 /// One row stored flat in [`TableStore`].
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTableRow {
     /// Start index in `TableStore::cells`.
@@ -174,6 +200,7 @@ pub(crate) struct NativeTableRow {
 }
 
 /// One cell stored flat in [`TableStore`].
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTableCell {
     /// Start byte offset in `src` (if `!in_buf`) or `TableStore::buf` (if `in_buf`).
@@ -194,6 +221,7 @@ pub(crate) struct ScannedCell {
 
 /// Reusable storage for native GFM tables and tasklist item states
 /// during a one-call parse + render.
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Default)]
 pub(crate) struct TableStore {
     pub(crate) tables: Vec<NativeTable>,
@@ -221,6 +249,7 @@ pub(crate) struct TableStore {
 }
 
 /// Checked conversion of a `[start, end)` byte range into `u32` offsets.
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 #[inline]
 pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> {
     let start = u32::try_from(start).ok()?;
@@ -228,6 +257,7 @@ pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> 
     (start <= end).then_some((start, end))
 }
 
+#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
 impl TableStore {
     /// Empties all vectors while keeping their heap capacities for reuse.
     pub(crate) fn clear(&mut self) {
@@ -827,7 +857,7 @@ fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
     let mut uscore2 = 0usize;
     let mut i = decode_char(data).map_or(1, |(_, len)| len);
     while i < size.saturating_sub(1) {
-        if data.get(i) == Some(&b'\\') && i < size - 2 {
+        if data.get(i) == Some(&b'\\') && i < size.saturating_sub(2) {
             i += 1;
         }
         let Some(&byte) = data.get(i) else {
@@ -893,12 +923,16 @@ fn autolink_delim(data: &[u8], mut link_end: usize, in_extension_bracket: bool) 
                 link_end -= 1;
             }
             b';' => {
-                let mut new_end = link_end - 2;
-                while new_end > 0 && data[new_end].is_ascii_alphabetic() {
-                    new_end -= 1;
-                }
-                if new_end < link_end - 2 && data[new_end] == b'&' {
-                    link_end = new_end;
+                if link_end >= 2 {
+                    let mut new_end = link_end - 2;
+                    while new_end > 0 && data[new_end].is_ascii_alphabetic() {
+                        new_end -= 1;
+                    }
+                    if new_end < link_end - 2 && data[new_end] == b'&' {
+                        link_end = new_end;
+                    } else {
+                        link_end -= 1;
+                    }
                 } else {
                     link_end -= 1;
                 }
@@ -925,7 +959,7 @@ pub(crate) fn match_www(
     if !data.starts_with(b"www.") {
         return None;
     }
-    let size = data.len() + usize::from(line_break_follows);
+    let size = data.len().saturating_add(usize::from(line_break_follows));
     let mut link_end = check_domain(data, size, false);
     if link_end == 0 {
         return None;
@@ -956,8 +990,8 @@ pub(crate) fn match_url(
         return None;
     }
     let mut link_end = 3;
-    let size = data.len() + usize::from(line_break_follows);
-    let domain_len = check_domain(&data[link_end..], size - link_end, true);
+    let size = data.len().saturating_add(usize::from(line_break_follows));
+    let domain_len = check_domain(&data[link_end..], size.saturating_sub(link_end), true);
     if domain_len == 0 {
         return None;
     }
@@ -1819,7 +1853,7 @@ impl Extension for CanonicalAutolink {
                 if !data.starts_with(b"www.") {
                     return;
                 }
-                let size = data.len() + usize::from(line_break);
+                let size = data.len().saturating_add(usize::from(line_break));
                 let mut link_end = check_domain(data, size, false);
                 if link_end == 0 {
                     return;
@@ -1849,8 +1883,9 @@ impl Extension for CanonicalAutolink {
                     return;
                 }
                 let mut link_end = 3;
-                let size = data.len() + usize::from(line_break);
-                let domain_len = check_domain(&data[link_end..], size - link_end, true);
+                let size = data.len().saturating_add(usize::from(line_break));
+                let domain_len =
+                    check_domain(&data[link_end..], size.saturating_sub(link_end), true);
                 if domain_len == 0 {
                     return;
                 }
@@ -2185,7 +2220,11 @@ impl CanonicalTables {
                 columns: delim_cells.len(),
                 aligns: aligns.clone(),
                 padded: 0,
-                bytes: text[pre_len..].trim_end_matches(['\n', '\r']).len() + line.len() + 2,
+                bytes: text[pre_len..]
+                    .trim_end_matches(['\n', '\r'])
+                    .len()
+                    .saturating_add(line.len())
+                    .saturating_add(2),
                 scanned: None,
                 cells: Vec::new(),
             }),
@@ -2236,8 +2275,10 @@ impl CanonicalTables {
         let mut cells = std::mem::take(&mut state.cells);
         let aligns = std::mem::take(&mut state.aligns);
         let columns = aligns.len();
-        state.padded += columns.saturating_sub(cells.len());
-        state.bytes += line_len + 1;
+        state.padded = state
+            .padded
+            .saturating_add(columns.saturating_sub(cells.len()));
+        state.bytes = state.bytes.saturating_add(line_len).saturating_add(1);
         let source_line = ctx.source_line();
         let copied;
         let row_text: &str = match source_line {
@@ -2302,6 +2343,50 @@ impl CanonicalTables {
             state.cells = cells;
         }
         ctx.absorb_line();
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TableStore {
+    /// Total heap backing capacity retained by this native GFM table store, in
+    /// bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.tables
+            .capacity()
+            .saturating_mul(core::mem::size_of::<NativeTable>())
+            .saturating_add(
+                self.align_words
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u64>()),
+            )
+            .saturating_add(
+                self.rows
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NativeTableRow>()),
+            )
+            .saturating_add(
+                self.cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NativeTableCell>()),
+            )
+            .saturating_add(self.buf.capacity())
+            .saturating_add(
+                self.table_of
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u32>()),
+            )
+            .saturating_add(self.task_items.capacity())
+            .saturating_add(
+                self.scan_cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ScannedCell>()),
+            )
+            .saturating_add(
+                self.delim_cells
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<ScannedCell>()),
+            )
     }
 }
 
@@ -2456,5 +2541,16 @@ mod tests {
         assert!(store.buf.is_empty());
         store.clear();
         assert!(!store.overflow);
+    }
+
+    #[test]
+    fn autolink_delim_and_domain_handle_short_and_boundary_inputs() {
+        assert_eq!(autolink_delim(b";", 1, false), 0);
+        assert_eq!(autolink_delim(b"&a;", 3, false), 0);
+        assert_eq!(autolink_delim(b"x;", 2, false), 1);
+        assert_eq!(check_domain(b"\\", 1, true), 1);
+        assert_eq!(check_domain(b"a\\", 2, true), 1);
+        assert_eq!(match_www(None, b"www.example.com", true), Some(15));
+        assert_eq!(match_url(b"https", b"://example.com", true), Some((5, 14)));
     }
 }

@@ -10,14 +10,14 @@ use zmark_core::extension::Options;
 use zmark_core::parser::{InputTooLarge, check_input};
 use zmark_core::stage1::TileSize;
 use zmark_core::stage1::parallel_seam::{
-    EmitOutcome, ParsedChunk, Stage1Mode, TapeLinkDefs, TapeShard, merge_link_defs,
+    EmitOutcome, GfmMask, ParsedChunk, TapeLinkDefs, TapeShard, merge_link_defs,
     reference_budget_for, stage1_mode,
 };
 
 use crate::budget::AtomicReferenceBudget;
 use crate::pool::{
-    EpochJob, PaddedAtomicUsize, PanicPayloads, ParallelPool, PoolControl, WorkerLocal,
-    WorkerOutput, WorkerSlot, concat_shards,
+    EpochError, EpochJob, MAX_RETAINED_INPUT_BYTES, PaddedAtomicUsize, ParallelPool, PoolControl,
+    WorkerLocal, WorkerOutput, WorkerSlot, concat_shards,
 };
 use crate::stats::{ExecutionTier, ParallelStats};
 use crate::tier1::{ShardTask, replay_suffix_serially};
@@ -38,7 +38,7 @@ pub(crate) struct BatchOverlapJob {
     pub(crate) small_items: Vec<(usize, usize, usize)>,
     pub(crate) large_items: Vec<(usize, usize, usize)>,
     pub(crate) options: Options,
-    pub(crate) gfm: bool,
+    pub(crate) gfm_mask: GfmMask,
     pub(crate) tile_size: TileSize,
     pub(crate) next_large: PaddedAtomicUsize,
     pub(crate) next_small: PaddedAtomicUsize,
@@ -68,7 +68,7 @@ pub(crate) struct BatchShardTask {
 pub(crate) struct BatchLargeEmitJob {
     pub(crate) arena: Arc<String>,
     pub(crate) options: Options,
-    pub(crate) gfm: bool,
+    pub(crate) gfm_mask: GfmMask,
     pub(crate) docs: Vec<ParsedLargeDoc>,
     pub(crate) tasks: Vec<BatchShardTask>,
     pub(crate) next_task: PaddedAtomicUsize,
@@ -124,11 +124,11 @@ pub(crate) fn worker_batch_overlap(
             true,
             false,
             job.options.nesting_limit(),
-            job.gfm,
+            job.gfm_mask,
             job.tile_size,
         );
         let mut defs = TapeLinkDefs::new();
-        if ok && !merge_link_defs(std::slice::from_ref(&chunk), &mut defs) {
+        if ok && !merge_link_defs(slice, std::slice::from_ref(&chunk), &mut defs) {
             ok = false;
         }
         large_parsed.push((doc_idx, chunk, defs, ok));
@@ -178,7 +178,7 @@ pub(crate) fn worker_batch_large_emit(
         let outcome = doc.chunk.emit_shard(
             slice,
             &job.options,
-            job.gfm,
+            job.gfm_mask,
             task.shard,
             &doc.link_defs,
             doc.doc_ref_limit,
@@ -235,7 +235,7 @@ fn render_batch_slices_fail_fast(
         return run_batch_serial_unlocked(docs, options, false);
     }
 
-    let gfm = matches!(mode, Stage1Mode::NativeGfm);
+    let gfm_mask = mode.gfm_mask();
     let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
     if total_bytes == 0 {
         return Ok((
@@ -251,13 +251,27 @@ fn render_batch_slices_fail_fast(
     }
 
     let split_min = pool.config().batch_split_threshold();
+    let oversized = total_bytes > MAX_RETAINED_INPUT_BYTES;
     let result = {
-        let mut control = pool.dispatch_lock.lock().unwrap_or_else(|e| e.into_inner());
-        execute_batch_locked(pool, &mut control, docs, options, gfm, split_min)
+        let mut control = pool.lock_dispatch();
+        if !pool.is_healthy_parallel() {
+            Err(EpochError::RetiredBeforeDispatch)
+        } else {
+            control.reset_workers_after_epoch = oversized;
+            let res = execute_batch_locked(pool, &mut control, docs, options, gfm_mask, split_min);
+            control.reset_workers_after_epoch = false;
+            if oversized {
+                control.reset_oversized_scratch(&pool.shared);
+            } else {
+                control.trim_scratch_to_caps(&pool.shared);
+            }
+            res
+        }
     };
     match result {
         Ok(ok) => Ok(ok),
-        Err(panics) => ParallelPool::propagate_panics_outside_lock(panics),
+        Err(EpochError::RetiredBeforeDispatch) => run_batch_serial_unlocked(docs, options, false),
+        Err(EpochError::Panicked(panics)) => ParallelPool::propagate_panics_outside_lock(panics),
     }
 }
 
@@ -331,32 +345,15 @@ fn execute_batch_locked(
     control: &mut PoolControl,
     docs: &[&str],
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     split_min: usize,
-) -> Result<(Vec<String>, ParallelStats), PanicPayloads> {
+) -> Result<(Vec<String>, ParallelStats), EpochError> {
     let total_bytes: usize = docs.iter().map(|d| d.len()).sum();
 
-    // Pack all batch documents into one reusable contiguous `Arc<String>` arena
-    // (zero per-document `String` allocations on warm calls!).
-    let mut offsets: Vec<(usize, usize, usize)> = Vec::with_capacity(docs.len());
-    let arena = {
-        let buf = if let Some(b) = Arc::get_mut(&mut control.batch_arena) {
-            b.clear();
-            b
-        } else {
-            control.batch_arena = Arc::new(String::with_capacity(total_bytes));
-            Arc::get_mut(&mut control.batch_arena).expect("fresh Arc is unique")
-        };
-        if buf.capacity() < total_bytes {
-            buf.reserve(total_bytes - buf.len());
-        }
-        for (i, &s) in docs.iter().enumerate() {
-            let start = buf.len();
-            buf.push_str(s);
-            offsets.push((i, start, buf.len()));
-        }
-        Arc::clone(&control.batch_arena)
-    };
+    // Pack all batch documents into one contiguous `Arc<String>` arena
+    // (reusing `control.batch_arena` up to `MAX_RETAINED_INPUT_BYTES`, and
+    // allocating a one-shot arena for oversized batches).
+    let (arena, offsets) = control.stage_batch_arena(docs, total_bytes);
 
     // Split into small and large docs, sorting BOTH descending by length (LPT).
     let mut small_items: Vec<(usize, usize, usize)> = Vec::new();
@@ -379,13 +376,14 @@ fn execute_batch_locked(
         let mut all_items = large_items;
         all_items.extend(small_items);
         all_items.sort_unstable_by_key(|a| std::cmp::Reverse(a.2 - a.1));
+        let active_threads = all_items.len().min(pool.thread_count());
         let job = Arc::new(BatchDocsJob {
             arena,
             items: all_items,
             options: options.clone(),
             next_item: PaddedAtomicUsize(AtomicUsize::new(0)),
         });
-        pool.run_epoch(control, Arc::new(EpochJob::BatchDocs(job)))?;
+        pool.run_epoch_subset(control, Arc::new(EpochJob::BatchDocs(job)), active_threads)?;
         collect_batch_docs(pool, control, &mut outputs);
         return Ok((
             outputs,
@@ -404,17 +402,22 @@ fn execute_batch_locked(
     // LPT rendering, then fan out Stage-3 shards of all large docs across all N
     // cores!
     let large_ranges: Vec<(usize, usize, usize)> = large_items.clone();
+    let overlap_active = (large_items.len() + small_items.len()).min(pool.thread_count());
     let overlap_job = Arc::new(BatchOverlapJob {
         arena: Arc::clone(&arena),
         small_items,
         large_items,
         options: options.clone(),
-        gfm,
+        gfm_mask,
         tile_size: TileSize::default_for_target(),
         next_large: PaddedAtomicUsize(AtomicUsize::new(0)),
         next_small: PaddedAtomicUsize(AtomicUsize::new(0)),
     });
-    pool.run_epoch(control, Arc::new(EpochJob::BatchOverlap(overlap_job)))?;
+    pool.run_epoch_subset(
+        control,
+        Arc::new(EpochJob::BatchOverlap(overlap_job)),
+        overlap_active,
+    )?;
 
     let mut parsed_docs: Vec<ParsedLargeDoc> = Vec::with_capacity(large_ranges.len());
     let mut fallback_bytes = 0usize;
@@ -505,14 +508,16 @@ fn execute_batch_locked(
     let emit_job = Arc::new(BatchLargeEmitJob {
         arena: Arc::clone(&arena),
         options: options.clone(),
-        gfm,
+        gfm_mask,
         docs: parsed_docs,
         tasks,
         next_task: PaddedAtomicUsize(AtomicUsize::new(0)),
     });
-    pool.run_epoch(
+    let emit_active = total_large_shards.min(pool.thread_count());
+    pool.run_epoch_subset(
         control,
         Arc::new(EpochJob::BatchLargeEmit(Arc::clone(&emit_job))),
+        emit_active,
     )?;
 
     let mut per_doc_html: Vec<Vec<String>> = shard_counts
@@ -586,7 +591,7 @@ fn execute_batch_locked(
             replay_suffix_serially(
                 slice,
                 options,
-                gfm,
+                gfm_mask,
                 std::slice::from_ref(&doc.chunk),
                 &doc.link_defs,
                 &replay_tasks,

@@ -1,15 +1,15 @@
-//! Fuzz target: every vector search and 64-byte Stage-1 classifier of
-//! `zmark-simd` (decision 0087) must match an independent byte-at-a-time
-//! scalar reference. The first byte says how many of the bytes after it
-//! make up a set; the rest is the text.
+//! Fuzz target: every vector search, 64-byte Stage-1 SoA classifier mode,
+//! and fused HTML escaper of `zmark-simd` (decisions 0087 and 0103) must
+//! match an independent byte-at-a-time scalar reference. The first byte
+//! says how many of the bytes after it make up a set; the rest is the text.
 
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use zmark_simd::{
-    ByteSet, Stage1Block, classify_line_and_stop, classify_tile_64, find_gfm_autolink_bigram,
-    find_html_special, find_line_end, find_table_cell_end, find_table_pipe, html_special_masks,
-    table_pipe_masks,
+    ByteSet, TileBuf, TileMaskMode, TileMasksMut, classify_line_and_stop, classify_tile_64,
+    escape_html_into, find_gfm_autolink_bigram, find_html_special, find_line_end,
+    find_table_cell_end, find_table_pipe, html_special_masks, table_pipe_masks,
 };
 
 fn naive(bytes: &[u8], from: usize, hit: impl Fn(u8) -> bool) -> usize {
@@ -96,6 +96,18 @@ fn is_html_special(byte: u8) -> bool {
     matches!(byte, b'&' | b'<' | b'>' | b'"')
 }
 
+fn naive_escape_html(src: &str, out: &mut String) {
+    for ch in src.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            c => out.push(c),
+        }
+    }
+}
+
 fn check_stage1_classifiers(text: &[u8]) {
     let full_blocks = text.len().div_ceil(64);
     for cap in [
@@ -105,12 +117,22 @@ fn check_stage1_classifiers(text: &[u8]) {
         full_blocks,
         full_blocks + 1,
     ] {
-        for gfm in [false, true] {
-            let mut got = vec![Stage1Block::default(); cap];
-            let written = classify_tile_64(text, &mut got, gfm);
+        for mode in [
+            TileMaskMode::TwoMaskCm,
+            TileMaskMode::FourMaskCm,
+            TileMaskMode::FourMaskGfm,
+        ] {
+            let mut got_line = vec![0xDEAD_BEEFu64; cap];
+            let mut got_stop = vec![0xCAFE_BABEu64; cap];
+            let mut got_html = vec![0x1337_C0DEu64; cap];
+            let mut got_gfm = vec![0xFEED_FACEu64; cap];
+            let mut out =
+                TileMasksMut::four_mask(&mut got_line, &mut got_stop, &mut got_html, &mut got_gfm);
+            let written = classify_tile_64(text, &mut out, mode);
             let expected_blocks = full_blocks.min(cap);
             assert_eq!(written, expected_blocks);
-            for (b, block) in got.iter().take(written).enumerate() {
+
+            for b in 0..written {
                 let base = b * 64;
                 let end = (base + 64).min(text.len());
                 let mut line_end = 0u64;
@@ -128,7 +150,7 @@ fn check_stage1_classifiers(text: &[u8]) {
                     if is_html_special(byte) {
                         html_special |= bit;
                     }
-                    if gfm {
+                    if mode == TileMaskMode::FourMaskGfm {
                         let is_gfm = matches!(byte, b'@' | b'~')
                             || (base + k + 1 < text.len()
                                 && ((byte == b'w' && text[base + k + 1] == b'w')
@@ -138,16 +160,22 @@ fn check_stage1_classifiers(text: &[u8]) {
                         }
                     }
                 }
-                assert_eq!(
-                    *block,
-                    Stage1Block {
-                        line_end,
-                        inline_stop,
-                        html_special,
-                        gfm_extra,
-                    },
-                    "classify_tile_64 block {b} gfm={gfm}"
-                );
+                assert_eq!(got_line[b], line_end, "line block {b} mode={mode:?}");
+                if mode == TileMaskMode::TwoMaskCm {
+                    assert_eq!(
+                        got_stop[b],
+                        inline_stop | html_special,
+                        "2-mask stop block {b}"
+                    );
+                } else {
+                    assert_eq!(got_stop[b], inline_stop, "stop block {b} mode={mode:?}");
+                    assert_eq!(got_html[b], html_special, "html block {b} mode={mode:?}");
+                    assert_eq!(got_gfm[b], gfm_extra, "gfm block {b} mode={mode:?}");
+                }
+            }
+            if mode == TileMaskMode::TwoMaskCm {
+                assert!(got_html.iter().all(|&x| x == 0x1337_C0DE));
+                assert!(got_gfm.iter().all(|&x| x == 0xFEED_FACE));
             }
         }
 
@@ -214,6 +242,35 @@ fn check_stage1_classifiers(text: &[u8]) {
         }
         assert_eq!(has_escaped, expected_escaped, "table_pipe_masks escaped");
     }
+
+    // Exercise TileBuf mode transitions (`FourMaskGfm -> TwoMaskCm`).
+    let mut tile = TileBuf::default();
+    assert_eq!(tile.classify(text, TileMaskMode::FourMaskGfm), full_blocks);
+    assert!(tile.html().is_some());
+    assert!(tile.gfm().is_some());
+    assert_eq!(tile.classify(text, TileMaskMode::TwoMaskCm), full_blocks);
+    assert!(tile.html().is_none());
+    assert!(tile.gfm().is_none());
+}
+
+fn check_escape_html(text: &[u8]) {
+    let s = String::from_utf8_lossy(text);
+    let mut want = String::new();
+    naive_escape_html(&s, &mut want);
+
+    for cap in [0usize, s.len(), want.len(), 399, 400, 401] {
+        let mut got = String::with_capacity(cap);
+        escape_html_into(&s, &mut got);
+        assert_eq!(got, want, "escape_html_into cap={cap}");
+    }
+
+    let prefix = "pre€";
+    let mut want_pre = String::from(prefix);
+    want_pre.push_str(&want);
+    let mut got_pre = String::with_capacity(prefix.len() + 400);
+    got_pre.push_str(prefix);
+    escape_html_into(&s, &mut got_pre);
+    assert_eq!(got_pre, want_pre, "escape_html_into prefilled");
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -276,4 +333,5 @@ fuzz_target!(|data: &[u8]| {
         }
     }
     check_stage1_classifiers(text);
+    check_escape_html(text);
 });

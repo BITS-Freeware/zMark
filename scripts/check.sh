@@ -129,9 +129,10 @@ command -v wasm-opt >/dev/null 2>&1 || {
     echo "https://github.com/WebAssembly/binaryen/releases elsewhere) — decision 0029" >&2
     exit 1
 }
-# Both modules, the full one and the page-load HTML module in html/
-# (decision 0075), built exactly as the checked-in pkg/ is built: see
-# scripts/build-wasm.sh, which also explains the features left out.
+# All three modules — full, page-load HTML (decision 0075), and opt-in
+# SIMD HTML in html-simd/ — built exactly as the checked-in pkg/ is
+# built: see scripts/build-wasm.sh, which also explains the features
+# left out.
 pkg_tmp=$(mktemp -d "${TMPDIR:-/tmp}/zmark-pkg-XXXXXX")
 trap 'rm -rf "$pkg_tmp" "$header_tmp"' EXIT
 sh scripts/build-wasm.sh "$pkg_tmp" >/dev/null
@@ -142,8 +143,12 @@ sh scripts/build-wasm.sh "$pkg_tmp" >/dev/null
 # current source behaves, the checked-in glue proves the committed artifact
 # does — a stale pkg/ fails its own run the moment a fix changes behavior.
 pkg_stale=0
-for glue_file in zmark.js zmark.d.ts zmark_bg.wasm.d.ts html/zmark.js html/zmark.d.ts html/zmark_bg.wasm.d.ts; do
-    cmp "crates/zmark-wasm/pkg/$glue_file" "$pkg_tmp/$glue_file" || pkg_stale=1
+for glue_file in \
+    zmark.js zmark.d.ts zmark_bg.wasm.d.ts \
+    html/zmark.js html/zmark.d.ts html/zmark_bg.wasm.d.ts \
+    html-simd/zmark.js html-simd/zmark.d.ts html-simd/zmark_bg.wasm.d.ts
+do
+    cmp -s "crates/zmark-wasm/pkg/$glue_file" "$pkg_tmp/$glue_file" || pkg_stale=1
 done
 [ "$pkg_stale" -eq 0 ] || {
     echo 'crates/zmark-wasm/pkg/ is stale; regenerate it with:' >&2
@@ -158,7 +163,8 @@ done
 # when the deep-nesting fixes made them iterative, and in M31 when GFM
 # rendered from the inline scan; see decisions 0029, 0059, 0060 and
 # 0092). The HTML module stays under 448 KiB raw and 192 KiB gzipped
-# (decision 0075).
+# (decision 0075). The opt-in SIMD HTML module stays under 640 KiB raw
+# and 252 KiB gzipped.
 check_budget() {
     module=$1
     raw_budget=$2
@@ -176,10 +182,76 @@ check_budget() {
 }
 check_budget "$pkg_tmp/zmark_bg.wasm" 1114112 442368
 check_budget "$pkg_tmp/html/zmark_bg.wasm" 458752 196608
+check_budget "$pkg_tmp/html-simd/zmark_bg.wasm" 655360 258048
+
+# Enforce zero simd128 opcodes in both baseline-compatible bundles
+# (./ and ./html) and verify ./html-simd actively emits simd128.
+# Strip the target_features custom section before --disable-simd so
+# binaryen 133's default feature detection cannot re-enable SIMD.
+check_simd_policy() {
+    module=$1
+    expect=$2
+    stripped="$pkg_tmp/simd-check-stripped.wasm"
+    wasm-opt --strip-target-features "$module" -o "$stripped"
+    disable_ok=0
+    if wasm-opt --all-features --disable-simd --disable-relaxed-simd -o /dev/null "$stripped" 2>/dev/null; then
+        disable_ok=1
+    fi
+    rm -f "$stripped"
+    simd_hits=$(wasm-opt --enable-simd --enable-bulk-memory --print "$module" | awk '
+        /^[[:space:]]*\(data[[:space:]]/ { next }
+        /(v128\.|i8x16\.|i16x8\.|i32x4\.|i64x2\.|f32x4\.|f64x2\.|\(local[^)]*v128|\(param[^)]*v128|\(result[^)]*v128|\(global[^)]*v128)/ { hits++ }
+        END { print hits + 0 }
+    ')
+    if [ "$expect" = "zero" ]; then
+        if [ "$disable_ok" -ne 1 ] || [ "$simd_hits" -ne 0 ]; then
+            echo "$module must contain zero simd128 instructions (disable_ok=$disable_ok, wat_hits=$simd_hits)" >&2
+            exit 1
+        fi
+        if wasm-opt --print-features "$module" 2>/dev/null | grep -qx -- '--enable-simd'; then
+            echo "$module target_features unexpectedly advertises --enable-simd" >&2
+            exit 1
+        fi
+    else
+        wasm-opt --enable-simd --enable-bulk-memory -o /dev/null "$module" 2>/dev/null || {
+            echo "$module failed wasm-opt --enable-simd validation" >&2
+            exit 1
+        }
+        wasm-opt --print-features "$module" 2>/dev/null | grep -qx -- '--enable-simd' || {
+            echo "$module target_features is missing --enable-simd" >&2
+            exit 1
+        }
+        if [ "$disable_ok" -ne 0 ] || [ "$simd_hits" -le 0 ]; then
+            echo "$module must contain simd128 instructions (disable_ok=$disable_ok, wat_hits=$simd_hits)" >&2
+            exit 1
+        fi
+    fi
+}
+check_simd_policy "$pkg_tmp/zmark_bg.wasm" zero
+check_simd_policy "$pkg_tmp/html/zmark_bg.wasm" zero
+check_simd_policy "$pkg_tmp/html-simd/zmark_bg.wasm" nonzero
+check_simd_policy "crates/zmark-wasm/pkg/zmark_bg.wasm" zero
+check_simd_policy "crates/zmark-wasm/pkg/html/zmark_bg.wasm" zero
+check_simd_policy "crates/zmark-wasm/pkg/html-simd/zmark_bg.wasm" nonzero
+
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs
 ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs html
+ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/run.mjs html-simd
 node crates/zmark-wasm/node-tests/run.mjs
 node crates/zmark-wasm/node-tests/run.mjs html
+node crates/zmark-wasm/node-tests/run.mjs html-simd
+
+# Wasm SIMD soundness cliff suite (direct zmark_simd + shipped html-simd),
+# differential fuzz replay (html-simd vs scalar html), and 32-mask GFM
+# torture parity across all three bundles.
+node tools/wasm-simd-cliff/run.mjs
+ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/wasm-simd-cliff.mjs
+node crates/zmark-wasm/node-tests/wasm-simd-cliff.mjs
+ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/wasm-diff-replay.mjs
+node crates/zmark-wasm/node-tests/wasm-diff-replay.mjs
+ZMARK_PKG_DIR="$pkg_tmp" node crates/zmark-wasm/node-tests/gfm-32mask.mjs
+node crates/zmark-wasm/node-tests/gfm-32mask.mjs
+
 # The npm package is made from the checked-in glue: pack it, install the
 # tarball into an empty project, import it by name and run the contract
 # test against it (decision 0057).
@@ -238,8 +310,8 @@ echo '== cross-binding =='
 # for byte (TESTING.md, "Cross-binding").
 "$PYTHON" tools/gen_cross_cases.py --check
 cargo build --release -p zmark-ffi --features cross-reference --bin cross_reference
-ref_bin=target/release/cross_reference
-[ -f "$ref_bin" ] || ref_bin=target/release/cross_reference.exe
+ref_bin="${CARGO_TARGET_DIR:-target}/release/cross_reference"
+[ -f "$ref_bin" ] || ref_bin="${CARGO_TARGET_DIR:-target}/release/cross_reference.exe"
 cross_args="--reference $ref_bin --node node --python $venv_python --deno npm $browser_args"
 case "$(uname -s)" in
 Darwin)

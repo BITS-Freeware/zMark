@@ -1,20 +1,20 @@
 //! Tier 1 (Phase-2 parallel leaf rendering, zero speculation) and shared
 //! Stage-3 parallel shard emission + exact reference-budget transaction.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use zmark_core::extension::Options;
 use zmark_core::stage1::TileSize;
 use zmark_core::stage1::parallel_seam::{
-    EmitOutcome, EmitScratch, ParsedChunk, TapeLinkDefs, TapeShard, merge_link_defs,
+    EmitOutcome, EmitScratch, GfmMask, ParsedChunk, TapeLinkDefs, TapeShard, merge_link_defs,
     reference_budget_for,
 };
 
 use crate::budget::AtomicReferenceBudget;
 use crate::pool::{
-    EpochJob, PaddedAtomicUsize, PanicPayloads, ParallelPool, PoolControl, SharedInput,
-    WorkerLocal, WorkerOutput, WorkerSlot,
+    EpochError, EpochJob, PaddedAtomicUsize, ParallelPool, PoolControl, SharedInput, WorkerLocal,
+    WorkerOutput, WorkerSlot,
 };
 use crate::stats::{ExecutionTier, ParallelStats};
 
@@ -29,10 +29,11 @@ pub(crate) struct ShardTask {
 pub(crate) struct EmitShardsJob {
     pub(crate) input: SharedInput,
     pub(crate) options: Options,
-    pub(crate) gfm: bool,
+    pub(crate) gfm_mask: GfmMask,
     pub(crate) chunks: Vec<ParsedChunk>,
     pub(crate) link_defs: TapeLinkDefs,
     pub(crate) tasks: Vec<ShardTask>,
+    pub(crate) task_outs: Vec<Mutex<Option<String>>>,
     pub(crate) doc_ref_limit: usize,
     pub(crate) budget: AtomicReferenceBudget,
     pub(crate) next_task: PaddedAtomicUsize,
@@ -46,11 +47,6 @@ pub(crate) fn worker_emit_shards(
 ) {
     let src = job.input.as_str();
     let total_tasks = job.tasks.len();
-    let mut seed = if let Some(s) = slot {
-        s.seed_out.lock().unwrap_or_else(|e| e.into_inner()).take()
-    } else {
-        local.out_pool.pop()
-    };
     let lease = job.budget.lease();
     let mut produced: Vec<(usize, String, EmitOutcome)> = Vec::new();
     loop {
@@ -59,12 +55,16 @@ pub(crate) fn worker_emit_shards(
             break;
         }
         let task = job.tasks[idx];
-        let mut out = seed.take().unwrap_or_default();
+        let mut out = job.task_outs[idx]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .unwrap_or_default();
         out.clear();
         let outcome = job.chunks[task.chunk_idx].emit_shard(
             src,
             &job.options,
-            job.gfm,
+            job.gfm_mask,
             task.shard,
             &job.link_defs,
             job.doc_ref_limit,
@@ -73,13 +73,6 @@ pub(crate) fn worker_emit_shards(
             &mut out,
         );
         produced.push((idx, out, outcome));
-    }
-    if let Some(unused) = seed {
-        if let Some(s) = slot {
-            *s.seed_out.lock().unwrap_or_else(|e| e.into_inner()) = Some(unused);
-        } else {
-            local.out_pool.push(unused);
-        }
     }
     local.store_output(slot, WorkerOutput::Shards(produced));
 }
@@ -91,9 +84,9 @@ pub(crate) fn render_tier1(
     control: &mut PoolControl,
     input: SharedInput,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     _keep_chunks: bool,
-) -> Result<Option<(Vec<String>, ParallelStats)>, PanicPayloads> {
+) -> Result<Option<(Vec<String>, ParallelStats)>, EpochError> {
     let src = input.as_str();
     let mut chunk = control.take_chunk();
     let parsed = chunk.parse(
@@ -102,7 +95,7 @@ pub(crate) fn render_tier1(
         true,
         false,
         options.nesting_limit(),
-        gfm,
+        gfm_mask,
         TileSize::default_for_target(),
     );
     if !parsed {
@@ -111,8 +104,8 @@ pub(crate) fn render_tier1(
     }
 
     let mut link_defs = std::mem::take(&mut control.reusable_defs);
-    if !merge_link_defs(std::slice::from_ref(&chunk), &mut link_defs) {
-        control.reusable_defs = link_defs;
+    if !merge_link_defs(src, std::slice::from_ref(&chunk), &mut link_defs) {
+        control.return_defs(link_defs);
         control.return_chunk(chunk, pool.thread_count());
         return Ok(None);
     }
@@ -122,12 +115,12 @@ pub(crate) fn render_tier1(
         // Single root block (e.g., one giant blockquote or code fence): emit
         // directly on main thread without waking background workers.
         let doc_ref_limit = reference_budget_for(src.len());
-        let mut out = String::new();
+        let mut out = control.take_out_buf();
         if let Some(&sh) = shards.first() {
             let _ = chunk.emit_shard(
                 src,
                 options,
-                gfm,
+                gfm_mask,
                 sh,
                 &link_defs,
                 doc_ref_limit,
@@ -136,7 +129,7 @@ pub(crate) fn render_tier1(
                 &mut out,
             );
         }
-        control.reusable_defs = link_defs;
+        control.return_defs(link_defs);
         control.return_chunk(chunk, pool.thread_count());
         return Ok(Some((
             vec![out],
@@ -163,7 +156,7 @@ pub(crate) fn render_tier1(
         control,
         input,
         options,
-        gfm,
+        gfm_mask,
         vec![chunk],
         link_defs,
         tasks,
@@ -193,52 +186,45 @@ pub(crate) fn execute_stage3_shards(
     control: &mut PoolControl,
     input: SharedInput,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     chunks: Vec<ParsedChunk>,
     link_defs: TapeLinkDefs,
     tasks: Vec<ShardTask>,
-) -> Result<(Vec<String>, usize), PanicPayloads> {
+) -> Result<(Vec<String>, usize), EpochError> {
     let total_tasks = tasks.len();
     if total_tasks == 0 {
-        control.reusable_defs = link_defs;
+        control.return_defs(link_defs);
         for c in chunks {
             control.return_chunk(c, pool.thread_count().max(4));
         }
         return Ok((Vec::new(), 0));
     }
 
-    // Pre-seed each active worker with a warm cleared `String` buffer so warm
-    // calls avoid multi-thread `malloc`/`free` contention on shard outputs.
-    if control.main_local.out_pool.is_empty() && !control.reusable_outs.is_empty() {
-        let buf = control.take_out_buf();
-        control.main_local.out_pool.push(buf);
-    }
-    for slot in pool.shared.slots.iter() {
-        if control.reusable_outs.is_empty() {
-            break;
-        }
-        let mut guard = slot.seed_out.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            *guard = Some(control.take_out_buf());
-        }
-    }
+    // Pre-assign one recycled cleared `String` per task so warm calls perform
+    // zero shard allocations regardless of work-stealing schedule.
+    let task_outs: Vec<Mutex<Option<String>>> = (0..total_tasks)
+        .map(|_| Mutex::new(Some(control.take_out_buf())))
+        .collect();
 
     let doc_ref_limit = reference_budget_for(input.as_str().len());
     let emit_job = Arc::new(EmitShardsJob {
         input,
         options: options.clone(),
-        gfm,
+        gfm_mask,
         chunks,
         link_defs,
         tasks,
+        task_outs,
         doc_ref_limit,
         budget: AtomicReferenceBudget::new(doc_ref_limit),
         next_task: PaddedAtomicUsize(AtomicUsize::new(0)),
     });
 
-    pool.run_epoch(
+    let active_threads = total_tasks.min(pool.thread_count());
+    pool.run_epoch_subset(
         control,
         Arc::new(EpochJob::EmitShards(Arc::clone(&emit_job))),
+        active_threads,
     )?;
 
     // Collect shard outputs and per-shard outcomes in deterministic index order.
@@ -295,7 +281,7 @@ pub(crate) fn execute_stage3_shards(
         replay_suffix_serially(
             src,
             &emit_job.options,
-            emit_job.gfm,
+            emit_job.gfm_mask,
             &emit_job.chunks,
             &emit_job.link_defs,
             &emit_job.tasks[commit_end..],
@@ -306,9 +292,9 @@ pub(crate) fn execute_stage3_shards(
     }
 
     // Unwrap `emit_job` to return `ParsedChunk` and `TapeLinkDefs` capacities
-    // to `PoolControl` (zero warm allocations!).
+    // to `PoolControl` (bounded by capacity-based admission!).
     if let Ok(owned) = Arc::try_unwrap(emit_job) {
-        control.reusable_defs = owned.link_defs;
+        control.return_defs(owned.link_defs);
         let cap = pool.thread_count().max(4);
         for c in owned.chunks {
             control.return_chunk(c, cap);
@@ -322,7 +308,7 @@ pub(crate) fn execute_stage3_shards(
 pub(crate) fn replay_suffix_serially(
     src: &str,
     options: &Options,
-    gfm: bool,
+    gfm_mask: GfmMask,
     chunks: &[ParsedChunk],
     link_defs: &TapeLinkDefs,
     tasks: &[ShardTask],
@@ -335,7 +321,7 @@ pub(crate) fn replay_suffix_serially(
         let outcome = chunks[task.chunk_idx].emit_shard(
             src,
             options,
-            gfm,
+            gfm_mask,
             task.shard,
             link_defs,
             *rem_budget,

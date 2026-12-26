@@ -1055,6 +1055,64 @@ impl<'a> Arena<'a> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Storage {
+    /// Total heap backing capacity retained by this recycled arena storage, in
+    /// bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let attr_inner = self.attr_lists.iter().fold(0usize, |acc, v| {
+            acc.saturating_add(
+                v.capacity()
+                    .saturating_mul(core::mem::size_of::<(Name, AttrValue)>()),
+            )
+        });
+        let ext_inner = self.ext_pool.iter().fold(0usize, |acc, b| {
+            acc.saturating_add(core::mem::size_of::<ExtNode>())
+                .saturating_add(
+                    b.attrs
+                        .capacity()
+                        .saturating_mul(core::mem::size_of::<(Name, AttrValue)>()),
+                )
+        });
+        self.nodes
+            .capacity()
+            .saturating_mul(core::mem::size_of::<Node<'static>>())
+            .saturating_add(
+                self.slots
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<Slot>()),
+            )
+            .saturating_add(
+                self.kids
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<NodeId>()),
+            )
+            .saturating_add(
+                self.attr_of
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u32>()),
+            )
+            .saturating_add(
+                self.attr_lists
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<Vec<(Name, AttrValue)>>()),
+            )
+            .saturating_add(attr_inner)
+            .saturating_add(
+                self.ext_owner
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<u32>()),
+            )
+            .saturating_add(
+                self.ext_pool
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<Box<ExtNode>>()),
+            )
+            .saturating_add(ext_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Arena;

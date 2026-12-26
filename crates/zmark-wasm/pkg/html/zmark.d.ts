@@ -104,18 +104,31 @@ export class Options {
      * Limits highlighting to fenced code of at most `bytes` bytes of
      * UTF-8: a longer block renders as plain code, and the highlighter
      * is never called for it, so its code is never copied into
-     * JavaScript.
+     * JavaScript. Safe integers above the platform maximum saturate.
+     *
+     * # Errors
+     * Throws without changing the existing limit if `bytes` is not a
+     * non-negative JavaScript safe integer (`0 <= bytes <= 2^53 - 1`).
      */
     setMaxHighlightBytes(bytes: number): void;
     /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
-     * or rendering a longer source throws.
+     * or rendering a longer source throws. Safe integers above the
+     * platform maximum saturate.
+     *
+     * # Errors
+     * Throws without changing the existing limit if `bytes` is not a
+     * non-negative JavaScript safe integer (`0 <= bytes <= 2^53 - 1`).
      */
     setMaxInputBytes(bytes: number): void;
     /**
      * Limits container nesting to `depth` block quotes, list items
      * and block-holding extension blocks; a marker past the limit
-     * stays text.
+     * stays text. Safe integers above the platform maximum saturate.
+     *
+     * # Errors
+     * Throws without changing the existing limit if `depth` is not a
+     * non-negative JavaScript safe integer (`0 <= depth <= 2^53 - 1`).
      */
     setMaxNesting(depth: number): void;
     /**
@@ -196,9 +209,9 @@ export interface InitOutput {
     readonly options_safe: () => number;
     readonly options_setExtensionOption: (a: number, b: number, c: number, d: number, e: number, f: any) => [number, number];
     readonly options_setHighlighter: (a: number, b: any) => void;
-    readonly options_setMaxHighlightBytes: (a: number, b: number) => void;
-    readonly options_setMaxInputBytes: (a: number, b: number) => void;
-    readonly options_setMaxNesting: (a: number, b: number) => void;
+    readonly options_setMaxHighlightBytes: (a: number, b: any) => [number, number];
+    readonly options_setMaxInputBytes: (a: number, b: any) => [number, number];
+    readonly options_setMaxNesting: (a: number, b: any) => [number, number];
     readonly options_setRawHtml: (a: number, b: number, c: number) => [number, number];
     readonly problem_end: (a: number) => number;
     readonly problem_message: (a: number) => [number, number];

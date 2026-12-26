@@ -28,9 +28,19 @@ crate-type = ["cdylib", "rlib"]
 default = ["highlight", "full"]
 highlight = ["zmark-ffi/highlight"]
 # Everything beyond Markdown to HTML: extension packages, incremental
-# updates, and the JSON, mdast and CommonMark outputs. The page-load
-# module `pkg/html/` is built without it (decision 0075).
-full = ["zmark-ffi/packages", "zmark-ffi/exporters", "zmark-ffi/incremental"]
+# updates, the JSON, mdast and CommonMark outputs, and the baseline-compat
+# native GFM one-call fast path (decisions 0075 and 0104). The page-load
+# module `pkg/html/` is built without it.
+full = [
+    "zmark-ffi/packages",
+    "zmark-ffi/exporters",
+    "zmark-ffi/incremental",
+    "zmark-ffi/native-gfm",
+]
+# Opt-in SIMD + Stage-1 HTML module (`pkg/html-simd/`, decision 0104):
+# identical JS/TS surface to `pkg/html/`, compiled with `wasm32` `simd128`,
+# `stage1`, `native-gfm`, and `no-fused`.
+html-simd = ["zmark-ffi/html-simd"]
 
 [dependencies]
 zmark-ffi = { path = "../zmark-ffi", default-features = false }

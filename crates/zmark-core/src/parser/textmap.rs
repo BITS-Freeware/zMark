@@ -374,6 +374,30 @@ impl TextMaps {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl TextMaps {
+    /// Total heap backing capacity retained by this text-map pool, in bytes.
+    #[must_use]
+    pub(crate) fn retained_bytes(&self) -> usize {
+        let anchors_inner = self.maps.iter().fold(0usize, |acc, m| {
+            acc.saturating_add(
+                m.anchors
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<LineAnchor>()),
+            )
+        });
+        self.of
+            .capacity()
+            .saturating_mul(core::mem::size_of::<u32>())
+            .saturating_add(
+                self.maps
+                    .capacity()
+                    .saturating_mul(core::mem::size_of::<TextMap>()),
+            )
+            .saturating_add(anchors_inner)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

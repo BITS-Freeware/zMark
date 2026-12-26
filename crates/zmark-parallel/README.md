@@ -40,7 +40,7 @@ Each call selects an execution tier automatically:
 - **Tier 2 (256 KiB and up)** parses chunks in parallel, reconciles chunk boundaries to strict document-root states, merges link reference definitions in document order, and renders leaves in parallel.
 - **Batch (`render_batch` and `try_render_batch`)** schedules documents longest-first and splits large eligible documents (64 KiB and up by default) across workers so one long document does not stall a batch.
 
-Use `to_html_shared(Arc<str>, &options)` to avoid copying the input into the pool buffer, `to_html_chunks(&src, &options)` to receive ordered HTML shards without a final concatenation copy, and the `*_with_stats` methods (`ParallelStats`, `ExecutionTier`) for telemetry.
+Use `to_html_shared(Arc<str>, &options)` to avoid copying the input into the pool buffer, `to_html_into(&src, &options, &mut out)` to reuse a caller-owned output `String` (avoiding repeated page faults on warm calls), `to_html_chunks(&src, &options)` / `to_html_chunks_into(&src, &options, &mut chunks)` to receive ordered HTML shards without a final concatenation copy (recycling shard capacities on repeated calls, suitable for external `std::io::IoSlice` vectored writes in I/O-owning callers), and the `*_with_stats` methods (`ParallelStats`, `ExecutionTier`) for telemetry.
 
 Default features on `zmark-parallel` enable `simd` (`zmark-core/simd`) and `native-gfm` (`zmark-core/native-gfm`), alongside `zmark-core/stage1`. Building `zmark-parallel` with `--no-default-features` keeps CommonMark parallel rendering active without `simd` or `native-gfm`.
 

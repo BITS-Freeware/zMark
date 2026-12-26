@@ -97,33 +97,33 @@ impl Extension for Strikethrough {
 /// The strikethrough extension as a shared extension value.
 #[must_use]
 pub fn strikethrough() -> std::sync::Arc<dyn Extension> {
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     {
         zmark_core::native_gfm::strikethrough()
     }
-    #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "native-gfm"))]
     std::sync::Arc::new(Strikethrough)
 }
 
 /// The autolink extension as a shared extension value.
 #[must_use]
 pub fn autolink() -> std::sync::Arc<dyn Extension> {
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     {
         zmark_core::native_gfm::autolink()
     }
-    #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "native-gfm"))]
     std::sync::Arc::new(autolink::Autolink)
 }
 
 /// The tables extension as a shared extension value.
 #[must_use]
 pub fn tables() -> std::sync::Arc<dyn Extension> {
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
+    #[cfg(feature = "native-gfm")]
     {
         zmark_core::native_gfm::tables()
     }
-    #[cfg(not(all(feature = "native-gfm", not(target_family = "wasm"))))]
+    #[cfg(not(feature = "native-gfm"))]
     std::sync::Arc::new(tables::Tables)
 }
 
@@ -199,6 +199,8 @@ pub fn smart_typography() -> std::sync::Arc<dyn Extension> {
 
 pub mod autolink;
 pub mod deflists;
+#[doc(hidden)]
+pub mod fold_u16;
 pub mod footnotes;
 pub mod front_matter;
 pub mod heading_identifiers;

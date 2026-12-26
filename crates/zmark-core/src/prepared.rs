@@ -16,6 +16,87 @@ use crate::node::KIND_NAMES;
 /// bit and is asked about every line.
 pub(crate) const EXTENSION_START_BITS: usize = 31;
 
+/// Runtime 1-byte bitmask identifying which of the five canonical GFM
+/// extensions are active without monomorphizing across the 32 subsets
+/// (decision 0099 amendment).
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct GfmMask(u8);
+
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
+const _: () = assert!(core::mem::size_of::<GfmMask>() == 1);
+
+#[cfg(any(feature = "native-gfm", feature = "stage1"))]
+impl GfmMask {
+    /// Plain CommonMark (0 GFM extensions).
+    pub const NONE: Self = Self(0);
+    /// Canonical GFM `tables` extension.
+    pub const TABLES: Self = Self(1 << 0);
+    /// Canonical GFM `strikethrough` extension.
+    pub const STRIKETHROUGH: Self = Self(1 << 1);
+    /// Canonical GFM `autolink` extension.
+    pub const AUTOLINK: Self = Self(1 << 2);
+    /// Canonical GFM `tasklist` extension.
+    pub const TASKLIST: Self = Self(1 << 3);
+    /// Canonical GFM `tagfilter` extension.
+    pub const TAGFILTER: Self = Self(1 << 4);
+    /// Either inline-phase GFM extension (`STRIKETHROUGH | AUTOLINK`).
+    pub const INLINE_ANY: Self = Self(Self::STRIKETHROUGH.0 | Self::AUTOLINK.0);
+    /// All five canonical GFM extensions (`0b1_1111`).
+    pub const ALL: Self = Self(0b1_1111);
+
+    /// Constructs a mask from raw bits, masking off unused high bits.
+    #[inline]
+    #[must_use]
+    pub const fn from_bits(bits: u8) -> Self {
+        Self(bits & Self::ALL.0)
+    }
+
+    /// Raw bit representation (`0..=31`).
+    #[inline]
+    #[must_use]
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// Whether no GFM extensions are active (`self == Self::NONE`).
+    #[inline]
+    #[must_use]
+    pub const fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    /// Whether every bit in `other` is set in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn contains(self, other: Self) -> bool {
+        (self.0 & other.0) == other.0
+    }
+
+    /// Whether any bit in `other` is set in `self`.
+    #[inline]
+    #[must_use]
+    pub const fn intersects(self, other: Self) -> bool {
+        (self.0 & other.0) != 0
+    }
+
+    /// Bitwise union of two masks.
+    #[inline]
+    #[must_use]
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    /// Bitwise intersection of two masks.
+    #[inline]
+    #[must_use]
+    pub const fn intersection(self, other: Self) -> Self {
+        Self(self.0 & other.0)
+    }
+}
+
 /// The extensions' declarations, gathered once (see the module
 /// documentation).
 pub(crate) struct Prepared {
@@ -60,12 +141,14 @@ pub(crate) struct Prepared {
     /// sends a leaf through the tree, and every kind with inline text
     /// scans (decision 0097).
     pub(crate) scans_every_leaf: bool,
-    /// Whether this option set is the exact five-extension canonical
-    /// GFM registration eligible for the native one-call HTML fast path
-    /// (decision 0099). Callers still recheck `code_highlighter().is_none()`
-    /// and `!uses_reference_code_span_memo()` at call time.
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-    pub(crate) native_gfm: bool,
+    /// Canonical GFM subset bitmask eligible for the native / Stage-1
+    /// one-call fast path (decision 0099 amendment): `Some(GfmMask::NONE)`
+    /// for empty options, `Some(mask)` for `1..=5` distinct receiver-verified
+    /// canonical GFM extensions with no mutated extension options, or `None`
+    /// otherwise. Callers still check `!uses_reference_code_span_memo()` at
+    /// call time, and non-`stage1` `render_native_gfm` requires `Some(ALL)`.
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
+    pub(crate) gfm_mask: Option<GfmMask>,
 }
 
 /// The declarations of no extensions, which options without any use
@@ -83,8 +166,8 @@ pub(crate) static PLAIN: Prepared = Prepared {
     scan: Some(TreeBytes::NONE),
     linkers: Vec::new(),
     scans_every_leaf: true,
-    #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-    native_gfm: false,
+    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
+    gfm_mask: Some(GfmMask::NONE),
 };
 
 impl Prepared {
@@ -125,9 +208,15 @@ impl Prepared {
         };
         let scans_every_leaf = scan.as_ref().is_some_and(TreeBytes::is_empty)
             && inline_kinds.iter().all(|kind| kind_scans(&kinds, kind));
-        #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-        let native_gfm =
-            crate::native_gfm::is_canonical_gfm(extensions) && options.has_no_extension_options();
+        #[cfg(feature = "native-gfm")]
+        let gfm_mask = if options.has_no_extension_options() {
+            crate::native_gfm::canonical_gfm_mask(extensions)
+        } else {
+            None
+        };
+        #[cfg(all(feature = "stage1", not(feature = "native-gfm")))]
+        let gfm_mask =
+            (extensions.is_empty() && options.has_no_extension_options()).then_some(GfmMask::NONE);
         Prepared {
             start_bytes,
             dispatch,
@@ -146,8 +235,8 @@ impl Prepared {
             scan,
             linkers,
             scans_every_leaf,
-            #[cfg(all(feature = "native-gfm", not(target_family = "wasm")))]
-            native_gfm,
+            #[cfg(any(feature = "native-gfm", feature = "stage1"))]
+            gfm_mask,
         }
     }
 
@@ -432,5 +521,51 @@ mod tests {
         for text in ["", "a", "#64;", "a@b"] {
             assert!(!marked.may_refer_in(text), "{text}");
         }
+    }
+
+    #[cfg(feature = "native-gfm")]
+    #[test]
+    fn gfm_mask_rejects_duplicates_and_mutated_extension_options() {
+        use super::{GfmMask, Prepared};
+        use crate::extension::{Extension, OptionDecl, OptionValue, Options};
+        use std::sync::Arc;
+
+        let empty = Options::new();
+        assert_eq!(empty.prepared().gfm_mask, Some(GfmMask::NONE));
+
+        let mut pair = Options::new();
+        pair.extension(crate::native_gfm::tables())
+            .extension(crate::native_gfm::tagfilter());
+        assert_eq!(
+            pair.prepared().gfm_mask,
+            Some(GfmMask::TABLES.union(GfmMask::TAGFILTER))
+        );
+
+        let mut dup = Options::new();
+        dup.extension(crate::native_gfm::tables())
+            .extension(crate::native_gfm::tables());
+        assert_eq!(dup.prepared().gfm_mask, None);
+
+        struct OptExt;
+        impl Extension for OptExt {
+            fn name(&self) -> &str {
+                "opt-ext"
+            }
+            fn option_decls(&self) -> Vec<OptionDecl> {
+                vec![OptionDecl {
+                    name: "flag".into(),
+                    default: OptionValue::Bool(false),
+                }]
+            }
+        }
+
+        let mut with_opt = Options::new();
+        with_opt
+            .extension(crate::native_gfm::tables())
+            .extension(Arc::new(OptExt));
+        with_opt
+            .set_extension_option("opt-ext", "flag", OptionValue::Bool(true))
+            .expect("valid option");
+        assert_eq!(Prepared::new(&with_opt).gfm_mask, None);
     }
 }

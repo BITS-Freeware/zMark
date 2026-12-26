@@ -218,28 +218,50 @@ export class Options {
      * Limits highlighting to fenced code of at most `bytes` bytes of
      * UTF-8: a longer block renders as plain code, and the highlighter
      * is never called for it, so its code is never copied into
-     * JavaScript.
+     * JavaScript. Safe integers above the platform maximum saturate.
+     *
+     * # Errors
+     * Throws without changing the existing limit if `bytes` is not a
+     * non-negative JavaScript safe integer (`0 <= bytes <= 2^53 - 1`).
      * @param {number} bytes
      */
     setMaxHighlightBytes(bytes) {
-        wasm.options_setMaxHighlightBytes(this.__wbg_ptr, bytes);
+        const ret = wasm.options_setMaxHighlightBytes(this.__wbg_ptr, bytes);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Limits the input to `bytes` bytes of UTF-8: parsing, updating
-     * or rendering a longer source throws.
+     * or rendering a longer source throws. Safe integers above the
+     * platform maximum saturate.
+     *
+     * # Errors
+     * Throws without changing the existing limit if `bytes` is not a
+     * non-negative JavaScript safe integer (`0 <= bytes <= 2^53 - 1`).
      * @param {number} bytes
      */
     setMaxInputBytes(bytes) {
-        wasm.options_setMaxInputBytes(this.__wbg_ptr, bytes);
+        const ret = wasm.options_setMaxInputBytes(this.__wbg_ptr, bytes);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Limits container nesting to `depth` block quotes, list items
      * and block-holding extension blocks; a marker past the limit
-     * stays text.
+     * stays text. Safe integers above the platform maximum saturate.
+     *
+     * # Errors
+     * Throws without changing the existing limit if `depth` is not a
+     * non-negative JavaScript safe integer (`0 <= depth <= 2^53 - 1`).
      * @param {number} depth
      */
     setMaxNesting(depth) {
-        wasm.options_setMaxNesting(this.__wbg_ptr, depth);
+        const ret = wasm.options_setMaxNesting(this.__wbg_ptr, depth);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Sets what the renderer does with raw HTML: `"allow"` (the
