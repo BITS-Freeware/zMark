@@ -38,8 +38,12 @@ rust-version = "1.85.0"
 # dependencies stay bare paths: cargo drops them from the published
 # manifest.
 [workspace.dependencies]
-zmark-core = { path = "crates/zmark-core", version = "=0.3.0-beta.1" }
-zmark-ext = { path = "crates/zmark-ext", version = "=0.3.0-beta.1" }
+# `native-gfm` is on by default for anyone who depends on `zmark-core` or
+# `zmark-ext` directly; inside the workspace, opt in per crate so the lean
+# page-load HTML Wasm module builds without it and MSRV 1.85.0 workspace
+# inheritance stays valid (decisions 0068, 0075, and 0099).
+zmark-core = { path = "crates/zmark-core", version = "=0.3.0-beta.1", default-features = false }
+zmark-ext = { path = "crates/zmark-ext", version = "=0.3.0-beta.1", default-features = false }
 zmark-ext-loader = { path = "crates/zmark-ext-loader", version = "=0.3.0-beta.1" }
 zmark-highlight = { path = "crates/zmark-highlight", version = "=0.3.0-beta.1" }
 zmark-incremental = { path = "crates/zmark-incremental", version = "=0.3.0-beta.1" }

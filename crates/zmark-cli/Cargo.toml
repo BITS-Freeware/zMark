@@ -20,8 +20,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
-zmark-core.workspace = true
-zmark-ext.workspace = true
+zmark-core = { workspace = true, features = ["native-gfm"] }
+zmark-ext = { workspace = true, features = ["native-gfm"] }
 zmark-ext-loader = { workspace = true, features = ["sandbox"] }
 zmark-highlight.workspace = true
 zmark-json.workspace = true

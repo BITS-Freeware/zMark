@@ -442,7 +442,7 @@ let errCapacity: Int = 256
 /// their count. `withUTF8` is mutating in Swift 6, so the text is copied
 /// into a local `var` first; the bit cast from `UInt8` to `CChar` is
 /// size-identical and safe.
-private func withUTF8Pointer<T>(
+func withUTF8Pointer<T>(
     _ text: String,
     _ body: (UnsafePointer<CChar>?, Int) throws -> T
 ) rethrows -> T {
@@ -470,7 +470,7 @@ func call(
 
 /// Runs a C entry point that returns a handle or null; a null handle
 /// throws with the message from the error buffer.
-private func callHandle(
+func callHandle(
     _ body: (UnsafeMutablePointer<CChar>?) throws -> OpaquePointer?
 ) throws -> OpaquePointer? {
     var err = [CChar](repeating: 0, count: errCapacity)
@@ -494,12 +494,12 @@ private func string(from err: [CChar]) -> String {
 }
 
 /// Reads a `zmark_string`: an owned, NUL-terminated buffer and its length.
-private func string(from value: zmark_string) -> String {
+func string(from value: zmark_string) -> String {
     string(from: value.data, len: value.len)
 }
 
 /// Reads `len` bytes of (possibly non-NUL-terminated) UTF-8 text.
-private func string(from data: UnsafePointer<CChar>?, len: Int) -> String {
+func string(from data: UnsafePointer<CChar>?, len: Int) -> String {
     guard let data, len > 0 else { return "" }
     let bytes = UnsafeRawBufferPointer(start: data, count: len)
         .bindMemory(to: UInt8.self)

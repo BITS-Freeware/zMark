@@ -34,9 +34,21 @@ static SAFE_HIGHLIGHTER: zmark_highlight::SyntaxHighlighter = zmark_highlight::S
 
 mod highlighter;
 mod host;
+#[cfg(feature = "incremental")]
+mod incremental;
 mod sized;
 
 pub use highlighter::{ZMarkHighlight, ZMarkHighlighter};
+#[cfg(all(feature = "c-abi", feature = "incremental"))]
+pub use incremental::{
+    IncrementalDocHandle, IncrementalSnapshotHandle, ZMarkBlockRange, ZMarkEagerEditReport,
+    ZMarkHtmlSplice, ZMarkLazyInvalidation, zmark_incremental_apply_edit,
+    zmark_incremental_apply_edit_lazy, zmark_incremental_apply_edit_utf16,
+    zmark_incremental_apply_edit_utf16_lazy, zmark_incremental_create, zmark_incremental_free,
+    zmark_incremental_html, zmark_incremental_problems, zmark_incremental_render_block_range,
+    zmark_incremental_restore, zmark_incremental_revision, zmark_incremental_snapshot,
+    zmark_incremental_snapshot_free, zmark_incremental_snapshot_revision,
+};
 
 // The C structs and constants of the host extension boundary,
 // nameable from Rust so that a Rust program written as a C host (the
@@ -1621,6 +1633,11 @@ pub mod safe {
         ZMarkHookRenderKind, ZMarkHookRenderOverride, ZMarkHookStart, ZMarkHookTrigger,
         incremental_from_name,
     };
+    #[cfg(feature = "incremental")]
+    pub use super::incremental::{
+        EagerEditReport, EditError, HtmlSplice, IncrementalDoc, IncrementalError,
+        IncrementalSnapshot, LazyInvalidation,
+    };
     pub use zmark_core::extension::CodeHighlighter;
     pub use zmark_core::extension::{
         AttrValue, CoreNode, Extension, Incremental, KindDecl, Name, OptionDecl, OptionError,
@@ -2463,16 +2480,16 @@ pub mod safe {
     pub(super) const MAX_SINGLE_RENDER_ERROR_BYTES: usize = 1024;
     pub(super) const RENDER_ERRORS_OMITTED_SENTINEL: &str = "additional render errors omitted";
 
-    #[derive(Default)]
-    pub(super) struct ExtensionErrors {
-        pub(super) entries: Vec<String>,
+    #[derive(Default, Clone)]
+    pub(crate) struct ExtensionErrors {
+        pub(crate) entries: Vec<String>,
         parse_len: usize,
         render_bytes: usize,
         render_truncated: bool,
     }
 
     impl ExtensionErrors {
-        fn from_parse(entries: Vec<String>) -> Self {
+        pub(crate) fn from_parse(entries: Vec<String>) -> Self {
             let parse_len = entries.len();
             Self {
                 entries,
@@ -2484,7 +2501,7 @@ pub mod safe {
 
         #[cold]
         #[inline(never)]
-        pub(super) fn record_render(&mut self, error: String) {
+        pub(crate) fn record_render(&mut self, error: String) {
             if self.render_truncated {
                 return;
             }
@@ -2567,7 +2584,7 @@ pub mod safe {
     }
 
     /// Drains every registered extension's latched error into `out`.
-    fn drain_extension_errors(options: &CoreOptions, out: &mut Vec<String>) {
+    pub(crate) fn drain_extension_errors(options: &CoreOptions, out: &mut Vec<String>) {
         for extension in options.extensions() {
             if let Some(error) = extension.take_error() {
                 out.push(format!("extension '{}': {error}", extension.name()));
@@ -2585,7 +2602,7 @@ pub mod safe {
     /// that produced no document, and an extension without instances
     /// of its own for each call would report them with whatever the
     /// next call produces.
-    fn discard_extension_errors(options: &CoreOptions) {
+    pub(crate) fn discard_extension_errors(options: &CoreOptions) {
         drain_extension_errors(options, &mut Vec::new());
     }
 
@@ -3305,7 +3322,7 @@ mod extension_error_bounds {
     }
 
     #[test]
-    fn intermediate_formatted_host_errors_stay_within_16kib_capacity() {
+    fn a10_intermediate_formatted_host_errors_stay_within_16kib_capacity() {
         use std::fmt::Write as _;
 
         let mut errors = ExtensionErrors::default();
@@ -3331,7 +3348,7 @@ mod extension_error_bounds {
     }
 
     #[test]
-    fn formatted_host_render_error_path_bounds_retained_capacity() {
+    fn a10_formatted_host_render_error_path_bounds_retained_capacity() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::{Arc, Mutex};
         use zmark_core::extension::Extension;

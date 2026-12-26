@@ -262,6 +262,39 @@ typedef int32_t zmark_status;
 typedef struct zmark_document zmark_document;
 
 /**
+ * A persistent incremental Markdown document handle.
+ *
+ * Created with `zmark_incremental_create` and released with
+ * `zmark_incremental_free`. Unlike `zmark_document`, this handle stores
+ * its source partitioned across persistent B-tree pages and supports
+ * delta edits, exact HTML splice reports, lazy viewport rendering, and
+ * `O(1)` snapshots.
+ *
+ * Calls on a `zmark_incremental_doc` handle are not reentrant: calling
+ * any `zmark_incremental_*` query or mutation on the same handle from a
+ * host extension or highlighter callback fails with `ZMARK_ERR_INVALID`
+ * (or returns null with an error for `zmark_incremental_snapshot`).
+ * Calling `zmark_incremental_free` reentrantly on the same thread defers
+ * destruction until the active outer call exits and causes that outer
+ * call to fail with `ZMARK_ERR_INVALID` without writing `out`.
+ *
+ * Borrowed views handed out by `zmark_incremental_apply_edit*` and
+ * `zmark_incremental_problems` stay valid until the next mutating call on
+ * the handle (`zmark_incremental_apply_edit*`, `zmark_incremental_restore`)
+ * or `zmark_incremental_free`.
+ */
+typedef struct zmark_incremental_doc zmark_incremental_doc;
+
+/**
+ * An `O(1)` persistent snapshot of a `zmark_incremental_doc`.
+ *
+ * Created with `zmark_incremental_snapshot` and released with
+ * `zmark_incremental_snapshot_free`. May outlive the document that created
+ * it, and can be restored only into that same document lineage.
+ */
+typedef struct zmark_snapshot zmark_snapshot;
+
+/**
  * The parse options: which built-in extensions are registered.
  *
  * Created with `zmark_options_create`, configured with
@@ -1006,6 +1039,190 @@ typedef struct zmark_highlighter {
   zmark_free_ctx free_ctx;
 } zmark_highlighter;
 
+/**
+ * One exact HTML replacement slice produced by an eager incremental edit.
+ *
+ * `old_html_start..old_html_end` is a half-open UTF-8 byte range in
+ * `base_revision`'s full rendered HTML, matching the UTF-8 byte sequence
+ * in `new_html[..new_html_len]`. `source_start..source_end` is a UTF-8
+ * byte range in `new_revision`, and `source_utf16_start..source_utf16_end`
+ * is the corresponding UTF-16 code-unit range.
+ *
+ * `new_html` borrows from the `zmark_incremental_doc` handle that produced
+ * the report: it is UTF-8, not NUL-terminated, may be null when
+ * `new_html_len` is zero, and stays valid until the next mutating call on
+ * that handle (`zmark_incremental_apply_edit*`, `zmark_incremental_restore`)
+ * or `zmark_incremental_free`.
+ */
+typedef struct zmark_html_splice {
+  /**
+   * Start UTF-8 byte offset in `base_revision`'s full rendered HTML.
+   */
+  size_t old_html_start;
+  /**
+   * End UTF-8 byte offset (exclusive) in `base_revision`'s full rendered HTML.
+   */
+  size_t old_html_end;
+  /**
+   * Replacement HTML bytes (UTF-8, not NUL-terminated; may be null when `new_html_len == 0`).
+   */
+  const char *new_html;
+  /**
+   * Byte length of `new_html`.
+   */
+  size_t new_html_len;
+  /**
+   * Start top-level block index in `base_revision`.
+   */
+  size_t old_block_start;
+  /**
+   * End top-level block index (exclusive) in `base_revision`.
+   */
+  size_t old_block_end;
+  /**
+   * Start top-level block index in `new_revision`.
+   */
+  size_t new_block_start;
+  /**
+   * End top-level block index (exclusive) in `new_revision`.
+   */
+  size_t new_block_end;
+  /**
+   * Source start UTF-8 byte offset in `new_revision`.
+   */
+  size_t source_start;
+  /**
+   * Source end UTF-8 byte offset (exclusive) in `new_revision`.
+   */
+  size_t source_end;
+  /**
+   * Source start UTF-16 code-unit offset in `new_revision`.
+   */
+  size_t source_utf16_start;
+  /**
+   * Source end UTF-16 code-unit offset (exclusive) in `new_revision`.
+   */
+  size_t source_utf16_end;
+} zmark_html_splice;
+
+/**
+ * Report returned by `zmark_incremental_apply_edit` and
+ * `zmark_incremental_apply_edit_utf16`.
+ *
+ * `patches`, `changed_spans`, and every `new_html` pointer inside
+ * `patches` and `footer_patch` borrow from the `zmark_incremental_doc`
+ * handle and stay valid until the next mutating call on that handle
+ * (`zmark_incremental_apply_edit*`, `zmark_incremental_restore`) or
+ * `zmark_incremental_free`.
+ *
+ * Apply `footer_patch` first (when `has_footer_patch != 0`), then apply
+ * `patches` in reverse order (`patches_len - 1` down to `0`).
+ */
+typedef struct zmark_eager_edit_report {
+  /**
+   * Revision whose full HTML `patches` and `footer_patch` index into.
+   */
+  uint64_t base_revision;
+  /**
+   * Revision after this edit.
+   */
+  uint64_t new_revision;
+  /**
+   * Sorted, non-overlapping body HTML splices (null when `patches_len == 0`).
+   */
+  const struct zmark_html_splice *patches;
+  /**
+   * Number of entries in `patches`.
+   */
+  size_t patches_len;
+  /**
+   * Non-zero when `footer_patch` carries a footnote footer splice.
+   */
+  int32_t has_footer_patch;
+  /**
+   * Footer HTML splice; valid only when `has_footer_patch != 0`.
+   */
+  struct zmark_html_splice footer_patch;
+  /**
+   * Changed source spans in new-document byte coordinates (null when `changed_spans_len == 0`).
+   */
+  const struct zmark_change *changed_spans;
+  /**
+   * Number of entries in `changed_spans`.
+   */
+  size_t changed_spans_len;
+  /**
+   * Non-zero when this edit ran the conservative full-parse / full-render path.
+   */
+  int32_t fell_back_to_full;
+} zmark_eager_edit_report;
+
+/**
+ * One half-open top-level block index range `[start, end)`.
+ */
+typedef struct zmark_block_range {
+  /**
+   * First top-level block index in the range.
+   */
+  size_t start;
+  /**
+   * One past the last top-level block index in the range.
+   */
+  size_t end;
+} zmark_block_range;
+
+/**
+ * Report returned by `zmark_incremental_apply_edit_lazy` and
+ * `zmark_incremental_apply_edit_utf16_lazy`.
+ *
+ * `dirty_block_ranges` borrows from the `zmark_incremental_doc` handle and
+ * stays valid until the next mutating call on that handle
+ * (`zmark_incremental_apply_edit*`, `zmark_incremental_restore`) or
+ * `zmark_incremental_free`.
+ */
+typedef struct zmark_lazy_invalidation {
+  /**
+   * Revision before this edit.
+   */
+  uint64_t base_revision;
+  /**
+   * Revision after this edit.
+   */
+  uint64_t new_revision;
+  /**
+   * Start of the replaced top-level block range in `base_revision`.
+   */
+  size_t old_block_start;
+  /**
+   * End (exclusive) of the replaced top-level block range in `base_revision`.
+   */
+  size_t old_block_end;
+  /**
+   * Start of the replacement top-level block range in `new_revision`.
+   */
+  size_t new_block_start;
+  /**
+   * End (exclusive) of the replacement top-level block range in `new_revision`.
+   */
+  size_t new_block_end;
+  /**
+   * Sorted, coalesced dirty block ranges in `new_revision` (null when `dirty_block_ranges_len == 0`).
+   */
+  const struct zmark_block_range *dirty_block_ranges;
+  /**
+   * Number of entries in `dirty_block_ranges`.
+   */
+  size_t dirty_block_ranges_len;
+  /**
+   * Non-zero when the footnote footer is dirty and must be re-rendered.
+   */
+  int32_t footer_dirty;
+  /**
+   * Non-zero when this edit ran the conservative full-parse path.
+   */
+  int32_t fell_back_to_full;
+} zmark_lazy_invalidation;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -1496,6 +1713,297 @@ zmark_status zmark_options_set_highlighter(struct zmark_options *options,
  * have been grown or replaced by the caller.
  */
 void zmark_string_free(struct zmark_string value);
+
+/**
+ * Creates a persistent incremental document from `data[..len]` with
+ * strictly lazy HTML (no eager HTML render on open).
+ *
+ * `options` may be null for plain `CommonMark`. `data` may be null only
+ * when `len` is zero. On failure null is returned and `err` explains why.
+ * Release the returned handle with `zmark_incremental_free`.
+ *
+ * # Safety
+ * `options` must be null or a live handle from `zmark_options_create`;
+ * `data` must be readable for `len` bytes for the duration of the call,
+ * or null when `len` is zero; `err` must be null or writable for `err_cap`
+ * bytes.
+ */
+struct zmark_incremental_doc *zmark_incremental_create(const struct zmark_options *options,
+                                                       const char *data,
+                                                       size_t len,
+                                                       char *err,
+                                                       size_t err_cap);
+
+/**
+ * Frees an incremental document handle and all borrowed views obtained
+ * from it. Null is accepted and ignored.
+ *
+ * Same-thread reentrant `zmark_incremental_free` from a host extension or
+ * highlighter callback consumes handle ownership immediately, invalidates
+ * the handle, causes the active outer call to fail with
+ * `ZMARK_ERR_INVALID` without writing `out` (an explicit exception to the
+ * ordinary rollback guarantee), and frees the handle when that outer call
+ * exits.
+ *
+ * # Safety
+ * `document` must be null or a live handle from `zmark_incremental_create`
+ * that has not been freed yet. Destroying `document` concurrently with
+ * another thread's active call (including shared readers such as
+ * `zmark_incremental_revision`, `zmark_incremental_problems`, or
+ * `zmark_incremental_snapshot`) is undefined behavior and requires
+ * external synchronization.
+ */
+void zmark_incremental_free(struct zmark_incremental_doc *document);
+
+/**
+ * Reads the document's current monotonic revision number into `out`.
+ *
+ * Fails with `ZMARK_ERR_INVALID` and leaves `out` untouched if called
+ * reentrantly during an active exclusive operation on `document`.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * is not concurrently freed on another thread; `out` must be writable;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_incremental_revision(const struct zmark_incremental_doc *document,
+                                        uint64_t *out,
+                                        char *err,
+                                        size_t err_cap);
+
+/**
+ * Applies a UTF-8 byte-range delta edit `[start, end)` eagerly, replacing
+ * that range with `inserted[..inserted_len]`, and writes exact revisioned
+ * HTML splices into `out`.
+ *
+ * On error (`ZMARK_ERR_INVALID`, `ZMARK_ERR_UTF8`, `ZMARK_ERR_TOO_LARGE`,
+ * `ZMARK_ERR_OUTPUT`, `ZMARK_ERR_NULL`, or `ZMARK_ERR_PANIC`), the document
+ * is rolled back atomically and `out` is untouched — except when a host
+ * callback frees `document` reentrantly via `zmark_incremental_free`, in
+ * which case handle ownership is consumed immediately, this call returns
+ * `ZMARK_ERR_INVALID` without writing `out`, and the handle is freed on
+ * exit. Reentrant calls on `document` from a host callback fail with
+ * `ZMARK_ERR_INVALID`.
+ *
+ * On `ZMARK_OK`, all borrowed pointers inside `*out` stay valid until the
+ * next mutating call on `document` or `zmark_incremental_free(document)`.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * no other call uses during this one (and is not concurrently freed on
+ * another thread); `inserted` must be readable for `inserted_len` bytes
+ * or null when `inserted_len == 0`; `out` must be writable; `err` must be
+ * null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_incremental_apply_edit(struct zmark_incremental_doc *document,
+                                          size_t start,
+                                          size_t end,
+                                          const char *inserted,
+                                          size_t inserted_len,
+                                          struct zmark_eager_edit_report *out,
+                                          char *err,
+                                          size_t err_cap);
+
+/**
+ * Applies a UTF-16 code-unit delta edit `[start, end)` eagerly, replacing
+ * that range with `inserted[..inserted_len]` (UTF-8), and writes exact
+ * revisioned HTML splices into `out`.
+ *
+ * Rejects surrogate-pair splits and out-of-bounds ranges with
+ * `ZMARK_ERR_INVALID` and leaves `document` and `out` unchanged. Not
+ * reentrant: reentrant calls on `document` from a host callback fail with
+ * `ZMARK_ERR_INVALID`, and same-thread reentrant `zmark_incremental_free`
+ * causes this call to fail with `ZMARK_ERR_INVALID` without writing `out`
+ * and frees the handle on exit.
+ *
+ * On `ZMARK_OK`, all borrowed pointers inside `*out` stay valid until the
+ * next mutating call on `document` or `zmark_incremental_free(document)`.
+ *
+ * # Safety
+ * Same safety contract as `zmark_incremental_apply_edit`.
+ */
+zmark_status zmark_incremental_apply_edit_utf16(struct zmark_incremental_doc *document,
+                                                size_t start,
+                                                size_t end,
+                                                const char *inserted,
+                                                size_t inserted_len,
+                                                struct zmark_eager_edit_report *out,
+                                                char *err,
+                                                size_t err_cap);
+
+/**
+ * Applies a UTF-8 byte-range delta edit `[start, end)` lazily (no HTML
+ * rendering) and writes the dirty block ranges into `out`.
+ *
+ * Render visible viewports via `zmark_incremental_render_block_range` or
+ * full HTML via `zmark_incremental_html`. On error, `document` and `out`
+ * are unchanged, except when a host callback frees `document` reentrantly
+ * via `zmark_incremental_free` (which fails with `ZMARK_ERR_INVALID`
+ * without writing `out` and frees the handle on exit). Reentrant calls on
+ * `document` from a host callback fail with `ZMARK_ERR_INVALID`. On
+ * `ZMARK_OK`, `out->dirty_block_ranges` stays valid until the next
+ * mutating call on `document` or `zmark_incremental_free`.
+ *
+ * # Safety
+ * Same safety contract as `zmark_incremental_apply_edit`.
+ */
+zmark_status zmark_incremental_apply_edit_lazy(struct zmark_incremental_doc *document,
+                                               size_t start,
+                                               size_t end,
+                                               const char *inserted,
+                                               size_t inserted_len,
+                                               struct zmark_lazy_invalidation *out,
+                                               char *err,
+                                               size_t err_cap);
+
+/**
+ * Applies a UTF-16 code-unit delta edit `[start, end)` lazily (no HTML
+ * rendering) and writes the dirty block ranges into `out`.
+ *
+ * Rejects surrogate-pair splits and out-of-bounds ranges with
+ * `ZMARK_ERR_INVALID` and leaves `document` and `out` unchanged. Not
+ * reentrant: reentrant calls on `document` from a host callback fail with
+ * `ZMARK_ERR_INVALID`, and same-thread reentrant `zmark_incremental_free`
+ * fails with `ZMARK_ERR_INVALID` without writing `out` and frees the
+ * handle on exit.
+ *
+ * # Safety
+ * Same safety contract as `zmark_incremental_apply_edit`.
+ */
+zmark_status zmark_incremental_apply_edit_utf16_lazy(struct zmark_incremental_doc *document,
+                                                     size_t start,
+                                                     size_t end,
+                                                     const char *inserted,
+                                                     size_t inserted_len,
+                                                     struct zmark_lazy_invalidation *out,
+                                                     char *err,
+                                                     size_t err_cap);
+
+/**
+ * Renders only the pages intersecting top-level block range
+ * `[block_start, block_end)` on demand into an owned `zmark_string`.
+ *
+ * Release `out` with `zmark_string_free`. On failure `out` is untouched.
+ * Not reentrant: reentrant calls on `document` from a host callback fail
+ * with `ZMARK_ERR_INVALID`, and same-thread reentrant
+ * `zmark_incremental_free` fails with `ZMARK_ERR_INVALID` without writing
+ * `out` and frees the handle on exit.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * no other call uses during this one (and is not concurrently freed on
+ * another thread); `out` must be writable; `err` must be null or writable
+ * for `err_cap` bytes.
+ */
+zmark_status zmark_incremental_render_block_range(struct zmark_incremental_doc *document,
+                                                  size_t block_start,
+                                                  size_t block_end,
+                                                  struct zmark_string *out,
+                                                  char *err,
+                                                  size_t err_cap);
+
+/**
+ * Materializes and returns the document's full HTML into an owned
+ * `zmark_string`.
+ *
+ * Release `out` with `zmark_string_free`. On failure `out` is untouched.
+ * Not reentrant: reentrant calls on `document` from a host callback fail
+ * with `ZMARK_ERR_INVALID`, and same-thread reentrant
+ * `zmark_incremental_free` fails with `ZMARK_ERR_INVALID` without writing
+ * `out` and frees the handle on exit.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * no other call uses during this one (and is not concurrently freed on
+ * another thread); `out` must be writable; `err` must be null or writable
+ * for `err_cap` bytes.
+ */
+zmark_status zmark_incremental_html(struct zmark_incremental_doc *document,
+                                    struct zmark_string *out,
+                                    char *err,
+                                    size_t err_cap);
+
+/**
+ * Reads the document's problems in document order.
+ *
+ * The returned list borrows from `document` and stays valid until the next
+ * mutating call on `document` (`zmark_incremental_apply_edit*`,
+ * `zmark_incremental_restore`) or `zmark_incremental_free`. Fails with
+ * `ZMARK_ERR_INVALID` and leaves `out` untouched if called reentrantly
+ * during an active exclusive operation on `document`.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * is not concurrently freed on another thread; `out` must be writable;
+ * `err` must be null or writable for `err_cap` bytes.
+ */
+zmark_status zmark_incremental_problems(const struct zmark_incremental_doc *document,
+                                        struct zmark_problem_list *out,
+                                        char *err,
+                                        size_t err_cap);
+
+/**
+ * Takes an `O(1)` persistent snapshot of `document`.
+ *
+ * Release the returned handle with `zmark_incremental_snapshot_free`.
+ * Returns null and writes an explanation to `err` if `document` is null
+ * or if called reentrantly during an active exclusive operation on
+ * `document`.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * is not concurrently freed on another thread; `err` must be null or
+ * writable for `err_cap` bytes.
+ */
+struct zmark_snapshot *zmark_incremental_snapshot(const struct zmark_incremental_doc *document,
+                                                  char *err,
+                                                  size_t err_cap);
+
+/**
+ * Reads the revision number at which `snapshot` was taken into `out`.
+ *
+ * # Safety
+ * `snapshot` must be a live handle from `zmark_incremental_snapshot`;
+ * `out` must be writable; `err` must be null or writable for `err_cap`
+ * bytes.
+ */
+zmark_status zmark_incremental_snapshot_revision(const struct zmark_snapshot *snapshot,
+                                                 uint64_t *out,
+                                                 char *err,
+                                                 size_t err_cap);
+
+/**
+ * Frees an incremental snapshot handle. Null is accepted and ignored.
+ *
+ * # Safety
+ * `snapshot` must be null or a live handle from `zmark_incremental_snapshot`
+ * that has not been freed yet.
+ */
+void zmark_incremental_snapshot_free(struct zmark_snapshot *snapshot);
+
+/**
+ * Restores `document` to `snapshot`, resyncing global indexes and advancing
+ * `document`'s revision monotonically.
+ *
+ * Rejects snapshots from a different document lineage with
+ * `ZMARK_ERR_INVALID` without mutating `document`. Not reentrant:
+ * reentrant calls on `document` from a host callback fail with
+ * `ZMARK_ERR_INVALID`, and same-thread reentrant `zmark_incremental_free`
+ * fails with `ZMARK_ERR_INVALID` and frees the handle on exit. On
+ * `ZMARK_OK`, all previously borrowed views from `document` are
+ * invalidated.
+ *
+ * # Safety
+ * `document` must be a live handle from `zmark_incremental_create` that
+ * no other call uses during this one (and is not concurrently freed on
+ * another thread); `snapshot` must be a live handle from
+ * `zmark_incremental_snapshot`; `err` must be null or writable for
+ * `err_cap` bytes.
+ */
+zmark_status zmark_incremental_restore(struct zmark_incremental_doc *document,
+                                       const struct zmark_snapshot *snapshot,
+                                       char *err,
+                                       size_t err_cap);
 
 #ifdef __cplusplus
 }  // extern "C"

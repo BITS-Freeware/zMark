@@ -148,6 +148,19 @@ checksum as Windows does, and `scripts/build-wasm.sh` refuses a wasm-opt
 older than 133. macOS takes Homebrew's, the latest release. The budgets
 are unchanged.
 
+Amended when the persistent B-tree `IncrementalDoc` engine joined the
+default full WebAssembly module (decision 0105): shipping
+`IncrementalDoc` and `IncrementalSnapshot` directly in
+`@bits-freeware/zmark` avoids splitting editor callers across two Wasm
+instances (separate `init()` calls and distinct `Options`/`Problem`
+class identities) while keeping the page-load `@bits-freeware/zmark/html`
+module untouched under decision 0075's unchanged budget and keeping both
+default modules SIMD-free (`0` `simd128` opcodes). The full module
+measures 1,415,709 bytes raw and 587,400 bytes named-file gzipped with
+`binaryen 133` at full `-O3` for `zmark-core`, `zmark-ext`, and
+`zmark-incremental`. The full module's budget is therefore amended to
+1,440 KiB raw (1,474,560 bytes) and 592 KiB gzipped (606,208 bytes).
+
 ## Consequences
 
 Callers get `pkg/` and import it directly; a Rust toolchain is needed

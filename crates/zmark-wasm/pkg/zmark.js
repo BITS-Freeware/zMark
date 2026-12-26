@@ -361,6 +361,319 @@ export class HostExtension {
 if (Symbol.dispose) HostExtension.prototype[Symbol.dispose] = HostExtension.prototype.free;
 
 /**
+ * Persistent B-tree incremental Markdown document engine
+ * (full `@bits-freeware/zmark` module).
+ *
+ * Parses lazily on construction (zero eager HTML rendering) and supports
+ * UTF-8 byte (`applyEdit`, `applyEditLazy`) and UTF-16 code-unit
+ * (`applyEditUtf16`, `applyEditUtf16Lazy`) delta edits, exact revisioned HTML
+ * splices, lazy viewport rendering (`renderBlockRange`), and `O(1)`
+ * persistent snapshots (`snapshot`, `restore`).
+ */
+export class IncrementalDoc {
+    static __wrap(ptr) {
+        const obj = Object.create(IncrementalDoc.prototype);
+        obj.__wbg_ptr = ptr;
+        IncrementalDocFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        IncrementalDocFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_incrementaldoc_free(ptr, 0);
+    }
+    /**
+     * Applies a UTF-8 byte-range delta edit `[start, end)` lazily (no HTML
+     * rendering) and returns a `LazyInvalidation` object (`baseRevision`,
+     * `newRevision`, `oldBlockRange`, `newBlockRange`, `dirtyBlockRanges`,
+     * `footerDirty`, `fellBackToFull`).
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, non-UTF-8 boundary, or input limit overflow.
+     * @param {number} start
+     * @param {number} end
+     * @param {string} inserted
+     * @returns {LazyInvalidation}
+     */
+    applyEditLazy(start, end, inserted) {
+        const ptr0 = passStringToWasm0(inserted, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.incrementaldoc_applyEditLazy(this.__wbg_ptr, start, end, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * Applies a UTF-16 code-unit delta edit `[start, end)` lazily (no HTML
+     * rendering) and returns a `LazyInvalidation` object.
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, surrogate-pair split, or input limit overflow.
+     * @param {number} start
+     * @param {number} end
+     * @param {string} inserted
+     * @returns {LazyInvalidation}
+     */
+    applyEditUtf16Lazy(start, end, inserted) {
+        const ptr0 = passStringToWasm0(inserted, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.incrementaldoc_applyEditUtf16Lazy(this.__wbg_ptr, start, end, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * Applies a UTF-16 code-unit delta edit `[start, end)` eagerly and returns
+     * an `EagerEditReport` object (`baseRevision`, `newRevision`, `patches`,
+     * `footerPatch`, `changedSpans`, `fellBackToFull`).
+     *
+     * `start` and `end` are JS string UTF-16 code-unit offsets validated as
+     * non-negative safe integers (`0 <= x <= 2^53 - 1`).
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, surrogate-pair split, input limit overflow, or HTML length overflow.
+     * @param {number} start
+     * @param {number} end
+     * @param {string} inserted
+     * @returns {EagerEditReport}
+     */
+    applyEditUtf16(start, end, inserted) {
+        const ptr0 = passStringToWasm0(inserted, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.incrementaldoc_applyEditUtf16(this.__wbg_ptr, start, end, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * Applies a UTF-8 byte-range delta edit `[start, end)` eagerly and returns
+     * an `EagerEditReport` object (`baseRevision`, `newRevision`, `patches`,
+     * `footerPatch`, `changedSpans`, `fellBackToFull`).
+     *
+     * `start` and `end` are UTF-8 byte offsets validated as non-negative JS
+     * safe integers (`0 <= x <= 2^53 - 1`). For JavaScript string indices, use
+     * `applyEditUtf16`.
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, non-UTF-8 boundary, input limit overflow, or HTML length overflow.
+     * @param {number} start
+     * @param {number} end
+     * @param {string} inserted
+     * @returns {EagerEditReport}
+     */
+    applyEdit(start, end, inserted) {
+        const ptr0 = passStringToWasm0(inserted, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.incrementaldoc_applyEdit(this.__wbg_ptr, start, end, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return takeFromExternrefTable0(ret[0]);
+    }
+    /**
+     * Materializes and returns the full rendered HTML of the document.
+     *
+     * # Errors
+     * Throws on HTML length overflow or an engine error.
+     * @returns {string}
+     */
+    html() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.incrementaldoc_html(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Parses `source` as plain CommonMark into an `IncrementalDoc` with
+     * strictly lazy HTML. Use `IncrementalDoc.parseWith(source, options)` to
+     * parse with extensions or options.
+     *
+     * # Errors
+     * Throws if `source` exceeds the engine's input limit.
+     * @param {string} source
+     */
+    constructor(source) {
+        const ptr0 = passStringToWasm0(source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.incrementaldoc_new(ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        this.__wbg_ptr = ret[0];
+        IncrementalDocFinalization.register(this, this.__wbg_ptr, this);
+        return this;
+    }
+    /**
+     * Parses `source` with `options` into an `IncrementalDoc` with strictly
+     * lazy HTML. The options object may be reused or freed afterwards.
+     *
+     * # Errors
+     * Throws if `source` exceeds the configured `maxInputBytes` limit.
+     * @param {string} source
+     * @param {Options} options
+     * @returns {IncrementalDoc}
+     */
+    static parseWith(source, options) {
+        _assertClass(options, Options);
+        const ptr0 = passStringToWasm0(source, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.incrementaldoc_parseWith(ptr0, len0, options.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return IncrementalDoc.__wrap(ret[0]);
+    }
+    /**
+     * Returns all parse and footnote problems in document order.
+     *
+     * # Errors
+     * Throws only on an engine panic.
+     * @returns {Problem[]}
+     */
+    problems() {
+        const ret = wasm.incrementaldoc_problems(this.__wbg_ptr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]);
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
+     * Renders only the pages intersecting top-level block range
+     * `[blockStart, blockEnd)` on demand (lazy viewport rendering).
+     *
+     * # Errors
+     * Throws on invalid/non-safe-integer range or HTML length overflow.
+     * @param {number} block_start
+     * @param {number} block_end
+     * @returns {string}
+     */
+    renderBlockRange(block_start, block_end) {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.incrementaldoc_renderBlockRange(this.__wbg_ptr, block_start, block_end);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Restores this document to `snapshot`, resyncing global indexes and
+     * advancing `revision()` monotonically.
+     *
+     * # Errors
+     * Throws without mutating the document if `snapshot` belongs to a
+     * different document lineage.
+     * @param {IncrementalSnapshot} snapshot
+     */
+    restore(snapshot) {
+        _assertClass(snapshot, IncrementalSnapshot);
+        const ret = wasm.incrementaldoc_restore(this.__wbg_ptr, snapshot.__wbg_ptr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
+    }
+    /**
+     * Returns the document's current monotonic revision number.
+     *
+     * # Errors
+     * Throws if the revision exceeds `Number.MAX_SAFE_INTEGER`.
+     * @returns {number}
+     */
+    revision() {
+        const ret = wasm.incrementaldoc_revision(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0];
+    }
+    /**
+     * Takes an `O(1)` persistent snapshot of this document.
+     * @returns {IncrementalSnapshot}
+     */
+    snapshot() {
+        const ret = wasm.incrementaldoc_snapshot(this.__wbg_ptr);
+        return IncrementalSnapshot.__wrap(ret);
+    }
+}
+if (Symbol.dispose) IncrementalDoc.prototype[Symbol.dispose] = IncrementalDoc.prototype.free;
+
+/**
+ * An `O(1)` persistent snapshot of an [`IncrementalDoc`].
+ *
+ * Restoring via `IncrementalDoc.restore(snapshot)` resyncs global indexes
+ * and advances the document's revision monotonically. Snapshots belong to the
+ * document lineage that created them; restoring into another document throws.
+ */
+export class IncrementalSnapshot {
+    static __wrap(ptr) {
+        const obj = Object.create(IncrementalSnapshot.prototype);
+        obj.__wbg_ptr = ptr;
+        IncrementalSnapshotFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        IncrementalSnapshotFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_incrementalsnapshot_free(ptr, 0);
+    }
+    /**
+     * The revision at which this snapshot was taken.
+     *
+     * # Errors
+     * Throws if the revision exceeds `Number.MAX_SAFE_INTEGER`.
+     * @returns {number}
+     */
+    revision() {
+        const ret = wasm.incrementalsnapshot_revision(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0];
+    }
+}
+if (Symbol.dispose) IncrementalSnapshot.prototype[Symbol.dispose] = IncrementalSnapshot.prototype.free;
+
+/**
  * The parse options: which built-in extensions are registered.
  *
  * `new` is plain CommonMark; `enableBuiltin` registers built-ins by
@@ -853,6 +1166,31 @@ export class UpdatedDocument {
 if (Symbol.dispose) UpdatedDocument.prototype[Symbol.dispose] = UpdatedDocument.prototype.free;
 
 /**
+ * Validates and applies an [`EagerEditReport`]'s UTF-16 `patches` and
+ * optional `footerPatch` to `html` directly in JavaScript UTF-16 space
+ * without copying or UTF-8-encoding `html` through WebAssembly linear memory.
+ *
+ * Validates all splice bounds, non-negative safe integers, sorted non-overlapping
+ * order, UTF-16 surrogate-pair boundaries, and strict string types before
+ * assembling the output in a single forward pass.
+ *
+ * # Errors
+ * Throws a JS `Error` if `html` is not a string, `report` is malformed, any
+ * `oldHtmlRange` is out of bounds, unsorted, overlapping, or splits a UTF-16
+ * surrogate pair, or any `newHtml` is not a string.
+ * @param {string} html
+ * @param {EagerEditReport} report
+ * @returns {string}
+ */
+export function applyHtmlPatches(html, report) {
+    const ret = wasm.applyHtmlPatches(html, report);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return takeFromExternrefTable0(ret[0]);
+}
+
+/**
  * Parses and renders in one call as plain CommonMark, in the format
  * named `format`: `"html"`, `"json"`, `"mdast"` or `"commonmark"`, the
  * names the CLI's `--format` takes. `pretty` indents the JSON and mdast
@@ -1052,6 +1390,10 @@ function __wbg_get_imports() {
             const ret = typeof(val) === 'object' && val !== null;
             return ret;
         },
+        __wbg___wbindgen_is_string_fc456fee5d3317de: function(arg0) {
+            const ret = typeof(arg0) === 'string';
+            return ret;
+        },
         __wbg___wbindgen_is_undefined_be5b34249ff1fc15: function(arg0) {
             const ret = arg0 === undefined;
             return ret;
@@ -1093,6 +1435,10 @@ function __wbg_get_imports() {
             const ret = arg0.call(arg1, arg2, arg3);
             return ret;
         }, arguments); },
+        __wbg_charCodeAt_851946d8f1279e11: function(arg0, arg1) {
+            const ret = arg0.charCodeAt(arg1 >>> 0);
+            return ret;
+        },
         __wbg_entries_7bb1459bd9b5c2b9: function(arg0) {
             const ret = Object.entries(arg0);
             return ret;
@@ -1137,7 +1483,15 @@ function __wbg_get_imports() {
             const ret = Array.isArray(arg0);
             return ret;
         },
+        __wbg_join_0eb3fa0210561997: function(arg0, arg1, arg2) {
+            const ret = arg0.join(getStringFromWasm0(arg1, arg2));
+            return ret;
+        },
         __wbg_length_b03a0fabb109b1e9: function(arg0) {
+            const ret = arg0.length;
+            return ret;
+        },
+        __wbg_length_e83e819f48c774e4: function(arg0) {
             const ret = arg0.length;
             return ret;
         },
@@ -1147,6 +1501,14 @@ function __wbg_get_imports() {
         },
         __wbg_new_cd4348290afae586: function() {
             const ret = new Object();
+            return ret;
+        },
+        __wbg_new_with_length_a3dc62dea6e2e158: function(arg0) {
+            const ret = new Array(arg0 >>> 0);
+            return ret;
+        },
+        __wbg_of_e7ea0fcd535c1444: function(arg0, arg1) {
+            const ret = Array.of(arg0, arg1);
             return ret;
         },
         __wbg_problem_new: function(arg0) {
@@ -1161,6 +1523,13 @@ function __wbg_get_imports() {
             const ret = Reflect.set(arg0, arg1, arg2);
             return ret;
         }, arguments); },
+        __wbg_set_d2d33b52458e984a: function(arg0, arg1, arg2) {
+            arg0[arg1 >>> 0] = arg2;
+        },
+        __wbg_slice_8c7f01d7eb703b4e: function(arg0, arg1, arg2) {
+            const ret = arg0.slice(arg1 >>> 0, arg2 >>> 0);
+            return ret;
+        },
         __wbg_toString_4d043badaf1f4f69: function(arg0) {
             const ret = arg0.toString();
             return ret;
@@ -1196,6 +1565,12 @@ const DocumentFinalization = (typeof FinalizationRegistry === 'undefined')
 const HostExtensionFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_hostextension_free(ptr, 1));
+const IncrementalDocFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_incrementaldoc_free(ptr, 1));
+const IncrementalSnapshotFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_incrementalsnapshot_free(ptr, 1));
 const OptionsFinalization = (typeof FinalizationRegistry === 'undefined')
     ? { register: () => {}, unregister: () => {} }
     : new FinalizationRegistry(ptr => wasm.__wbg_options_free(ptr, 1));

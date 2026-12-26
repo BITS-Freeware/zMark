@@ -37,7 +37,7 @@ serde_json = { version = "1.0.157", default-features = false, features = ["std"]
 zmark-highlight = { workspace = true, optional = true }
 
 [features]
-default = ["highlight", "c-abi"]
+default = ["highlight", "c-abi", "native-gfm"]
 # The syntect engine behind `enable_highlighting`. Off in the wasm
 # build (the syntax pack is ~1.5 MiB, four times the wasm size budget,
 # decision 0044); the method stays and reports through the error path
@@ -48,7 +48,7 @@ highlight = ["dep:zmark-highlight"]
 # safe API it reaches. The wasm and Python bindings use the safe API
 # alone and build without it, so their modules export no C symbols
 # (decision 0075).
-c-abi = ["packages", "exporters", "incremental"]
+c-abi = ["packages", "exporters", "incremental", "native-gfm"]
 # Declarative extension packages loaded from memory.
 packages = ["dep:zmark-ext-loader"]
 # The JSON tree, mdast and CommonMark outputs beside HTML.
@@ -67,7 +67,7 @@ html-simd = [
 ]
 # The cross-binding suite's reference renderer, `cross_reference`
 # (scripts/check.sh builds it with this feature).
-cross-reference = ["packages", "exporters", "incremental", "dep:serde_json"]
+cross-reference = ["c-abi", "packages", "exporters", "incremental", "dep:serde_json"]
 
 # The suites that reach past the HTML surface need the features they
 # test; the default features have them all.
@@ -111,5 +111,7 @@ zmark-testing = { path = "../zmark-testing" }
 # The update sweep with loaded extensions registers a sandboxed
 # component, which needs the loader's sandbox (tests only).
 zmark-ext-loader = { workspace = true, features = ["sandbox"] }
+# Mid-B-tree panic rollback testing across the C ABI (tests only).
+zmark-incremental = { workspace = true, features = ["panic-test-hook"] }
 # The property battery with loaded extensions (decision 0059).
 proptest = { version = "1", default-features = false, features = ["std"] }

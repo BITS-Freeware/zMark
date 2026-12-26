@@ -9,8 +9,9 @@
 //! like the C header so callers never need the Rust toolchain to consume
 //! them; `scripts/check.sh` verifies they are current (decision 0029).
 //! `scripts/build-wasm.sh` builds three modules from this crate
-//! (decisions 0075 and 0104): the full one (`pkg/`), with the `full`
-//! feature (including baseline-compatible `native-gfm`), the SIMD-free
+//! (decisions 0075, 0104, and 0105): the full one (`pkg/`), with the `full`
+//! feature (including persistent B-tree `IncrementalDoc` and
+//! baseline-compatible `native-gfm`, zero `simd128`), the SIMD-free
 //! page-load HTML module (`pkg/html/`), without it, and the opt-in
 //! `simd128` + Stage-1 HTML module (`pkg/html-simd/`), with identical
 //! JS/TS API to `pkg/html/`.
@@ -29,6 +30,10 @@ use zmark_ffi::safe::{OptionValue, Options as SafeOptions, OwnedDocument};
 mod host;
 #[cfg(feature = "full")]
 pub use host::HostExtension;
+#[cfg(feature = "full")]
+mod incremental;
+#[cfg(feature = "full")]
+pub use incremental::{IncrementalDoc, IncrementalSnapshot, apply_html_patches};
 
 /// The engine version, as in the C header's `zmark_version`.
 #[wasm_bindgen]
@@ -863,14 +868,17 @@ fn js_message(error: JsValue) -> String {
     }
 }
 
+/// `Number.MAX_SAFE_INTEGER` (`2^53 - 1`).
+#[cfg(feature = "full")]
+pub(crate) const MAX_SAFE_INT_U64: u64 = (1u64 << 53) - 1;
 /// `Number.MAX_SAFE_INTEGER` (`2^53 - 1`) as `f64`.
-const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
+pub(crate) const MAX_SAFE_INT_F64: f64 = 9_007_199_254_740_991.0;
 
 /// Validates that `value` is a JavaScript number representing a
 /// non-negative safe integer (`0 <= x <= 2^53 - 1`), accepting `-0` as
 /// `0` and rejecting non-numbers without JS coercion.
 #[inline(never)]
-fn checked_safe_u64(value: &JsValue, name: &str) -> Result<u64, JsError> {
+pub(crate) fn checked_safe_u64(value: &JsValue, name: &str) -> Result<u64, JsError> {
     match value.as_f64() {
         Some(n) if n.is_finite() && (0.0..=MAX_SAFE_INT_F64).contains(&n) && n.trunc() == n =>
         {

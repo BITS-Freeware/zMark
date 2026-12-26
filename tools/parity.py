@@ -199,6 +199,76 @@ COUNTERPARTS = {
         "python": COPIED,
         "swift": COPIED,
     },
+    "zmark_incremental_create": {
+        "javascript": ["new IncrementalDoc", "IncrementalDoc.parseWith"],
+        "python": ["IncrementalDoc()"],
+        "swift": ["ZMarkIncrementalDoc.init(_:options:)"],
+    },
+    "zmark_incremental_free": {
+        "javascript": ["IncrementalDoc.free"],
+        "python": NO_FREE,
+        "swift": NO_FREE,
+    },
+    "zmark_incremental_revision": {
+        "javascript": ["IncrementalDoc.revision"],
+        "python": ["IncrementalDoc.revision"],
+        "swift": ["ZMarkIncrementalDoc.revision()"],
+    },
+    "zmark_incremental_apply_edit": {
+        "javascript": ["IncrementalDoc.applyEdit"],
+        "python": ["IncrementalDoc.apply_edit"],
+        "swift": ["ZMarkIncrementalDoc.applyEdit(start:end:inserted:)"],
+    },
+    "zmark_incremental_apply_edit_utf16": {
+        "javascript": ["IncrementalDoc.applyEditUtf16"],
+        "python": ["IncrementalDoc.apply_edit_utf16"],
+        "swift": ["ZMarkIncrementalDoc.applyEditUtf16(start:end:inserted:)"],
+    },
+    "zmark_incremental_apply_edit_lazy": {
+        "javascript": ["IncrementalDoc.applyEditLazy"],
+        "python": ["IncrementalDoc.apply_edit_lazy"],
+        "swift": ["ZMarkIncrementalDoc.applyEditLazy(start:end:inserted:)"],
+    },
+    "zmark_incremental_apply_edit_utf16_lazy": {
+        "javascript": ["IncrementalDoc.applyEditUtf16Lazy"],
+        "python": ["IncrementalDoc.apply_edit_utf16_lazy"],
+        "swift": ["ZMarkIncrementalDoc.applyEditUtf16Lazy(start:end:inserted:)"],
+    },
+    "zmark_incremental_render_block_range": {
+        "javascript": ["IncrementalDoc.renderBlockRange"],
+        "python": ["IncrementalDoc.render_block_range"],
+        "swift": ["ZMarkIncrementalDoc.renderBlockRange(start:end:)"],
+    },
+    "zmark_incremental_html": {
+        "javascript": ["IncrementalDoc.html"],
+        "python": ["IncrementalDoc.html"],
+        "swift": ["ZMarkIncrementalDoc.html()"],
+    },
+    "zmark_incremental_problems": {
+        "javascript": ["IncrementalDoc.problems"],
+        "python": ["IncrementalDoc.problems"],
+        "swift": ["ZMarkIncrementalDoc.problems()"],
+    },
+    "zmark_incremental_snapshot": {
+        "javascript": ["IncrementalDoc.snapshot"],
+        "python": ["IncrementalDoc.snapshot"],
+        "swift": ["ZMarkIncrementalDoc.snapshot()"],
+    },
+    "zmark_incremental_snapshot_revision": {
+        "javascript": ["IncrementalSnapshot.revision"],
+        "python": ["IncrementalSnapshot.revision"],
+        "swift": ["ZMarkIncrementalSnapshot.revision()"],
+    },
+    "zmark_incremental_snapshot_free": {
+        "javascript": ["IncrementalSnapshot.free"],
+        "python": NO_FREE,
+        "swift": NO_FREE,
+    },
+    "zmark_incremental_restore": {
+        "javascript": ["IncrementalDoc.restore"],
+        "python": ["IncrementalDoc.restore"],
+        "swift": ["ZMarkIncrementalDoc.restore(_:)"],
+    },
 }
 
 
@@ -209,10 +279,10 @@ def c_entry_points():
     return sorted(set(re.findall(r"\b(zmark_[a-z0-9_]+)\(", text)))
 
 
-def javascript_surface():
+def javascript_surface(path=TYPESCRIPT):
     names = set()
     current = None
-    for line in TYPESCRIPT.read_text(encoding="utf-8").splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         match = re.match(r"export class (\w+)", line)
         if match:
             current = match.group(1)
@@ -333,7 +403,7 @@ def check():
     for stale in sorted(set(COUNTERPARTS) - set(entries)):
         problems.append(f"{stale}: a row for an entry point the header does not have")
     surfaces = {
-        "javascript": javascript_surface(),
+        "javascript": javascript_surface(TYPESCRIPT),
         "python": python_surface(),
         "swift": swift_surface(),
     }
