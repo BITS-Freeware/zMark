@@ -1,12 +1,12 @@
-# Instruction counts from `cargo bench -p zmark-bench --bench iai` (iai-callgrind, Linux).
+# Instruction counts from `cargo bench -p zmark-bench --bench iai` (iai-callgrind, Linux x86-64).
 # Update with tools/update_iai_baseline.py after a deliberate, reviewed performance change.
-# Decision 0038: these are the runner's measured counts, never a local
-# machine's. Decision 0068 (M21): borrowed text, the shared child list
-# and word-at-a-time scans took the spec from 27,540,069 to 20,643,244
-# and the corpus from 17,292,643 to 9,515,948, measured by CI on the
-# M21 pull request. Decisions 0072 to 0080 (node storage, allocations,
-# and the per-line, per-leaf, and per-node work) took the spec to
-# 14,300,103 and the corpus to 5,840,153, measured by CI on the engine
-# audit's pull request.
-iai::parse_to_html_group::spec_parse_to_html spec 14300103
-iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 5840153
+# Decision 0038: these are measured Linux x86-64 Valgrind Callgrind counts.
+# Expanded default lane: tree parse-to-HTML, Session::to_html (CommonMark + GFM + tables),
+# and steady-state 1 MiB incremental mid-document edit.
+iai::parse_to_html_group::spec_parse_to_html spec 11872658
+iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 5288308
+iai::session_and_incremental_group::spec_session_to_html_cm spec:Options :: new() 10366396
+iai::session_and_incremental_group::corpus_session_to_html_cm corpus:(corpus_text(), Options :: new()) 4677757
+iai::session_and_incremental_group::corpus_session_to_html_gfm corpus:(corpus_text(), gfm_options()) 5100911
+iai::session_and_incremental_group::tables_session_to_html_gfm tables:(tables_text(), gfm_options()) 27969335
+iai::session_and_incremental_group::note_1m_incremental_edit note_1m:build_note_1m_fixture() 48158108

@@ -624,6 +624,25 @@ fn a_block_that_closes_as_html_is_that_html() {
 }
 
 #[test]
+fn block_close_html_drops_orphaned_children_from_arena() {
+    let mut options = Options::new();
+    options.extension(Arc::new(scripted_extension()));
+    let document = parse_with("H\nchild paragraph\n\n", &options);
+    let first = document.arena.children(document.root)[0];
+    assert!(
+        matches!(
+            document.arena.kind(first),
+            zmark_core::node::Node::HtmlBlock(_)
+        ),
+        "closed block should be HtmlBlock"
+    );
+    assert!(
+        document.arena.children(first).is_empty(),
+        "block-close HtmlBlock must not retain orphaned children"
+    );
+}
+
+#[test]
 fn each_inline_decision_does_what_it_names() {
     // A delimiter pairs; literal, a node, and no answer leave the byte.
     assert_eq!(scripted("a %b% c\n"), "<p>a <em>b</em> c</p>\n");

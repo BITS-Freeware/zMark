@@ -1,0 +1,16 @@
+# Instruction counts from `cargo bench -p zmark-bench --bench iai --features simd,native-gfm,stage1`
+# (iai-callgrind, Linux x86-64).
+# Update with tools/update_iai_baseline.py after a deliberate, reviewed performance change.
+# Native lane covering simd + native-gfm + stage1 across all 12 benchmark cases.
+iai::parse_to_html_group::spec_parse_to_html spec 11284051
+iai::parse_to_html_group::corpus_parse_to_html corpus:corpus_text() 5016303
+iai::session_and_incremental_group::spec_session_to_html_cm spec:Options :: new() 6417948
+iai::session_and_incremental_group::corpus_session_to_html_cm corpus:(corpus_text(), Options :: new()) 2708865
+iai::session_and_incremental_group::corpus_session_to_html_gfm corpus:(corpus_text(), gfm_options()) 2872662
+iai::session_and_incremental_group::tables_session_to_html_gfm tables:(tables_text(), gfm_options()) 9110722
+iai::session_and_incremental_group::note_1m_incremental_edit note_1m:build_note_1m_fixture() 19841083
+iai::native_stage1_group::spec_stage1_cm spec:Options :: new() 6417950
+iai::native_stage1_group::corpus_stage1_gfm corpus:(corpus_text(), gfm_options()) 2870909
+iai::native_stage1_group::tables_stage1_gfm tables:(tables_text(), gfm_options()) 9109882
+iai::native_stage1_group::lists_quotes_stage1_cm lists_quotes:(lists_quotes_text(), Options :: new()) 5518080
+iai::native_stage1_group::gfm_mark_100pct_stage1 gfm_mark_100pct:(gfm_mark_100pct_text(), gfm_options()) 7563180

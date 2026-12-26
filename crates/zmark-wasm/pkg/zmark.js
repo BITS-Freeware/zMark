@@ -291,7 +291,10 @@ if (Symbol.dispose) Document.prototype[Symbol.dispose] = Document.prototype.free
  * `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
  * children)`, `renderOverride(kind, attrs, children)`,
  * `renderKind(kind, attrs, children, span)`, `beginRender()`,
- * `documentSuffix()` and `fillSlot(key)`. `inlineTrigger` returns a
+ * `documentSuffix()` and `fillSlot(key)`. `blockStart` returns
+ * `{ consume, kind?, attrs? }` where `consume` is `"whole_line"`,
+ * `"rest"`, `["columns", n]`, or `["claim", bytes]` (`bytes` counts
+ * UTF-8 bytes and `kind` is optional for claims). `inlineTrigger` returns a
  * kind name to tag the delimiter run at the cursor, `{ kind, take,
  * attrs? }` to claim `take` characters from the cursor as one node,
  * or `{ kind, open, attrs? }` to take `open` characters ending with

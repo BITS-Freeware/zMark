@@ -62,10 +62,6 @@ struct ContainerState {
     /// Whether the close hook runs because a close fence matched, as
     /// opposed to the document ending.
     closed_by_fence: bool,
-    /// How many same-pattern containers opened inside this one and may
-    /// not have closed yet; a close fence passes through to the inner
-    /// container while this is above zero.
-    inner: usize,
 }
 
 /// The declarative block tier: every `[[block_container]]` entry of a
@@ -195,7 +191,6 @@ impl BlockTier {
                         rule: index,
                         info,
                         closed_by_fence: false,
-                        inner: 0,
                     }),
                 );
                 return;
@@ -230,36 +225,17 @@ impl BlockTier {
         }
         let line = ctx.line();
         if is_close_fence(rule.marker.as_bytes(), line) {
-            if let Some(state) = ctx.state::<ContainerState>() {
-                if state.inner > 0 {
-                    // The fence belongs to a container nested inside
-                    // this one: it passes through and this one stays
-                    // open.
-                    state.inner -= 1;
-                    return ContinueOutcome::Continue;
+            // Defer closing until the parser finishes walking open
+            // descendants on this line: if a continuing literal leaf
+            // (fenced code / HTML block) or an inner container's closing
+            // fence consumes the line, this outer container stays open;
+            // otherwise the parser fires this callback and closes it.
+            ctx.defer_close_if_unused(|state| {
+                if let Some(s) = state.downcast_mut::<ContainerState>() {
+                    s.closed_by_fence = true;
                 }
-                state.closed_by_fence = true;
-            }
-            // The close fence consumes the line whole: the engine takes
-            // the line from here and closes the block with it.
-            return ContinueOutcome::CloseAndConsume;
-        }
-        // A nested opening fence passes through as an ordinary line
-        // here and is counted, so its own close fence closes the inner
-        // container, not this one. Indented past three columns the
-        // line cannot open a container (try_start declines it), so it
-        // is not counted either. Markers whose first byte belongs to a
-        // built-in block start (`>` quotes, backtick and tilde fences,
-        // `<` HTML, `#` headings) are not counted: the built-in wins
-        // the line in the block-start phase, so no container will open
-        // to close later.
-        if ctx.indent() <= 3
-            && scan_open(rule, line).is_some()
-            && !matches!(rule.marker.as_bytes()[0], b'>' | b'`' | b'~' | b'<' | b'#')
-        {
-            if let Some(state) = ctx.state::<ContainerState>() {
-                state.inner += 1;
-            }
+            });
+            return ContinueOutcome::Continue;
         }
         ContinueOutcome::Continue
     }
@@ -309,7 +285,6 @@ impl BlockTier {
         let Some(rule) = self.containers.iter().find(|rule| rule.kind == node.kind) else {
             return;
         };
-        let children_html: String = children.iter().map(|child| child.html.as_str()).collect();
         let info = if rule.info_html.is_empty() {
             String::new()
         } else {
@@ -318,11 +293,27 @@ impl BlockTier {
                 .map(|raw| render_info(&raw, &rule.info_html, policy))
                 .unwrap_or_default()
         };
-        out.push_str(&substitute(&rule.html, &|name| match name {
-            "children" => Some(children_html.clone()),
-            "info" => Some(info.clone()),
-            _ => None,
-        }));
+        crate::template::substitute(
+            &rule.html,
+            &mut |name, ctx, dst| match name {
+                "children" => {
+                    if ctx == crate::template::SubstContext::Text {
+                        for child in children {
+                            dst.push_str(&child.html);
+                        }
+                    }
+                    true
+                }
+                "info" => {
+                    if ctx == crate::template::SubstContext::Text {
+                        dst.push_str(&info);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            out,
+        );
     }
 }
 
@@ -455,13 +446,22 @@ fn render_info(info: &str, template: &str, policy: Option<&InfoRenderPolicy>) ->
         Some(inner) => inner.to_owned(),
         None => trimmed.to_owned(),
     };
-    substitute(template, &|name| {
-        if name == "info" {
-            Some(inline.clone())
-        } else {
-            None
-        }
-    })
+    let mut out = String::with_capacity(template.len());
+    crate::template::substitute(
+        template,
+        &mut |name, ctx, dst| {
+            if name == "info" {
+                if ctx == crate::template::SubstContext::Text {
+                    dst.push_str(&inline);
+                }
+                true
+            } else {
+                false
+            }
+        },
+        &mut out,
+    );
+    out
 }
 
 /// The declarative post-process tier: the `[[replace]]` and
@@ -1046,34 +1046,6 @@ fn set_ext_attr(arena: &mut Arena<'_>, target: NodeId, name: &str, value: String
     arena.set_kind(target, Node::Extension(Box::new(ExtNode { kind, attrs })));
 }
 
-/// Writes `template` out, replacing `{name}` spans the resolver knows
-/// with their values and emitting every other `{...}` span literally,
-/// as the format requires: the template is emitted literally except
-/// for the substitutions, with no escaping provided.
-fn substitute(template: &str, resolve: &dyn Fn(&str) -> Option<String>) -> String {
-    let mut out = String::with_capacity(template.len());
-    let mut rest = 0usize;
-    while rest < template.len() {
-        let Some(at) = template[rest..].find('{') else {
-            out.push_str(&template[rest..]);
-            break;
-        };
-        let open = rest + at;
-        out.push_str(&template[rest..open]);
-        let Some(relative) = template[open + 1..].find('}') else {
-            out.push_str(&template[open..]);
-            break;
-        };
-        let close = open + 1 + relative;
-        match resolve(&template[open + 1..close]) {
-            Some(value) => out.push_str(&value),
-            None => out.push_str(&template[open..=close]),
-        }
-        rest = close + 1;
-    }
-    out
-}
-
 #[cfg(test)]
 mod private_tests {
     use super::*;
@@ -1093,5 +1065,47 @@ mod private_tests {
             vec![AttrItem::Pair("color".to_owned(), "red".to_owned())]
         );
         assert_eq!(rest, " b");
+    }
+
+    #[test]
+    fn block_container_children_and_info_suppress_raw_html_in_attr_context() {
+        let manifest = Manifest {
+            extension: crate::types::Extension {
+                name: "block-test".into(),
+                version: "1.0.0".into(),
+                format: "1.0".into(),
+                description: String::new(),
+                license: "MIT".into(),
+                homepage: None,
+                hooks: Vec::new(),
+                after: Vec::new(),
+                conflicts: Vec::new(),
+            },
+            kinds: vec![crate::types::KindEntry {
+                kind: "note".into(),
+                container: true,
+                inline_text: false,
+                attrs: Vec::new(),
+            }],
+            options: std::collections::BTreeMap::new(),
+            behavior: vec![Behavior::BlockContainer(crate::types::BlockContainer {
+                kind: "note".into(),
+                marker: ":::".into(),
+                name: "note".into(),
+                html: "<div data-c=\"{children}\" data-i=\"{info}\">{info}{children}</div>".into(),
+                info_html: "<span data-nested=\"{info}\">{info}</span>".into(),
+                unclosed_ok: true,
+            })],
+            wasm: None,
+            host: false,
+        };
+        let mut opts = Options::new();
+        opts.extension(crate::compile::compile(manifest));
+        let doc = parse_with(":::note *title*\nbody\n:::\n", &opts);
+        let out = zmark_core::basic_html::render_with(&doc, &opts);
+        assert_eq!(
+            out,
+            "<div data-c=\"\" data-i=\"\"><span data-nested=\"\"><em>title</em></span><p>body</p>\n</div>"
+        );
     }
 }

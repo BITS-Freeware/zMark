@@ -236,7 +236,7 @@ impl<'a> Cx<'a> {
             if *byte == b'|' && !escaped {
                 pipes.push(start + at);
             }
-            escaped = *byte == b'\\' && !escaped;
+            escaped = *byte == b'\\';
         }
         let content_end = start + bytes.len()
             - bytes

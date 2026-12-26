@@ -510,12 +510,23 @@ fn start_consume_from_py(value: &Bound<'_, PyAny>) -> Result<StartConsume, Strin
 }
 
 /// Reads a block-start decision from the mapping Python returned.
+/// `kind` is optional when `consume` is `("claim", bytes)` (where
+/// `bytes` counts UTF-8 bytes per decision 0035) and required otherwise.
 fn start_from_py(answer: &Bound<'_, PyAny>) -> Result<StartDecision, String> {
-    Ok(StartDecision {
-        consume: start_consume_from_py(&require_field(answer, "consume")?)?,
-        kind: require_field(answer, "kind")?
+    let consume = start_consume_from_py(&require_field(answer, "consume")?)?;
+    let kind = if matches!(consume, StartConsume::Claim(_)) {
+        match optional_field(answer, "kind")? {
+            Some(value) => value.extract::<String>().map_err(py_message)?,
+            None => String::new(),
+        }
+    } else {
+        require_field(answer, "kind")?
             .extract::<String>()
-            .map_err(py_message)?,
+            .map_err(py_message)?
+    };
+    Ok(StartDecision {
+        consume,
+        kind,
         attrs: match optional_field(answer, "attrs")? {
             Some(value) => attrs_from_py(&value)?,
             None => Vec::new(),

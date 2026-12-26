@@ -27,6 +27,14 @@ native-gfm = []
 # SIMD classifiers (decision 0100). Off by default and excluded on
 # WebAssembly so browser size budgets are unaffected.
 stage1 = []
+# Internal parser side table preserving untrimmed link-definition labels
+# for `zmark-mdast`. Enabled automatically by `zmark-mdast` so HTML-only
+# WebAssembly builds pay zero code size for mdast-only metadata.
+raw-def-labels = []
+# Internal deferred container-close hook used by `zmark-ext-loader`'s
+# `[[block_container]]`. Enabled automatically by `zmark-ext-loader` so
+# HTML-only WebAssembly builds pay zero code size for package containers.
+deferred-close = []
 
 [dependencies]
 zmark-simd = { workspace = true, optional = true }

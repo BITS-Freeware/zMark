@@ -89,3 +89,28 @@ behaviors break the rules the extensions exist to apply.
 - The core's vertical tab trimming follows cmark 0.31.2 where the
   0.31.2 specification's text trims only spaces and tabs. Decision
   0016 keeps it; the difference is labeled `reference-quirk`.
+
+## Amendments
+
+- **Per-witness adjudication for UTF-8 autolink domains and strikethrough
+  opener bottoms (`cmark-gfm 0.29.0.gfm.13`, pinned via
+  `cmarkgfm==2025.10.22`).** Rather than applying a blanket label, each
+  new regression witness was rendered with pinned `cmark-gfm
+  0.29.0.gfm.13` (`CMARK_OPT_UNSAFE`, all five GFM extensions) and
+  adjudicated individually against GFM 0.29 §6.9 (autolinks) and
+  CommonMark 0.31.2 / GFM §6.5 (emphasis and strikethrough):
+
+  | Witness | Pinned `cmark-gfm 0.29.0.gfm.13` | zMark | Disposition |
+  | --- | --- | --- | --- |
+  | `www.é_a.com` | `<p><a href="http://www.%C3%A9_a.com">www.é_a.com</a></p>` | `<p>www.é_a.com</p>` | `cmark-gfm-bug`: GFM §6.9 forbids `_` in the last two domain segments; `cmark-gfm`'s bytewise `check_domain` lands on a UTF-8 continuation byte after `é`. |
+  | `www.a_b.é.com` | `<p>www.a_b.é.com</p>` | `<p><a href="http://www.a_b.%C3%A9.com">www.a_b.é.com</a></p>` | `cmark-gfm-bug`: GFM §6.9 permits `_` before the last two segments; `cmark-gfm`'s bytewise scan falsely rejects the domain on `é`'s continuation byte. |
+  | `https://é_a.com` | `<p><a href="https://%C3%A9_a.com">https://é_a.com</a></p>` | `<p>https://é_a.com</p>` | `cmark-gfm-bug`: GFM §6.9 forbids `_` in the last two segments; `cmark-gfm` initializes `i = 1` inside the multi-byte scalar `é`. |
+  | `http://a_b.é.com/p` | `<p>http://a_b.é.com/p</p>` | `<p><a href="http://a_b.%C3%A9.com/p">http://a_b.é.com/p</a></p>` | `cmark-gfm-bug`: GFM §6.9 permits `_` in the third-from-last segment; `cmark-gfm` fails on `é`'s continuation byte. |
+  | `https://é.example.com` | `<p><a href="https://%C3%A9.example.com">https://é.example.com</a></p>` | `<p><a href="https://%C3%A9.example.com">https://é.example.com</a></p>` | **Agreement** (both link identically). |
+  | `~a *b a~~c~~ d~~ e*` | `<p>~a <em>b a<del>c</del> d~~ e</em></p>` | `<p>~a *b a<del>c</del> d~~ e*</p>` | `cmark-gfm-bug`: `cmark-gfm`'s 3-row opener-bottom table omits `closer_can_open` (the same `emphasis-search` defect already listed in `differences.json`), so failing `a~~` hides `~a` from non-opening `d~~`; separating by `closer_can_open` lets `d~~` reach `~a` and clear `*b` on mismatched tilde length. |
+
+  Both `zmark-ext`'s `autolink` and `zmark-core`'s `native_gfm` advance
+  `check_domain` by decoded UTF-8 scalar width from the first host
+  scalar, and `zmark-core`'s delimiter stack separates opener bottoms by
+  `closer_can_open`, delimiter kind by value, and custom quotes. Future
+  witnesses remain triaged individually against the specifications.

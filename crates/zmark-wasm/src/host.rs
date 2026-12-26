@@ -151,20 +151,31 @@ fn start_consume_from_js(value: &JsValue) -> Result<StartConsume, String> {
     }
 }
 
-/// Reads a start decision: `{ consume, kind, attrs? }`.
+/// Reads a start decision: `{ consume, kind?, attrs? }`. `kind` is
+/// optional when `consume` is `["claim", bytes]` (where `bytes` counts
+/// UTF-8 bytes per decision 0035) and required for all other consumes.
 fn start_from_js(answer: &JsValue) -> Result<StartDecision, String> {
     let answer = Object::try_from(answer)
         .ok_or_else(|| "the start decision must be an object".to_string())?;
-    let consume = require_field(answer, "consume", "the start decision")?;
-    let kind = require_field(answer, "kind", "the start decision")?
-        .as_string()
-        .ok_or_else(|| "the start decision's `kind` must be a string".to_string())?;
+    let consume = start_consume_from_js(&require_field(answer, "consume", "the start decision")?)?;
+    let kind = if matches!(consume, StartConsume::Claim(_)) {
+        match field(answer, "kind") {
+            Some(value) if !value.is_null() && !value.is_undefined() => value
+                .as_string()
+                .ok_or_else(|| "the start decision's `kind` must be a string".to_string())?,
+            _ => String::new(),
+        }
+    } else {
+        require_field(answer, "kind", "the start decision")?
+            .as_string()
+            .ok_or_else(|| "the start decision's `kind` must be a string".to_string())?
+    };
     let attrs = match field(answer, "attrs") {
         Some(value) => attrs_from_js(&value)?,
         None => Vec::new(),
     };
     Ok(StartDecision {
-        consume: start_consume_from_js(&consume)?,
+        consume,
         kind,
         attrs,
     })
@@ -822,7 +833,10 @@ impl JsHooks {
 /// `inlineBracket(text)`, `postProcess(text)`, `render(kind, attrs,
 /// children)`, `renderOverride(kind, attrs, children)`,
 /// `renderKind(kind, attrs, children, span)`, `beginRender()`,
-/// `documentSuffix()` and `fillSlot(key)`. `inlineTrigger` returns a
+/// `documentSuffix()` and `fillSlot(key)`. `blockStart` returns
+/// `{ consume, kind?, attrs? }` where `consume` is `"whole_line"`,
+/// `"rest"`, `["columns", n]`, or `["claim", bytes]` (`bytes` counts
+/// UTF-8 bytes and `kind` is optional for claims). `inlineTrigger` returns a
 /// kind name to tag the delimiter run at the cursor, `{ kind, take,
 /// attrs? }` to claim `take` characters from the cursor as one node,
 /// or `{ kind, open, attrs? }` to take `open` characters ending with

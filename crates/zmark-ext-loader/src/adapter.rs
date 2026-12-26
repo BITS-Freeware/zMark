@@ -498,6 +498,8 @@ impl zmark_core::extension::Extension for WasmExtension {
         if !literal.ends_with('\n') {
             literal.push('\n');
         }
+        let kids = ctx.arena.take_children(ctx.node);
+        ctx.arena.release_subtrees(&kids);
         ctx.arena.set_kind(
             ctx.node,
             Node::HtmlBlock(Box::new(zmark_core::node::HtmlBlockData {

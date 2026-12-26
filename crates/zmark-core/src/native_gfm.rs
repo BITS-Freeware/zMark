@@ -804,11 +804,13 @@ fn decode_char(data: &[u8]) -> Option<(char, usize)> {
     Some((ch, len))
 }
 
+fn valid_hostchar_len(data: &[u8]) -> Option<usize> {
+    let (ch, len) = decode_char(data)?;
+    (!is_space(ch) && !is_punct_or_symbol(ch)).then_some(len)
+}
+
 fn is_valid_hostchar(data: &[u8]) -> bool {
-    match decode_char(data) {
-        Some((ch, _)) => !is_space(ch) && !is_punct_or_symbol(ch),
-        None => false,
-    }
+    valid_hostchar_len(data).is_some()
 }
 
 #[inline]
@@ -823,7 +825,7 @@ fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
     let mut np = 0usize;
     let mut uscore1 = 0usize;
     let mut uscore2 = 0usize;
-    let mut i = 1usize;
+    let mut i = decode_char(data).map_or(1, |(_, len)| len);
     while i < size.saturating_sub(1) {
         if data.get(i) == Some(&b'\\') && i < size - 2 {
             i += 1;
@@ -833,14 +835,19 @@ fn check_domain(data: &[u8], size: usize, allow_short: bool) -> usize {
         };
         if byte == b'_' {
             uscore2 += 1;
+            i += 1;
         } else if byte == b'.' {
             uscore1 = uscore2;
             uscore2 = 0;
             np += 1;
-        } else if !is_valid_hostchar(&data[i..]) && byte != b'-' {
+            i += 1;
+        } else if byte == b'-' {
+            i += 1;
+        } else if let Some(len) = valid_hostchar_len(&data[i..]) {
+            i += len;
+        } else {
             break;
         }
-        i += 1;
     }
 
     if (uscore1 > 0 || uscore2 > 0) && np <= 10 {

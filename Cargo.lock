@@ -3498,6 +3498,7 @@ dependencies = [
  "pulldown-cmark",
  "zmark-core",
  "zmark-ext",
+ "zmark-incremental",
 ]
 
 [[package]]

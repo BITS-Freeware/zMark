@@ -1468,6 +1468,12 @@ pub struct BlockContinueCtx<'c, 's, 'l> {
     /// The line cursor, positioned where the container prefixes left
     /// it; a hook that consumes a prefix off the line advances it.
     pub(crate) cursor: &'c mut crate::parser::Cursor<'l>,
+    /// Optional deferred close callback: if the hook marks a candidate
+    /// closing fence while returning `Continue`, `walk` fires this
+    /// callback and closes this container if and only if no descendant
+    /// literal leaf or inner close fence consumes the line.
+    #[cfg(feature = "deferred-close")]
+    pub(crate) defer_close: &'c mut Option<fn(&mut dyn std::any::Any)>,
 }
 
 /// The context of the block-close hook.
@@ -1717,6 +1723,24 @@ impl<'c, 's, 'l> BlockContinueCtx<'c, 's, 'l> {
     /// line ending.
     pub fn line(&self) -> &'c [u8] {
         self.line
+    }
+
+    /// Marks the current line as a candidate closing fence for this
+    /// container: the parser continues walking open descendants normally
+    /// (executing each continuation hook at most once) and closes this
+    /// container consuming the line if and only if no continuing literal
+    /// leaf (`CodeBlock` / `HtmlBlock`) or inner closing fence consumes it.
+    /// Not part of the stable API.
+    #[doc(hidden)]
+    pub fn defer_close_if_unused(&mut self, on_close: fn(&mut dyn std::any::Any)) {
+        #[cfg(feature = "deferred-close")]
+        {
+            *self.defer_close = Some(on_close);
+        }
+        #[cfg(not(feature = "deferred-close"))]
+        {
+            let _ = on_close;
+        }
     }
 
     /// Whether nothing but the container prefixes remains on the line:

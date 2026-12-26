@@ -248,6 +248,34 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
             "the claimed item renders only through the override")
     }
 
+    run("host claim convenience omits kind and consumes UTF-8 bytes") {
+        let ext = ZMarkHostExtension(name: "check-claim")
+        ext.hooks.blockStart = { line, _, _, _ in
+            line.hasPrefix("✓ ")
+                ? ZMarkStart.claim(
+                    4,
+                    attributes: [ZMarkAttribute(name: "data-checked", value: .boolean(true))])
+                : nil
+        }
+        ext.hooks.renderOverride = { kind, attributes, childCount, child in
+            guard kind == "item",
+                attributes == [ZMarkAttribute(name: "data-checked", value: .boolean(true))]
+            else { return nil }
+            var html = "<li class=\"checked\">"
+            for index in 0..<childCount {
+                guard let piece = child(index) else { break }
+                html += piece
+            }
+            return html + "</li>\n"
+        }
+        let options = try ZMarkOptions()
+        try ext.register(on: options)
+        try requireEqual(
+            try renderHTML("- ✓ rest\n", options: options),
+            "<ul>\n<li class=\"checked\">rest</li>\n</ul>\n",
+            "claim(4) consumes the 3-byte checkmark plus space without needing kind")
+    }
+
     run("host inline trigger tags and renders a run") {
         let ext = ZMarkHostExtension(
             name: "marks",
