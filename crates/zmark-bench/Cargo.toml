@@ -11,6 +11,12 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+simd = ["zmark-core/simd"]
+native-gfm = ["zmark-core/native-gfm", "zmark-ext/native-gfm"]
+stage1 = ["zmark-core/stage1"]
+pulldown-simd = ["pulldown-cmark/simd"]
+
 [dependencies]
 zmark-core = { path = "../zmark-core" }
 zmark-ext = { path = "../zmark-ext" }
@@ -18,6 +24,7 @@ pulldown-cmark = { version = "0.13", default-features = false, features = ["html
 comrak = { version = "0.55", default-features = false }
 
 [dev-dependencies]
+zmark-incremental = { path = "../zmark-incremental" }
 criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
 iai-callgrind = "0.16"
 
