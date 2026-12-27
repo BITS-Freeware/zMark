@@ -931,12 +931,13 @@ fn triggers_from_py(triggers: Option<Vec<String>>) -> PyResult<Vec<u8>> {
 ///   node, a bracket `{"kind": ..., "open": n, "attrs": {...}}` whose
 ///   `n` characters, ending with `[` (such as `^[`), open content that
 ///   runs to the matching `]`, across lines, as the node's children,
-///   or `None` to leave the character as text. `text` is a clipped
-///   window around the trigger byte (at most 4 KiB on each side in
-///   UTF-8 bytes, snapped to character boundaries), and `column` and
-///   `n` count characters (code points) within that window, as `str`
-///   indexes, so `text[column:]` is the remainder of the clipped
-///   trigger window.
+///   or `None` to leave the character as text. `text` is a window
+///   around the trigger byte: the whole line when it is 4 KiB of UTF-8
+///   or shorter, and on a longer line every whole character within
+///   2 KiB of UTF-8 of the trigger byte on each side, and never more
+///   than 4 KiB on either side. `column` and `n` count characters
+///   (code points) within that window, as `str` indexes, so
+///   `text[column:]` is the rest of the trigger window.
 /// - `inline_bracket(text)` — return a claim `{"kind": ..., "end":
 ///   n, "attrs": {...}}` — the content length to keep as the node's
 ///   children, in characters — or `None` to leave the group as text.

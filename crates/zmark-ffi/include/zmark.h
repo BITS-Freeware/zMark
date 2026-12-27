@@ -592,14 +592,15 @@ typedef struct zmark_inline_decision {
  * `inline-trigger`: called for the registered trigger bytes only.
  * Writes a `zmark_inline_decision` into `out` and returns `1`,
  * returns `0` to leave the byte as text, or returns negative on
- * failure. `line` is the active trigger window around the cursor (the
- * whole line when short, or a UTF-8-aligned window of up to 4 KiB on
- * each side on long lines), and `pos` is the cursor's byte offset in
- * that window. `line_id` is the same for every call that shares the
- * active window and never repeats for this extension once the window
- * moves, so a host that copies `line` into its own string type can
- * copy it once per window; the `line` pointer itself is valid for the
- * call only.
+ * failure. `line` is the active trigger window around the cursor: the
+ * whole line when it is 4 KiB or shorter, and on a longer line every
+ * whole character within 2 KiB of the trigger byte on each side, and
+ * never more than 4 KiB on either side. `pos` is the cursor's byte
+ * offset in that window. `line_id` is the same for every call that
+ * shares the active window and never repeats for this extension once
+ * the window moves, so a host that copies `line` into its own string
+ * type can copy it once per window; the `line` pointer itself is valid
+ * for the call only.
  */
 typedef int32_t (*zmark_hook_trigger)(void *ctx,
                                       const uint8_t *line,

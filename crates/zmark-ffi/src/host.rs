@@ -437,14 +437,15 @@ pub type ZMarkHookClose =
 /// `inline-trigger`: called for the registered trigger bytes only.
 /// Writes a `zmark_inline_decision` into `out` and returns `1`,
 /// returns `0` to leave the byte as text, or returns negative on
-/// failure. `line` is the active trigger window around the cursor (the
-/// whole line when short, or a UTF-8-aligned window of up to 4 KiB on
-/// each side on long lines), and `pos` is the cursor's byte offset in
-/// that window. `line_id` is the same for every call that shares the
-/// active window and never repeats for this extension once the window
-/// moves, so a host that copies `line` into its own string type can
-/// copy it once per window; the `line` pointer itself is valid for the
-/// call only.
+/// failure. `line` is the active trigger window around the cursor: the
+/// whole line when it is 4 KiB or shorter, and on a longer line every
+/// whole character within 2 KiB of the trigger byte on each side, and
+/// never more than 4 KiB on either side. `pos` is the cursor's byte
+/// offset in that window. `line_id` is the same for every call that
+/// shares the active window and never repeats for this extension once
+/// the window moves, so a host that copies `line` into its own string
+/// type can copy it once per window; the `line` pointer itself is valid
+/// for the call only.
 pub type ZMarkHookTrigger = Option<
     unsafe extern "C" fn(
         ctx: *mut c_void,
@@ -2547,9 +2548,10 @@ impl Extension for HostExtension {
 
     /// The `inline-trigger` call. The engine only reaches it for the
     /// bytes `inline_triggers` registers. The hook receives a borrowed
-    /// trigger window around the cursor (the whole line when short, or
-    /// a UTF-8-aligned window of up to 4 KiB on each side on long
-    /// lines) and `pos` as the cursor's byte offset in that window;
+    /// trigger window around the cursor (the whole line when it is
+    /// 4 KiB or shorter, and otherwise every whole character within
+    /// 2 KiB of the trigger byte on each side, and at most 4 KiB on
+    /// either side) and `pos` as the cursor's byte offset in that window;
     /// `line_id` is the same for every trigger sharing the active
     /// window and never repeats for this extension once the window
     /// moves, so a binding converts each window once. A kind answer
@@ -3168,7 +3170,61 @@ fn set_attrs_on(arena: &mut Arena<'_>, node: NodeId, attrs: Vec<(Name, AttrValue
 
 #[cfg(test)]
 mod tests {
-    use super::{OffsetIndex, SpanUnits};
+    use super::{OffsetIndex, SpanUnits, TRIGGER_CONTEXT, TRIGGER_STEP, trigger_window};
+
+    /// What a host's trigger hook can count on (docs/extensions/api.md,
+    /// Limits): the whole line when it is 4 KiB or shorter, and on a
+    /// longer line every whole character within 2 KiB of the trigger
+    /// byte on each side, but never more than 4 KiB on either side.
+    /// The cursors sit around each 2 KiB step, where the window moves
+    /// and the guarantee is tightest, and at both ends of the line.
+    #[test]
+    fn a_trigger_window_holds_every_character_within_two_kib() {
+        let mut lines = vec![
+            String::new(),
+            "a".repeat(TRIGGER_CONTEXT),
+            "a".repeat(TRIGGER_CONTEXT + 1),
+            "a".repeat(5 * TRIGGER_STEP + 7),
+        ];
+        for wide in ["é", "€", "😀"] {
+            for shift in 0..4 {
+                lines.push("a".repeat(shift) + &wide.repeat(3 * TRIGGER_CONTEXT / wide.len()));
+            }
+        }
+        for line in &lines {
+            let mut cursors: Vec<usize> = (0..=line.len() / TRIGGER_STEP + 1)
+                .flat_map(|step| {
+                    (0..9).map(move |nudge| (step * TRIGGER_STEP + nudge).saturating_sub(4))
+                })
+                .chain(line.len().saturating_sub(4)..=line.len())
+                .filter(|&at| at <= line.len() && line.is_char_boundary(at))
+                .collect();
+            cursors.dedup();
+            for at in cursors {
+                let (window, offset, start, end) = trigger_window(line, at);
+                assert_eq!(window.as_ptr(), line[start..].as_ptr());
+                assert_eq!((window.len(), start + offset), (end - start, at));
+                if line.len() <= TRIGGER_CONTEXT {
+                    assert_eq!((start, end), (0, line.len()), "a short line is whole");
+                    continue;
+                }
+                assert!(at - start <= TRIGGER_CONTEXT, "{at}: {start}..{end}");
+                assert!(end - at <= TRIGGER_CONTEXT, "{at}: {start}..{end}");
+                // The first character that begins within 2 KiB before
+                // the cursor is in the window, and so is the last one
+                // that ends within the trigger byte and 2 KiB after it.
+                let mut first = at.saturating_sub(TRIGGER_STEP);
+                while !line.is_char_boundary(first) {
+                    first += 1;
+                }
+                let mut last = (at + 1 + TRIGGER_STEP).min(line.len());
+                while !line.is_char_boundary(last) {
+                    last -= 1;
+                }
+                assert!(start <= first && end >= last, "{at}: {start}..{end}");
+            }
+        }
+    }
 
     /// Every offset of sources whose characters fall across the index's
     /// blocks in every way, and past the end, counts what stands before

@@ -145,7 +145,11 @@ public struct ZMarkHostHooks {
     /// Called when the block's last line is consumed; returning HTML
     /// makes the block's output exactly that HTML, children and all.
     public var blockClose: (() throws -> String?)?
-    /// The trigger byte was scanned at `pos` in the line.
+    /// The trigger byte was scanned at `pos`, a UTF-8 byte offset, in
+    /// `line`: a window that is the whole line when the line is 4 KiB
+    /// or shorter, and on a longer line every whole character within
+    /// 2 KiB of the trigger byte on each side, and never more than
+    /// 4 KiB on either side.
     public var inlineTrigger: ((_ line: String, _ pos: Int)
         throws -> ZMarkInline?)?
     /// A bracket group's content matched no link or footnote.

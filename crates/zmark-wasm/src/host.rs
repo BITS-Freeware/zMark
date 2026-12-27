@@ -842,16 +842,18 @@ impl JsHooks {
 /// or `{ kind, open, attrs? }` to take `open` characters ending with
 /// `[` (such as `^[`) as a bracket whose content, up to the matching
 /// `]` and across lines, becomes the node's children. `inlineTrigger`
-/// receives a clipped window around the trigger byte (at most 4 KiB on
-/// each side in UTF-8 bytes, snapped to character boundaries) and the
-/// window-relative cursor `column`. Its `column`, a claim's `take` and
-/// `open`, and a bracket claim's `end` count UTF-16 code units, the way
-/// JS strings index, so `text.slice(column)` is the remainder of the
-/// clipped trigger window. `renderKind` sees the
-/// node's data as attributes, its children as `[kind, html]` pairs and
-/// its `[start, end]` span in the source, in UTF-16 code units (so
-/// `source.slice(start, end)` is the node as written), and returns the
-/// node's HTML or `null` to let it render as usual. A render hook may
+/// receives a window around the trigger byte and the window-relative
+/// cursor `column`: the whole line when it is 4 KiB of UTF-8 or
+/// shorter, and on a longer line every whole character within 2 KiB of
+/// UTF-8 of the trigger byte on each side, and never more than 4 KiB on
+/// either side. Its `column`, a claim's `take` and `open`, and a
+/// bracket claim's `end` count UTF-16 code units, the way JS strings
+/// index, so `text.slice(column)` is the rest of the trigger window.
+/// `renderKind` sees the node's data as attributes, its children as
+/// `[kind, html]` pairs and its `[start, end]` span in the source, in
+/// UTF-16 code units (so `source.slice(start, end)` is the node as
+/// written), and returns the node's HTML or `null` to let it render as
+/// usual. A render hook may
 /// leave a slot, `"\0" + key + "\0"` (a key of 1 to 128 ASCII
 /// letters, digits, `-`, `_`, `.`, `:` and `/`); once the render is
 /// over, `fillSlot(key)` returns its HTML, or `null` to let the next
