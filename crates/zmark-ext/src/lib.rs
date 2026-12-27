@@ -98,20 +98,20 @@ impl Extension for Strikethrough {
 /// Overrides [`Extension::as_any`] so `zmark-incremental` can verify built-in
 /// stateless renderers via receiver-pointer equality without exposing any
 /// spoofable ZST or offset-0 embeddable type.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 pub(crate) struct CanonicalStateless<T>(T, #[allow(dead_code)] u8);
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 const _: () = assert!(std::mem::size_of::<CanonicalStateless<Strikethrough>>() > 0);
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 pub(crate) fn canonical_stateless<T: Extension + 'static>(
     inner: T,
 ) -> std::sync::Arc<dyn Extension> {
     std::sync::Arc::new(CanonicalStateless(inner, 0))
 }
 
-#[cfg(not(feature = "incremental-seam"))]
+#[cfg(not(feature = "_incremental-seam"))]
 #[inline(always)]
 pub(crate) fn canonical_stateless<T: Extension + 'static>(
     inner: T,
@@ -119,7 +119,7 @@ pub(crate) fn canonical_stateless<T: Extension + 'static>(
     std::sync::Arc::new(inner)
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl<T: Extension + 'static> Extension for CanonicalStateless<T> {
     fn as_any(&self) -> Option<&dyn std::any::Any> {
         Some(self)
@@ -329,7 +329,7 @@ impl<T: Extension + 'static> Extension for CanonicalStateless<T> {
 
 /// Which built-in whole-document incremental extension a trait object is.
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltinIncrementalKind {
@@ -343,7 +343,7 @@ pub enum BuiltinIncrementalKind {
 /// [`footnotes()`] extension using receiver-pointer equality and `Any`
 /// downcasting (defeating `Arc` delegation and offset-0/ZST spoofing with zero
 /// `unsafe` and zero global state). Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn identify_builtin_incremental(ext: &dyn Extension) -> Option<BuiltinIncrementalKind> {
@@ -367,7 +367,7 @@ pub fn identify_builtin_incremental(ext: &dyn Extension) -> Option<BuiltinIncrem
 /// extensions (`tables`, `strikethrough`, `autolink`, `tasklist`, `tagfilter`,
 /// `front_matter`, `front_matter_with`, `deflists`, `math`, `wiki_links`,
 /// `highlight`, `smart_typography`). Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn is_canonical_stateless_builtin(ext: &dyn Extension) -> bool {

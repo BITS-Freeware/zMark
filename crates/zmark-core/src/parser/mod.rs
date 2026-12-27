@@ -29,9 +29,9 @@ use std::collections::HashMap;
 pub(crate) use textmap::SpanMap;
 use textmap::{LineAnchor, MapId, TextMap, TextMaps};
 
-#[cfg(feature = "raw-def-labels")]
+#[cfg(feature = "_raw-def-labels")]
 type RawDefLabels<'a> = Vec<Cow<'a, str>>;
-#[cfg(not(feature = "raw-def-labels"))]
+#[cfg(not(feature = "_raw-def-labels"))]
 type RawDefLabels<'a> = ();
 
 /// Return value of [`Parser::run`]: arena, root node, resolved link
@@ -99,7 +99,7 @@ enum OpenKind<'a> {
     /// path (decision 0099).
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     NativeTable {
         table_idx: u32,
@@ -116,7 +116,7 @@ enum OpenKind<'a> {
 /// Outcome of the native GFM block-start step inside `open_new_blocks`.
 #[cfg(all(
     feature = "native-gfm",
-    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
 ))]
 enum NativeStart {
     /// Opened or continued a native GFM table block.
@@ -216,7 +216,7 @@ pub struct Document<'a> {
     /// Untrimmed raw link-definition labels parallel to `defs`, captured
     /// from the parser's container-stripped, `\n`-normalized, `\0`-replaced
     /// paragraph text.
-    #[cfg_attr(not(feature = "raw-def-labels"), allow(dead_code))]
+    #[cfg_attr(not(feature = "_raw-def-labels"), allow(dead_code))]
     raw_def_labels: RawDefLabels<'a>,
 }
 
@@ -248,9 +248,9 @@ impl<'a> Document<'a> {
             problems,
             reference_expansion: Some(0),
             source,
-            #[cfg(feature = "raw-def-labels")]
+            #[cfg(feature = "_raw-def-labels")]
             raw_def_labels: Vec::new(),
-            #[cfg(not(feature = "raw-def-labels"))]
+            #[cfg(not(feature = "_raw-def-labels"))]
             raw_def_labels: (),
         }
     }
@@ -271,11 +271,11 @@ impl<'a> Document<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn raw_def_label(&self, index: usize) -> Option<&str> {
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         {
             self.raw_def_labels.get(index).map(Cow::as_ref)
         }
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         {
             let _ = index;
             None
@@ -287,11 +287,11 @@ impl<'a> Document<'a> {
     #[doc(hidden)]
     #[must_use]
     pub fn raw_def_labels(&self) -> &[Cow<'a, str>] {
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         {
             &self.raw_def_labels
         }
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         {
             &[]
         }
@@ -301,13 +301,13 @@ impl<'a> Document<'a> {
     /// document (used by `zmark-incremental`). Not part of the stable API.
     #[doc(hidden)]
     #[must_use]
-    #[cfg_attr(not(feature = "raw-def-labels"), allow(unused_mut))]
+    #[cfg_attr(not(feature = "_raw-def-labels"), allow(unused_mut))]
     pub fn with_raw_def_labels(mut self, labels: Vec<Cow<'a, str>>) -> Self {
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         {
             self.raw_def_labels = labels;
         }
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         {
             let _ = labels;
         }
@@ -369,7 +369,7 @@ pub(crate) fn parse_reusing<'a>(
 /// parse: `options` is what
 /// [`Options::begin_parse`](crate::extension::Options::begin_parse)
 /// gave.
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 pub(crate) fn parse_blocks_reusing<'a>(
     src: &'a str,
     options: &crate::extension::Options,
@@ -389,7 +389,7 @@ pub(crate) fn parse_blocks_reusing<'a>(
 /// inline scan to `render_native_gfm` in strict document order.
 #[cfg(all(
     feature = "native-gfm",
-    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
 ))]
 #[inline(never)]
 pub(crate) fn parse_native_gfm_blocks_reusing<'a>(
@@ -608,7 +608,7 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
 /// Reusable scratch storage for the two-phase incremental fragment seam,
 /// eliminating per-edit `Scratch::default()` allocations. Not part of the
 /// stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct FragmentScratch {
@@ -616,7 +616,7 @@ pub struct FragmentScratch {
     render: crate::basic_html::Scratch,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl FragmentScratch {
     /// Creates an empty reusable scratch pool.
     #[must_use]
@@ -651,7 +651,7 @@ impl FragmentScratch {
 
 /// Output of Phase-1 block parsing for a fragment or document. No Phase-2
 /// inline work has run yet. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub struct FragmentBlocks<'a> {
     /// The Phase-1 block tree (leaf blocks still hold raw `Node::Text`).
@@ -679,7 +679,7 @@ pub struct FragmentBlocks<'a> {
     reference_code_span_memo: bool,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl<'a> FragmentBlocks<'a> {
     /// Returns this Phase-1 parse's backing storage back into `scratch`
     /// when discarding a speculative probe.
@@ -722,7 +722,7 @@ impl<'a> FragmentBlocks<'a> {
 
 /// Output of Phase-2 inline parsing on a [`FragmentBlocks`]. Not part of the
 /// stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub struct FragmentInlinesResult<'a> {
     /// Finalized arena with inline nodes attached.
@@ -739,7 +739,7 @@ pub struct FragmentInlinesResult<'a> {
 
 /// Explicit CommonMark blank-line check (`\n`, `\r\n`, or lone `\r` preceded
 /// only by spaces and tabs since the previous line ending or start).
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 fn ends_with_blank_line_bytes(bytes: &[u8]) -> bool {
     let mut end = if bytes.ends_with(b"\r\n") {
         bytes.len() - 2
@@ -756,7 +756,7 @@ fn ends_with_blank_line_bytes(bytes: &[u8]) -> bool {
 
 /// Phase-1 block parse for the incremental seam: runs only block structure
 /// parsing (zero Phase-2 inline work), reusing `scratch`.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment_blocks<'a>(
@@ -771,7 +771,7 @@ pub fn parse_fragment_blocks<'a>(
 /// Phase-1 streaming block parse that stops early at the first boundary in
 /// `sync_boundaries` (`(byte_offset, page_idx)`) where the parser reaches a
 /// proven neutral state.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment_blocks_until_sync<'a>(
@@ -802,19 +802,19 @@ pub fn parse_fragment_blocks_until_sync<'a>(
 /// `exact_budget` and an optional candidate reference-label observer.
 ///
 /// Returns `(problems_tagged_by_block_idx, ref_expansion_bytes, ref_capped)`.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub use crate::inline::RefLabelBuf;
 
 /// Normalizes `label` into `out` (reusing `out`'s buffer without allocating).
 /// Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn normalize_label_into_buf(label: &str, out: &mut String) {
     normalize_label_into(label, out);
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[allow(clippy::too_many_arguments)]
 pub fn parse_fragment_inlines_range<'a>(
@@ -941,7 +941,7 @@ pub fn parse_fragment_inlines_range<'a>(
 
 /// Runs Phase-2 inline parsing on all top-level blocks of `phase1` against
 /// `global_link_defs` and returns `text_maps` back to `scratch`.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn parse_fragment_inlines<'a>(
@@ -976,7 +976,7 @@ pub fn parse_fragment_inlines<'a>(
 
 /// Renders `document` into `out` (which must be empty) reusing `scratch`'s
 /// internal render stack. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn render_document_reusing(
     document: &Document<'_>,
@@ -998,14 +998,14 @@ pub fn render_document_reusing(
 /// line-feed closer; the closer's own line ending and one following
 /// blank line belong to the prologue. An empty body does not close
 /// (the closer search needs a preceding line ending inside the body).
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
     split_off_front_matter_inner(src, delimiter)
 }
 
-#[cfg(not(feature = "incremental-seam"))]
+#[cfg(not(feature = "_incremental-seam"))]
 fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
     split_off_front_matter_inner(src, delimiter)
 }
@@ -1117,7 +1117,7 @@ pub(crate) struct Scratch {
     /// GFM one-call fast path (decision 0099).
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     tables: crate::native_gfm::TableStore,
 }
@@ -1141,7 +1141,7 @@ impl Scratch {
     /// tasklist store for `render_native_gfm` (decision 0099).
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     pub(crate) fn native_gfm_parts(
         &mut self,
@@ -1231,13 +1231,13 @@ struct Parser<'a, 'ext> {
     /// (decision 0099).
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     native_gfm: bool,
     /// Flat-slice tables and tasklist states for the native GFM fast path.
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     tables: crate::native_gfm::TableStore,
     /// The problems the parse noticed, drained from the inline phase
@@ -1263,7 +1263,7 @@ struct Parser<'a, 'ext> {
     /// inline phase's trigger tables among them.
     /// True when the incremental Phase-1 seam discards `self.link_defs`
     /// (building a global `LinkDefIndex` from `self.defs` instead).
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     skip_local_link_defs: bool,
     prepared: &'ext crate::prepared::Prepared,
 }
@@ -1583,9 +1583,9 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         kind: crate::extension::Name,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         let id = self.open_extension_keep_rest_with_attrs(kind, Vec::new(), state);
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         let id = self.open_extension_keep_rest(kind, state);
         self.parser.line_consumed = true;
         self.cursor.bump_all();
@@ -1599,7 +1599,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// first line stays. The hook calls
     /// [`seek_content`](Self::seek_content) to move the cursor past
     /// its marker first.
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     pub(crate) fn open_extension_keep_rest(
         &mut self,
         kind: crate::extension::Name,
@@ -1633,7 +1633,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// Opens an extension block like
     /// [`open_extension`](Self::open_extension), attaching `attrs` at open
     /// time and leaving the line's remaining bytes at the cursor.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     pub(crate) fn open_extension_keep_rest_with_attrs(
         &mut self,
         kind: crate::extension::Name,
@@ -1721,9 +1721,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             line_number: 0,
             link_defs: HashMap::new(),
             defs: crate::session::reuse(std::mem::take(&mut scratch.defs)),
-            #[cfg(feature = "raw-def-labels")]
+            #[cfg(feature = "_raw-def-labels")]
             raw_def_labels: Vec::new(),
-            #[cfg(not(feature = "raw-def-labels"))]
+            #[cfg(not(feature = "_raw-def-labels"))]
             raw_def_labels: (),
             last_line_blank,
             blank_open: None,
@@ -1739,12 +1739,12 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             defer_inlines: false,
             #[cfg(all(
                 feature = "native-gfm",
-                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
             ))]
             native_gfm: false,
             #[cfg(all(
                 feature = "native-gfm",
-                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
             ))]
             tables: std::mem::take(&mut scratch.tables),
             extension_frames: std::mem::take(&mut scratch.extension_frames),
@@ -1753,7 +1753,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             extension_opens: 0,
             unmarked: 0,
             claim_prologue: true,
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             skip_local_link_defs: false,
             prepared: &crate::prepared::PLAIN,
         }
@@ -1946,7 +1946,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.extension_frames = self.extension_frames;
         #[cfg(all(
             feature = "native-gfm",
-            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
         ))]
         {
             scratch.tables = self.tables;
@@ -1965,7 +1965,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// `post_process`), optionally stopping early at the first sync
     /// boundary in `sync_boundaries` where the parser reaches a proven
     /// neutral state.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     fn run_blocks_only(
         mut self,
         scratch: &mut Scratch,
@@ -2091,14 +2091,14 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         scratch.problems = self.problems;
         #[cfg(all(
             feature = "native-gfm",
-            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
         ))]
         {
             scratch.tables = self.tables;
         }
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         let raw_def_labels = self.raw_def_labels;
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         let raw_def_labels = Vec::new();
         (
             FragmentBlocks {
@@ -2118,7 +2118,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         )
     }
 
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     fn is_neutral_sync_state(&self, bytes: &[u8], boundary: usize, reaches_back: bool) -> bool {
         if self.open.len() != 1 || self.definition_tail.is_some() {
             return false;
@@ -2378,7 +2378,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
         #[cfg(all(
             feature = "native-gfm",
-            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
         ))]
         if self.native_gfm {
             match self.open.last().unwrap().kind {
@@ -2422,10 +2422,10 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// to match, or [`WalkResult::FenceClosed`] when a fenced block's closing
     /// fence ends the line's processing.
     fn walk(&mut self, cursor: &mut Cursor<'_>, line_stop: usize) -> WalkResult {
-        #[cfg(feature = "deferred-close")]
+        #[cfg(feature = "_deferred-close")]
         type DeferredClose = (usize, fn(&mut dyn std::any::Any));
 
-        #[cfg(feature = "deferred-close")]
+        #[cfg(feature = "_deferred-close")]
         #[cold]
         #[inline(never)]
         fn fire_pending(
@@ -2445,7 +2445,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         }
 
         self.unmarked = 0;
-        #[cfg(feature = "deferred-close")]
+        #[cfg(feature = "_deferred-close")]
         let mut pending_close: Option<DeferredClose> = None;
         let mut failed_at: Option<usize> = None;
         for depth in 0..self.open.len() {
@@ -2459,20 +2459,20 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 let mut inner = state.take();
                 let state_ref: Option<&mut dyn std::any::Any> =
                     inner.as_deref_mut().map(|s| s as _);
-                #[cfg(feature = "deferred-close")]
+                #[cfg(feature = "_deferred-close")]
                 let mut defer_close = None;
                 let mut ctx = crate::extension::BlockContinueCtx {
                     line,
                     state: state_ref,
                     cursor,
-                    #[cfg(feature = "deferred-close")]
+                    #[cfg(feature = "_deferred-close")]
                     defer_close: &mut defer_close,
                 };
                 let outcome = extension.try_continue(&mut ctx);
                 *state = inner;
                 match outcome {
                     crate::extension::ContinueOutcome::Continue => {
-                        #[cfg(feature = "deferred-close")]
+                        #[cfg(feature = "_deferred-close")]
                         if let Some(on_close) = defer_close {
                             pending_close = Some((depth, on_close));
                         } else if cursor.col() != column && cursor.rest_len() == 0 {
@@ -2502,7 +2502,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             #[cfg(all(
                 feature = "native-gfm",
-                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
             ))]
             if self.native_gfm && matches!(self.open[depth].kind, OpenKind::NativeTable { .. }) {
                 if self.continue_native_table(depth, cursor) {
@@ -2633,7 +2633,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 OpenKind::Extension { .. } => unreachable!("handled above"),
                 #[cfg(all(
                     feature = "native-gfm",
-                    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
                 ))]
                 OpenKind::NativeTable { .. } => unreachable!("handled above"),
             };
@@ -2641,7 +2641,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 failed_at = Some(depth);
                 break;
             }
-            #[cfg(feature = "deferred-close")]
+            #[cfg(feature = "_deferred-close")]
             if matches!(
                 self.open[depth].kind,
                 OpenKind::CodeBlock { .. } | OpenKind::HtmlBlock { .. }
@@ -2655,7 +2655,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 self.open[depth].end_offset = line_stop;
             }
         }
-        #[cfg(feature = "deferred-close")]
+        #[cfg(feature = "_deferred-close")]
         if let Some(p) = pending_close {
             return fire_pending(&mut self.open, cursor, p);
         }
@@ -2994,7 +2994,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             #[cfg(all(
                 feature = "native-gfm",
-                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
             ))]
             if self.native_gfm && indent < 4 {
                 match self.native_gfm_starts(cursor, line_offset, line_stop, indent, pos) {
@@ -3016,7 +3016,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Checks whether the open native GFM table at `depth` continues on `cursor`'s line.
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     #[inline(never)]
     fn continue_native_table(&mut self, depth: usize, cursor: &mut Cursor<'_>) -> bool {
@@ -3048,7 +3048,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// one-call fast path (decision 0099).
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     #[inline(never)]
     fn native_gfm_starts(
@@ -3099,7 +3099,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// is a valid delimiter row matching the paragraph's header row.
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     #[inline(never)]
     fn try_native_table_header(
@@ -3223,7 +3223,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// Appends a body row to the currently open native GFM table.
     #[cfg(all(
         feature = "native-gfm",
-        not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
     ))]
     #[inline(never)]
     fn try_native_table_row(
@@ -4133,7 +4133,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             }
             #[cfg(all(
                 feature = "native-gfm",
-                not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+                not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
             ))]
             OpenKind::NativeTable { .. } => {
                 cursor.bump_all();
@@ -4252,7 +4252,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 Some((_, anchor)) => anchor.src_start,
             };
         }
-        #[cfg_attr(not(feature = "raw-def-labels"), allow(unused_mut))]
+        #[cfg_attr(not(feature = "_raw-def-labels"), allow(unused_mut))]
         let mut anchor = match rebuilt {
             None => {
                 let to = from + cursor.rest_len();
@@ -4266,11 +4266,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 anchor
             }
         };
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         {
             anchor.leading_ws = leading_ws;
         }
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         {
             let _ = leading_ws;
         }
@@ -4317,17 +4317,17 @@ impl<'a, 'ext> Parser<'a, 'ext> {
         line_stop: usize,
         next_line_start: usize,
     ) {
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         let ws_src_start = self.source_at(line_offset, cursor.pos());
         cursor.skip_to_content();
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         let leading_ws = if cursor.rest_is_slice() {
             self.source_at(line_offset, cursor.pos())
                 .saturating_sub(ws_src_start)
         } else {
             0
         };
-        #[cfg(not(feature = "raw-def-labels"))]
+        #[cfg(not(feature = "_raw-def-labels"))]
         let leading_ws = 0;
         self.append_paragraph_line(cursor, line_offset, line_stop, next_line_start, leading_ws);
         // The paragraph's span ends at its last content line's char end,
@@ -4818,7 +4818,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     /// first non-definition text stops the scan.
     fn extract_link_defs(&mut self, text: &str, map: SpanMap<'_>) -> usize {
         let mut consumed = 0usize;
-        #[cfg(feature = "raw-def-labels")]
+        #[cfg(feature = "_raw-def-labels")]
         let mut anchor_cursor = 0usize;
         loop {
             // Each line comes without its indentation, so what can stand
@@ -4860,7 +4860,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 def: def.clone(),
                 titled: scanned.titled,
             });
-            #[cfg(feature = "raw-def-labels")]
+            #[cfg(feature = "_raw-def-labels")]
             {
                 let raw_label = if scanned.raw_label.as_bytes().contains(&b'\n') {
                     rebuild_multiline_raw_label(
@@ -4877,9 +4877,9 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 };
                 self.raw_def_labels.push(raw_label);
             }
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             let populate_local = !self.skip_local_link_defs;
-            #[cfg(not(feature = "incremental-seam"))]
+            #[cfg(not(feature = "_incremental-seam"))]
             let populate_local = true;
             if populate_local {
                 let key = normalize_label(&def.label);
@@ -4893,7 +4893,7 @@ impl<'a, 'ext> Parser<'a, 'ext> {
     }
 }
 
-#[cfg(feature = "raw-def-labels")]
+#[cfg(feature = "_raw-def-labels")]
 #[cold]
 #[inline(never)]
 fn rebuild_multiline_raw_label<'a>(

@@ -10,6 +10,21 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- `@bits-freeware/zmark/html-simd`, an opt-in WebAssembly module for
+  Markdown to HTML with the same JavaScript and TypeScript API as
+  `@bits-freeware/zmark/html` (decision 0104). It is built with
+  WebAssembly SIMD and the native GFM and Stage-1 paths, gives the same
+  HTML byte for byte, and in Node converts the battery's 120 READMEs
+  about a third faster than `./html`. It needs a runtime with
+  WebAssembly SIMD, and holds its own size budget: 655,360 bytes raw
+  and 258,048 gzipped. The `./` and `./html` modules stay free of
+  WebAssembly SIMD.
+- `Session::retained_bytes`, outside WebAssembly: the heap a session
+  keeps for its next document, in bytes.
+- `zmark_simd::escape_html_into`, which escapes text for HTML straight
+  into a `String`, and `classify_tile_64` with `TileMasksMut`,
+  `TileMaskMode`, and `TileBuf`, which classify 64-byte tiles of a
+  document into separate masks (decision 0103).
 - `zmark-parallel`, an additive native-only workspace crate (currently
   `publish = false`, decision 0101) that renders large CommonMark and
   GFM documents and multi-document batches across multiple threads
@@ -27,10 +42,6 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   `zmark_eager_edit_report` and `zmark_lazy_invalidation`, start with
   `struct_size` so a 1.x release can add fields to them (decision
   0069).
-- Opt-in `@bits-freeware/zmark/html-simd` WebAssembly module (`wasm32`
-  `simd128` + `stage1` + `native-gfm` + `no-fused`, decision 0104) with
-  identical API to `@bits-freeware/zmark/html`, while keeping `./` and
-  `./html` SIMD-free.
 - Opt-in `stage1` feature on `zmark-core` (off by default in
   `zmark-core`, decisions 0100 and 0104): arena-free 16-byte POD block
   tape and tiled 64-byte SIMD structural classifier for one-call HTML
@@ -42,7 +53,11 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   decisions 0099, 0104, and 0105): canonical GFM one-call HTML fast path
   identified by a core-owned non-delegable receiver-pointer token with
   zero global state; disabled via `default-features = false` in the lean
-  `@bits-freeware/zmark/html` bundle.
+  `@bits-freeware/zmark/html` bundle. The inline parser's text scan
+  finds GFM autolinks and email addresses, so on the battery's 120
+  package READMEs a GFM render takes 6% fewer instructions than through
+  the `zmark-ext` extensions, none more than 2% more, and plain
+  CommonMark takes as many as in a build without the feature.
 - `Arena::extension_node` and `Arena::alloc_extension` (decision 0097)
   make an extension node. In a session they take the storage of one an
   earlier document dropped instead of allocating; the built-in
@@ -267,6 +282,36 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- `zmark-simd` has its own version, below 1.0.0, starting at 0.1.0,
+  which `zmark-core` pins exactly (decision 0106). Its API changes with
+  the core's needs, a breaking change raising its minor number, and the
+  release workflow fails a release that changed it without a new
+  version. Its `Stage1Block` and the classifier that filled it are
+  replaced by `classify_tile_64` (decision 0103).
+- With the `stage1` feature, one-call HTML takes the fast path for any
+  subset of the five GFM extensions, registered in any order, and with
+  a code highlighter; with `native-gfm` alone it takes it for all five
+  in any order, where both took only all five in the usual order
+  (decision 0099, amended). The fast paths can be built for
+  WebAssembly (decision 0104): the default module takes the native GFM
+  path, and the `html-simd` module takes both.
+- Footnote labels are folded with a Unicode 16.0.0 case-folding table
+  generated into `zmark-ext`, in place of the `caseless` crate
+  (decision 0102). It folds every scalar as `caseless` 0.2.2 did. The
+  crates, the wheel, the npm package, the C library, and the Swift
+  package carry its license, `LICENSE-UNICODE`.
+- The WebAssembly modules build the crates off the hot path (the
+  bindings' glue, the package loader, the exporters, and the TOML
+  reader) for size (decision 0102). The full module, which now also
+  holds `IncrementalDoc` and the native GFM path, is 586,879 bytes
+  gzipped (decision 0029, amended).
+- `Options.setMaxNesting`, `setMaxInputBytes`, and
+  `setMaxHighlightBytes` in JavaScript throw on anything but a
+  non-negative safe integer and leave the limit as it was. A value
+  above the platform's largest size means no limit, where it wrapped
+  around modulo 2^32.
+- A block claim's `kind` is optional in JavaScript, Python, and Swift,
+  and its length counts UTF-8 bytes.
 - `zmark-simd` adds runtime per-function AVX2 / SSSE3 / SSE2 dispatch
   on little-endian x86-64 (no AVX-512) and portable ARMv8.0-A NEON
   64-byte Stage-1 structural classifiers, HTML escape masks, GFM
@@ -572,6 +617,26 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- A GFM autolink's domain is checked a character at a time, not a byte
+  at a time, as GFM §6.9 reads: `www.é_a.com` stays text, since the
+  last two segments may not hold `_`, and `www.a_b.é.com` links.
+  cmark-gfm 0.29.0.gfm.13 gets both the other way, stepping into the
+  middle of `é` (decision 0064, amended).
+- Delimiter runs that fail to close keep apart by kind, by custom
+  quote, and by whether the closer can also open, so
+  `~a *b a~~c~~ d~~ e*` renders `~a *b a<del>c</del> d~~ e*`.
+- One-call HTML that has to build the tree after all builds it in
+  place, and no longer runs an extension's parse and render hooks or a
+  code highlighter a second time.
+- A heading inside an extension's block, such as a definition list,
+  gets an id when heading ids are on.
+- Incremental updates start reused blocks at line starts, handle a
+  lone carriage return as a line ending, and keep zero-length problems
+  at an edit's edges.
+- An mdast definition keeps its label as written through incremental
+  updates, and an escaped pipe in a table cell stays a pipe.
+- A footnote reference and its definition treat character references
+  in a label the same way.
 - `TextMap::map_span` uses binary search instead of a linear scan,
   paragraph visitation and `max_nesting` track state in O(1) per open
   frame, `zmark check` resolves diagnostic line numbers in O(S + P log
@@ -832,6 +897,14 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Security
 
+- Declarative package templates are checked and rendered by one HTML
+  tokenizer, a URL attribute must be filled by its substitution whole,
+  and rendered `{children}` or `{info}` HTML is never substituted into
+  an attribute.
+- Declarative inline spans pair only runs of one repeated byte, so a
+  declaration cannot take another syntax's delimiters, and a block
+  container closes only once its children's continuation is known.
+- A document's retained render problems stop at 64 entries and 16 KiB.
 - `zmark-ffi` hardens C string ownership with a private allocation
   length prefix read by `zmark_string_free`, zero-initializes all
   twelve C hook out-slots before calling host callbacks, tightens

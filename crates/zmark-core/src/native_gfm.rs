@@ -135,7 +135,7 @@ pub fn tagfilter() -> Arc<dyn Extension> {
 
 /// Returns `true` when `ext` is one of the five core-owned canonical GFM
 /// extensions verified by receiver-pointer identity.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[must_use]
 pub fn is_canonical_gfm_extension(ext: &dyn Extension) -> bool {
@@ -188,7 +188,7 @@ fn eq_exact(word: u64, byte: u8) -> u64 {
 // ---------------------------------------------------------------------------
 
 /// One table stored flat in [`TableStore`].
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTable {
     /// Start index in `TableStore::align_words` (32 cols per `u64`, 2 bits/col).
@@ -202,7 +202,7 @@ pub(crate) struct NativeTable {
 }
 
 /// One row stored flat in [`TableStore`].
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTableRow {
     /// Start index in `TableStore::cells`.
@@ -212,7 +212,7 @@ pub(crate) struct NativeTableRow {
 }
 
 /// One cell stored flat in [`TableStore`].
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct NativeTableCell {
     /// Start byte offset in `src` (if `!in_buf`) or `TableStore::buf` (if `in_buf`).
@@ -233,7 +233,7 @@ pub(crate) struct ScannedCell {
 
 /// Reusable storage for native GFM tables and tasklist item states
 /// during a one-call parse + render.
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 #[derive(Default)]
 pub(crate) struct TableStore {
     pub(crate) tables: Vec<NativeTable>,
@@ -261,7 +261,7 @@ pub(crate) struct TableStore {
 }
 
 /// Checked conversion of a `[start, end)` byte range into `u32` offsets.
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 #[inline]
 pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> {
     let start = u32::try_from(start).ok()?;
@@ -269,7 +269,7 @@ pub(crate) fn checked_u32_range(start: usize, end: usize) -> Option<(u32, u32)> 
     (start <= end).then_some((start, end))
 }
 
-#[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+#[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
 impl TableStore {
     /// Empties all vectors while keeping their heap capacities for reuse.
     pub(crate) fn clear(&mut self) {

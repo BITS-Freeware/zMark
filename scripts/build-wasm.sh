@@ -13,7 +13,7 @@
 #                      size;
 # - OUT_DIR/html-simd/ opt-in SIMD + Stage-1 HTML module: identical JS/TS
 #                      API to html/, compiled with wasm32 simd128, stage1,
-#                      native-gfm, and no-fused for browsers/WKWebView
+#                      native-gfm, and _no-fused for browsers/WKWebView
 #                      supporting WebAssembly SIMD (Safari/WKWebView 16.4+,
 #                      Chrome 91+, Firefox 89+, Node 16+, Deno).
 #

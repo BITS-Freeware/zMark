@@ -40,7 +40,7 @@ full = [
 ]
 # Opt-in SIMD + Stage-1 HTML module (`pkg/html-simd/`, decision 0104):
 # identical JS/TS surface to `pkg/html/`, compiled with `wasm32` `simd128`,
-# `stage1`, `native-gfm`, and `no-fused`.
+# `stage1`, `native-gfm`, and `_no-fused`.
 html-simd = ["zmark-ffi/html-simd"]
 
 [dependencies]

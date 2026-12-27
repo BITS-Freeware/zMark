@@ -224,7 +224,7 @@ pub(crate) struct Storage {
     ext_pool: Vec<Box<ExtNode>>,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl Storage {
     /// Caps pooled extension boxes so an isolated large parse never retains
     /// unbounded dead heap across steady-state single-page edits.
@@ -439,7 +439,7 @@ impl<'a> Arena<'a> {
     /// Allocates an extension node of `kind` reusing a pooled `Box<ExtNode>`
     /// and its `attrs` buffer capacity, populating attributes via `fill`.
     /// Not part of the stable API.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     #[doc(hidden)]
     #[inline]
     pub fn alloc_extension_with(

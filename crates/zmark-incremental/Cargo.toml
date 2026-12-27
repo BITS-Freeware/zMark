@@ -15,7 +15,11 @@ workspace = true
 
 [features]
 default = []
-panic-test-hook = []
+# Internal to zMark's own crates, like every feature whose name starts
+# with `_` (decision 0106): `zmark-ffi`'s tests turn it on to panic in
+# the middle of an edit. Outside the semver promise, it may change or go
+# in any release.
+_panic-test-hook = []
 
 [dev-dependencies]
 zmark-testing = { path = "../zmark-testing" }
@@ -27,5 +31,5 @@ name = "update"
 harness = false
 
 [dependencies]
-zmark-core = { workspace = true, features = ["incremental-seam"] }
-zmark-ext = { workspace = true, features = ["incremental-seam"] }
+zmark-core = { workspace = true, features = ["_incremental-seam"] }
+zmark-ext = { workspace = true, features = ["_incremental-seam"] }

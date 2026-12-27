@@ -42,7 +42,7 @@ use page::{
     utf16_len, utf16_len_u64, utf16_to_byte,
 };
 
-#[cfg(any(test, feature = "panic-test-hook"))]
+#[cfg(any(test, feature = "_panic-test-hook"))]
 std::thread_local! {
     static TEST_MID_EDIT_PANIC: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
@@ -51,14 +51,14 @@ std::thread_local! {
 /// [`IncrementalDoc`] edit execution after the B-tree root and global
 /// indexes have been mutated and before commit.
 ///
-/// Compiled only under `cfg(test)` or the opt-in `panic-test-hook` feature.
-#[cfg(any(test, feature = "panic-test-hook"))]
+/// Compiled only under `cfg(test)` or the opt-in `_panic-test-hook` feature.
+#[cfg(any(test, feature = "_panic-test-hook"))]
 #[doc(hidden)]
 pub fn _set_test_panic_hook(armed: bool) {
     TEST_MID_EDIT_PANIC.with(|cell| cell.set(armed));
 }
 
-#[cfg(any(test, feature = "panic-test-hook"))]
+#[cfg(any(test, feature = "_panic-test-hook"))]
 #[inline]
 fn maybe_trigger_test_mid_edit_panic() {
     let fire = TEST_MID_EDIT_PANIC.with(|cell| cell.replace(false));
@@ -2337,7 +2337,7 @@ impl IncrementalDoc {
             })
         };
 
-        #[cfg(any(test, feature = "panic-test-hook"))]
+        #[cfg(any(test, feature = "_panic-test-hook"))]
         maybe_trigger_test_mid_edit_panic();
 
         self.fallback = Some(new_fb);
@@ -2452,7 +2452,7 @@ impl IncrementalDoc {
         old_total_html_utf16_len: usize,
     ) -> Result<EditOutcome, EditError> {
         self.build_incremental_from_source(new_src)?;
-        #[cfg(any(test, feature = "panic-test-hook"))]
+        #[cfg(any(test, feature = "_panic-test-hook"))]
         maybe_trigger_test_mid_edit_panic();
         self.indexes.maybe_shrink(&self.root);
         let new_blocks = self.root.total_blocks();
@@ -3826,7 +3826,7 @@ impl IncrementalDoc {
         // Check orphan footnote transition!
         let now_has_orphans = extract_footnotes && self.indexes.footnotes.has_orphans();
 
-        #[cfg(any(test, feature = "panic-test-hook"))]
+        #[cfg(any(test, feature = "_panic-test-hook"))]
         maybe_trigger_test_mid_edit_panic();
 
         // 16. Split Lazy vs Eager completion!

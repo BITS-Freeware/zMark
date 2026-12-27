@@ -18,13 +18,13 @@ use crate::slug_table::slug_removed;
 /// characters, and replace spaces with `-`.
 #[must_use]
 pub fn slug(value: &str, maintain_case: bool) -> String {
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     {
         let mut out = String::with_capacity(value.len());
         slug_into(value, maintain_case, &mut out);
         out
     }
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     {
         if maintain_case {
             return remove_and_dash(value);
@@ -34,7 +34,7 @@ pub fn slug(value: &str, maintain_case: bool) -> String {
 }
 
 /// Removes the slug-removed characters and replaces spaces with `-`.
-#[cfg(not(feature = "incremental-seam"))]
+#[cfg(not(feature = "_incremental-seam"))]
 fn remove_and_dash(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -50,7 +50,7 @@ fn remove_and_dash(value: &str) -> String {
 /// Writes [`slug`] of `value` into `out` (clearing `out` first), reusing
 /// `out`'s buffer with zero allocations on ASCII inputs. Not part of the
 /// stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub fn slug_into(value: &str, maintain_case: bool, out: &mut String) {
     out.clear();

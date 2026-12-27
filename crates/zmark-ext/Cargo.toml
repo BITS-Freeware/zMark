@@ -20,9 +20,12 @@ workspace = true
 default = ["native-gfm"]
 # Enables the core-owned canonical GFM one-call fast path (decision 0099).
 native-gfm = ["zmark-core/native-gfm"]
-# Enables incremental built-in identity and single-source-of-truth helpers for
-# `zmark-incremental`. Off by default so minimal HTML Wasm builds stay at 0 B delta.
-incremental-seam = ["zmark-core/incremental-seam"]
+# Internal to zMark's own crates, like every feature whose name starts
+# with `_` (decision 0106): outside the semver promise, it may change or
+# go in any release. Enables incremental built-in identity and
+# single-source-of-truth helpers for `zmark-incremental`. Off by default
+# so minimal HTML Wasm builds stay at 0 B delta.
+_incremental-seam = ["zmark-core/_incremental-seam"]
 
 [dependencies]
 zmark-core.workspace = true

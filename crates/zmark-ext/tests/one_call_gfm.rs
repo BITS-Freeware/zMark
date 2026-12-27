@@ -210,6 +210,49 @@ fn emails_and_strikethrough_from_the_scan_match_the_tree() {
     );
 }
 
+#[test]
+fn autolinks_and_emails_found_in_the_text_scan_match_the_tree() {
+    // The one-call path finds where an autolink may start (`ww`, `:/`)
+    // and the emails' `@`s as its text scan reads the leaf, stopping
+    // at a bigram and noting an `@` as it passes: at a run's first
+    // byte, after an escape or a character reference, in a link's text
+    // (where neither links), and in an autolink's own text.
+    let inputs = strings(&[
+        "a\\_@example.com and a\\.@example.com and `c`@example.com\n",
+        "a\\@example.com, a&#64;b.com, and a&amp;@b.com\n",
+        "[alice@example.com](/u), [www.example.com](/v), and [see http://x.com](/w)\n",
+        "https://example.com/a@b.com and www.example.com/@alice?to=bob@example.com\n",
+        "wwwwww www.ww.com wwww.example.com w.w ww. www www.\n",
+        "a:b :/ :// x://y http:/x https://ok.example ftp://f.example mailto:a@b.example\n",
+        "*a* then alice@example.com, ~b~ then bob@example.com, `c` then www.example.com\n",
+        "a long run of plain text first, then *em*, then alice@example.com last\n",
+        "| a | www.example.com |\n| - | - |\n| x@y.example | `c`@d.example |\n",
+        "[a www.example.com b](/u) and ![http://x.example alt](/i.png) and [a @ b](/v)\n",
+        "> www.example.com\n> alice@example.com\n\n- https://example.com\n- carol@example.com\n",
+    ]);
+    assert_same(&inputs, &gfm());
+    let mut escaped = gfm();
+    escaped.raw_html(RawHtml::Escape);
+    assert_same(&inputs, &escaped);
+}
+
+#[test]
+fn commonmark_leaves_with_a_stop_late_or_early_match_the_tree() {
+    // The plain path's whole-leaf shortcut stops reading a leaf at its
+    // first stop byte, eight at a time, and leaves it to the parse.
+    let inputs = strings(&[
+        "0123456 *em*\n",
+        "01234567 *em*\n",
+        "a long run of plain text first, then *em* and `code` last\n",
+        "*em* first, then plain text of more than eight bytes\n",
+        "plain_text with intraword_underscores and no stop\n",
+        "plain text with a _ alone, and one at the end_\n",
+        "plain text > with \"quotes\" and no stop at all\n",
+        "eight by\\\nnext line\n",
+    ]);
+    assert_same(&inputs, &Options::new());
+}
+
 /// Records where its node is when it streams: on the one-call path an
 /// inline node has no place in a tree (decision 0092).
 struct Placed;

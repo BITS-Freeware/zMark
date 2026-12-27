@@ -448,7 +448,7 @@ struct ExtBracket {
 
 /// Flat zero-allocation-per-label buffer for recording candidate reference
 /// labels during incremental Phase-2 inline parsing. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 #[derive(Default)]
 pub struct RefLabelBuf {
@@ -456,7 +456,7 @@ pub struct RefLabelBuf {
     spans: Vec<(u32, u32)>,
 }
 
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 impl RefLabelBuf {
     /// Clears recorded labels while keeping buffer capacities.
     pub fn clear(&mut self) {
@@ -557,13 +557,13 @@ struct Parser<'defs, 'a, 'ext> {
     /// without finding a closer; only then do memo entries prove
     /// absence, exactly as the reference parser gates them.
     scanned_for_backticks: bool,
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     link_defs: LinkDefsSource<'defs, 'a>,
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     link_defs: &'defs HashMap<String, LinkDef<'a>>,
     #[cfg(feature = "stage1")]
     external_budget: Option<&'ext dyn ReferenceBudget>,
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     ref_observer: Option<&'defs mut RefLabelBuf>,
     /// How many bytes of bracket groups this text may still offer the
     /// extensions' hooks (see [`BRACKET_OFFERS`]).
@@ -611,13 +611,9 @@ struct Parser<'defs, 'a, 'ext> {
     /// allocating `line_breaks` while staying O(N) on multi-URL lines).
     #[cfg(feature = "native-gfm")]
     native_line_end: usize,
-    /// Cached `(scan_from, stop_pos)` for `handle_text` on the native
-    /// GFM path so failed autolink bigrams (`ww`/`:/`) never rescan the
-    /// remaining suffix quadratically.
-    #[cfg(feature = "native-gfm")]
-    native_stop_span: (usize, usize),
     /// Whether the current native-GFM leaf may contain a `ww` or `:/`
-    /// autolink bigram; when `false`, `handle_text` skips bigram scans.
+    /// autolink bigram, where its dispatch ends a text run; when
+    /// `false`, no autolink is tried.
     #[cfg(feature = "native-gfm")]
     native_has_bigram: bool,
     /// Active native GFM inline bits (`STRIKETHROUGH` and/or `AUTOLINK`) for
@@ -721,7 +717,7 @@ pub(crate) struct InlineSession {
     walk: Vec<Walk>,
     /// A run of adjacent text the one-call walk hands its sink to
     /// link, joined (decision 0092).
-    #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+    #[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
     run: String,
     /// The links' fields, kept out of their cells; empty between leaf
     /// blocks like the pool.
@@ -731,11 +727,11 @@ pub(crate) struct InlineSession {
     owned: String,
     /// The nodes of the pool's extension cells, by the number each cell
     /// holds; a node leaves when its cell is attached.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     exts: Vec<Option<crate::extension::ExtNode>>,
     /// The nodes of the pool's extension cells, by the number each cell
     /// holds; a node leaves when its cell is attached.
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     exts: Vec<Option<Box<crate::extension::ExtNode>>>,
     /// How many bytes of link destinations and titles the parse's
     /// reference links may still take from their definitions (see
@@ -771,7 +767,7 @@ pub trait ReferenceBudget {
 /// Resolution outcome returned by [`FragmentLinkDefs::resolve`]: either
 /// zero-alloc byte spans inside the active `source` slice or owned fallback
 /// strings for cross-page / decoded definitions. Not part of the stable API.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub enum ResolvedLinkDef {
     /// Byte spans `(start, end)` into the `source` currently being parsed.
@@ -788,7 +784,7 @@ pub enum ResolvedLinkDef {
 /// External link-definition lookup used by `zmark-incremental`'s two-phase
 /// fragment seam to avoid cloning global definition maps and to check
 /// expansion byte costs BEFORE allocating destination/title strings.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[doc(hidden)]
 pub trait FragmentLinkDefs {
     /// Whether no definitions are present.
@@ -811,9 +807,9 @@ pub trait FragmentLinkDefs {
 }
 
 /// Source of link reference definitions for [`Parser`] on the `stage1` or
-/// `incremental-seam` builds (zero overhead on default and HTML-only `wasm32`
+/// `_incremental-seam` builds (zero overhead on default and HTML-only `wasm32`
 /// builds).
-#[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+#[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
 enum LinkDefsSource<'defs, 'a> {
     Map(&'defs HashMap<String, LinkDef<'a>>),
     #[cfg(feature = "stage1")]
@@ -821,14 +817,14 @@ enum LinkDefsSource<'defs, 'a> {
         defs: &'defs crate::stage1::parallel_seam::TapeLinkDefs,
         src: &'a str,
     },
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     External {
         ext: &'defs dyn FragmentLinkDefs,
         src: &'a str,
     },
 }
 
-#[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+#[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
 impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
     #[cfg(any(
         not(target_family = "wasm"),
@@ -841,7 +837,7 @@ impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
             LinkDefsSource::Map(map) => map.is_empty(),
             #[cfg(feature = "stage1")]
             LinkDefsSource::Tape { defs, .. } => defs.is_empty(),
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             LinkDefsSource::External { ext, .. } => ext.is_empty(),
         }
     }
@@ -856,7 +852,7 @@ impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
             }),
             #[cfg(feature = "stage1")]
             LinkDefsSource::Tape { defs, .. } => defs.get_cost(key),
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             LinkDefsSource::External { ext, .. } => ext.get_cost(key),
         }
     }
@@ -870,7 +866,7 @@ impl<'defs, 'a> LinkDefsSource<'defs, 'a> {
                 .map(|def| (def.destination.clone(), def.title.clone())),
             #[cfg(feature = "stage1")]
             LinkDefsSource::Tape { defs, src } => defs.get_cow(key, src),
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             LinkDefsSource::External { ext, src } => ext.resolve(key).map(|r| match r {
                 ResolvedLinkDef::SrcSpans { dest, title } => (
                     Cow::Borrowed(&src[dest.0 as usize..dest.1 as usize]),
@@ -1055,7 +1051,7 @@ impl InlineSession {
     /// applying [`REFERENCE_EXPANSION_FLOOR`]), used when replaying a
     /// suffix after a committed prefix already spent part of the
     /// document's budget.
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     pub(crate) fn begin_parse_with_exact_budget(&mut self, exact_budget: usize) {
         self.reference_limit = exact_budget;
         self.reference_budget = exact_budget;
@@ -1071,14 +1067,14 @@ impl InlineSession {
 
     /// Exact bytes spent by this session since the last `begin_parse*`
     /// call, regardless of whether a later reference was capped.
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     pub(crate) fn reference_spent(&self) -> usize {
         self.reference_limit.saturating_sub(self.reference_budget)
     }
 
     /// Whether any reference link was denied by the budget since the
     /// last `begin_parse*` call.
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     pub(crate) fn reference_was_capped(&self) -> bool {
         self.reference_capped
     }
@@ -1135,9 +1131,9 @@ pub(crate) fn parse_inlines_into<'a>(
 ) -> bool {
     // The paragraph's text loses trailing whitespace.
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(session, text, defs_src, extensions, dispatch, block_span);
     parser.run();
@@ -1172,7 +1168,7 @@ pub(crate) fn parse_inlines_into<'a>(
 
 /// Parses one leaf block's inline content against external global link
 /// definitions with an optional candidate reference-label observer.
-#[cfg(feature = "incremental-seam")]
+#[cfg(feature = "_incremental-seam")]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn parse_inlines_external<'a>(
     session: &mut InlineSession,
@@ -1306,9 +1302,9 @@ fn render_inlines_parse(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
@@ -1351,20 +1347,6 @@ pub(crate) fn render_inlines(
     links_text: bool,
     sink: &mut impl InlineSink,
 ) {
-    #[cfg(any(feature = "native-gfm", feature = "stage1"))]
-    if extensions.is_none() && !links_text {
-        let len = rtrimmed_len_fast(text);
-        if len == 0 {
-            return;
-        }
-        let trimmed = &text[..len];
-        let b0 = trimmed.as_bytes()[0];
-        if (LEAF_SHORT_CLASS[usize::from(b0)] & LEAF_BIT_CM_STOP) != 0
-            && try_render_simple_construct(trimmed, crate::prepared::GfmMask::NONE, sink)
-        {
-            return;
-        }
-    }
     render_inlines_parse(
         session, text, link_defs, extensions, dispatch, links_text, sink,
     );
@@ -1374,7 +1356,7 @@ pub(crate) fn render_inlines(
 /// without building tree nodes (compact WebAssembly build).
 #[cfg(all(
     target_family = "wasm",
-    not(all(feature = "no-fused", feature = "stage1"))
+    not(all(feature = "_no-fused", feature = "stage1"))
 ))]
 pub(crate) fn render_inlines(
     session: &mut InlineSession,
@@ -1386,9 +1368,9 @@ pub(crate) fn render_inlines(
     sink: &mut impl InlineSink,
 ) {
     let text = &text[..rtrimmed_len(text)];
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
     let mut parser = Parser::begin(
         session,
@@ -1419,9 +1401,9 @@ struct Pool<'p, 'a> {
     cells: &'p [Cell<'a>],
     links: &'p [crate::node::LinkData<'a>],
     owned: &'p str,
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     exts: &'p [Option<crate::extension::ExtNode>],
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     exts: &'p [Option<Box<crate::extension::ExtNode>>],
 }
 
@@ -1579,16 +1561,6 @@ static NATIVE_GFM_CLEAN_SET: zmark_simd::ByteSet = {
     table[b'@' as usize] = true;
     table[b'>' as usize] = true;
     table[b'"' as usize] = true;
-    zmark_simd::ByteSet::new(&table)
-};
-
-/// Two-byte vector set (`@` and `&`) to check whether a parsed leaf
-/// can ever contain a literal or entity-decoded `@` for GFM emails.
-#[cfg(all(feature = "native-gfm", feature = "simd"))]
-static NATIVE_GFM_EMAIL_SET: zmark_simd::ByteSet = {
-    let mut table = [false; 256];
-    table[b'@' as usize] = true;
-    table[b'&' as usize] = true;
     zmark_simd::ByteSet::new(&table)
 };
 
@@ -1894,8 +1866,25 @@ pub(crate) fn try_render_simple_leaf<S: InlineSink>(
             }
             return true;
         }
+        // A stop byte sends the leaf to the parser, so the scan ends at
+        // the first.
         let mut flags = 0u8;
-        for &b in bytes {
+        let mut chunks = bytes.chunks_exact(8);
+        for chunk in chunks.by_ref() {
+            let chunk_flags = LEAF_SHORT_CLASS[usize::from(chunk[0])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[1])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[2])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[3])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[4])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[5])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[6])]
+                | LEAF_SHORT_CLASS[usize::from(chunk[7])];
+            if (chunk_flags & LEAF_BIT_CM_STOP) != 0 {
+                return false;
+            }
+            flags |= chunk_flags;
+        }
+        for &b in chunks.remainder() {
             flags |= LEAF_SHORT_CLASS[usize::from(b)];
         }
         if (flags & LEAF_BIT_CM_STOP) != 0 {
@@ -2129,15 +2118,17 @@ fn try_render_single_strike_gfm_leaf(
 
 /// Attempts fast-path emission for a trimmed native-GFM inline leaf under
 /// `inline_gfm` (a subset of `STRIKETHROUGH | AUTOLINK`). Returns `None` if
-/// already emitted into `sink`, or `Some((may_have_email, may_have_bigram))`
-/// when the full inline parser must run.
+/// already emitted into `sink`, or `Some(may_have_bigram)` when the full
+/// inline parser must run: whether the leaf may hold an autolink bigram
+/// (`ww`, `:/`), where the parser's dispatch ends a text run to try one.
+/// The parse finds the emails' `@`s itself, as marks.
 #[cfg(feature = "native-gfm")]
 #[inline]
 fn classify_or_emit_gfm_fast(
     text: &str,
     inline_gfm: crate::prepared::GfmMask,
     sink: &mut impl InlineSink,
-) -> Option<(bool, bool)> {
+) -> Option<bool> {
     let bytes = text.as_bytes();
     let len = bytes.len();
     let has_strike = inline_gfm.contains(crate::prepared::GfmMask::STRIKETHROUGH);
@@ -2170,18 +2161,16 @@ fn classify_or_emit_gfm_fast(
         {
             return None;
         }
-        let email = has_autolink
-            && (has_at
-                || (at < len
-                    && (bytes[at] == b'&' || NATIVE_GFM_EMAIL_SET.find(bytes, at + 1) < len)));
-        let bigram = has_autolink && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) < len;
-        return Some((email, bigram));
+        return Some(has_autolink);
     }
 
+    // A leaf with a CommonMark stop byte goes to the full parser
+    // whatever else it holds, so the scan ends at the first one: the
+    // parser's dispatch finds the autolink bigrams and the emails' `@`s.
     let mut flags = 0u8;
     let mut chunks = bytes.chunks_exact(8);
     for chunk in chunks.by_ref() {
-        flags |= LEAF_SHORT_CLASS[usize::from(chunk[0])]
+        let chunk_flags = LEAF_SHORT_CLASS[usize::from(chunk[0])]
             | LEAF_SHORT_CLASS[usize::from(chunk[1])]
             | LEAF_SHORT_CLASS[usize::from(chunk[2])]
             | LEAF_SHORT_CLASS[usize::from(chunk[3])]
@@ -2189,6 +2178,10 @@ fn classify_or_emit_gfm_fast(
             | LEAF_SHORT_CLASS[usize::from(chunk[5])]
             | LEAF_SHORT_CLASS[usize::from(chunk[6])]
             | LEAF_SHORT_CLASS[usize::from(chunk[7])];
+        if (chunk_flags & LEAF_BIT_CM_STOP) != 0 {
+            return Some(has_autolink);
+        }
+        flags |= chunk_flags;
     }
     for &b in chunks.remainder() {
         flags |= LEAF_SHORT_CLASS[usize::from(b)];
@@ -2220,13 +2213,7 @@ fn classify_or_emit_gfm_fast(
             return None;
         }
     }
-    let may_have_bigram = has_autolink
-        && (flags & LEAF_BIT_BIGRAM) != 0
-        && crate::native_gfm::find_gfm_autolink_bigram(bytes, 0) < len;
-    Some((
-        has_autolink && (flags & (LEAF_BIT_AT | LEAF_BIT_AMP)) != 0,
-        may_have_bigram,
-    ))
+    Some(has_autolink && (flags & LEAF_BIT_BIGRAM) != 0)
 }
 
 /// Full inline parser fallback for [`render_inlines_native_gfm`], kept
@@ -2234,7 +2221,7 @@ fn classify_or_emit_gfm_fast(
 /// reserve `Parser`'s stack frame or bloat `render_native_table`.
 #[cfg(all(
     feature = "native-gfm",
-    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
 ))]
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
@@ -2243,19 +2230,14 @@ fn render_inlines_native_gfm_parse(
     text: &str,
     link_defs: &HashMap<String, LinkDef<'_>>,
     inline_gfm: crate::prepared::GfmMask,
-    may_have_email: bool,
     may_have_bigram: bool,
     sink: &mut impl InlineSink,
 ) {
-    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
     let defs_src = LinkDefsSource::Map(link_defs);
-    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
     let defs_src = link_defs;
-    let dispatch = if inline_gfm.contains(crate::prepared::GfmMask::STRIKETHROUGH) {
-        &NATIVE_GFM_DISPATCH
-    } else {
-        &PLAIN_DISPATCH
-    };
+    let dispatch = native_dispatch(inline_gfm);
     let mut parser = Parser::begin(
         session,
         text,
@@ -2268,7 +2250,9 @@ fn render_inlines_native_gfm_parse(
     parser.gfm_mask = inline_gfm;
     parser.native_has_bigram = may_have_bigram;
     parser.run();
-    if may_have_email {
+    #[cfg(debug_assertions)]
+    parser.assert_unmarked_cells();
+    if parser.marked {
         walk_pool_gfm(
             &parser.pool,
             &parser.links,
@@ -2295,7 +2279,7 @@ fn render_inlines_native_gfm_parse(
 /// streams directly into `sink` without building tree nodes (decision 0099).
 #[cfg(all(
     feature = "native-gfm",
-    not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+    not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
 ))]
 #[inline]
 pub(crate) fn render_inlines_native_gfm(
@@ -2311,20 +2295,11 @@ pub(crate) fn render_inlines_native_gfm(
     }
     let text = &text[..len];
     let inline_gfm = gfm_mask.intersection(crate::prepared::GfmMask::INLINE_ANY);
-    let Some((may_have_email, may_have_bigram)) = classify_or_emit_gfm_fast(text, inline_gfm, sink)
-    else {
+    let Some(may_have_bigram) = classify_or_emit_gfm_fast(text, inline_gfm, sink) else {
         return;
     };
 
-    render_inlines_native_gfm_parse(
-        session,
-        text,
-        link_defs,
-        inline_gfm,
-        may_have_email,
-        may_have_bigram,
-        sink,
-    );
+    render_inlines_native_gfm_parse(session, text, link_defs, inline_gfm, may_have_bigram, sink);
 }
 
 /// Variant of [`render_inlines_native_gfm`] resolving reference
@@ -2348,8 +2323,7 @@ pub(crate) fn render_inlines_native_gfm_with_tape_defs<'a>(
     }
     let text = &text[..len];
     let inline_gfm = gfm_mask.intersection(crate::prepared::GfmMask::INLINE_ANY);
-    let Some((may_have_email, may_have_bigram)) = classify_or_emit_gfm_fast(text, inline_gfm, sink)
-    else {
+    let Some(may_have_bigram) = classify_or_emit_gfm_fast(text, inline_gfm, sink) else {
         return;
     };
 
@@ -2359,7 +2333,6 @@ pub(crate) fn render_inlines_native_gfm_with_tape_defs<'a>(
         defs,
         src,
         inline_gfm,
-        may_have_email,
         may_have_bigram,
         budget,
         sink,
@@ -2375,16 +2348,11 @@ fn render_inlines_native_gfm_parse_tape<'a>(
     defs: &crate::stage1::parallel_seam::TapeLinkDefs,
     src: &'a str,
     inline_gfm: crate::prepared::GfmMask,
-    may_have_email: bool,
     may_have_bigram: bool,
     budget: Option<&dyn ReferenceBudget>,
     sink: &mut impl InlineSink,
 ) {
-    let dispatch = if inline_gfm.contains(crate::prepared::GfmMask::STRIKETHROUGH) {
-        &NATIVE_GFM_DISPATCH
-    } else {
-        &PLAIN_DISPATCH
-    };
+    let dispatch = native_dispatch(inline_gfm);
     let mut parser = Parser::begin(
         session,
         text,
@@ -2398,7 +2366,9 @@ fn render_inlines_native_gfm_parse_tape<'a>(
     parser.gfm_mask = inline_gfm;
     parser.native_has_bigram = may_have_bigram;
     parser.run();
-    if may_have_email {
+    #[cfg(debug_assertions)]
+    parser.assert_unmarked_cells();
+    if parser.marked {
         walk_pool_gfm(
             &parser.pool,
             &parser.links,
@@ -2767,6 +2737,8 @@ pub(crate) const PLAIN_DISPATCH: Dispatch = Dispatch {
     next_byte: [0; 256],
     marks: [false; 256],
     marking: false,
+    #[cfg(feature = "native-gfm")]
+    native_bigrams: false,
 };
 
 /// Stop bytes for native GFM strikethrough: CommonMark specials plus `~` only
@@ -2799,7 +2771,108 @@ static NATIVE_GFM_DISPATCH: Dispatch = Dispatch {
     next_byte: [0; 256],
     marks: [false; 256],
     marking: false,
+    native_bigrams: false,
 };
+
+/// The bytes that stop a text run on the native GFM autolink path:
+/// [`SPECIAL_CHARS`], `~` with `strike`, the first byte of each
+/// autolink bigram, `w` (of `www.`) and `:` (of `://`), and the
+/// emails' `@`. All three are guarded: a run reads past a `w` or a `:`
+/// that its bigram's second byte doesn't follow, and past an `@`,
+/// noting it as a mark.
+#[cfg(feature = "native-gfm")]
+const fn native_autolink_stops(strike: bool) -> [bool; 256] {
+    let mut table = if strike {
+        NATIVE_GFM_STOPS
+    } else {
+        SPECIAL_CHARS
+    };
+    table[b'w' as usize] = true;
+    table[b':' as usize] = true;
+    table[b'@' as usize] = true;
+    table
+}
+
+/// The guarded bytes of the native GFM autolink path.
+#[cfg(feature = "native-gfm")]
+const NATIVE_AUTOLINK_GUARDED: [bool; 256] = {
+    let mut table = [false; 256];
+    table[b'w' as usize] = true;
+    table[b':' as usize] = true;
+    table[b'@' as usize] = true;
+    table
+};
+
+/// The native GFM autolink path's one mark: an email's `@`. A leaf
+/// with none has no email for the walk to find.
+#[cfg(feature = "native-gfm")]
+const NATIVE_AUTOLINK_MARKS: [bool; 256] = {
+    let mut table = [false; 256];
+    table[b'@' as usize] = true;
+    table
+};
+
+/// For each bigram's first byte, its second: `ww` and `:/`.
+#[cfg(feature = "native-gfm")]
+const NATIVE_BIGRAM_SECOND: [u8; 256] = {
+    let mut table = [0; 256];
+    table[b'w' as usize] = b'w';
+    table[b':' as usize] = b'/';
+    table
+};
+
+/// The dispatch tables of a native GFM leaf with autolinks, without
+/// strikethrough. A text run stops at each autolink bigram, where the
+/// parser tries the autolink, and notes each `@`.
+#[cfg(feature = "native-gfm")]
+static NATIVE_AUTOLINK_DISPATCH: Dispatch = Dispatch {
+    triggers: Vec::new(),
+    follows: Vec::new(),
+    stops: native_autolink_stops(false),
+    #[cfg(feature = "simd")]
+    stop_set: zmark_simd::ByteSet::new(&native_autolink_stops(false)),
+    guarded: NATIVE_AUTOLINK_GUARDED,
+    walk_through: CONTINUATION_BYTES,
+    next_byte: NATIVE_BIGRAM_SECOND,
+    marks: NATIVE_AUTOLINK_MARKS,
+    marking: true,
+    native_bigrams: true,
+};
+
+/// [`NATIVE_AUTOLINK_DISPATCH`] with strikethrough.
+#[cfg(feature = "native-gfm")]
+static NATIVE_GFM_AUTOLINK_DISPATCH: Dispatch = Dispatch {
+    triggers: Vec::new(),
+    follows: Vec::new(),
+    stops: native_autolink_stops(true),
+    #[cfg(feature = "simd")]
+    stop_set: zmark_simd::ByteSet::new(&native_autolink_stops(true)),
+    guarded: NATIVE_AUTOLINK_GUARDED,
+    walk_through: NATIVE_GFM_WALK_THROUGH,
+    next_byte: NATIVE_BIGRAM_SECOND,
+    marks: NATIVE_AUTOLINK_MARKS,
+    marking: true,
+    native_bigrams: true,
+};
+
+/// The dispatch of a native GFM leaf parse: strikethrough's `~`, and
+/// the autolinks' bigrams and `@` mark, as `inline_gfm` holds them.
+#[cfg(feature = "native-gfm")]
+fn native_dispatch(inline_gfm: crate::prepared::GfmMask) -> &'static Dispatch {
+    match (
+        inline_gfm.contains(crate::prepared::GfmMask::STRIKETHROUGH),
+        inline_gfm.contains(crate::prepared::GfmMask::AUTOLINK),
+    ) {
+        (true, true) => &NATIVE_GFM_AUTOLINK_DISPATCH,
+        (true, false) => &NATIVE_GFM_DISPATCH,
+        (false, true) => &NATIVE_AUTOLINK_DISPATCH,
+        (false, false) => &NATIVE_PLAIN_DISPATCH,
+    }
+}
+
+/// [`PLAIN_DISPATCH`] in a static, for [`native_dispatch`] to lend.
+#[cfg(feature = "native-gfm")]
+static NATIVE_PLAIN_DISPATCH: Dispatch = PLAIN_DISPATCH;
 
 /// What the registered extensions add to the inline scan, the same for
 /// every leaf block of a parse, so a session builds it once.
@@ -2842,6 +2915,12 @@ pub(crate) struct Dispatch {
     /// byte: some extension declared marks, and every one is a byte the
     /// inline parser can note (decision 0086).
     pub(crate) marking: bool,
+    /// Whether a guarded byte that is no mark stops a text run where
+    /// its `next_byte` comes next, with no trigger to ask: the native
+    /// GFM autolinks' bigrams, `ww` and `:/`, which the inline parser
+    /// tries itself.
+    #[cfg(feature = "native-gfm")]
+    native_bigrams: bool,
 }
 
 impl Dispatch {
@@ -2927,6 +3006,8 @@ impl Dispatch {
             next_byte,
             marks,
             marking,
+            #[cfg(feature = "native-gfm")]
+            native_bigrams: false,
         }
     }
 
@@ -2982,6 +3063,9 @@ impl Dispatch {
         let byte = bytes[at];
         if self.marks[usize::from(byte)] {
             GuardedStop::Mark
+        } else if cfg!(feature = "native-gfm") && self.native_bigrams() {
+            // An autolink bigram: the parser tries the autolink.
+            GuardedStop::Stops
         } else if self
             .triggers
             .iter()
@@ -2991,6 +3075,20 @@ impl Dispatch {
             GuardedStop::Stops
         } else {
             GuardedStop::Text
+        }
+    }
+
+    /// Whether a guarded byte that is no mark stops a text run (see the
+    /// field).
+    #[inline(always)]
+    fn native_bigrams(&self) -> bool {
+        #[cfg(feature = "native-gfm")]
+        {
+            self.native_bigrams
+        }
+        #[cfg(not(feature = "native-gfm"))]
+        {
+            false
         }
     }
 
@@ -3140,8 +3238,10 @@ fn attach_pool<'a, 'i>(
     pool: &[Cell<'i>],
     links: &mut [crate::node::LinkData<'_>],
     owned: &str,
-    #[cfg(feature = "incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
-    #[cfg(not(feature = "incremental-seam"))] exts: &mut [Option<Box<crate::extension::ExtNode>>],
+    #[cfg(feature = "_incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
+    #[cfg(not(feature = "_incremental-seam"))] exts: &mut [Option<
+        Box<crate::extension::ExtNode>,
+    >],
     head: Option<u32>,
     nested: bool,
     input: &'i str,
@@ -3256,7 +3356,7 @@ fn attach_pool<'a, 'i>(
             source,
             input,
             &span_map,
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             arena,
         );
         let id = match spare.take() {
@@ -3352,13 +3452,15 @@ fn node_from_kind<'a>(
     kind: Kind<'_>,
     links: &mut [crate::node::LinkData<'_>],
     owned: &str,
-    #[cfg(feature = "incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
-    #[cfg(not(feature = "incremental-seam"))] exts: &mut [Option<Box<crate::extension::ExtNode>>],
+    #[cfg(feature = "_incremental-seam")] exts: &mut [Option<crate::extension::ExtNode>],
+    #[cfg(not(feature = "_incremental-seam"))] exts: &mut [Option<
+        Box<crate::extension::ExtNode>,
+    >],
     span: crate::span::Span,
     source: &'a str,
     input: &str,
     span_map: &crate::parser::SpanMap<'_>,
-    #[cfg(feature = "incremental-seam")] arena: &mut crate::arena::Arena<'a>,
+    #[cfg(feature = "_incremental-seam")] arena: &mut crate::arena::Arena<'a>,
 ) -> Node<'a> {
     match kind {
         Kind::Text(text) => Node::Text(whole(text.get(owned), source, span)),
@@ -3394,14 +3496,14 @@ fn node_from_kind<'a>(
         // would be a wrapper the walk skipped.
         Kind::Escaped => unreachable!("escaped wrapper survived to the arena"),
         Kind::Ext(index) => {
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             {
                 let ext = exts[index as usize]
                     .take()
                     .expect("an extension cell attaches once");
                 arena.extension_node(ext.kind, ext.attrs)
             }
-            #[cfg(not(feature = "incremental-seam"))]
+            #[cfg(not(feature = "_incremental-seam"))]
             {
                 Node::Extension(
                     exts[index as usize]
@@ -3445,12 +3547,12 @@ pub(crate) struct BracketInner<'p, 'defs, 'a, 'ext> {
     /// The group's text content, built on first use: `None` is not yet
     /// built, `Some(None)` is a group with a non-text node inside,
     /// `Some(Some)` is the built text.
-    #[cfg(feature = "incremental-seam")]
+    #[cfg(feature = "_incremental-seam")]
     content: Option<Option<Cow<'a, str>>>,
     /// The group's text content, built on first use: `None` is not yet
     /// built, `Some(None)` is a group with a non-text node inside,
     /// `Some(Some)` is the built text.
-    #[cfg(not(feature = "incremental-seam"))]
+    #[cfg(not(feature = "_incremental-seam"))]
     content: Option<Option<String>>,
     /// Set by a claim: the kind and attributes of the node that
     /// replaces the group.
@@ -3492,7 +3594,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
             return;
         };
         self.parser.bracket_budget = left;
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         {
             let first = self.parser.pool[self.opener_node as usize].next.get();
             if let Some(only) = first {
@@ -3524,7 +3626,7 @@ impl<'p, 'defs, 'a, 'ext> BracketInner<'p, 'defs, 'a, 'ext> {
             }
             self.content = Some(ok.then_some(Cow::Owned(text)));
         }
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         {
             let mut text = String::new();
             let mut ok = true;
@@ -4252,11 +4354,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn begin(
         session: &'defs mut InlineSession,
         text: &'a str,
-        #[cfg(any(feature = "stage1", feature = "incremental-seam"))] link_defs: LinkDefsSource<
+        #[cfg(any(feature = "stage1", feature = "_incremental-seam"))] link_defs: LinkDefsSource<
             'defs,
             'a,
         >,
-        #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+        #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
         link_defs: &'defs HashMap<String, LinkDef<'a>>,
         extensions: Option<&'ext [std::sync::Arc<dyn crate::extension::Extension>]>,
         dispatch: &'defs Dispatch,
@@ -4306,7 +4408,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             link_defs,
             #[cfg(feature = "stage1")]
             external_budget: None,
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             ref_observer: None,
             bracket_budget: text
                 .len()
@@ -4327,7 +4429,6 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
             #[cfg(feature = "native-gfm")]
             native_line_end: 0,
             #[cfg(feature = "native-gfm")]
-            native_stop_span: (0, 0),
             #[cfg(feature = "native-gfm")]
             native_has_bigram: false,
             #[cfg(feature = "native-gfm")]
@@ -4424,6 +4525,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
         let byte = self.bytes[self.pos];
         #[cfg(feature = "native-gfm")]
         if !self.gfm_mask.is_empty() {
+            // The run reads on from the byte after this one, so a mark
+            // here is noted now.
+            self.marked |= self.dispatch.marks[usize::from(byte)];
             if byte == b'~'
                 && self
                     .gfm_mask
@@ -4473,6 +4577,35 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 DELIM_EXT_NATIVE_STRIKE,
                 DELIM_QUOTE_NONE,
             ));
+        }
+    }
+
+    /// Checks that no text outside a link in a native GFM leaf the parse
+    /// did not mark holds an `@`: the email walk reads only the marked
+    /// leaves, and never a link's text. (An autolink's text, which the
+    /// parse jumps over, may hold one.)
+    #[cfg(all(debug_assertions, feature = "native-gfm"))]
+    fn assert_unmarked_cells(&self) {
+        if self.marked || !self.dispatch.marking {
+            return;
+        }
+        let mut lists = vec![self.head];
+        while let Some(mut at) = lists.pop() {
+            while let Some(id) = at {
+                let cell = &self.pool[id as usize];
+                at = cell.next.get();
+                if !cell.alive {
+                    continue;
+                }
+                match cell.kind {
+                    Kind::Text(text) => assert!(
+                        !text.get(&self.session.owned).contains('@'),
+                        "an unmarked native GFM leaf holds an @ in its text"
+                    ),
+                    Kind::Link(_) => {}
+                    _ => lists.push(cell.first_child.get()),
+                }
+            }
         }
     }
 
@@ -4735,9 +4868,9 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     /// Keeps an extension's node for a cell to name (see [`Kind::Ext`]).
     fn keep_ext(&mut self, node: crate::extension::ExtNode) -> u32 {
         let at = self.session.exts.len() as u32;
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         self.session.exts.push(Some(node));
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         self.session.exts.push(Some(Box::new(node)));
         at
     }
@@ -4871,40 +5004,20 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
     fn handle_text(&mut self) {
         let start = self.pos;
         let scan_from = start + 1;
+        // On the native GFM autolink path, the run also ends at each
+        // autolink bigram (`ww`, `:/`), where the next run tries it.
         #[allow(unused_mut)]
-        let mut end = {
-            #[cfg(feature = "native-gfm")]
-            {
-                if self.native_has_bigram {
-                    let (cached_from, cached_end) = self.native_stop_span;
-                    if scan_from >= cached_from && scan_from <= cached_end {
-                        cached_end
-                    } else {
-                        let next = self
-                            .dispatch
-                            .next_stop(self.bytes, scan_from, &mut self.marked);
-                        self.native_stop_span = (scan_from, next);
-                        next
-                    }
-                } else {
-                    self.dispatch
-                        .next_stop(self.bytes, scan_from, &mut self.marked)
-                }
-            }
-            #[cfg(not(feature = "native-gfm"))]
-            {
-                self.dispatch
-                    .next_stop(self.bytes, scan_from, &mut self.marked)
-            }
-        };
+        let mut end = self
+            .dispatch
+            .next_stop(self.bytes, scan_from, &mut self.marked);
+        // In a link's text no autolink starts, so the run reads on past
+        // the bigrams.
         #[cfg(feature = "native-gfm")]
-        if self.native_has_bigram
-            && end.saturating_sub(scan_from) >= 2
-            && !self.session.brackets.last().is_some_and(|b| b.linkish)
-        {
-            let bigram = crate::native_gfm::find_gfm_autolink_bigram(&self.bytes[..end], scan_from);
-            if bigram < end {
-                end = bigram;
+        if self.dispatch.native_bigrams && self.session.brackets.last().is_some_and(|b| b.linkish) {
+            while end < self.bytes.len() && self.dispatch.guarded[usize::from(self.bytes[end])] {
+                end = self
+                    .dispatch
+                    .next_stop(self.bytes, end + 1, &mut self.marked);
             }
         }
         let mut text = &self.input[start..end];
@@ -5464,7 +5577,7 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 let text_start = self.session.brackets[opener_index].position;
                 raw_label = Some(&self.input[text_start..initial_pos - 1]);
             }
-            #[cfg(feature = "incremental-seam")]
+            #[cfg(feature = "_incremental-seam")]
             if let (Some(label), Some(obs)) = (raw_label, self.ref_observer.as_deref_mut()) {
                 self.session.label_scratch.clear();
                 crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
@@ -5489,11 +5602,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 crate::parser::normalize_label_into(label, &mut self.session.label_scratch);
                 // Compute reference cost WITHOUT cloning any destination/title;
                 // only resolve/clone payloads AFTER budget reservation succeeds.
-                #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+                #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
                 let found_cost = self.link_defs.get_cost(self.session.label_scratch.as_str());
-                #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                 let found_def = self.link_defs.get(self.session.label_scratch.as_str());
-                #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                 let found_cost = found_def.map(|def| {
                     def.destination.len() + def.title.as_ref().map_or(0, |title| title.len())
                 });
@@ -5526,11 +5639,11 @@ impl<'defs, 'a, 'ext> Parser<'defs, 'a, 'ext> {
                 over_budget = !reserved;
                 self.session.reference_capped |= over_budget;
                 if found_cost.is_some() && !over_budget {
-                    #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+                    #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
                     let parts = self
                         .link_defs
                         .get_parts(self.session.label_scratch.as_str());
-                    #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                    #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                     let parts = found_def.map(|def| (def.destination.clone(), def.title.clone()));
                     if let Some((dest, title)) = parts {
                         matched = Some((dest, title));
@@ -7215,9 +7328,9 @@ impl InlineSession {
     /// bytes.
     #[must_use]
     pub(crate) fn retained_bytes(&self) -> usize {
-        #[cfg(feature = "incremental-seam")]
+        #[cfg(feature = "_incremental-seam")]
         let ext_slot_size = core::mem::size_of::<Option<crate::extension::ExtNode>>();
-        #[cfg(not(feature = "incremental-seam"))]
+        #[cfg(not(feature = "_incremental-seam"))]
         let ext_slot_size = core::mem::size_of::<Option<Box<crate::extension::ExtNode>>>();
 
         let total = self
@@ -7368,9 +7481,9 @@ mod memo_generation_tests {
             for _ in 0..6 {
                 // The unclosed run scans to the end and fills the memo;
                 // the single backticks after it must still pair.
-                #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+                #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
                 let defs_src = super::LinkDefsSource::Map(&defs);
-                #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+                #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
                 let defs_src = &defs;
                 let mut parser = Parser::begin(
                     &mut session,
@@ -7760,9 +7873,9 @@ mod overflow_fallback_tests {
         dispatch: &Dispatch,
     ) -> (String, String, bool) {
         let defs = HashMap::new();
-        #[cfg(any(feature = "stage1", feature = "incremental-seam"))]
+        #[cfg(any(feature = "stage1", feature = "_incremental-seam"))]
         let defs_src = super::LinkDefsSource::Map(&defs);
-        #[cfg(not(any(feature = "stage1", feature = "incremental-seam")))]
+        #[cfg(not(any(feature = "stage1", feature = "_incremental-seam")))]
         let defs_src = &defs;
         let mut parser = Parser::begin(session, input, defs_src, exts, dispatch, Span::default());
         parser.run();

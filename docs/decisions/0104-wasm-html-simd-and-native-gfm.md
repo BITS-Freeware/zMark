@@ -130,3 +130,8 @@ Browser and `WKWebView` workloads split across two compatibility regimes:
   gzipped.
 - `zmark-core` remains `#![forbid(unsafe_code)]`, and native default and
   `--all-features` builds keep identical behavior and test coverage.
+
+## Amendments
+
+- **`no-fused` is `_no-fused` (decision 0106).** An internal feature's
+  name starts with `_`, so 1.0.0 does not freeze it.

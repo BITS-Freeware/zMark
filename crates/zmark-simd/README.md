@@ -4,7 +4,7 @@ Cross-ISA vector scans, fused HTML escaping (`escape_html_into`, gated by the de
 
 The zMark core forbids `unsafe` code, and these instructions need it in stable Rust, so they live in this optional crate behind a safe interface (decision 0087). Every search and classifier gives the same answer as a byte-at-a-time scalar reference; Miri, a fuzz target, and exhaustive scalar-differential tests check that on every pull request.
 
-You do not need this crate directly. Turn on `zmark-core`'s `simd` feature instead:
+This crate has its own version, below 1.0.0, so that its API can change with the core's needs, and each `zmark-core` release pins the one it was tested with (decision 0106). You do not need this crate directly. Turn on `zmark-core`'s `simd` feature instead:
 
 ```sh
 cargo add zmark-core --features simd

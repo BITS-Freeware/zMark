@@ -90,3 +90,10 @@ decision record, Miri in CI, and its own fuzz target.
   line, the C library, the Python wheel, the Swift package) is a later
   decision. So is a WebAssembly build with `simd128`, which needs a
   second module or a check in the loader.
+
+## Amendments
+
+- **Its own version (decision 0106).** `zmark-simd` is still published
+  by the same release workflow, but at its own version, below 1.0.0,
+  which `zmark-core` pins exactly, so that its API can change with the
+  core's needs without a new major version for every crate.

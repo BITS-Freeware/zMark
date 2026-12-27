@@ -208,7 +208,7 @@ impl Session {
     fn to_html_fallback(&mut self, src: &str, options: &Options) -> Result<&str, InputTooLarge> {
         #[cfg(all(
             feature = "native-gfm",
-            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+            not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm"))
         ))]
         if options.prepared().gfm_mask == Some(crate::native_gfm::GfmMask::ALL)
             && !options.uses_reference_code_span_memo()
@@ -239,7 +239,7 @@ impl Session {
             }
             self.finish(document);
         }
-        #[cfg(not(all(feature = "no-fused", feature = "stage1", target_family = "wasm")))]
+        #[cfg(not(all(feature = "_no-fused", feature = "stage1", target_family = "wasm")))]
         if options.prepared().scan.is_some() && options.prepared().kind_hooks.is_empty() {
             // Where nothing reads a leaf's inline nodes, its inline
             // content renders straight from the scan (decision 0088);

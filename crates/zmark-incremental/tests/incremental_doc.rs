@@ -2882,7 +2882,7 @@ fn try_apply_to_validates_bounds_utf8_boundaries_and_overlaps() {
     assert_eq!(&touch_out[6..], &base_html[6..]);
 }
 
-#[cfg(feature = "panic-test-hook")]
+#[cfg(feature = "_panic-test-hook")]
 #[test]
 fn panic_test_hook_feature_rolls_back_mid_btree_edit_externally() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
