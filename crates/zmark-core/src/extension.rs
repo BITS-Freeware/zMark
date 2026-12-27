@@ -689,6 +689,14 @@ pub trait Extension: Send + Sync {
     /// The extension's name, unique among the registered extensions.
     fn name(&self) -> &str;
 
+    /// Internal identity hook for built-in extensions. Not part of the
+    /// stable API.
+    #[cfg(feature = "incremental-seam")]
+    #[doc(hidden)]
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// The front matter delimiter this extension claims, if any. When
     /// an extension declares one, the core checks the document's very
     /// beginning before any line is processed: a matching prologue
@@ -1703,7 +1711,30 @@ impl<'p, 'a, 'l, 'ext> BlockStartCtx<'p, 'a, 'l, 'ext> {
         kind: impl Into<Name>,
         state: Box<dyn std::any::Any + Send>,
     ) -> crate::arena::NodeId {
-        self.inner.open_extension_keep_rest(kind.into(), state)
+        #[cfg(feature = "incremental-seam")]
+        {
+            self.inner
+                .open_extension_keep_rest_with_attrs(kind.into(), Vec::new(), state)
+        }
+        #[cfg(not(feature = "incremental-seam"))]
+        {
+            self.inner.open_extension_keep_rest(kind.into(), state)
+        }
+    }
+
+    /// Like [`open_extension_keep_rest`](Self::open_extension_keep_rest),
+    /// attaching `attrs` at open time so extensions need not box per-node
+    /// state merely to carry attributes to `close`. Not part of the stable API.
+    #[cfg(feature = "incremental-seam")]
+    #[doc(hidden)]
+    pub fn open_extension_keep_rest_with_attrs(
+        &mut self,
+        kind: impl Into<Name>,
+        attrs: Vec<(Name, AttrValue)>,
+        state: Box<dyn std::any::Any + Send>,
+    ) -> crate::arena::NodeId {
+        self.inner
+            .open_extension_keep_rest_with_attrs(kind.into(), attrs, state)
     }
 
     /// Moves the cursor to the line's first non-space byte and then
@@ -2212,6 +2243,18 @@ impl Options {
     #[cfg(any(feature = "native-gfm", feature = "stage1"))]
     pub(crate) fn has_no_extension_options(&self) -> bool {
         self.option_values.is_empty()
+    }
+
+    /// Whether these options configure a [`CodeHighlighter`], any
+    /// `fills_slots` extension, or any `render_kinds` (`render_kind`) hook.
+    /// Not part of the stable API.
+    #[cfg(feature = "incremental-seam")]
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_custom_render_hooks(&self) -> bool {
+        self.highlighter.is_some()
+            || !self.prepared().kind_hooks.is_empty()
+            || self.extensions.iter().any(|ext| ext.fills_slots())
     }
 
     /// The registered extensions' declarations, read the first time

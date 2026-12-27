@@ -29,7 +29,7 @@ impl WikiLinks {
     /// Wiki links as a shared extension value.
     #[must_use]
     pub fn extension() -> std::sync::Arc<dyn Extension> {
-        std::sync::Arc::new(WikiLinks)
+        crate::canonical_stateless(WikiLinks)
     }
 }
 

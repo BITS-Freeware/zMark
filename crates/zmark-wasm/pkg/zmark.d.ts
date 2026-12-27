@@ -2,6 +2,74 @@
 /* eslint-disable */
 
 /**
+ * One exact HTML replacement slice produced by an eager incremental edit.
+ *
+ * - `oldHtmlRange`: UTF-16 code-unit range `[start, end]` in `baseRevision`'s
+ *   full JS HTML string (safe for `html.slice(0, start) + newHtml + html.slice(end)`
+ *   and `applyHtmlPatches`).
+ * - `oldHtmlByteRange`: UTF-8 byte range `[start, end]` in `baseRevision`'s
+ *   UTF-8-encoded HTML (`Uint8Array`).
+ * - `sourceSpan`: UTF-8 byte span `[start, end]` in `newRevision`'s source.
+ * - `sourceUtf16Span`: UTF-16 code-unit span `[start, end]` in `newRevision`'s source.
+ */
+export interface HtmlSplice {
+    /** UTF-16 code-unit range `[start, end]` in `baseRevision`'s JS HTML string. */
+    oldHtmlRange: [number, number];
+    /** UTF-8 byte range `[start, end]` in `baseRevision`'s UTF-8-encoded HTML. */
+    oldHtmlByteRange: [number, number];
+    /** Replacement HTML for `oldHtmlRange`. */
+    newHtml: string;
+    /** Top-level block index range `[start, end]` in `baseRevision`. */
+    oldBlockRange: [number, number];
+    /** Top-level block index range `[start, end]` in `newRevision`. */
+    newBlockRange: [number, number];
+    /** UTF-8 byte span `[start, end]` in `newRevision`'s source. */
+    sourceSpan: [number, number];
+    /** UTF-16 code-unit span `[start, end]` in `newRevision`'s source. */
+    sourceUtf16Span: [number, number];
+}
+
+/**
+ * Report returned by `IncrementalDoc.applyEdit` and `IncrementalDoc.applyEditUtf16`.
+ */
+export interface EagerEditReport {
+    /** Revision whose full HTML `patches` and `footerPatch` index into. */
+    baseRevision: number;
+    /** Revision after this edit. */
+    newRevision: number;
+    /** Sorted, non-overlapping body HTML splices (`oldHtmlRange` in UTF-16 code units). */
+    patches: HtmlSplice[];
+    /** Optional footnote footer replacement slice at the end of the HTML, or `null`. */
+    footerPatch: HtmlSplice | null;
+    /** Changed UTF-8 byte spans `[start, end]` in `newRevision`'s source. */
+    changedSpans: [number, number][];
+    /** Whether this edit ran the conservative full-parse / full-render path. */
+    fellBackToFull: boolean;
+}
+
+/**
+ * Report returned by `IncrementalDoc.applyEditLazy` and `IncrementalDoc.applyEditUtf16Lazy`.
+ */
+export interface LazyInvalidation {
+    /** Revision before this edit. */
+    baseRevision: number;
+    /** Revision after this edit. */
+    newRevision: number;
+    /** Replaced top-level block range `[start, end]` in `baseRevision`. */
+    oldBlockRange: [number, number];
+    /** Replacement top-level block range `[start, end]` in `newRevision`. */
+    newBlockRange: [number, number];
+    /** Sorted, coalesced dirty top-level block ranges `[start, end]` in `newRevision`. */
+    dirtyBlockRanges: [number, number][];
+    /** Whether the footnote footer is dirty and must be re-rendered. */
+    footerDirty: boolean;
+    /** Whether this edit ran the conservative full-parse path. */
+    fellBackToFull: boolean;
+}
+
+
+
+/**
  * A parsed document: parse once, render or inspect many times.
  *
  * The document owns everything it borrows; dropping it (letting the
@@ -183,6 +251,147 @@ export class HostExtension {
      * The extension's name.
      */
     readonly name: string;
+}
+
+/**
+ * Persistent B-tree incremental Markdown document engine
+ * (full `@bits-freeware/zmark` module).
+ *
+ * Parses lazily on construction (zero eager HTML rendering) and supports
+ * UTF-8 byte (`applyEdit`, `applyEditLazy`) and UTF-16 code-unit
+ * (`applyEditUtf16`, `applyEditUtf16Lazy`) delta edits, exact revisioned HTML
+ * splices, lazy viewport rendering (`renderBlockRange`), and `O(1)`
+ * persistent snapshots (`snapshot`, `restore`).
+ */
+export class IncrementalDoc {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Applies a UTF-8 byte-range delta edit `[start, end)` lazily (no HTML
+     * rendering) and returns a `LazyInvalidation` object (`baseRevision`,
+     * `newRevision`, `oldBlockRange`, `newBlockRange`, `dirtyBlockRanges`,
+     * `footerDirty`, `fellBackToFull`).
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, non-UTF-8 boundary, or input limit overflow.
+     */
+    applyEditLazy(start: number, end: number, inserted: string): LazyInvalidation;
+    /**
+     * Applies a UTF-16 code-unit delta edit `[start, end)` lazily (no HTML
+     * rendering) and returns a `LazyInvalidation` object.
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, surrogate-pair split, or input limit overflow.
+     */
+    applyEditUtf16Lazy(start: number, end: number, inserted: string): LazyInvalidation;
+    /**
+     * Applies a UTF-16 code-unit delta edit `[start, end)` eagerly and returns
+     * an `EagerEditReport` object (`baseRevision`, `newRevision`, `patches`,
+     * `footerPatch`, `changedSpans`, `fellBackToFull`).
+     *
+     * `start` and `end` are JS string UTF-16 code-unit offsets validated as
+     * non-negative safe integers (`0 <= x <= 2^53 - 1`).
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, surrogate-pair split, input limit overflow, or HTML length overflow.
+     */
+    applyEditUtf16(start: number, end: number, inserted: string): EagerEditReport;
+    /**
+     * Applies a UTF-8 byte-range delta edit `[start, end)` eagerly and returns
+     * an `EagerEditReport` object (`baseRevision`, `newRevision`, `patches`,
+     * `footerPatch`, `changedSpans`, `fellBackToFull`).
+     *
+     * `start` and `end` are UTF-8 byte offsets validated as non-negative JS
+     * safe integers (`0 <= x <= 2^53 - 1`). For JavaScript string indices, use
+     * `applyEditUtf16`.
+     *
+     * # Errors
+     * Throws and leaves the document unchanged on invalid/non-safe-integer
+     * range, non-UTF-8 boundary, input limit overflow, or HTML length overflow.
+     */
+    applyEdit(start: number, end: number, inserted: string): EagerEditReport;
+    /**
+     * Materializes and returns the full rendered HTML of the document.
+     *
+     * # Errors
+     * Throws on HTML length overflow or an engine error.
+     */
+    html(): string;
+    /**
+     * Parses `source` as plain CommonMark into an `IncrementalDoc` with
+     * strictly lazy HTML. Use `IncrementalDoc.parseWith(source, options)` to
+     * parse with extensions or options.
+     *
+     * # Errors
+     * Throws if `source` exceeds the engine's input limit.
+     */
+    constructor(source: string);
+    /**
+     * Parses `source` with `options` into an `IncrementalDoc` with strictly
+     * lazy HTML. The options object may be reused or freed afterwards.
+     *
+     * # Errors
+     * Throws if `source` exceeds the configured `maxInputBytes` limit.
+     */
+    static parseWith(source: string, options: Options): IncrementalDoc;
+    /**
+     * Returns all parse and footnote problems in document order.
+     *
+     * # Errors
+     * Throws only on an engine panic.
+     */
+    problems(): Problem[];
+    /**
+     * Renders only the pages intersecting top-level block range
+     * `[blockStart, blockEnd)` on demand (lazy viewport rendering).
+     *
+     * # Errors
+     * Throws on invalid/non-safe-integer range or HTML length overflow.
+     */
+    renderBlockRange(block_start: number, block_end: number): string;
+    /**
+     * Restores this document to `snapshot`, resyncing global indexes and
+     * advancing `revision()` monotonically.
+     *
+     * # Errors
+     * Throws without mutating the document if `snapshot` belongs to a
+     * different document lineage.
+     */
+    restore(snapshot: IncrementalSnapshot): void;
+    /**
+     * Returns the document's current monotonic revision number.
+     *
+     * # Errors
+     * Throws if the revision exceeds `Number.MAX_SAFE_INTEGER`.
+     */
+    revision(): number;
+    /**
+     * Takes an `O(1)` persistent snapshot of this document.
+     */
+    snapshot(): IncrementalSnapshot;
+}
+
+/**
+ * An `O(1)` persistent snapshot of an [`IncrementalDoc`].
+ *
+ * Restoring via `IncrementalDoc.restore(snapshot)` resyncs global indexes
+ * and advances the document's revision monotonically. Snapshots belong to the
+ * document lineage that created them; restoring into another document throws.
+ */
+export class IncrementalSnapshot {
+    private constructor();
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * The revision at which this snapshot was taken.
+     *
+     * # Errors
+     * Throws if the revision exceeds `Number.MAX_SAFE_INTEGER`.
+     */
+    revision(): number;
 }
 
 /**
@@ -413,6 +622,22 @@ export class UpdatedDocument {
 }
 
 /**
+ * Validates and applies an [`EagerEditReport`]'s UTF-16 `patches` and
+ * optional `footerPatch` to `html` directly in JavaScript UTF-16 space
+ * without copying or UTF-8-encoding `html` through WebAssembly linear memory.
+ *
+ * Validates all splice bounds, non-negative safe integers, sorted non-overlapping
+ * order, UTF-16 surrogate-pair boundaries, and strict string types before
+ * assembling the output in a single forward pass.
+ *
+ * # Errors
+ * Throws a JS `Error` if `html` is not a string, `report` is malformed, any
+ * `oldHtmlRange` is out of bounds, unsorted, overlapping, or splits a UTF-16
+ * surrogate pair, or any `newHtml` is not a string.
+ */
+export function applyHtmlPatches(html: string, report: EagerEditReport): string;
+
+/**
  * Parses and renders in one call as plain CommonMark, in the format
  * named `format`: `"html"`, `"json"`, `"mdast"` or `"commonmark"`, the
  * names the CLI's `--format` takes. `pretty` indents the JSON and mdast
@@ -465,9 +690,12 @@ export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_document_free: (a: number, b: number) => void;
     readonly __wbg_hostextension_free: (a: number, b: number) => void;
+    readonly __wbg_incrementaldoc_free: (a: number, b: number) => void;
+    readonly __wbg_incrementalsnapshot_free: (a: number, b: number) => void;
     readonly __wbg_options_free: (a: number, b: number) => void;
     readonly __wbg_problem_free: (a: number, b: number) => void;
     readonly __wbg_updateddocument_free: (a: number, b: number) => void;
+    readonly applyHtmlPatches: (a: any, b: any) => [number, number, number];
     readonly document_changedSpans: (a: number) => [number, number];
     readonly document_changedSpansUtf16: (a: number) => [number, number];
     readonly document_commonMark: (a: number) => [number, number, number, number];
@@ -481,6 +709,19 @@ export interface InitOutput {
     readonly document_updateInPlace: (a: number, b: number, c: number) => [number, number];
     readonly hostextension_name: (a: number) => [number, number];
     readonly hostextension_new: (a: any) => [number, number, number];
+    readonly incrementaldoc_applyEdit: (a: number, b: any, c: any, d: number, e: number) => [number, number, number];
+    readonly incrementaldoc_applyEditLazy: (a: number, b: any, c: any, d: number, e: number) => [number, number, number];
+    readonly incrementaldoc_applyEditUtf16: (a: number, b: any, c: any, d: number, e: number) => [number, number, number];
+    readonly incrementaldoc_applyEditUtf16Lazy: (a: number, b: any, c: any, d: number, e: number) => [number, number, number];
+    readonly incrementaldoc_html: (a: number) => [number, number, number, number];
+    readonly incrementaldoc_new: (a: number, b: number) => [number, number, number];
+    readonly incrementaldoc_parseWith: (a: number, b: number, c: number) => [number, number, number];
+    readonly incrementaldoc_problems: (a: number) => [number, number, number, number];
+    readonly incrementaldoc_renderBlockRange: (a: number, b: any, c: any) => [number, number, number, number];
+    readonly incrementaldoc_restore: (a: number, b: number) => [number, number];
+    readonly incrementaldoc_revision: (a: number) => [number, number, number];
+    readonly incrementaldoc_snapshot: (a: number) => number;
+    readonly incrementalsnapshot_revision: (a: number) => [number, number, number];
     readonly options_enableBuiltin: (a: number, b: number, c: number) => [number, number];
     readonly options_enableHighlighting: (a: number) => void;
     readonly options_enableHost: (a: number, b: number) => [number, number];

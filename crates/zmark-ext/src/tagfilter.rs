@@ -124,5 +124,5 @@ pub fn tagfilter() -> std::sync::Arc<dyn Extension> {
         zmark_core::native_gfm::tagfilter()
     }
     #[cfg(not(feature = "native-gfm"))]
-    std::sync::Arc::new(Tagfilter)
+    crate::canonical_stateless(Tagfilter)
 }

@@ -679,5 +679,143 @@ public func runContract(log: @escaping (String) -> Void) -> (checks: Int, failur
         try requireEqual(try renderHTML("x\n", options: options), "<p>x</p>\n", "still renders")
     }
 
+    run("IncrementalDoc supports UTF-8/UTF-16 eager edits, splices, lazy viewport, snapshot/restore, and rollback") {
+        func applyReport(_ html: String, _ report: ZMarkEagerEditReport) -> String {
+            var bytes = Array(html.utf8)
+            if let fp = report.footerPatch {
+                bytes.replaceSubrange(fp.oldHtmlRange, with: fp.newHtml.utf8)
+            }
+            for sp in report.patches.reversed() {
+                bytes.replaceSubrange(sp.oldHtmlRange, with: sp.newHtml.utf8)
+            }
+            return String(decoding: bytes, as: UTF8.self)
+        }
+
+        let options = try ZMarkOptions()
+        try options.enable(builtin: "gfm")
+        try options.enable(builtin: "footnotes")
+        try options.enable(builtin: "heading_identifiers")
+
+        let initial = "# Intro\n\nHi 😀 [link][r] and note[^1].\n\n[r]: https://example.com/1\n\n[^1]: Footnote one.\n"
+        let doc = try ZMarkIncrementalDoc(initial, options: options)
+        try requireEqual(try doc.revision(), 0, "initial revision")
+        var running = try doc.html()
+        try requireEqual(running, try renderHTML(initial, options: options), "initial html")
+
+        let snap0 = try doc.snapshot()
+        try requireEqual(try snap0.revision(), 0, "snapshot revision")
+
+        // UTF-16 edit replacing astral emoji 😀 (2 UTF-16 units after "# Intro\n\nHi ", 12 units).
+        let rep1 = try doc.applyEditUtf16(start: 12, end: 14, inserted: "🚀!")
+        try requireEqual(rep1.baseRevision, 0, "rep1 baseRevision")
+        try requireEqual(rep1.newRevision, 1, "rep1 newRevision")
+        try requireEqual(try doc.revision(), 1, "revision after edit 1")
+        running = applyReport(running, rep1)
+        let after1 = initial.replacingOccurrences(of: "😀", with: "🚀!")
+        try requireEqual(running, try doc.html(), "splices match full html")
+        try requireEqual(running, try renderHTML(after1, options: options), "matches renderHTML")
+
+        // Surrogate split at UTF-16 offset 13 must throw and leave revision unchanged.
+        var surrogateRejected = false
+        do {
+            _ = try doc.applyEditUtf16(start: 13, end: 14, inserted: "x")
+        } catch {
+            surrogateRejected = true
+        }
+        try require(surrogateRejected, "surrogate split rejected")
+        try requireEqual(try doc.revision(), 1, "revision unchanged after rollback")
+
+        // Byte edit updating footnote body triggers footerPatch.
+        let oldFn = "Footnote one."
+        let fnStart = after1.utf8.distance(
+            from: after1.startIndex, to: after1.range(of: oldFn)!.lowerBound)
+        let rep2 = try doc.applyEdit(
+            start: fnStart, end: fnStart + oldFn.utf8.count, inserted: "Footnote two.")
+        try require(rep2.footerPatch != nil, "footerPatch emitted")
+        running = applyReport(running, rep2)
+        let after2 = after1.replacingOccurrences(of: oldFn, with: "Footnote two.")
+        try requireEqual(running, try doc.html(), "footer patch matches full html")
+        try requireEqual(running, try renderHTML(after2, options: options), "after2 matches renderHTML")
+
+        // Lazy edit + renderBlockRange + problems.
+        let lazy = try doc.applyEditLazy(start: 0, end: 7, inserted: "# Title [x][missing]")
+        try requireEqual(lazy.newRevision, 3, "lazy revision")
+        let vp = try doc.renderBlockRange(start: 0, end: 1)
+        try require(vp.contains("Title"), "viewport rendered heading: \(vp)")
+        let probs = try doc.problems()
+        try requireEqual(probs.count, 1, "one missing ref problem")
+        try require(probs[0].message.contains("missing"), probs[0].message)
+
+        // Lazy UTF-16 edit clearing the broken ref.
+        let lazy2 = try doc.applyEditUtf16Lazy(start: 0, end: 20, inserted: "# Intro")
+        try requireEqual(lazy2.newRevision, 4, "lazy2 revision")
+        try requireEqual(try doc.problems(), [], "problems cleared")
+
+        // Foreign snapshot rejected without mutating doc.
+        let other = try ZMarkIncrementalDoc("other\n", options: options)
+        let foreign = try other.snapshot()
+        var foreignRejected = false
+        do {
+            try doc.restore(foreign)
+        } catch {
+            foreignRejected = true
+        }
+        try require(foreignRejected, "foreign snapshot rejected")
+        try requireEqual(try doc.revision(), 4, "revision unchanged after foreign snapshot")
+
+        // Valid restore advances revision monotonically and restores rev-0 HTML.
+        try doc.restore(snap0)
+        try requireEqual(try doc.revision(), 5, "restore advances revision")
+        try requireEqual(try doc.html(), try renderHTML(initial, options: options), "restored html")
+    }
+
+    run("IncrementalDoc drains and isolates highlighter and host extension errors") {
+        let hlOptions = try ZMarkOptions()
+        try hlOptions.setHighlighter { code, language in
+            if language == "boom" { throw ContractFailure(description: "swift-hl-boom") }
+            return language == "swift" ? "<b>\(code)</b>" : nil
+        }
+        let badSrc = "```boom\nx\n```\n"
+        let hlBad = try ZMarkIncrementalDoc(badSrc, options: hlOptions)
+        try requireEqual(try hlBad.problems(), [], "lazy open before html()")
+        try requireEqual(
+            try hlBad.html(), "<pre><code class=\"language-boom\">x\n</code></pre>\n",
+            "throwing highlighter renders plain code")
+        let hlProbs = try hlBad.problems()
+        try requireEqual(hlProbs.count, 1, "one highlighter problem")
+        try require(hlProbs[0].message.contains("highlighter"), hlProbs[0].message)
+        let hlSnap = try hlBad.snapshot()
+
+        // Sibling doc sharing hlOptions stays clean.
+        let hlClean = try ZMarkIncrementalDoc("```swift\ny\n```\n", options: hlOptions)
+        try requireEqual(
+            try hlClean.html(), "<pre><code class=\"language-swift\"><b>y\n</b></code></pre>\n",
+            "clean sibling highlighted")
+        try requireEqual(try hlClean.problems(), [], "clean sibling has no problems")
+
+        // Eager edit clears the error; restore brings it back.
+        _ = try hlBad.applyEdit(start: 0, end: badSrc.utf8.count, inserted: "plain\n")
+        try requireEqual(try hlBad.problems(), [], "error cleared on edit")
+        try hlBad.restore(hlSnap)
+        try requireEqual(try hlBad.problems().count, 1, "error restored on snapshot restore")
+
+        // Failing host extension drains and isolates across sibling docs.
+        let hostOptions = try ZMarkOptions()
+        let hostExt = ZMarkHostExtension(name: "swift-fail")
+        hostExt.hooks.postProcess = { text in
+            if text.contains("fail") { throw ContractFailure(description: "swift-ext-boom") }
+            return nil
+        }
+        try hostOptions.enableHost(hostExt)
+        let hostBad = try ZMarkIncrementalDoc("ok\n\nfail\n", options: hostOptions)
+        let hostProbs = try hostBad.problems()
+        try requireEqual(hostProbs.count, 1, "one host extension problem")
+        try require(hostProbs[0].message.contains("swift-fail"), hostProbs[0].message)
+
+        let hostClean = try ZMarkIncrementalDoc("ok\n\nfine\n", options: hostOptions)
+        try requireEqual(try hostClean.html(), "<p>ok</p>\n<p>fine</p>\n", "clean host sibling html")
+        try requireEqual(try hostClean.problems(), [], "clean host sibling has no problems")
+    }
+
     return (checks, failures)
 }

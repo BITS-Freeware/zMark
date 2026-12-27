@@ -135,14 +135,14 @@ impl Extension for FrontMatter {
 /// default `---` delimiter.
 #[must_use]
 pub fn front_matter() -> std::sync::Arc<dyn Extension> {
-    std::sync::Arc::new(FrontMatter)
+    crate::canonical_stateless(FrontMatter)
 }
 
 /// The front matter extension as a shared extension value, opening
 /// and closing the prologue with a caller-chosen delimiter.
 #[must_use]
 pub fn front_matter_with(delimiter: impl Into<String>) -> std::sync::Arc<dyn Extension> {
-    std::sync::Arc::new(FrontMatterWith {
+    crate::canonical_stateless(FrontMatterWith {
         delimiter: delimiter.into(),
     })
 }

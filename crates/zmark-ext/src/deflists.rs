@@ -36,10 +36,10 @@ const KIND_DETAILS_LOOSE: &str = "description_details_loose";
 
 /// Builds the extension for the `Options` registry.
 pub fn deflists() -> std::sync::Arc<dyn Extension> {
-    std::sync::Arc::new(DescriptionLists)
+    crate::canonical_stateless(DescriptionLists)
 }
 
-struct DescriptionLists;
+pub(crate) struct DescriptionLists;
 
 /// The open state of one description item.
 struct ItemState {

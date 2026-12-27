@@ -27,16 +27,16 @@
  * @param {(line: string) => void} log Receives one line per check.
  * @param {{module?: "full" | "html" | "html-simd"}} [which] Which module `glue` is:
  *   the full one (the default) or one of the page-load HTML modules (`html`
- *   or `html-simd`), which run the checks their surface reaches and check
- *   that the rest is absent.
+ *   or `html-simd`).
  * @returns {{checks: number, failures: string[]}}
  */
 export function runContract(glue, files, log, { module = "full" } = {}) {
   const { Document, Options, render, renderHtml, renderHtmlWith, renderWith, version } = glue;
   const failures = [];
   let checks = 0;
-  // The page-load HTML modules (`pkg/html/` and `pkg/html-simd/`, decision 0075)
-  // have the HTML surface alone; the sections that need more run on the full module.
+  // The page-load HTML modules (`pkg/html/` and `pkg/html-simd/`, decisions
+  // 0075 and 0104) leave out the full module's packages, exporters, host
+  // extensions, legacy update, and persistent `IncrementalDoc` surface.
   const full = module === "full";
 
   function check(description, condition, why) {
@@ -62,6 +62,9 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
   const fullOnly = [
     glue.HostExtension,
     glue.UpdatedDocument,
+    glue.IncrementalDoc,
+    glue.IncrementalSnapshot,
+    glue.applyHtmlPatches,
     render,
     renderWith,
     Document.prototype.update,
@@ -1596,6 +1599,332 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       );
       doc.free();
     }
+  }
+
+  if (full) {
+    const { IncrementalDoc, applyHtmlPatches } = glue;
+    const encoder = new TextEncoder();
+    function applyReport(html, report) {
+      let out = html;
+      if (report.footerPatch !== null) {
+        const [s, e] = report.footerPatch.oldHtmlRange;
+        out = out.slice(0, s) + report.footerPatch.newHtml + out.slice(e);
+      }
+      for (let i = report.patches.length - 1; i >= 0; i -= 1) {
+        const sp = report.patches[i];
+        const [s, e] = sp.oldHtmlRange;
+        out = out.slice(0, s) + sp.newHtml + out.slice(e);
+      }
+      return out;
+    }
+
+    const opts = new Options();
+    opts.enableBuiltin("gfm");
+    opts.enableBuiltin("footnotes");
+    opts.enableBuiltin("heading_identifiers");
+
+    const initial =
+      "# Intro\n\nHi 😀 [link][r] and note[^1].\n\n[r]: https://example.com/1\n\n[^1]: Footnote one.\n";
+    const doc = IncrementalDoc.parseWith(initial, opts);
+    check("IncrementalDoc initial revision is 0", doc.revision() === 0);
+    let running = doc.html();
+    check("IncrementalDoc initial html matches renderHtmlWith", running === renderHtmlWith(initial, opts));
+
+    const snap0 = doc.snapshot();
+    check("IncrementalSnapshot revision is 0", snap0.revision() === 0);
+
+    // UTF-16 edit replacing astral emoji 😀 (2 UTF-16 code units at 12..14).
+    const rep1 = doc.applyEditUtf16(12, 14, "🚀!");
+    check(
+      "IncrementalDoc.applyEditUtf16 updates revision and returns splices",
+      rep1.baseRevision === 0 && rep1.newRevision === 1 && doc.revision() === 1 && rep1.patches.length >= 1,
+    );
+    const patched1 = applyHtmlPatches(running, rep1);
+    running = applyReport(running, rep1);
+    const after1 = initial.replace("😀", "🚀!");
+    check(
+      "IncrementalDoc UTF-16 splice reconstruction and applyHtmlPatches match full html and renderHtmlWith",
+      running === doc.html() && patched1 === running && running === renderHtmlWith(after1, opts),
+    );
+
+    // Surrogate-pair split at UTF-16 offset 13 must throw and atomically roll back.
+    let surrogateThrew = false;
+    try {
+      doc.applyEditUtf16(13, 14, "x");
+    } catch {
+      surrogateThrew = true;
+    }
+    check(
+      "IncrementalDoc.applyEditUtf16 rejects surrogate split with atomic rollback",
+      surrogateThrew && doc.revision() === 1 && doc.html() === running,
+    );
+
+    // Strict Number.isSafeInteger validation (0 <= x <= 2^53 - 1) rejects bad JS values cleanly.
+    const badNumbers = [
+      NaN,
+      Infinity,
+      -Infinity,
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      null,
+      undefined,
+      "0",
+      {},
+    ];
+    let allRejected = true;
+    for (const bad of badNumbers) {
+      let threw = false;
+      try {
+        doc.applyEditUtf16(bad, 1, "x");
+      } catch {
+        threw = true;
+      }
+      if (!threw) allRejected = false;
+      let threwEnd = false;
+      try {
+        doc.applyEdit(0, bad, "x");
+      } catch {
+        threwEnd = true;
+      }
+      if (!threwEnd) allRejected = false;
+      let threwRange = false;
+      try {
+        doc.renderBlockRange(0, bad);
+      } catch {
+        threwRange = true;
+      }
+      if (!threwRange) allRejected = false;
+    }
+    check(
+      "IncrementalDoc strictly rejects non-safe-integer JS numbers without silent truncation",
+      allRejected && doc.revision() === 1,
+    );
+
+    // UTF-8 byte edit updating footnote body triggers footerPatch.
+    const oldFn = "Footnote one.";
+    const fnByteStart = encoder.encode(after1.slice(0, after1.indexOf(oldFn))).length;
+    const rep2 = doc.applyEdit(fnByteStart, fnByteStart + encoder.encode(oldFn).length, "Footnote two.");
+    check("IncrementalDoc footnote edit emits footerPatch", rep2.footerPatch !== null);
+    const patched2 = applyHtmlPatches(running, rep2);
+    running = applyReport(running, rep2);
+    const after2 = after1.replace(oldFn, "Footnote two.");
+    check(
+      "IncrementalDoc footerPatch reconstruction and applyHtmlPatches match full html",
+      running === doc.html() && patched2 === running && running === renderHtmlWith(after2, opts),
+    );
+
+    // Non-ASCII + astral surrogate pair + HTML attribute regression:
+    // Repeat enough non-ASCII paragraphs to span beyond page 0 so the edited
+    // paragraph lives on a later page where `oldHtmlRange[0]` (UTF-16) is
+    // strictly less than `oldHtmlByteRange[0]` (UTF-8), proving JS `slice`
+    // cannot shift right into an earlier `<a href="x">`.
+    {
+      const nonAsciiPrefix = 'Café 🎉 <a href="x">hi</a>\n\n'.repeat(36);
+      const nonAsciiInit =
+        `${nonAsciiPrefix}Second paragraph[^1].\n\n[^1]: Note café 🎉.\n`;
+      const naDoc = IncrementalDoc.parseWith(nonAsciiInit, opts);
+      let naHtml = naDoc.html();
+      const target = "Second";
+      const tStart = nonAsciiInit.indexOf(target);
+      const naRep1 = naDoc.applyEditUtf16(
+        tStart,
+        tStart + target.length,
+        "[t](onmouseover=alert(1)//)",
+      );
+      const sp0 = naRep1.patches[0];
+      check(
+        "non-ASCII HtmlSplice reports distinct UTF-16 oldHtmlRange and UTF-8 oldHtmlByteRange",
+        Array.isArray(sp0.oldHtmlRange) &&
+          Array.isArray(sp0.oldHtmlByteRange) &&
+          sp0.oldHtmlRange[0] > 0 &&
+          sp0.oldHtmlByteRange[0] > sp0.oldHtmlRange[0] &&
+          sp0.oldHtmlByteRange[1] > sp0.oldHtmlRange[1],
+      );
+      const naSliced1 = applyReport(naHtml, naRep1);
+      const naPatched1 = applyHtmlPatches(naHtml, naRep1);
+      const naExpected1 = naDoc.html();
+      check(
+        "non-ASCII + attribute-context edit reconstructs exact HTML with zero offset shift",
+        naSliced1 === naExpected1 &&
+          naPatched1 === naExpected1 &&
+          naExpected1 ===
+            renderHtmlWith(
+              nonAsciiInit.replace(target, "[t](onmouseover=alert(1)//)"),
+              opts,
+            ),
+      );
+      naHtml = naExpected1;
+
+      const fnOld = "Note café 🎉.";
+      const naAfter1 = nonAsciiInit.replace(target, "[t](onmouseover=alert(1)//)");
+      const fnStart = naAfter1.indexOf(fnOld);
+      const naRep2 = naDoc.applyEditUtf16(fnStart, fnStart + fnOld.length, "Updated 🚀.");
+      const naSliced2 = applyReport(naHtml, naRep2);
+      const naPatched2 = applyHtmlPatches(naHtml, naRep2);
+      const naExpected2 = naDoc.html();
+      check(
+        "non-ASCII footerPatch reconstructs exact HTML via slice and applyHtmlPatches",
+        naRep2.footerPatch !== null &&
+          naRep2.footerPatch.oldHtmlByteRange[0] > naRep2.footerPatch.oldHtmlRange[0] &&
+          naSliced2 === naExpected2 &&
+          naPatched2 === naExpected2,
+      );
+      naDoc.free();
+
+      // Negative validation checks for applyHtmlPatches.
+      const invalidCases = [
+        ["out-of-bounds end", "abc", { patches: [{ oldHtmlRange: [0, 4], newHtml: "x" }], footerPatch: null }],
+        ["inverted range", "abc", { patches: [{ oldHtmlRange: [2, 1], newHtml: "x" }], footerPatch: null }],
+        ["negative start", "abc", { patches: [{ oldHtmlRange: [-1, 1], newHtml: "x" }], footerPatch: null }],
+        ["overlapping patches", "abcdef", { patches: [{ oldHtmlRange: [0, 4], newHtml: "x" }, { oldHtmlRange: [3, 5], newHtml: "y" }], footerPatch: null }],
+        ["unsorted patches", "abcdef", { patches: [{ oldHtmlRange: [4, 5], newHtml: "x" }, { oldHtmlRange: [0, 2], newHtml: "y" }], footerPatch: null }],
+        ["footerPatch before last body patch", "abcdef", { patches: [{ oldHtmlRange: [2, 5], newHtml: "x" }], footerPatch: { oldHtmlRange: [4, 6], newHtml: "f" } }],
+        ["surrogate-pair split at start", "a😀b", { patches: [{ oldHtmlRange: [2, 3], newHtml: "x" }], footerPatch: null }],
+        ["surrogate-pair split at end", "a😀b", { patches: [{ oldHtmlRange: [1, 2], newHtml: "x" }], footerPatch: null }],
+        ["non-string newHtml (number)", "abc", { patches: [{ oldHtmlRange: [0, 1], newHtml: 123 }], footerPatch: null }],
+        ["non-string newHtml (null)", "abc", { patches: [{ oldHtmlRange: [0, 1], newHtml: null }], footerPatch: null }],
+        ["non-string html", 123, { patches: [], footerPatch: null }],
+        ["non-object report", "abc", null],
+      ];
+      let allInvalidRejected = true;
+      for (const [, badHtml, badRep] of invalidCases) {
+        let threw = false;
+        try {
+          applyHtmlPatches(badHtml, badRep);
+        } catch {
+          threw = true;
+        }
+        if (!threw) allInvalidRejected = false;
+      }
+      check(
+        "applyHtmlPatches rejects out-of-bounds, overlapping, unsorted, surrogate-split, and non-string inputs",
+        allInvalidRejected,
+      );
+    }
+
+    // Lazy edit + renderBlockRange + problems.
+    const lazy = doc.applyEditUtf16Lazy(0, 7, "# Title [x][missing]");
+    check(
+      "IncrementalDoc.applyEditUtf16Lazy advances revision and reports dirtyBlockRanges",
+      lazy.baseRevision === 2 && lazy.newRevision === 3 && lazy.dirtyBlockRanges.length >= 1,
+    );
+    const vp = doc.renderBlockRange(0, 1);
+    check("IncrementalDoc.renderBlockRange renders updated heading", vp.includes("Title"));
+    const probs = doc.problems();
+    check(
+      "IncrementalDoc.problems reports missing reference",
+      probs.length === 1 && probs[0].message.includes("missing"),
+    );
+    for (const p of probs) p.free();
+
+    // Foreign snapshot rejected without mutating doc.
+    const other = new IncrementalDoc("other\n");
+    const foreign = other.snapshot();
+    let foreignThrew = false;
+    try {
+      doc.restore(foreign);
+    } catch {
+      foreignThrew = true;
+    }
+    check(
+      "IncrementalDoc.restore rejects foreign snapshot without mutating revision",
+      foreignThrew && doc.revision() === 3,
+    );
+
+    // Valid restore advances revision monotonically and restores rev-0 HTML.
+    doc.restore(snap0);
+    check(
+      "IncrementalDoc.restore advances revision monotonically and restores initial HTML",
+      doc.revision() === 4 && doc.html() === renderHtmlWith(initial, opts),
+    );
+
+    // Highlighter error draining and per-document isolation on shared Options.
+    const hlOpts = new Options();
+    hlOpts.setHighlighter((code, lang) => {
+      if (lang === "boom") throw new Error("wasm-hl-boom");
+      return lang === "js" ? `<em>${code}</em>` : null;
+    });
+    const hlBad = IncrementalDoc.parseWith("```boom\nx\n```\n", hlOpts);
+    const hlBefore = hlBad.problems();
+    check("IncrementalDoc lazy open does not run highlighter before html()", hlBefore.length === 0);
+    for (const p of hlBefore) p.free();
+    const hlBadHtml = hlBad.html();
+    const hlAfter = hlBad.problems();
+    check(
+      "IncrementalDoc drains throwing highlighter error into problems()",
+      hlBadHtml === '<pre><code class="language-boom">x\n</code></pre>\n' &&
+        hlAfter.length === 1 &&
+        hlAfter[0].message.includes("highlighter") &&
+        hlAfter[0].message.includes("wasm-hl-boom"),
+    );
+    for (const p of hlAfter) p.free();
+    // Sibling IncrementalDoc sharing hlOpts stays completely clean.
+    const hlClean = IncrementalDoc.parseWith("```js\ny\n```\n", hlOpts);
+    const hlCleanHtml = hlClean.html();
+    const hlCleanProbs = hlClean.problems();
+    check(
+      "IncrementalDoc isolates highlighter errors across sibling docs sharing Options",
+      hlCleanHtml === '<pre><code class="language-js"><em>y\n</em></code></pre>\n' &&
+        hlCleanProbs.length === 0,
+    );
+    for (const p of hlCleanProbs) p.free();
+    // Eager edit replacing the failing block clears the highlighter problem.
+    hlBad.applyEditUtf16(0, "```boom\nx\n```\n".length, "plain\n");
+    const hlCleared = hlBad.problems();
+    check("IncrementalDoc clears highlighter problem after edit removes failing block", hlCleared.length === 0);
+    for (const p of hlCleared) p.free();
+
+    // Rejected invalid-boundary byte & UTF-16 edits must not materialize HTML
+    // or invoke the highlighter, and snapshot -> restore -> html() must retain
+    // the highlighter failure.
+    const emojiSrc = "a😀\n\n```boom\nx\n```\n";
+    const expectedEmojiHtml = '<p>a😀</p>\n<pre><code class="language-boom">x\n</code></pre>\n';
+    for (const useUtf16 of [false, true]) {
+      let hlCalls = 0;
+      const countedOpts = new Options();
+      countedOpts.setHighlighter((_code, lang) => {
+        hlCalls += 1;
+        if (lang === "boom") throw new Error("wasm-hl-boom");
+        return null;
+      });
+      const rejDoc = IncrementalDoc.parseWith(emojiSrc, countedOpts);
+      let threw = false;
+      try {
+        if (useUtf16) rejDoc.applyEditUtf16(2, 3, "x");
+        else rejDoc.applyEdit(2, 3, "x");
+      } catch (_e) {
+        threw = true;
+      }
+      const callsAfterReject = hlCalls;
+      const snapRej = rejDoc.snapshot();
+      rejDoc.restore(snapRej);
+      const htmlRej = rejDoc.html();
+      const probsRej = rejDoc.problems();
+      check(
+        `IncrementalDoc rejected ${useUtf16 ? "UTF-16" : "byte"} edit + snapshot/restore preserves highlighter error`,
+        threw &&
+          callsAfterReject === 0 &&
+          hlCalls === 1 &&
+          htmlRej === expectedEmojiHtml &&
+          probsRej.length === 1 &&
+          probsRej[0].message.includes("wasm-hl-boom"),
+      );
+      for (const p of probsRej) p.free();
+      snapRej.free();
+      rejDoc.free();
+      countedOpts.free();
+    }
+
+    hlClean.free();
+    hlBad.free();
+    hlOpts.free();
+
+    foreign.free();
+    other.free();
+    snap0.free();
+    doc.free();
+    opts.free();
   }
   return { checks, failures };
 }

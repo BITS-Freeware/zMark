@@ -177,3 +177,16 @@ order, or attach a `CodeHighlighter` on single-core `Session::to_html` /
   `crates/zmark-parallel/tests/parity.rs`) pin all 32 masks, all 325
   permutations, duplicate/mutated/spoofed rejection, and stateful failing
   `CodeHighlighter` single-invocation and error-latching parity.
+
+## Amendment — Default-on in safe native crates and bindings (decision 0105)
+
+Because `native-gfm` is 100% `#![forbid(unsafe_code)]`, `native-gfm` is
+enabled in `default` features of `zmark-core`, `zmark-ext`, `zmark-ffi`
+(and its `c-abi` feature), `zmark-cli`, and `zmark-python`, while the
+workspace dependency entries for `zmark-core` and `zmark-ext` set
+`default-features = false` (matching `zmark-json`/`zmark-mdast` for
+MSRV 1.85.0 workspace inheritance) so the lean page-load
+`@bits-freeware/zmark/html` Wasm module remains untouched under decision
+0075's budget. `zmark-core/simd` (containing `unsafe` vector intrinsics)
+and `zmark-core/stage1` (whose 4-mask GFM scalar fallback without `simd`
+is slower than fused scan) remain opt-in.

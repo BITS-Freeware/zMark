@@ -27,10 +27,11 @@ crate-type = ["cdylib", "rlib"]
 # JS-level hook instead.
 default = ["highlight", "full"]
 highlight = ["zmark-ffi/highlight"]
-# Everything beyond Markdown to HTML: extension packages, incremental
-# updates, the JSON, mdast and CommonMark outputs, and the baseline-compat
-# native GFM one-call fast path (decisions 0075 and 0104). The page-load
-# module `pkg/html/` is built without it.
+# Everything beyond Markdown to HTML: extension packages, persistent B-tree
+# `IncrementalDoc` and legacy incremental updates, the JSON, mdast and
+# CommonMark outputs, and the baseline-compat native GFM one-call fast path
+# (decisions 0029, 0075, 0104, and 0105). The page-load module `pkg/html/`
+# is built without it.
 full = [
     "zmark-ffi/packages",
     "zmark-ffi/exporters",

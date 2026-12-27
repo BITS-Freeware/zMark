@@ -1157,6 +1157,126 @@ int main(void) {
         zmark_options_free(options);
     }
 
+    /* Persistent B-tree incremental document C ABI (`zmark_incremental_*`). */
+    {
+        char err[256] = {0};
+        zmark_options *opts = zmark_options_create();
+        CHECK(zmark_options_enable_builtin(opts, "gfm", 3, err, sizeof(err)) == ZMARK_OK,
+              "incremental opts gfm: %s", err);
+        CHECK(zmark_options_enable_builtin(opts, "footnotes", 9, err, sizeof(err)) == ZMARK_OK,
+              "incremental opts footnotes: %s", err);
+        CHECK(zmark_options_enable_builtin(opts, "heading_identifiers", 19, err, sizeof(err)) ==
+                  ZMARK_OK,
+              "incremental opts heading_identifiers: %s", err);
+
+        const char *init_src =
+            "# Hello\n\nBody \xF0\x9F\x98\x80 ref[^1].\n\n[^1]: Note one.\n";
+        zmark_incremental_doc *inc =
+            zmark_incremental_create(opts, init_src, strlen(init_src), err, sizeof(err));
+        CHECK(inc != NULL, "zmark_incremental_create succeeds: %s", err);
+
+        uint64_t rev = 99;
+        CHECK(zmark_incremental_revision(inc, &rev, err, sizeof(err)) == ZMARK_OK && rev == 0,
+              "initial incremental revision is 0");
+
+        zmark_string h0 = {NULL, 0};
+        CHECK(zmark_incremental_html(inc, &h0, err, sizeof(err)) == ZMARK_OK && h0.data != NULL,
+              "initial zmark_incremental_html succeeds: %s", err);
+
+        zmark_snapshot *snap0 = zmark_incremental_snapshot(inc, err, sizeof(err));
+        CHECK(snap0 != NULL, "zmark_incremental_snapshot succeeds: %s", err);
+        uint64_t snap_rev = 99;
+        CHECK(zmark_incremental_snapshot_revision(snap0, &snap_rev, err, sizeof(err)) == ZMARK_OK &&
+                  snap_rev == 0,
+              "snapshot revision is 0");
+
+        /* A report without its size is refused before the edit applies. */
+        zmark_eager_edit_report unsized_rep;
+        memset(&unsized_rep, 0, sizeof(unsized_rep));
+        CHECK(zmark_incremental_apply_edit(inc, 0, 0, "x", 1, &unsized_rep, err, sizeof(err)) ==
+                      ZMARK_ERR_INVALID &&
+                  strstr(err, "sizeof(zmark_eager_edit_report)") != NULL,
+              "an eager report with struct_size 0 is refused: %s", err);
+        zmark_lazy_invalidation unsized_lazy;
+        memset(&unsized_lazy, 0, sizeof(unsized_lazy));
+        CHECK(zmark_incremental_apply_edit_lazy(inc, 0, 0, "x", 1, &unsized_lazy, err,
+                                                sizeof(err)) == ZMARK_ERR_INVALID &&
+                  strstr(err, "sizeof(zmark_lazy_invalidation)") != NULL,
+              "a lazy report with struct_size 0 is refused: %s", err);
+        CHECK(zmark_incremental_revision(inc, &rev, err, sizeof(err)) == ZMARK_OK && rev == 0,
+              "a refused report leaves the revision unchanged");
+
+        /* UTF-16 edit replacing astral emoji (2 code units at offset 14..16). */
+        zmark_eager_edit_report rep;
+        memset(&rep, 0, sizeof(rep));
+        rep.struct_size = sizeof(rep);
+        const char *rocket = "\xF0\x9F\x9A\x80";
+        CHECK(zmark_incremental_apply_edit_utf16(
+                  inc, 14, 16, rocket, strlen(rocket), &rep, err, sizeof(err)) == ZMARK_OK &&
+                  rep.struct_size == sizeof(rep) && rep.base_revision == 0 &&
+                  rep.new_revision == 1 && rep.patches_len >= 1,
+              "zmark_incremental_apply_edit_utf16 succeeds: %s", err);
+
+        /* Surrogate-pair split at offset 15 is rejected with atomic rollback. */
+        zmark_eager_edit_report bad_rep;
+        memset(&bad_rep, 0, sizeof(bad_rep));
+        bad_rep.struct_size = sizeof(bad_rep);
+        CHECK(zmark_incremental_apply_edit_utf16(
+                  inc, 15, 16, "x", 1, &bad_rep, err, sizeof(err)) == ZMARK_ERR_INVALID,
+              "surrogate split rejected");
+        CHECK(zmark_incremental_revision(inc, &rev, err, sizeof(err)) == ZMARK_OK && rev == 1,
+              "revision unchanged after failed edit");
+
+        /* Lazy byte edit + render_block_range + problems. */
+        zmark_lazy_invalidation lazy;
+        memset(&lazy, 0, sizeof(lazy));
+        lazy.struct_size = sizeof(lazy);
+        CHECK(zmark_incremental_apply_edit_lazy(
+                  inc, 0, 7, "# Title [x][missing]", 20, &lazy, err, sizeof(err)) == ZMARK_OK &&
+                  lazy.struct_size == sizeof(lazy) && lazy.base_revision == 1 &&
+                  lazy.new_revision == 2,
+              "zmark_incremental_apply_edit_lazy succeeds: %s", err);
+
+        zmark_string vp = {NULL, 0};
+        CHECK(zmark_incremental_render_block_range(inc, 0, 1, &vp, err, sizeof(err)) == ZMARK_OK &&
+                  vp.data != NULL && strstr(vp.data, "Title") != NULL,
+              "zmark_incremental_render_block_range renders first block: %s", err);
+        zmark_string_free(vp);
+
+        zmark_problem_list probs = {NULL, 0};
+        CHECK(zmark_incremental_problems(inc, &probs, err, sizeof(err)) == ZMARK_OK &&
+                  probs.len == 1,
+              "zmark_incremental_problems reports missing ref: %s", err);
+
+        /* Foreign snapshot rejected without mutating doc. */
+        zmark_incremental_doc *other =
+            zmark_incremental_create(opts, "other\n", 6, err, sizeof(err));
+        zmark_snapshot *other_snap =
+            zmark_incremental_snapshot(other, err, sizeof(err));
+        CHECK(zmark_incremental_restore(inc, other_snap, err, sizeof(err)) == ZMARK_ERR_INVALID,
+              "foreign snapshot rejected");
+
+        /* Restore snap0 advances revision monotonically (2 -> 3) and restores original HTML. */
+        CHECK(zmark_incremental_restore(inc, snap0, err, sizeof(err)) == ZMARK_OK,
+              "zmark_incremental_restore succeeds: %s", err);
+        CHECK(zmark_incremental_revision(inc, &rev, err, sizeof(err)) == ZMARK_OK && rev == 3,
+              "restore advances revision monotonically");
+        zmark_string h_restored = {NULL, 0};
+        CHECK(zmark_incremental_html(inc, &h_restored, err, sizeof(err)) == ZMARK_OK &&
+                  h_restored.len == h0.len && memcmp(h_restored.data, h0.data, h0.len) == 0,
+              "restored HTML matches initial HTML byte for byte");
+
+        zmark_string_free(h_restored);
+        zmark_string_free(h0);
+        zmark_incremental_snapshot_free(other_snap);
+        zmark_incremental_snapshot_free(snap0);
+        zmark_incremental_snapshot_free(NULL);
+        zmark_incremental_free(other);
+        zmark_incremental_free(inc);
+        zmark_incremental_free(NULL);
+        zmark_options_free(opts);
+    }
+
     /* Null frees are no-ops. */
     zmark_document_free(NULL);
     zmark_options_free(NULL);

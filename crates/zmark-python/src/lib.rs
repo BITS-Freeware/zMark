@@ -24,6 +24,8 @@ use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyList, PyString};
 use std::sync::Arc;
+
+mod incremental;
 use zmark_ffi::safe::{
     self, AttrValue, BeginRenderHook, BracketClaim, BracketHook, CloseHook, ContinueConsume,
     ContinueDecision, ContinueHook, CoreNode, Extension, FillSlotHook, Format, HostError,
@@ -1365,6 +1367,11 @@ fn _zmark(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Document>()?;
     module.add_class::<Problem>()?;
     module.add_class::<HostExtension>()?;
+    module.add_class::<incremental::IncrementalDoc>()?;
+    module.add_class::<incremental::IncrementalSnapshot>()?;
+    module.add_class::<incremental::EagerEditReport>()?;
+    module.add_class::<incremental::HtmlSplice>()?;
+    module.add_class::<incremental::LazyInvalidation>()?;
     module.add("ZMarkError", module.py().get_type::<ZMarkError>())?;
     Ok(())
 }

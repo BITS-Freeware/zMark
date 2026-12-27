@@ -605,6 +605,388 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
     }
 }
 
+/// Reusable scratch storage for the two-phase incremental fragment seam,
+/// eliminating per-edit `Scratch::default()` allocations. Not part of the
+/// stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[derive(Default)]
+pub struct FragmentScratch {
+    parser: Scratch,
+    render: crate::basic_html::Scratch,
+}
+
+#[cfg(feature = "incremental-seam")]
+impl FragmentScratch {
+    /// Creates an empty reusable scratch pool.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Reclaims an `Arena`'s backing buffers for subsequent parses.
+    pub fn keep_arena(&mut self, arena: Arena<'_>) {
+        self.parser.arena = arena.into_storage();
+        self.parser.arena.trim_ext_pool(256);
+    }
+
+    /// Reclaims a `Vec<SpannedDef<'_>>`'s backing buffer for subsequent parses.
+    pub fn keep_defs(&mut self, defs: Vec<SpannedDef<'_>>) {
+        self.parser.defs = crate::session::reuse(defs);
+    }
+
+    /// Takes an empty `Arena` backed by this scratch's cached buffers.
+    #[must_use]
+    pub fn take_arena<'a>(&mut self) -> Arena<'a> {
+        Arena::from_storage(std::mem::take(&mut self.parser.arena))
+    }
+
+    /// Releases oversized buffers left behind by cold open or bulk rebuilds
+    /// so steady-state and post-deletion memory stays bounded.
+    pub fn trim_to_normal(&mut self) {
+        self.parser = Scratch::default();
+        self.render = crate::basic_html::Scratch::default();
+    }
+}
+
+/// Output of Phase-1 block parsing for a fragment or document. No Phase-2
+/// inline work has run yet. Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub struct FragmentBlocks<'a> {
+    /// The Phase-1 block tree (leaf blocks still hold raw `Node::Text`).
+    pub arena: Arena<'a>,
+    /// The `Node::Document` root in `arena`.
+    pub root: NodeId,
+    /// Link reference definitions scanned during Phase 1, in document order.
+    pub defs: Vec<SpannedDef<'a>>,
+    /// Parser-gathered untrimmed raw definition labels parallel to `defs`.
+    pub raw_def_labels: Vec<Cow<'a, str>>,
+    /// Block-level problems tagged with their emitting top-level block index.
+    pub block_problems: Vec<(usize, crate::problems::Problem)>,
+    /// Whether any block remained open on the parser stack at EOF before
+    /// forced EOF closure (proves unclosed fences, HTML blocks 1–5, lists,
+    /// indented code, or open extension blocks).
+    pub last_block_unclosed: bool,
+    /// `span.end` of the last top-level block (0 when `root` has no children).
+    pub last_block_span_end: usize,
+    /// Whether `definition_tail` was active at EOF before closure.
+    pub has_open_definition_tail: bool,
+    /// The exact slice parsed (truncated to the sync boundary when stopped
+    /// early by [`parse_fragment_blocks_until_sync`]).
+    pub source: &'a str,
+    text_maps: TextMaps,
+    reference_code_span_memo: bool,
+}
+
+#[cfg(feature = "incremental-seam")]
+impl<'a> FragmentBlocks<'a> {
+    /// Returns this Phase-1 parse's backing storage back into `scratch`
+    /// when discarding a speculative probe.
+    pub fn recycle_into(mut self, scratch: &mut FragmentScratch) {
+        scratch.parser.arena = self.arena.into_storage();
+        scratch.parser.defs = crate::session::reuse(self.defs);
+        self.text_maps.reset();
+        scratch.parser.text_maps = self.text_maps;
+    }
+
+    /// Pops the trailing lookahead top-level block after forward convergence
+    /// proves it started cleanly at `pre_lookahead_len`, leaving `self` as
+    /// the exact Phase-1 result of `&self.source[..pre_lookahead_len]`.
+    pub fn pop_lookahead_block(&mut self, pre_lookahead_len: usize) {
+        let count = self.arena.children(self.root).len();
+        if count > 0 {
+            let lookahead_idx = count - 1;
+            self.arena.pop_child(self.root);
+            self.block_problems.retain(|(idx, _)| *idx != lookahead_idx);
+        }
+        self.source = &self.source[..pre_lookahead_len];
+        self.arena
+            .set_span(self.root, Span::new(0, pre_lookahead_len));
+        self.last_block_unclosed = false;
+        self.has_open_definition_tail = false;
+        self.last_block_span_end = self
+            .arena
+            .children(self.root)
+            .last()
+            .map_or(0, |&id| self.arena.span(id).end);
+    }
+
+    /// Releases `text_maps` back to `scratch` after all range-based inline
+    /// passes have completed.
+    pub fn finish_text_maps(&mut self, scratch: &mut FragmentScratch) {
+        self.text_maps.reset();
+        scratch.parser.text_maps = std::mem::take(&mut self.text_maps);
+    }
+}
+
+/// Output of Phase-2 inline parsing on a [`FragmentBlocks`]. Not part of the
+/// stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub struct FragmentInlinesResult<'a> {
+    /// Finalized arena with inline nodes attached.
+    pub arena: Arena<'a>,
+    /// Document root node.
+    pub root: NodeId,
+    /// Block and inline problems tagged with their emitting top-level block index.
+    pub problems: Vec<(usize, crate::problems::Problem)>,
+    /// Total reference-expansion bytes consumed by this fragment.
+    pub ref_expansion_bytes: usize,
+    /// Whether any reference link in this fragment was denied by the budget.
+    pub ref_capped: bool,
+}
+
+/// Explicit CommonMark blank-line check (`\n`, `\r\n`, or lone `\r` preceded
+/// only by spaces and tabs since the previous line ending or start).
+#[cfg(feature = "incremental-seam")]
+fn ends_with_blank_line_bytes(bytes: &[u8]) -> bool {
+    let mut end = if bytes.ends_with(b"\r\n") {
+        bytes.len() - 2
+    } else if matches!(bytes.last(), Some(b'\n' | b'\r')) {
+        bytes.len() - 1
+    } else {
+        return false;
+    };
+    while end > 0 && matches!(bytes[end - 1], b' ' | b'\t') {
+        end -= 1;
+    }
+    end == 0 || matches!(bytes[end - 1], b'\n' | b'\r')
+}
+
+/// Phase-1 block parse for the incremental seam: runs only block structure
+/// parsing (zero Phase-2 inline work), reusing `scratch`.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn parse_fragment_blocks<'a>(
+    src: &'a str,
+    options: &crate::extension::Options,
+    claim_prologue: bool,
+    scratch: &mut FragmentScratch,
+) -> FragmentBlocks<'a> {
+    parse_fragment_blocks_until_sync(src, &[], false, options, claim_prologue, scratch).0
+}
+
+/// Phase-1 streaming block parse that stops early at the first boundary in
+/// `sync_boundaries` (`(byte_offset, page_idx)`) where the parser reaches a
+/// proven neutral state.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn parse_fragment_blocks_until_sync<'a>(
+    src: &'a str,
+    sync_boundaries: &[(usize, usize)],
+    reaches_back: bool,
+    options: &crate::extension::Options,
+    claim_prologue: bool,
+    scratch: &mut FragmentScratch,
+) -> (FragmentBlocks<'a>, Option<usize>) {
+    #[allow(clippy::absurd_extreme_comparisons)]
+    let fits = src.len() <= MAX_INPUT_BYTES;
+    assert!(
+        fits,
+        "a {}-byte source is longer than the {MAX_INPUT_BYTES} bytes a parse accepts",
+        src.len()
+    );
+    let mut parser = Parser::new(src, &mut scratch.parser).extensions(options);
+    parser.claim_prologue = claim_prologue;
+    parser.skip_local_link_defs = true;
+    parser.max_nesting = options.nesting_limit();
+    parser.reference_code_span_memo = options.uses_reference_code_span_memo();
+    parser.run_blocks_only(&mut scratch.parser, sync_boundaries, reaches_back)
+}
+
+/// Runs Phase-2 inline parsing on `block_range` of `phase1`'s top-level
+/// children against `global_link_defs` with an exact pre-allocation
+/// `exact_budget` and an optional candidate reference-label observer.
+///
+/// Returns `(problems_tagged_by_block_idx, ref_expansion_bytes, ref_capped)`.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub use crate::inline::RefLabelBuf;
+
+/// Normalizes `label` into `out` (reusing `out`'s buffer without allocating).
+/// Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub fn normalize_label_into_buf(label: &str, out: &mut String) {
+    normalize_label_into(label, out);
+}
+
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[allow(clippy::too_many_arguments)]
+pub fn parse_fragment_inlines_range<'a>(
+    phase1: &mut FragmentBlocks<'a>,
+    block_range: std::ops::Range<usize>,
+    global_link_defs: &dyn crate::inline::FragmentLinkDefs,
+    exact_budget: usize,
+    mut ref_observer: Option<&mut RefLabelBuf>,
+    options: &crate::extension::Options,
+    scratch: &mut FragmentScratch,
+) -> (Vec<(usize, crate::problems::Problem)>, usize, bool) {
+    let extensions = (!options.is_empty()).then(|| options.extensions());
+    let prepared = options.prepared();
+    let dispatch = &prepared.dispatch;
+    let session = &mut scratch.parser.inline;
+    session.begin_parse_with_exact_budget(exact_budget);
+    session.reference_memo = phase1.reference_code_span_memo;
+
+    let text = &mut scratch.parser.join;
+    let stack = &mut scratch.parser.leaves;
+    let mut tagged_problems: Vec<(usize, crate::problems::Problem)> = Vec::new();
+    let mut local_problems: Vec<crate::problems::Problem> = Vec::new();
+
+    for block_idx in block_range {
+        let top_id = phase1.arena.children(phase1.root)[block_idx];
+        stack.clear();
+        stack.push(top_id);
+        while let Some(id) = stack.pop() {
+            let is_leaf = match phase1.arena.kind(id) {
+                Node::Paragraph | Node::Heading(_) => true,
+                Node::Extension(ext) => prepared.is_inline_kind(&ext.kind),
+                _ => false,
+            };
+            if is_leaf {
+                let kids = phase1.arena.children(id);
+                let lone = match kids {
+                    [only] if matches!(phase1.arena.kind(*only), Node::Text(_)) => Some(*only),
+                    _ => None,
+                };
+                let block_span = phase1.arena.span(id);
+                let text_maps = &phase1.text_maps;
+                let arena = &phase1.arena;
+                let map_of = |text_id: NodeId| match text_maps.of(text_id) {
+                    Some(map) => SpanMap::Anchors(map),
+                    None => SpanMap::Linear(arena.span(text_id).start),
+                };
+                let mut parts: Vec<(usize, SpanMap<'_>)> = Vec::new();
+                let span_map = match lone {
+                    Some(only) => map_of(only),
+                    None => {
+                        text.clear();
+                        for child in kids {
+                            if let Node::Text(part) = arena.kind(*child) {
+                                parts.push((text.len(), map_of(*child)));
+                                text.push_str(part);
+                            }
+                        }
+                        SpanMap::Parts(&parts)
+                    }
+                };
+                if let Some(only) = lone {
+                    let mut holds_mark = false;
+                    let plain = match phase1.arena.kind(only) {
+                        Node::Text(t) => crate::inline::plain_run(t, dispatch, &mut holds_mark),
+                        _ => None,
+                    };
+                    if let Some(len) = plain {
+                        let span = span_map.map_span(0, len);
+                        let source = phase1.source;
+                        if let Node::Text(t) = phase1.arena.kind_mut(only) {
+                            match t {
+                                Cow::Borrowed(s) => *s = &s[..len],
+                                Cow::Owned(owned) => {
+                                    owned.truncate(len);
+                                    if let Some(bytes) = source
+                                        .get(span.start..span.end)
+                                        .filter(|bytes| *bytes == owned.as_str())
+                                    {
+                                        *t = Cow::Borrowed(bytes);
+                                    }
+                                }
+                            }
+                        }
+                        phase1.arena.set_span(only, span);
+                        continue;
+                    }
+                }
+                let mut part: Cow<'_, str> = Cow::Borrowed("");
+                if let Some(only) = lone {
+                    if let Node::Text(only_text) = phase1.arena.kind_mut(only) {
+                        part = std::mem::take(only_text);
+                    }
+                }
+                let input: &str = if lone.is_some() { &part } else { text };
+                phase1.arena.clear_children(id);
+                local_problems.clear();
+                let _ = crate::inline::parse_inlines_external(
+                    session,
+                    input,
+                    phase1.source,
+                    global_link_defs,
+                    ref_observer.as_deref_mut(),
+                    &mut phase1.arena,
+                    id,
+                    block_span,
+                    &mut local_problems,
+                    extensions,
+                    dispatch,
+                    span_map,
+                    lone,
+                );
+                for problem in local_problems.drain(..) {
+                    tagged_problems.push((block_idx, problem));
+                }
+            } else {
+                stack.extend(phase1.arena.children(id).iter().rev().copied());
+            }
+        }
+    }
+    let spent = session.reference_spent();
+    let capped = session.reference_was_capped();
+    (tagged_problems, spent, capped)
+}
+
+/// Runs Phase-2 inline parsing on all top-level blocks of `phase1` against
+/// `global_link_defs` and returns `text_maps` back to `scratch`.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn parse_fragment_inlines<'a>(
+    mut phase1: FragmentBlocks<'a>,
+    global_link_defs: &dyn crate::inline::FragmentLinkDefs,
+    exact_budget: usize,
+    ref_observer: Option<&mut RefLabelBuf>,
+    options: &crate::extension::Options,
+    scratch: &mut FragmentScratch,
+) -> FragmentInlinesResult<'a> {
+    let block_count = phase1.arena.children(phase1.root).len();
+    let (inline_problems, ref_expansion_bytes, ref_capped) = parse_fragment_inlines_range(
+        &mut phase1,
+        0..block_count,
+        global_link_defs,
+        exact_budget,
+        ref_observer,
+        options,
+        scratch,
+    );
+    phase1.finish_text_maps(scratch);
+    let mut problems = phase1.block_problems;
+    problems.extend(inline_problems);
+    FragmentInlinesResult {
+        arena: phase1.arena,
+        root: phase1.root,
+        problems,
+        ref_expansion_bytes,
+        ref_capped,
+    }
+}
+
+/// Renders `document` into `out` (which must be empty) reusing `scratch`'s
+/// internal render stack. Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub fn render_document_reusing(
+    document: &Document<'_>,
+    options: &crate::extension::Options,
+    scratch: &mut FragmentScratch,
+    out: &mut String,
+) {
+    crate::basic_html::render_reusing(document, options, &mut scratch.render, out);
+}
+
 /// Splits a front matter prologue off the very beginning of `src`,
 /// returning the byte offset one past its last byte. Mirrors the
 /// reference algorithm exactly: one leading byte order mark may
@@ -616,7 +998,20 @@ pub fn parse_fragment<'a>(src: &'a str, options: &crate::extension::Options) -> 
 /// line-feed closer; the closer's own line ending and one following
 /// blank line belong to the prologue. An empty body does not close
 /// (the closer search needs a preceding line ending inside the body).
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
+    split_off_front_matter_inner(src, delimiter)
+}
+
+#[cfg(not(feature = "incremental-seam"))]
 fn split_off_front_matter(src: &str, delimiter: &str) -> Option<usize> {
+    split_off_front_matter_inner(src, delimiter)
+}
+
+#[inline(always)]
+fn split_off_front_matter_inner(src: &str, delimiter: &str) -> Option<usize> {
     let mut at = 0usize;
     if src.starts_with('\u{feff}') {
         at = '\u{feff}'.len_utf8();
@@ -866,6 +1261,10 @@ struct Parser<'a, 'ext> {
     /// The registered extensions' declarations (decision 0084), empty
     /// without extensions: the table of block start bytes and the
     /// inline phase's trigger tables among them.
+    /// True when the incremental Phase-1 seam discards `self.link_defs`
+    /// (building a global `LinkDefIndex` from `self.defs` instead).
+    #[cfg(feature = "incremental-seam")]
+    skip_local_link_defs: bool,
     prepared: &'ext crate::prepared::Prepared,
 }
 
@@ -1184,6 +1583,9 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
         kind: crate::extension::Name,
         state: Box<dyn std::any::Any + Send>,
     ) -> NodeId {
+        #[cfg(feature = "incremental-seam")]
+        let id = self.open_extension_keep_rest_with_attrs(kind, Vec::new(), state);
+        #[cfg(not(feature = "incremental-seam"))]
         let id = self.open_extension_keep_rest(kind, state);
         self.parser.line_consumed = true;
         self.cursor.bump_all();
@@ -1197,6 +1599,7 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
     /// first line stays. The hook calls
     /// [`seek_content`](Self::seek_content) to move the cursor past
     /// its marker first.
+    #[cfg(not(feature = "incremental-seam"))]
     pub(crate) fn open_extension_keep_rest(
         &mut self,
         kind: crate::extension::Name,
@@ -1211,6 +1614,41 @@ impl<'p, 'a, 'l, 'ext> StartInner<'p, 'a, 'l, 'ext> {
             .parser
             .arena
             .alloc_extension(kind, Vec::new(), Span::empty(start));
+        self.parser.arena.push_child(parent, id);
+        self.parser.extension_frames.push(self.parser.open.len());
+        self.parser.push_frame(
+            id,
+            OpenKind::Extension {
+                index: self.extension,
+                state: Some(state),
+            },
+            start,
+            self.line_stop,
+        );
+        self.fired = true;
+        self.fired_node = Some(id);
+        id
+    }
+
+    /// Opens an extension block like
+    /// [`open_extension`](Self::open_extension), attaching `attrs` at open
+    /// time and leaving the line's remaining bytes at the cursor.
+    #[cfg(feature = "incremental-seam")]
+    pub(crate) fn open_extension_keep_rest_with_attrs(
+        &mut self,
+        kind: crate::extension::Name,
+        attrs: Vec<(crate::extension::Name, crate::extension::AttrValue)>,
+        state: Box<dyn std::any::Any + Send>,
+    ) -> NodeId {
+        self.parser.close_until_can_contain();
+        // The block starts at its own first byte, not at the prefixes of
+        // the containers it is in.
+        let start = self.line_start_offset();
+        let parent = self.parser.open.last().unwrap().id;
+        let id = self
+            .parser
+            .arena
+            .alloc_extension(kind, attrs, Span::empty(start));
         self.parser.arena.push_child(parent, id);
         self.parser.extension_frames.push(self.parser.open.len());
         self.parser.push_frame(
@@ -1315,6 +1753,8 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             extension_opens: 0,
             unmarked: 0,
             claim_prologue: true,
+            #[cfg(feature = "incremental-seam")]
+            skip_local_link_defs: false,
             prepared: &crate::prepared::PLAIN,
         }
     }
@@ -1519,6 +1959,195 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             self.defs,
             self.raw_def_labels,
         )
+    }
+
+    /// Runs ONLY Phase-1 block parsing (no Phase-2 inline work, no
+    /// `post_process`), optionally stopping early at the first sync
+    /// boundary in `sync_boundaries` where the parser reaches a proven
+    /// neutral state.
+    #[cfg(feature = "incremental-seam")]
+    fn run_blocks_only(
+        mut self,
+        scratch: &mut Scratch,
+        sync_boundaries: &[(usize, usize)],
+        reaches_back: bool,
+    ) -> (FragmentBlocks<'a>, Option<usize>) {
+        let bytes = self.src.as_bytes();
+        let mut line_start = self.claim_front_matter();
+        if line_start == 0 && self.claim_prologue && self.src.starts_with('\u{feff}') {
+            line_start = '\u{feff}'.len_utf8();
+        }
+        let mut next_sync = 0usize;
+        let mut synced: Option<(usize, usize)> = None;
+        while line_start < bytes.len() {
+            while next_sync < sync_boundaries.len() && sync_boundaries[next_sync].0 < line_start {
+                next_sync += 1;
+            }
+            if next_sync < sync_boundaries.len() && sync_boundaries[next_sync].0 == line_start {
+                if self.is_neutral_sync_state(bytes, line_start, reaches_back) {
+                    synced = Some(sync_boundaries[next_sync]);
+                    break;
+                }
+                next_sync += 1;
+            }
+            let mut has_nul = false;
+            let mut line_end = crate::scan::find_line_end(bytes, line_start);
+            while bytes.get(line_end) == Some(&0) {
+                has_nul = true;
+                line_end = crate::scan::find_any(bytes, line_end + 1, *b"\n\r");
+            }
+            let has_newline = line_end < bytes.len();
+            let mut next_start = line_end;
+            if has_newline {
+                next_start += 1;
+                if bytes[line_end] == b'\r' && bytes.get(next_start) == Some(&b'\n') {
+                    next_start += 1;
+                }
+            }
+            let line = &bytes[line_start..line_end];
+            self.line_number += 1;
+            let line_stop = line_start + line.len();
+            let replaced;
+            let line: &[u8] = if has_nul {
+                self.nul_walk.set((0, 0));
+                let mut out = Vec::with_capacity(line.len() + 16);
+                let mut run_start = 0usize;
+                for (i, &b) in line.iter().enumerate() {
+                    if b == 0 {
+                        out.extend_from_slice(&line[run_start..i]);
+                        out.extend_from_slice(&[0xEF, 0xBF, 0xBD]);
+                        run_start = i + 1;
+                    }
+                }
+                out.extend_from_slice(&line[run_start..]);
+                replaced = out;
+                &replaced
+            } else {
+                line
+            };
+            self.line_is_src = !has_nul;
+            self.process_line(line, line_start, line_stop, next_start);
+            line_start = next_start;
+        }
+        // Also check a sync boundary sitting directly at `bytes.len()` so
+        // progressive streaming fallback can synchronize at the end of a chunk
+        // without copying subsequent leaves.
+        if synced.is_none() {
+            while next_sync < sync_boundaries.len() && sync_boundaries[next_sync].0 < line_start {
+                next_sync += 1;
+            }
+            if next_sync < sync_boundaries.len()
+                && sync_boundaries[next_sync].0 == line_start
+                && self.is_neutral_sync_state(bytes, line_start, reaches_back)
+            {
+                synced = Some(sync_boundaries[next_sync]);
+            }
+        }
+        let last_block_unclosed = self.open.len() > 1;
+        let has_open_definition_tail = self.definition_tail.is_some();
+        while self.open.len() > 1 {
+            self.close_last(None);
+        }
+        let root = self.open[0].id;
+        let effective_len = synced.map_or(self.src.len(), |(off, _)| off);
+        if synced.is_some() {
+            self.arena.set_span(root, Span::new(0, effective_len));
+        }
+        let last_block_span_end = self
+            .arena
+            .children(root)
+            .last()
+            .map_or(0, |&id| self.arena.span(id).end);
+        let block_problems: Vec<(usize, crate::problems::Problem)> = self
+            .problems
+            .drain(..)
+            .map(|problem| {
+                let kids = self.arena.children(root);
+                let idx = if kids.is_empty() {
+                    0
+                } else {
+                    kids.iter()
+                        .position(|&id| {
+                            let sp = self.arena.span(id);
+                            problem.span.start >= sp.start && problem.span.end <= sp.end
+                        })
+                        .or_else(|| {
+                            kids.iter()
+                                .rposition(|&id| self.arena.span(id).start <= problem.span.start)
+                        })
+                        .unwrap_or(0)
+                };
+                (idx, problem)
+            })
+            .collect();
+        self.open.clear();
+        scratch.open = crate::session::reuse(self.open);
+        self.last_line_blank.clear();
+        scratch.last_line_blank = self.last_line_blank;
+        self.loose_items.clear();
+        scratch.loose_items = self.loose_items;
+        self.extension_frames.clear();
+        scratch.extension_frames = self.extension_frames;
+        scratch.problems = self.problems;
+        #[cfg(all(
+            feature = "native-gfm",
+            not(all(feature = "no-fused", feature = "stage1", target_family = "wasm"))
+        ))]
+        {
+            scratch.tables = self.tables;
+        }
+        #[cfg(feature = "raw-def-labels")]
+        let raw_def_labels = self.raw_def_labels;
+        #[cfg(not(feature = "raw-def-labels"))]
+        let raw_def_labels = Vec::new();
+        (
+            FragmentBlocks {
+                arena: self.arena,
+                root,
+                defs: self.defs,
+                raw_def_labels,
+                block_problems,
+                last_block_unclosed,
+                last_block_span_end,
+                has_open_definition_tail,
+                source: &self.src[..effective_len],
+                text_maps: self.text_maps,
+                reference_code_span_memo: self.reference_code_span_memo,
+            },
+            synced.map(|(_, page_idx)| page_idx),
+        )
+    }
+
+    #[cfg(feature = "incremental-seam")]
+    fn is_neutral_sync_state(&self, bytes: &[u8], boundary: usize, reaches_back: bool) -> bool {
+        if self.open.len() != 1 || self.definition_tail.is_some() {
+            return false;
+        }
+        if !ends_with_blank_line_bytes(&bytes[..boundary]) {
+            return false;
+        }
+        if let Some(last_def) = self.defs.last() {
+            if last_def.span.end > boundary {
+                return false;
+            }
+        }
+        let root = self.open[0].id;
+        if let Some(&last_id) = self.arena.children(root).last() {
+            if self.arena.span(last_id).end >= boundary {
+                return false;
+            }
+            let kind = self.arena.kind(last_id);
+            let tail_continues = match kind {
+                Node::List(_) => true,
+                Node::CodeBlock(data) => !data.fenced,
+                Node::Extension(ext) => ext.kind != "front_matter" && ext.kind != "table",
+                _ => false,
+            };
+            if tail_continues || (reaches_back && matches!(kind, Node::Paragraph)) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Processes one line against the open block stack. `next_line_start`
@@ -4248,9 +4877,15 @@ impl<'a, 'ext> Parser<'a, 'ext> {
                 };
                 self.raw_def_labels.push(raw_label);
             }
-            let key = normalize_label(&def.label);
-            if let std::collections::hash_map::Entry::Vacant(e) = self.link_defs.entry(key) {
-                e.insert(def);
+            #[cfg(feature = "incremental-seam")]
+            let populate_local = !self.skip_local_link_defs;
+            #[cfg(not(feature = "incremental-seam"))]
+            let populate_local = true;
+            if populate_local {
+                let key = normalize_label(&def.label);
+                if let std::collections::hash_map::Entry::Vacant(e) = self.link_defs.entry(key) {
+                    e.insert(def);
+                }
             }
             consumed += skip + consumed_len;
         }

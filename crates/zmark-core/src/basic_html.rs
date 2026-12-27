@@ -2292,7 +2292,14 @@ pub fn escape_html_into(out: &mut String, text: &str) {
         zmark_simd::escape_html_into(text, out);
         return;
     }
+    escape_html_into_scalar(out, text);
+}
 
+/// [`escape_html_into`] without vector instructions: what a build
+/// without the `simd` feature runs, and what a `simd` build runs on a
+/// target with no vectors.
+#[inline(always)]
+fn escape_html_into_scalar(out: &mut String, text: &str) {
     // Byte-level scan with bulk runs between escapes: the escapable bytes
     // are all ASCII, so a non-ASCII byte can never start an escape and
     // runs may be copied verbatim, including multi-byte characters.
@@ -2404,7 +2411,9 @@ impl Scratch {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_html, escape_html_into, write_normalized_code_html};
+    use super::{
+        escape_html, escape_html_into, escape_html_into_scalar, write_normalized_code_html,
+    };
 
     fn escape_html_naive(text: &str) -> String {
         let mut out = String::with_capacity(text.len());
@@ -2436,6 +2445,9 @@ mod tests {
             let mut got = String::new();
             escape_html_into(&mut got, p);
             assert_eq!(got, escape_html_naive(p), "pattern {p:?}");
+            got.clear();
+            escape_html_into_scalar(&mut got, p);
+            assert_eq!(got, escape_html_naive(p), "scalar, pattern {p:?}");
         }
         // Sweep across 16, 64, and 1024-byte SIMD tile boundaries with dense specials.
         let unit = "<p id=\"x\">&amp;</p>\n";
@@ -2447,6 +2459,15 @@ mod tests {
                 buf.clear();
                 escape_html_into(&mut buf, &sample);
                 assert_eq!(buf, escape_html_naive(&sample), "reps={reps} pad={pad}");
+                // The scalar path, which a `simd` build skips where the
+                // target has vectors.
+                buf.clear();
+                escape_html_into_scalar(&mut buf, &sample);
+                assert_eq!(
+                    buf,
+                    escape_html_naive(&sample),
+                    "scalar, reps={reps} pad={pad}"
+                );
             }
         }
     }

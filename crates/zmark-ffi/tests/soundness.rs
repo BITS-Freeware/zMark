@@ -1068,3 +1068,784 @@ fn trigger_window_handles_multibyte_utf8_transitions() {
         records.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// Strictly additive `zmark_incremental_*` C ABI Miri soundness suite:
+// covers create, eager/lazy byte & UTF-16 edits, borrowed splice iteration &
+// invalidation, EditError atomic rollback, foreign snapshot rejection,
+// snapshot/restore monotonic revisions, null/error handling, and free.
+// ---------------------------------------------------------------------------
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn incremental_c_abi_eager_lazy_utf16_snapshot_restore_and_rollback() {
+    let mut err = ErrBuf::new();
+    let opts = zmark_ffi::zmark_options_create();
+    for ext in ["gfm", "footnotes", "heading_identifiers"] {
+        assert_eq!(
+            unsafe {
+                zmark_ffi::zmark_options_enable_builtin(
+                    opts,
+                    ext.as_ptr().cast(),
+                    ext.len(),
+                    err.ptr(),
+                    ERR_CAP,
+                )
+            },
+            Status::ZMARK_OK,
+            "{}",
+            err.message()
+        );
+    }
+
+    let initial = "# Title\n\nHi 😀 [link][r] and note[^1].\n\n[r]: https://example.com/1\n\n[^1]: Footnote one.\n";
+    let doc = unsafe {
+        zmark_ffi::zmark_incremental_create(
+            opts,
+            initial.as_ptr().cast(),
+            initial.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert!(!doc.is_null(), "{}", err.message());
+
+    // Initial revision == 0 and initial html materialization.
+    let mut rev: u64 = 99;
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_revision(doc, &raw mut rev, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    assert_eq!(rev, 0);
+
+    let mut html_out = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_html(doc, &raw mut html_out, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK,
+        "{}",
+        err.message()
+    );
+    let mut running_html = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            html_out.data.cast::<u8>(),
+            html_out.len,
+        ))
+    }
+    .unwrap()
+    .to_owned();
+    unsafe { zmark_ffi::zmark_string_free(html_out) };
+
+    // Take an O(1) snapshot at rev 0.
+    let snap0 = unsafe { zmark_ffi::zmark_incremental_snapshot(doc, err.ptr(), ERR_CAP) };
+    assert!(!snap0.is_null(), "{}", err.message());
+    let mut snap_rev: u64 = 99;
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_snapshot_revision(
+                snap0,
+                &raw mut snap_rev,
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_OK
+    );
+    assert_eq!(snap_rev, 0);
+
+    // Helper to apply C ZMarkEagerEditReport to a running HTML string.
+    let apply_c_report = |html: &mut String, report: &zmark_ffi::ZMarkEagerEditReport| {
+        if report.has_footer_patch != 0 {
+            let fp = report.footer_patch;
+            let repl = if fp.new_html_len == 0 {
+                ""
+            } else {
+                unsafe {
+                    std::str::from_utf8(std::slice::from_raw_parts(
+                        fp.new_html.cast::<u8>(),
+                        fp.new_html_len,
+                    ))
+                }
+                .unwrap()
+            };
+            html.replace_range(fp.old_html_start..fp.old_html_end, repl);
+        }
+        if report.patches_len > 0 {
+            let slice = unsafe { std::slice::from_raw_parts(report.patches, report.patches_len) };
+            for sp in slice.iter().rev() {
+                let repl = if sp.new_html_len == 0 {
+                    ""
+                } else {
+                    unsafe {
+                        std::str::from_utf8(std::slice::from_raw_parts(
+                            sp.new_html.cast::<u8>(),
+                            sp.new_html_len,
+                        ))
+                    }
+                    .unwrap()
+                };
+                html.replace_range(sp.old_html_start..sp.old_html_end, repl);
+            }
+        }
+    };
+
+    // 1. Eager UTF-16 edit replacing astral emoji 😀 (2 UTF-16 units) after "# Title\n\nHi " (12 units).
+    let mut report = std::mem::MaybeUninit::new(zmark_ffi::ZMarkEagerEditReport::default());
+    let repl = "🚀!";
+    let st = unsafe {
+        zmark_ffi::zmark_incremental_apply_edit_utf16(
+            doc,
+            12,
+            14,
+            repl.as_ptr().cast(),
+            repl.len(),
+            report.as_mut_ptr(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert_eq!(st, Status::ZMARK_OK, "{}", err.message());
+    let report_val = unsafe { report.assume_init() };
+    assert_eq!(report_val.base_revision, 0);
+    assert_eq!(report_val.new_revision, 1);
+    apply_c_report(&mut running_html, &report_val);
+
+    let mut full_out = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_html(doc, &raw mut full_out, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    let actual_html = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            full_out.data.cast::<u8>(),
+            full_out.len,
+        ))
+    }
+    .unwrap()
+    .to_owned();
+    unsafe { zmark_ffi::zmark_string_free(full_out) };
+    assert_eq!(running_html, actual_html);
+    assert!(actual_html.contains("🚀!"));
+
+    // 2. Surrogate-pair split error (offset 13 splits 🚀) -> ZMARK_ERR_INVALID + atomic rollback.
+    let mut bad_report = std::mem::MaybeUninit::new(zmark_ffi::ZMarkEagerEditReport::default());
+    let st_bad = unsafe {
+        zmark_ffi::zmark_incremental_apply_edit_utf16(
+            doc,
+            13,
+            14,
+            b"x".as_ptr().cast(),
+            1,
+            bad_report.as_mut_ptr(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert_eq!(st_bad, Status::ZMARK_ERR_INVALID);
+    assert!(err.message().contains("surrogate"));
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_revision(doc, &raw mut rev, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    assert_eq!(rev, 1, "revision must not change on atomic rollback");
+
+    // 3. Invalid UTF-8 byte boundary (byte inside 🚀) -> ZMARK_ERR_INVALID + atomic rollback.
+    let st_utf8_bd = unsafe {
+        zmark_ffi::zmark_incremental_apply_edit(
+            doc,
+            13,
+            14,
+            b"y".as_ptr().cast(),
+            1,
+            bad_report.as_mut_ptr(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert_eq!(st_utf8_bd, Status::ZMARK_ERR_INVALID);
+    assert!(err.message().contains("UTF-8"));
+
+    // 4. Eager UTF-8 byte edit updating link def + footnote text (triggers footer patch).
+    let cur_src = initial.replace("😀", "🚀!");
+    let fn_off = cur_src.find("Footnote one.").unwrap();
+    let new_fn = "Footnote updated.";
+    let st2 = unsafe {
+        zmark_ffi::zmark_incremental_apply_edit(
+            doc,
+            fn_off,
+            fn_off + "Footnote one.".len(),
+            new_fn.as_ptr().cast(),
+            new_fn.len(),
+            report.as_mut_ptr(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert_eq!(st2, Status::ZMARK_OK, "{}", err.message());
+    let report_val2 = unsafe { report.assume_init() };
+    assert_eq!(report_val2.base_revision, 1);
+    assert_eq!(report_val2.new_revision, 2);
+    assert_ne!(report_val2.has_footer_patch, 0);
+    apply_c_report(&mut running_html, &report_val2);
+
+    let mut full_out2 = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_html(doc, &raw mut full_out2, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    let actual_html2 = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            full_out2.data.cast::<u8>(),
+            full_out2.len,
+        ))
+    }
+    .unwrap()
+    .to_owned();
+    unsafe { zmark_ffi::zmark_string_free(full_out2) };
+    assert_eq!(running_html, actual_html2);
+
+    // 5. Lazy byte & UTF-16 edits + render_block_range + problems.
+    let mut lazy = std::mem::MaybeUninit::new(zmark_ffi::ZMarkLazyInvalidation::default());
+    let broken = " [missing][nope]";
+    let cur_src2 = cur_src.replace("Footnote one.", new_fn);
+    let title_end = "# Title".len();
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_apply_edit_lazy(
+                doc,
+                title_end,
+                title_end,
+                broken.as_ptr().cast(),
+                broken.len(),
+                lazy.as_mut_ptr(),
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_OK,
+        "{}",
+        err.message()
+    );
+    let lazy_val = unsafe { lazy.assume_init() };
+    assert_eq!(lazy_val.base_revision, 2);
+    assert_eq!(lazy_val.new_revision, 3);
+    if lazy_val.dirty_block_ranges_len > 0 {
+        let dirty = unsafe {
+            std::slice::from_raw_parts(lazy_val.dirty_block_ranges, lazy_val.dirty_block_ranges_len)
+        };
+        assert!(dirty[0].start < dirty[0].end);
+    }
+
+    let mut range_out = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_render_block_range(
+                doc,
+                0,
+                1,
+                &raw mut range_out,
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_OK,
+        "{}",
+        err.message()
+    );
+    let range_html = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            range_out.data.cast::<u8>(),
+            range_out.len,
+        ))
+    }
+    .unwrap()
+    .to_owned();
+    unsafe { zmark_ffi::zmark_string_free(range_out) };
+    assert!(range_html.contains("Title [missing][nope]"));
+
+    let mut probs = zmark_ffi::ZMarkProblemList {
+        items: ptr::null(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_problems(doc, &raw mut probs, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    assert_eq!(probs.len, 1);
+    let first_prob = unsafe { &*probs.items };
+    let prob_msg = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            first_prob.message.cast::<u8>(),
+            first_prob.message_len,
+        ))
+    }
+    .unwrap();
+    assert!(prob_msg.contains("nope"), "unexpected problem: {prob_msg}");
+
+    // Lazy UTF-16 edit deleting the broken ref back out.
+    let _ = cur_src2;
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_apply_edit_utf16_lazy(
+                doc,
+                title_end,
+                title_end + broken.len(),
+                ptr::null(),
+                0,
+                lazy.as_mut_ptr(),
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_OK,
+        "{}",
+        err.message()
+    );
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_problems(doc, &raw mut probs, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    assert_eq!(probs.len, 0);
+
+    // 6. Foreign snapshot rejection without mutating either document.
+    let other = unsafe {
+        zmark_ffi::zmark_incremental_create(opts, b"other\n".as_ptr().cast(), 6, err.ptr(), ERR_CAP)
+    };
+    assert!(!other.is_null());
+    let foreign_snap = unsafe { zmark_ffi::zmark_incremental_snapshot(other, err.ptr(), ERR_CAP) };
+    assert!(!foreign_snap.is_null());
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_restore(doc, foreign_snap, err.ptr(), ERR_CAP) },
+        Status::ZMARK_ERR_INVALID
+    );
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_revision(doc, &raw mut rev, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    assert_eq!(rev, 4);
+
+    // 7. Valid restore advances revision monotonically (4 -> 5) and restores rev-0 HTML.
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_restore(doc, snap0, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK,
+        "{}",
+        err.message()
+    );
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_revision(doc, &raw mut rev, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    assert_eq!(rev, 5);
+    let mut full_out3 = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_html(doc, &raw mut full_out3, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    let restored_html = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            full_out3.data.cast::<u8>(),
+            full_out3.len,
+        ))
+    }
+    .unwrap()
+    .to_owned();
+    unsafe { zmark_ffi::zmark_string_free(full_out3) };
+    assert!(restored_html.contains("😀"));
+    assert!(restored_html.contains("Footnote one."));
+
+    // 8. Null / invalid-UTF-8 / too-large input checks + null frees.
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_revision(ptr::null(), &raw mut rev, err.ptr(), ERR_CAP)
+        },
+        Status::ZMARK_ERR_NULL
+    );
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_revision(doc, ptr::null_mut(), err.ptr(), ERR_CAP) },
+        Status::ZMARK_ERR_NULL
+    );
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_apply_edit(
+                doc,
+                0,
+                0,
+                b"\xff".as_ptr().cast(),
+                1,
+                report.as_mut_ptr(),
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_ERR_UTF8
+    );
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_render_block_range(
+                doc,
+                0,
+                1,
+                ptr::null_mut(),
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_ERR_NULL
+    );
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_restore(doc, ptr::null(), err.ptr(), ERR_CAP) },
+        Status::ZMARK_ERR_NULL
+    );
+    assert!(
+        unsafe { zmark_ffi::zmark_incremental_snapshot(ptr::null(), err.ptr(), ERR_CAP) }.is_null()
+    );
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_snapshot_revision(
+                ptr::null(),
+                &raw mut snap_rev,
+                err.ptr(),
+                ERR_CAP,
+            )
+        },
+        Status::ZMARK_ERR_NULL
+    );
+
+    unsafe {
+        zmark_ffi::zmark_incremental_snapshot_free(foreign_snap);
+        zmark_ffi::zmark_incremental_snapshot_free(snap0);
+        zmark_ffi::zmark_incremental_snapshot_free(ptr::null_mut());
+        zmark_ffi::zmark_incremental_free(other);
+        zmark_ffi::zmark_incremental_free(doc);
+        zmark_ffi::zmark_incremental_free(ptr::null_mut());
+        zmark_ffi::zmark_options_free(opts);
+    }
+}
+
+#[test]
+fn incremental_doc_drains_and_isolates_host_extension_and_highlighter_errors() {
+    // 1. Safe IncrementalDoc + throwing highlighter + shared Options isolation.
+    let mut hl_opts = Options::new();
+    hl_opts.set_highlighter(Box::new(|code, lang| {
+        if lang == "boom" {
+            Err("hl-boom".to_string())
+        } else if lang == "ok" {
+            Ok(Some(format!("<b>{code}</b>")))
+        } else {
+            Ok(None)
+        }
+    }));
+
+    let mut failing =
+        zmark_ffi::safe::IncrementalDoc::parse("```boom\nx\n```\n", Some(&hl_opts)).expect("parse");
+    // Lazy open: highlighter has not run yet.
+    assert_eq!(failing.problems().unwrap(), Vec::new());
+    let html = failing.html().unwrap();
+    assert_eq!(
+        html,
+        "<pre><code class=\"language-boom\">x\n</code></pre>\n"
+    );
+    let probs = failing.problems().unwrap();
+    assert_eq!(probs.len(), 1);
+    assert!(probs[0].message.contains("highlighter: hl-boom"));
+
+    // Snapshot taken after html() remembers cached render error on restore.
+    let snap_after_hl = failing.snapshot();
+
+    // Sibling doc sharing the exact same Options stays completely clean.
+    let mut clean = zmark_ffi::safe::IncrementalDoc::parse("```ok\ny\n```\n", Some(&hl_opts))
+        .expect("clean parse");
+    assert_eq!(
+        clean.html().unwrap(),
+        "<pre><code class=\"language-ok\"><b>y\n</b></code></pre>\n"
+    );
+    assert_eq!(clean.problems().unwrap(), Vec::new());
+
+    // Eager edit removing the failing code fence clears the latched error.
+    let len = failing.source_bytes();
+    let _ = failing.apply_edit_eager(0..len, "plain text\n").unwrap();
+    assert_eq!(failing.problems().unwrap(), Vec::new());
+
+    // Restoring snap_after_hl restores the cached error, and re-introducing boom latches again.
+    failing.restore(&snap_after_hl).unwrap();
+    assert_eq!(failing.problems().unwrap().len(), 1);
+
+    // Lazy edit + render_block_range latches highlighter error on viewport render.
+    let len2 = failing.source_bytes();
+    let _ = failing
+        .apply_edit_lazy(0..len2, "```boom\nz\n```\n")
+        .unwrap();
+    assert_eq!(failing.problems().unwrap(), Vec::new());
+    let _ = failing.render_block_range(0..1).unwrap();
+    let vp_probs = failing.problems().unwrap();
+    assert_eq!(vp_probs.len(), 1);
+    assert!(vp_probs[0].message.contains("highlighter: hl-boom"));
+
+    // Lazy-open with throwing highlighter -> direct eager edit clearing fence
+    // does NOT inherit stale error from pre-materializing the old revision.
+    let mut lazy_clear =
+        zmark_ffi::safe::IncrementalDoc::parse("```boom\nx\n```\n", Some(&hl_opts)).expect("parse");
+    let lazy_len = lazy_clear.source_bytes();
+    let _ = lazy_clear.apply_edit_eager(0..lazy_len, "clean\n").unwrap();
+    assert_eq!(lazy_clear.problems().unwrap(), Vec::new());
+
+    // 2. Safe IncrementalDoc + failing HostExtension + snapshot/restore + isolation.
+    let ext_opts = tz_fail_options();
+    let mut ext_doc = zmark_ffi::safe::IncrementalDoc::parse("GMT\n\nfail\n", Some(&ext_opts))
+        .expect("ext parse");
+    let ext_probs = ext_doc.problems().unwrap();
+    assert_eq!(ext_probs.len(), 1);
+    assert!(ext_probs[0].message.contains("extension 'tz-fail'"));
+    let ext_snap = ext_doc.snapshot();
+
+    // Sibling doc sharing the exact same HostExtension Options stays clean.
+    let mut ext_clean =
+        zmark_ffi::safe::IncrementalDoc::parse("GMT\n\nok\n", Some(&ext_opts)).expect("clean ext");
+    assert_eq!(ext_clean.html().unwrap(), "<p>UTC</p>\n<p>ok</p>\n");
+    assert_eq!(ext_clean.problems().unwrap(), Vec::new());
+
+    // Recovery edit clears the extension error; restore brings it back.
+    let ext_len = ext_doc.source_bytes();
+    let _ = ext_doc.apply_edit_eager(0..ext_len, "GMT\n\nok\n").unwrap();
+    assert_eq!(ext_doc.problems().unwrap(), Vec::new());
+    ext_doc.restore(&ext_snap).unwrap();
+    assert_eq!(ext_doc.problems().unwrap().len(), 1);
+}
+
+#[test]
+fn incremental_doc_rejected_edit_and_snapshot_restore_preserve_highlighter_errors() {
+    // Lazy-open with throwing highlighter -> invalid UTF-8 byte & UTF-16
+    // surrogate-split edits must reject before materializing (0 highlighter
+    // calls), and snapshot -> restore -> html() must still invoke the
+    // highlighter once and report the failure identically.
+    let src_emoji = "a😀\n\n```boom\nx\n```\n";
+    let expected_emoji_html = "<p>a😀</p>\n<pre><code class=\"language-boom\">x\n</code></pre>\n";
+    for is_utf16 in [false, true] {
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_ref = std::sync::Arc::clone(&calls);
+        let mut counted_opts = zmark_ffi::safe::Options::new();
+        counted_opts.set_highlighter(Box::new(move |_code, lang| {
+            calls_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if lang == "boom" {
+                Err(String::from("hl-boom"))
+            } else {
+                Ok(None)
+            }
+        }));
+
+        let mut doc_direct =
+            zmark_ffi::safe::IncrementalDoc::parse(src_emoji, Some(&counted_opts)).expect("parse");
+        let res_direct = if is_utf16 {
+            doc_direct.apply_edit_utf16_eager(2..3, "x")
+        } else {
+            doc_direct.apply_edit_eager(2..3, "x")
+        };
+        assert!(res_direct.is_err());
+        assert_eq!(doc_direct.revision(), 0);
+        assert_eq!(
+            calls.load(std::sync::atomic::Ordering::Relaxed),
+            0,
+            "rejected edit must not materialize HTML or invoke highlighter"
+        );
+        assert_eq!(doc_direct.problems().unwrap(), Vec::new());
+        assert_eq!(doc_direct.html().unwrap(), expected_emoji_html);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert_eq!(doc_direct.problems().unwrap().len(), 1);
+
+        calls.store(0, std::sync::atomic::Ordering::Relaxed);
+        let mut doc_snap =
+            zmark_ffi::safe::IncrementalDoc::parse(src_emoji, Some(&counted_opts)).expect("parse");
+        let res_snap = if is_utf16 {
+            doc_snap.apply_edit_utf16_eager(2..3, "x")
+        } else {
+            doc_snap.apply_edit_eager(2..3, "x")
+        };
+        assert!(res_snap.is_err());
+        assert_eq!(doc_snap.revision(), 0);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+        let snap = doc_snap.snapshot();
+        doc_snap.restore(&snap).unwrap();
+        assert_eq!(doc_snap.problems().unwrap(), Vec::new());
+        assert_eq!(doc_snap.html().unwrap(), expected_emoji_html);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let probs = doc_snap.problems().unwrap();
+        assert_eq!(probs.len(), 1);
+        assert!(probs[0].message.contains("highlighter: hl-boom"));
+    }
+
+    // No-op eager edit on unmaterialized doc materializes base and records the
+    // highlighter error persistently across snapshot -> restore -> html().
+    let mut hl_opts = Options::new();
+    hl_opts.set_highlighter(Box::new(|_code, lang| {
+        if lang == "boom" {
+            Err("hl-boom".to_string())
+        } else {
+            Ok(None)
+        }
+    }));
+    let mut noop_doc =
+        zmark_ffi::safe::IncrementalDoc::parse(src_emoji, Some(&hl_opts)).expect("parse");
+    let rep = noop_doc.apply_edit_eager(0..0, "").unwrap();
+    assert_eq!(rep.new_revision, rep.base_revision);
+    assert_eq!(noop_doc.problems().unwrap().len(), 1);
+    let snap = noop_doc.snapshot();
+    noop_doc.restore(&snap).unwrap();
+    assert_eq!(noop_doc.html().unwrap(), expected_emoji_html);
+    assert_eq!(noop_doc.problems().unwrap().len(), 1);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn c_abi_incremental_problems_refreshes_after_highlighter_error() {
+    unsafe extern "C" fn c_hl(
+        _ctx: *mut c_void,
+        _code: *const u8,
+        _code_len: usize,
+        language: *const u8,
+        language_len: usize,
+        _out: *mut ZMarkSpan,
+    ) -> i32 {
+        let lang = unsafe { std::slice::from_raw_parts(language, language_len) };
+        if lang == b"boom" { -1 } else { 0 }
+    }
+
+    let mut err = ErrBuf::new();
+    let c_opts = zmark_ffi::zmark_options_create();
+    let mut hl = zmark_ffi::ZMarkHighlighter::default();
+    hl.highlight = Some(c_hl);
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_options_set_highlighter(c_opts, &raw const hl, err.ptr(), ERR_CAP)
+        },
+        Status::ZMARK_OK,
+        "{}",
+        err.message()
+    );
+
+    let bad_src = "```boom\nx\n```\n";
+    let c_doc = unsafe {
+        zmark_ffi::zmark_incremental_create(
+            c_opts,
+            bad_src.as_ptr().cast(),
+            bad_src.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert!(!c_doc.is_null());
+
+    // Call problems() BEFORE html(): caches 0 entries.
+    let mut before_list = zmark_ffi::ZMarkProblemList {
+        items: ptr::null(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_problems(c_doc, &raw mut before_list, err.ptr(), ERR_CAP)
+        },
+        Status::ZMARK_OK
+    );
+    assert_eq!(before_list.len, 0);
+
+    // Render html(): latches highlighter error.
+    let mut out_html = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_html(c_doc, &raw mut out_html, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    unsafe { zmark_ffi::zmark_string_free(out_html) };
+
+    // Call problems() AFTER html(): must refresh and report the highlighter error!
+    let mut after_list = zmark_ffi::ZMarkProblemList {
+        items: ptr::null(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_problems(c_doc, &raw mut after_list, err.ptr(), ERR_CAP)
+        },
+        Status::ZMARK_OK
+    );
+    assert_eq!(after_list.len, 1);
+    let item = unsafe { &*after_list.items };
+    let msg = unsafe {
+        std::str::from_utf8(std::slice::from_raw_parts(
+            item.message.cast::<u8>(),
+            item.message_len,
+        ))
+    }
+    .unwrap();
+    assert!(msg.contains("highlighter"), "unexpected message: {msg}");
+
+    // Sibling C incremental doc sharing c_opts stays clean.
+    let ok_src = "```txt\nx\n```\n";
+    let c_clean = unsafe {
+        zmark_ffi::zmark_incremental_create(
+            c_opts,
+            ok_src.as_ptr().cast(),
+            ok_src.len(),
+            err.ptr(),
+            ERR_CAP,
+        )
+    };
+    assert!(!c_clean.is_null());
+    let mut ok_html = ZMarkString {
+        data: ptr::null_mut(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe { zmark_ffi::zmark_incremental_html(c_clean, &raw mut ok_html, err.ptr(), ERR_CAP) },
+        Status::ZMARK_OK
+    );
+    unsafe { zmark_ffi::zmark_string_free(ok_html) };
+    let mut ok_probs = zmark_ffi::ZMarkProblemList {
+        items: ptr::null(),
+        len: 0,
+    };
+    assert_eq!(
+        unsafe {
+            zmark_ffi::zmark_incremental_problems(c_clean, &raw mut ok_probs, err.ptr(), ERR_CAP)
+        },
+        Status::ZMARK_OK
+    );
+    assert_eq!(ok_probs.len, 0);
+
+    unsafe {
+        zmark_ffi::zmark_incremental_free(c_clean);
+        zmark_ffi::zmark_incremental_free(c_doc);
+        zmark_ffi::zmark_options_free(c_opts);
+    }
+}
+
+#[test]
+fn incremental_doc_noop_byte_and_utf16_edits_keep_revision_unchanged() {
+    // Regression for fuzz/fuzz_targets/incremental_doc.rs seed [0x03, 0xff, 0x00]:
+    // a zero-length no-op edit keeps `new_revision == base_revision`.
+    let mut doc = zmark_ffi::safe::IncrementalDoc::parse("", None).unwrap();
+    let rep_b = doc.apply_edit_eager(0..0, "").unwrap();
+    assert_eq!(rep_b.base_revision, 0);
+    assert_eq!(rep_b.new_revision, 0);
+    assert_eq!(doc.revision(), 0);
+
+    let rep_u16 = doc.apply_edit_utf16_eager(0..0, "").unwrap();
+    assert_eq!(rep_u16.base_revision, 0);
+    assert_eq!(rep_u16.new_revision, 0);
+    assert_eq!(doc.revision(), 0);
+}

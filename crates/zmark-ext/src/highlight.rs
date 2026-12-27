@@ -26,7 +26,7 @@ impl Highlight {
     /// Highlight as a shared extension value.
     #[must_use]
     pub fn extension() -> std::sync::Arc<dyn Extension> {
-        std::sync::Arc::new(Highlight)
+        crate::canonical_stateless(Highlight)
     }
 }
 

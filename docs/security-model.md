@@ -38,30 +38,34 @@ what the host must still do.
 
 - **Memory safety.** The workspace compiles with `unsafe_code = "forbid"`,
   with two shipped-crate exceptions. The C ABI crate `zmark-ffi`
-  (decision 0028) confines `unsafe` to the `extern "C"` boundaries.
-  Status-returning operations reject null required pointers with
-  `ZMARK_ERR_NULL` (while handle-returning constructors return a null
-  handle with an optional error message), optional pointers (such as
-  null options for defaults, null input with zero length, and null
-  error buffers) are accepted as documented, and `*_free` destructors
-  treat null as a no-op; pointer validity, alignment, writability,
-  ownership, single-free, and lifetime contracts remain the caller's
-  responsibility, as with any C API. Validated entry points check
-  lengths and UTF-8, zero-initialize C hook out-slots before calling
-  into the host, read a private allocation length prefix when freeing
-  library-owned strings, and wrap entry points that invoke parsing,
-  rendering, updates, or host callbacks in `catch_unwind` (reporting
-  panics as `ZMARK_ERR_PANIC` on status-returning calls or as a null
-  handle with an optional error message on handle-returning
-  constructors, so no Rust panic unwinds across the ABI; trivial
-  `*_free` destructors perform no panicking core work). CI runs
-  `zmark-ffi`'s tests under Miri. The optional crate `zmark-simd`
-  (decisions 0087, 0100, 0103, and 0104), which the core uses only with
-  its `simd` feature, targets little-endian x86-64 (SSE2, SSSE3, and
-  runtime-detected AVX2; no AVX-512), little-endian AArch64 (NEON), and
-  little-endian `wasm32` `simd128` (shipped in the opt-in
-  `pkg/html-simd` bundle). Its `unsafe` surface covers: (a) vector
-  loads, stores, and instructions inside a safe search and
+  (decisions 0028 and 0105) confines `unsafe` to the `extern "C"`
+  boundaries (including the incremental `zmark_incremental_*` ABI,
+  which uses zero `transmute` over `zmark-incremental`'s lifetime-free
+  `IncrementalDoc`). Status-returning operations reject null required
+  pointers with `ZMARK_ERR_NULL` (while handle-returning constructors
+  return a null handle with an optional error message), optional
+  pointers (such as null options for defaults, null input with zero
+  length, and null error buffers) are accepted as documented, and
+  `*_free` destructors treat null as a no-op; pointer validity,
+  alignment, writability, ownership, single-free, and lifetime
+  contracts remain the caller's responsibility, as with any C API.
+  Validated entry points check lengths and UTF-8, zero-initialize C
+  hook out-slots before calling into the host, read a private
+  allocation length prefix when freeing library-owned strings, and
+  wrap entry points that invoke parsing, rendering, incremental edits,
+  or host callbacks in `catch_unwind` (reporting panics as
+  `ZMARK_ERR_PANIC` on status-returning calls or as a null handle with
+  an optional error message on handle-returning constructors, so no
+  Rust panic unwinds across the ABI; trivial `*_free` destructors and
+  direct scalar readers such as `zmark_incremental_revision` perform
+  no panicking core work). CI runs `zmark-ffi`'s tests (including the
+  incremental ABI) under Miri. The optional
+  crate `zmark-simd` (decisions 0087, 0100, 0103, and 0104), which the
+  core uses only with its `simd` feature, targets little-endian x86-64
+  (SSE2, SSSE3, and runtime-detected AVX2; no AVX-512), little-endian
+  AArch64 (NEON), and little-endian `wasm32` `simd128` (shipped in the
+  opt-in `pkg/html-simd` bundle). Its `unsafe` surface covers: (a)
+  vector loads, stores, and instructions inside a safe search and
   classification interface; (b) `escape_html_into` (`String::as_mut_vec`,
   raw-pointer writes into spare capacity with UTF-8-safe reallocation
   before growth, and `Vec::set_len`); (c) unchecked raw writes into
@@ -93,13 +97,13 @@ what the host must still do.
   contract suites. On native targets, the native fuzz target
   `fuzz/fuzz_targets/simd_scan.rs` compares every primitive (including
   `escape_html_into`) with a byte-at-a-time reference (it does not
-  execute `wasm32.rs`). The optional native-only `zmark-parallel` crate
-  (decision 0101) compiles with `#![forbid(unsafe_code)]`, leaving
-  `zmark-core` free of threads. No other shipped workspace crate
-  contains `unsafe`; outside the shipped workspace crates, only the
-  non-shipped verification harnesses `tools/wasm-simd-cliff`
-  (linear-memory cliff probing) and `fuzz/fuzz_targets/host_boundary.rs`
-  (C ABI fuzzing) use `unsafe`.
+  execute `wasm32.rs`). Both `zmark-incremental` (decision 0105) and
+  the optional native-only `zmark-parallel` crate (decision 0101)
+  compile with `#![forbid(unsafe_code)]`, leaving `zmark-core` free of
+  threads. No other shipped workspace crate contains `unsafe`; outside
+  the shipped workspace crates, only the non-shipped verification
+  harnesses `tools/wasm-simd-cliff` (linear-memory cliff probing) and
+  `fuzz/fuzz_targets/host_boundary.rs` (C ABI fuzzing) use `unsafe`.
 - **Bounded work.** The parser, the renderer (including the hooks
   that render any node kind, which get their children rendered
   first), every built-in extension, incremental updates, the exporters
@@ -127,14 +131,15 @@ what the host must still do.
   (`crates/zmark-core/tests/properties.rs`) feed generated inputs to
   the parser and renderer and assert no panic and deterministic output.
   At the C ABI boundary, `zmark-ffi` wraps entry points that execute
-  core parsing, rendering, updates, or callbacks in `catch_unwind`,
-  reporting panics via `ZMARK_ERR_PANIC` (and an optional error buffer)
-  on status-returning calls or a null handle (and optional error
-  buffer) on handle-returning constructors instead of unwinding into
-  the host (trivial `*_free` destructors perform no panicking core
-  work); on WebAssembly, `zmark-wasm` builds abort and trap as a
-  `WebAssembly.RuntimeError` on panic rather than returning an error
-  value (matching `crates/zmark-wasm/src/lib.rs`).
+  core parsing, rendering, incremental updates, or callbacks in
+  `catch_unwind`, reporting panics via `ZMARK_ERR_PANIC` (and an
+  optional error buffer) on status-returning calls or a null handle
+  (and optional error buffer) on handle-returning constructors instead
+  of unwinding into the host (trivial `*_free` destructors and direct
+  scalar readers such as `zmark_incremental_revision` perform no
+  panicking core work); on WebAssembly, `zmark-wasm` builds abort and
+  trap as a `WebAssembly.RuntimeError` on panic rather than returning
+  an error value (matching `crates/zmark-wasm/src/lib.rs`).
 - **Spec-conformant escaping.** Text and attribute values are escaped
   per the CommonMark HTML rendering rules; NUL bytes are replaced with
   U+FFFD before inline processing, as in the reference parser.
@@ -386,19 +391,21 @@ concurrency rules). Within that contract:
 - every input string is validated as UTF-8 before handing it to the
   core;
 - entry points that invoke the `safe` module's parsing, rendering,
-  update, or callback paths run inside `catch_unwind` — the workspace
-  keeps `panic = "unwind"` for exactly this — reporting a panic as
-  `ZMARK_ERR_PANIC` (with an optional error buffer) on status-returning
-  calls or as a null handle (with an optional error buffer) on
-  handle-returning constructors, so nothing unwinds into a C, Swift, or
-  Python caller (trivial `*_free` destructors operate directly on the
-  caller-supplied handle without entering panicking core paths;
+  incremental update, or callback paths run inside `catch_unwind` —
+  the workspace keeps `panic = "unwind"` for exactly this — reporting
+  a panic as `ZMARK_ERR_PANIC` (with an optional error buffer) on
+  status-returning calls or as a null handle (with an optional error
+  buffer) on handle-returning constructors, so nothing unwinds into a
+  C, Swift, or Python caller (trivial `*_free` destructors and direct
+  scalar readers such as `zmark_incremental_revision` operate directly
+  on the caller-supplied handle without entering panicking core paths;
   WebAssembly builds abort and trap as a `WebAssembly.RuntimeError`
   instead);
-- owned allocations (`ZMarkString`, document handles) are released once
-  by the host with the matching `*_free`. Freeing a handle twice,
-  freeing a non-library pointer, or using a handle or borrowed view
-  after release is undefined behavior, as with any C allocation.
+- owned allocations (`ZMarkString`, document and snapshot handles) are
+  released once by the host with the matching `*_free`. Freeing a
+  handle twice, freeing a non-library pointer, or using a handle or
+  borrowed view after release is undefined behavior, as with any C
+  allocation.
 
 A struct the host fills (`zmark_host_vtable`, `zmark_highlighter`)
 declares its size, and the library reads that many bytes and no more. It
@@ -584,13 +591,13 @@ trigger lines to 4 KiB on each side.
 
 `to_html` and `Session::to_html` (decisions 0074, 0088, 0089, 0092, and
 0097) render without building the tree nodes a document's text would
-take. The `native-gfm` feature (decisions 0099 and 0104; opt-in on
-native targets, active in the default full Wasm module and
-`./html-simd`, disabled in `./html`), the opt-in `stage1` feature
-(decisions 0100 and 0104; native targets and opt-in `./html-simd` Wasm),
-and the separate native-only `zmark-parallel` crate (decision 0101) add
-specialized one-call and multi-core paths gated on a non-delegable
-core-owned receiver-pointer token for canonical GFM.
+take. The default-on `native-gfm` feature (decisions 0099, 0104, and
+0105; active on native targets and the default full Wasm module,
+disabled via `default-features = false` in `./html`), the opt-in
+`stage1` feature (decisions 0100 and 0104; native targets and opt-in
+`./html-simd` Wasm), and the separate native-only `zmark-parallel` crate
+(decision 0101) add specialized one-call and multi-core paths gated on
+a non-delegable core-owned receiver-pointer token for canonical GFM.
 The risk across all of them is output or limit handling that differs
 from the tree path's, where the policies above are tested. Every path
 enforces the same URL policy, raw-HTML policies, nesting limits,

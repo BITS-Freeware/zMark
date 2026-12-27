@@ -18,18 +18,23 @@ use crate::slug_table::slug_removed;
 /// characters, and replace spaces with `-`.
 #[must_use]
 pub fn slug(value: &str, maintain_case: bool) -> String {
-    if maintain_case {
-        return remove_and_dash(value);
+    #[cfg(feature = "incremental-seam")]
+    {
+        let mut out = String::with_capacity(value.len());
+        slug_into(value, maintain_case, &mut out);
+        out
     }
-    remove_and_dash(&value.to_lowercase())
+    #[cfg(not(feature = "incremental-seam"))]
+    {
+        if maintain_case {
+            return remove_and_dash(value);
+        }
+        remove_and_dash(&value.to_lowercase())
+    }
 }
 
 /// Removes the slug-removed characters and replaces spaces with `-`.
-///
-/// The reference does this as two regex `replace` passes (remove, then
-/// space-to-dash); a single pass per character is equivalent because
-/// ` ` is never itself removed, so removing first can never expose or
-/// hide a space that the second pass would treat differently.
+#[cfg(not(feature = "incremental-seam"))]
 fn remove_and_dash(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -40,6 +45,47 @@ fn remove_and_dash(value: &str) -> String {
         }
     }
     out
+}
+
+/// Writes [`slug`] of `value` into `out` (clearing `out` first), reusing
+/// `out`'s buffer with zero allocations on ASCII inputs. Not part of the
+/// stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub fn slug_into(value: &str, maintain_case: bool, out: &mut String) {
+    out.clear();
+    if value.is_ascii() {
+        for &b in value.as_bytes() {
+            let c = if maintain_case {
+                b as char
+            } else {
+                b.to_ascii_lowercase() as char
+            };
+            if c == ' ' {
+                out.push('-');
+            } else if !slug_removed(c) {
+                out.push(c);
+            }
+        }
+        return;
+    }
+    if maintain_case {
+        for c in value.chars() {
+            if c == ' ' {
+                out.push('-');
+            } else if !slug_removed(c) {
+                out.push(c);
+            }
+        }
+    } else {
+        for c in value.to_lowercase().chars() {
+            if c == ' ' {
+                out.push('-');
+            } else if !slug_removed(c) {
+                out.push(c);
+            }
+        }
+    }
 }
 
 /// Stateful slugger mirroring github-slugger 2.0.0's default export:

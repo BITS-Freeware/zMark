@@ -224,6 +224,18 @@ pub(crate) struct Storage {
     ext_pool: Vec<Box<ExtNode>>,
 }
 
+#[cfg(feature = "incremental-seam")]
+impl Storage {
+    /// Caps pooled extension boxes so an isolated large parse never retains
+    /// unbounded dead heap across steady-state single-page edits.
+    pub(crate) fn trim_ext_pool(&mut self, max: usize) {
+        if self.ext_pool.len() > max {
+            self.ext_pool.truncate(max);
+            self.ext_pool.shrink_to(max);
+        }
+    }
+}
+
 impl<'a> Arena<'a> {
     /// Creates an empty arena.
     #[must_use]
@@ -422,6 +434,34 @@ impl<'a> Arena<'a> {
     ) -> NodeId {
         let node = self.extension_node(kind, attrs);
         self.alloc(node, span)
+    }
+
+    /// Allocates an extension node of `kind` reusing a pooled `Box<ExtNode>`
+    /// and its `attrs` buffer capacity, populating attributes via `fill`.
+    /// Not part of the stable API.
+    #[cfg(feature = "incremental-seam")]
+    #[doc(hidden)]
+    #[inline]
+    pub fn alloc_extension_with(
+        &mut self,
+        kind: impl Into<Name>,
+        span: Span,
+        fill: impl FnOnce(&mut Vec<(Name, AttrValue)>),
+    ) -> NodeId {
+        let kind = kind.into();
+        let mut ext = match self.ext_pool.pop() {
+            Some(mut ext) => {
+                ext.kind = kind;
+                ext.attrs.clear();
+                ext
+            }
+            None => Box::new(ExtNode {
+                kind,
+                attrs: Vec::new(),
+            }),
+        };
+        fill(&mut ext.attrs);
+        self.alloc(Node::Extension(ext), span)
     }
 
     /// The kind of node `id` holds.

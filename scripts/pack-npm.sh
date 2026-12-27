@@ -58,7 +58,7 @@ printf '{"type": "module"}\n' > "$work/project/package.json"
 cat > "$work/project/smoke.mjs" <<'SMOKE'
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import init, { renderHtml, version } from "@bits-freeware/zmark";
+import init, { IncrementalDoc, renderHtml, version } from "@bits-freeware/zmark";
 import initHtml, * as html from "@bits-freeware/zmark/html";
 import initHtmlSimd, * as htmlSimd from "@bits-freeware/zmark/html-simd";
 
@@ -80,6 +80,13 @@ for (const [name, start, glue, wasmPath] of [
     process.exit(1);
   }
 }
+const incDoc = new IncrementalDoc("Hello *world*\n");
+const rep = incDoc.applyEditUtf16(6, 13, "**zMark**");
+if (rep.newRevision !== 1 || incDoc.html() !== "<p>Hello <strong>zMark</strong></p>\n") {
+  console.error("@bits-freeware/zmark: unexpected IncrementalDoc output");
+  process.exit(1);
+}
+incDoc.free();
 SMOKE
 (cd "$work/project" && node smoke.mjs)
 ZMARK_PKG_DIR="$work/project/node_modules/@bits-freeware/zmark" \

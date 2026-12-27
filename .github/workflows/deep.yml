@@ -61,7 +61,7 @@ jobs:
           ]
           targets = [
               "to_html", "parse_document", "parse_with_extension", "parse_manifest",
-              "load_component", "round_trip", "edit_sequence", "exports", "safe_preset",
+              "load_component", "round_trip", "edit_sequence", "incremental_doc", "exports", "safe_preset",
               "load_package", "host_boundary", "simd_scan",
           ]
           wanted = os.environ["GROUPS_WANTED"].split()

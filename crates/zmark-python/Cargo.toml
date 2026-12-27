@@ -33,6 +33,7 @@ zmark-ffi = { path = "../zmark-ffi", default-features = false, features = [
     "packages",
     "exporters",
     "incremental",
+    "native-gfm",
 ] }
 # Recorded in decision 0034: PyO3's abi3 build (the stable Python ABI,
 # floor 3.9 — pyo3 0.30 dropped 3.8) so one wheel serves every

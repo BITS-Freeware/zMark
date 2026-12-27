@@ -4,7 +4,7 @@ zMark is a Markdown engine that follows the [CommonMark](https://spec.commonmark
 
 - `@bits-freeware/zmark/html`, about 191 KiB gzipped (SIMD-free, runs on every WebAssembly runtime including Safari/WKWebView `< 16.4`), converts Markdown to HTML with every built-in extension, the safety options and limits, problem reports and a highlighter callback. Use it on a page that only shows Markdown.
 - `@bits-freeware/zmark/html-simd`, about 250 KiB gzipped (opt-in `wasm32` `simd128` + Stage-1 block tape, requires WebAssembly SIMD: Chrome 91+, Firefox 89+, Safari/WKWebView 16.4+, Node 16+, Deno), has the exact same API and HTML output as `@bits-freeware/zmark/html` at higher throughput on CommonMark and GFM workloads.
-- `@bits-freeware/zmark`, about 403 KiB gzipped (SIMD-free), adds incremental updates for editors, the JSON, mdast and CommonMark outputs, extension packages, extensions written in JavaScript, and the baseline-compatible native GFM one-call fast path.
+- `@bits-freeware/zmark`, about 569 KiB gzipped (SIMD-free), adds persistent B-tree `IncrementalDoc` and legacy incremental updates for editors, the JSON, mdast and CommonMark outputs, extension packages, extensions written in JavaScript, and the baseline-compatible native GFM one-call fast path.
 
 All three share the same API for what they cover, so moving between them is a change of import.
 

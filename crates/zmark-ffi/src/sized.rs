@@ -1,22 +1,35 @@
-//! The C structs a host fills and the engine reads, which later minor
-//! releases may extend: `zmark_host_vtable` and `zmark_highlighter`
-//! (decision 0069).
+//! The C structs whose layout later minor releases may extend: the
+//! ones a host fills and the engine reads, `zmark_host_vtable` and
+//! `zmark_highlighter` (decision 0069), and the reports the engine
+//! fills and a host reads, `zmark_eager_edit_report` and
+//! `zmark_lazy_invalidation`.
 //!
 //! Each starts with `struct_size`, which the host sets to
 //! `sizeof(struct)` as its header declares it. A minor release appends
 //! fields at the end and never moves or retypes one, so a struct from
-//! an older header is a prefix of the current one. The engine copies
-//! the bytes the host declared into a zeroed struct, so a field the
-//! host's header did not have reads as zero: a null hook, which
-//! declines, or an empty span. A host built against a newer header
-//! than the library may pass a larger struct; the library accepts it
-//! when every byte past its own struct is zero, and refuses it when
-//! the host set a field this library does not know, since silently
-//! ignoring a hook would change what the host asked for.
+//! an older header is a prefix of the current one.
+//!
+//! For a struct the host fills, the engine copies the bytes the host
+//! declared into a zeroed struct, so a field the host's header did not
+//! have reads as zero: a null hook, which declines, or an empty span.
+//! A host built against a newer header than the library may pass a
+//! larger struct; the library accepts it when every byte past its own
+//! struct is zero, and refuses it when the host set a field this
+//! library does not know, since silently ignoring a hook would change
+//! what the host asked for.
+//!
+//! For a report the engine fills, the engine writes only the bytes the
+//! host declared, so a host built against an older header gets the
+//! fields it knows and nothing past its struct. A host built against a
+//! newer header gets every field this library has, and the bytes past
+//! them stay as the host left them; the engine sets `struct_size` to
+//! the bytes it wrote, so the host can tell which fields it filled.
 //!
 //! Appended fields are pointer-sized (function pointers, data
-//! pointers, `size_t`), so a struct has no padding past its 1.0 fields
-//! and the zero check reads only bytes the host wrote.
+//! pointers, `size_t`), and no struct has padding after its last
+//! field, so a field a release appends starts at the previous
+//! release's `sizeof`, a `struct_size` names one release's struct and
+//! no other, and the zero check reads only bytes the host wrote.
 
 use std::mem::{MaybeUninit, size_of};
 
@@ -110,9 +123,60 @@ pub(crate) unsafe fn read_sized<T: SizedStruct>(ptr: *const T) -> Result<T, Stri
     }
 }
 
+/// Checks the size a host declared for a report the engine fills, and
+/// returns how many bytes of it the engine writes: the declared size,
+/// or this library's struct when the host's is larger.
+///
+/// # Errors
+/// A message when `struct_size` is smaller than the 1.0 struct.
+///
+/// # Safety
+/// `ptr` must be non-null and valid for reads of a `usize`.
+#[cfg(feature = "c-abi")]
+#[cfg_attr(not(feature = "incremental"), allow(dead_code))]
+pub(crate) unsafe fn out_size<T: SizedStruct>(ptr: *const T) -> Result<usize, String> {
+    // SAFETY: the caller's contract: the first field is readable.
+    let declared = unsafe { ptr.cast::<usize>().read_unaligned() };
+    if declared < T::MIN_SIZE {
+        return Err(format!(
+            "{name}.struct_size is {declared}, smaller than any {name} \
+             (at least {min} bytes); set it to sizeof({name}) before the call",
+            name = T::C_NAME,
+            min = T::MIN_SIZE,
+        ));
+    }
+    Ok(declared.min(size_of::<T>()))
+}
+
+/// Writes the first `len` bytes of `value` into a host's report and
+/// sets its `struct_size` to `len`.
+///
+/// # Safety
+/// `ptr` must be non-null and valid for writes of `len` bytes, and
+/// `len` must come from [`out_size`] for the same pointer, so it is at
+/// least the 1.0 struct and at most this library's.
+#[cfg(feature = "c-abi")]
+#[cfg_attr(not(feature = "incremental"), allow(dead_code))]
+pub(crate) unsafe fn write_sized<T: SizedStruct>(ptr: *mut T, value: &T, len: usize) {
+    debug_assert!((T::MIN_SIZE..=size_of::<T>()).contains(&len));
+    // SAFETY: the caller's contract makes `len` bytes writable; `value`
+    // is a whole `T`, so its first `len` bytes are readable, and it is
+    // a reference, so it cannot overlap the host's struct, which only
+    // the host's pointer reaches. The size field is the first
+    // `usize`, inside the `len` bytes.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            std::ptr::from_ref(value).cast::<u8>(),
+            ptr.cast::<u8>(),
+            len,
+        );
+        ptr.cast::<usize>().write_unaligned(len);
+    }
+}
+
 #[cfg(all(test, feature = "c-abi"))]
 mod tests {
-    use super::{SizedStruct, read_sized, zeroed_sized};
+    use super::{SizedStruct, out_size, read_sized, write_sized, zeroed_sized};
     use std::mem::{offset_of, size_of};
 
     /// A 1.0 struct of two fields and a later release's appended hook.
@@ -183,6 +247,67 @@ mod tests {
         let newer = [size_of::<Table>() + size_of::<usize>(), 7, 0, 1];
         let error = unsafe { read_sized(newer.as_ptr().cast::<Table>()) }.unwrap_err();
         assert!(error.contains("link a newer zmark"), "{error}");
+    }
+
+    /// The report this library writes in the tests below.
+    fn report() -> Table {
+        Table {
+            struct_size: size_of::<Table>(),
+            first: 7,
+            added: Some(answer),
+        }
+    }
+
+    #[test]
+    fn a_whole_report_is_written_whole() {
+        let mut host = [size_of::<Table>(), 0, 0];
+        let out = host.as_mut_ptr().cast::<Table>();
+        let len = unsafe { out_size(out) }.expect("whole");
+        assert_eq!(len, size_of::<Table>());
+        unsafe { write_sized(out, &report(), len) };
+        let written = unsafe { &*out };
+        assert_eq!(written.struct_size, size_of::<Table>());
+        assert_eq!(written.first, 7);
+        assert_eq!(written.added.map(|hook| hook()), Some(42));
+    }
+
+    #[test]
+    fn an_older_report_gets_only_the_fields_it_declared() {
+        // An older header's report has no room for the appended field:
+        // what follows it in the host's memory must stay as it was.
+        let mut host = [Table::MIN_SIZE, 0, usize::MAX];
+        let out = host.as_mut_ptr().cast::<Table>();
+        let len = unsafe { out_size(out) }.expect("older");
+        assert_eq!(len, Table::MIN_SIZE);
+        unsafe { write_sized(out, &report(), len) };
+        assert_eq!(host, [Table::MIN_SIZE, 7, usize::MAX]);
+    }
+
+    #[test]
+    fn a_newer_report_gets_this_librarys_fields_and_their_size() {
+        // A newer header's report: the field this library does not have
+        // stays as the host left it, and the size says where the
+        // library's fields end.
+        let mut host = [size_of::<Table>() + size_of::<usize>(), 0, 0, 5];
+        let out = host.as_mut_ptr().cast::<Table>();
+        let len = unsafe { out_size(out) }.expect("newer");
+        assert_eq!(len, size_of::<Table>());
+        unsafe { write_sized(out, &report(), len) };
+        assert_eq!(host[0], size_of::<Table>());
+        assert_eq!(host[1], 7);
+        assert_eq!(host[3], 5);
+    }
+
+    #[test]
+    fn a_report_size_below_one_point_zero_is_refused() {
+        let short = [Table::MIN_SIZE - 1, 0, 0];
+        let error = unsafe { out_size(short.as_ptr().cast::<Table>()) }.unwrap_err();
+        assert!(
+            error.contains("set it to sizeof(table) before the call"),
+            "{error}"
+        );
+        let unset = [0usize, 0, 0];
+        assert!(unsafe { out_size(unset.as_ptr().cast::<Table>()) }.is_err());
     }
 
     #[test]

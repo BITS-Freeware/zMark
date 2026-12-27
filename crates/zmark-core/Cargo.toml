@@ -14,14 +14,19 @@ rust-version.workspace = true
 workspace = true
 
 [features]
+# Safe, `#![forbid(unsafe_code)]` native GFM one-call HTML fast path is
+# on by default (decision 0099). `simd` stays opt-in so default builds
+# remain 100% safe (decision 0087), and `stage1` stays opt-in because its
+# 4-mask GFM scalar fallback without `simd` is slower than fused scan.
+default = ["native-gfm"]
 # Searches text sixteen bytes at a time on x86-64, AArch64, and `wasm32`
 # with `simd128` through `zmark-simd`, the one crate whose vector code
 # needs `unsafe`. Off by default: the safe search stays the default and
 # the default WebAssembly modules stay SIMD-free (decisions 0087 and 0104).
 simd = ["dep:zmark-simd"]
 # Native GFM one-call HTML fast path (decisions 0099 and 0104).
-# Off by default; enabled in the full WebAssembly module and opt-in
-# `html-simd` module while keeping the lean `/html` module untouched.
+# On by default in `zmark-core` and `zmark-ext` (100% safe); disabled via
+# `default-features = false` in the lean page-load `/html` Wasm module.
 native-gfm = []
 # Arena-free one-call HTML block-tape pipeline consuming 64-byte Stage-1
 # SIMD classifiers (decisions 0100 and 0104). Off by default; enabled in
@@ -41,6 +46,10 @@ raw-def-labels = []
 # `[[block_container]]`. Enabled automatically by `zmark-ext-loader` so
 # HTML-only WebAssembly builds pay zero code size for package containers.
 deferred-close = []
+# Internal two-phase fragment parsing seam used by `zmark-incremental`.
+# Enabled automatically by `zmark-incremental` so HTML-only WebAssembly
+# builds (`html`, `html-simd`) pay zero code size.
+incremental-seam = []
 
 [dependencies]
 zmark-simd = { workspace = true, optional = true }

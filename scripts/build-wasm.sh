@@ -1,10 +1,12 @@
 #!/bin/sh
-# Builds the three WebAssembly modules into OUT_DIR (decisions 0075 and 0104):
+# Builds the three WebAssembly modules into OUT_DIR (decisions 0029, 0075,
+# 0104, and 0105):
 #
 # - OUT_DIR/           the full module: every binding feature, packages,
-#                      host extensions, incremental updates, every output
-#                      format, and the baseline-compat native-gfm one-call
-#                      fast path (zero simd128 opcodes);
+#                      host extensions, persistent B-tree `IncrementalDoc` and
+#                      legacy `Document.update`, every output format, and the
+#                      baseline-compat native-gfm one-call fast path (zero
+#                      simd128 opcodes);
 # - OUT_DIR/html/      the page-load module: Markdown to HTML with the
 #                      built-in extensions, options and limits, problems and
 #                      a highlighter callback, SIMD-free at under half the

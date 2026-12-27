@@ -55,7 +55,7 @@ impl SmartTypography {
     /// Smart typography as a shared extension value.
     #[must_use]
     pub fn extension() -> std::sync::Arc<dyn Extension> {
-        std::sync::Arc::new(SmartTypography)
+        crate::canonical_stateless(SmartTypography)
     }
 }
 

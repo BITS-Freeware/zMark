@@ -39,6 +39,28 @@ pub mod unicode {
 
 pub use inline::{code_span_value, normalize_code};
 
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+pub use inline::{FragmentLinkDefs, ResolvedLinkDef};
+
+/// Returns `true` when `ext` is one of the core-owned canonical GFM
+/// built-in extensions (verified by receiver-pointer identity when
+/// `native-gfm` is compiled in). Not part of the stable API.
+#[cfg(feature = "incremental-seam")]
+#[doc(hidden)]
+#[must_use]
+pub fn is_canonical_gfm_extension(ext: &dyn extension::Extension) -> bool {
+    #[cfg(feature = "native-gfm")]
+    {
+        native_gfm::is_canonical_gfm_extension(ext)
+    }
+    #[cfg(not(feature = "native-gfm"))]
+    {
+        let _ = ext;
+        false
+    }
+}
+
 /// Decodes HTML character references in `text` once, leaving backslash
 /// escapes untouched. Not part of the stable API.
 #[doc(hidden)]
