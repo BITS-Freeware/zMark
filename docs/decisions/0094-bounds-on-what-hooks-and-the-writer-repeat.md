@@ -81,3 +81,18 @@ A hook can also ask for what makes no sense:
 - A CommonMark document renders as before at any depth: none of the
   bounds applies without an extension, except the writer's, whose output
   still parses to the same document.
+
+## Amendments
+
+- **What a trigger hook can count on (2026-12-27).** The 4 KiB above is
+  a ceiling. A host that scans its line needs a floor too, and an
+  adopter measured one: between 2 and 4 KiB on each side. That floor
+  is now part of the 1.0 promise. A host's hook sees the whole line
+  when the line is 4 KiB or shorter, and otherwise a window that moves
+  in 2 KiB steps, so the triggers near one another share one window and
+  one line id. Such a window always holds every whole character within
+  2 KiB of the trigger byte on each side, up to the line's ends. A
+  component's hook keeps every whole character within 4 KiB on each
+  side. The extension guide and each binding's documentation say so,
+  and a unit test of the window holds both bounds where the window
+  moves.

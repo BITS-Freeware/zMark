@@ -1268,6 +1268,30 @@ export function runContract(glue, files, log, { module = "full" } = {}) {
       JSON.stringify(seen),
     );
 
+    // And at least 2 KiB on each side, up to the line's ends, wherever
+    // the trigger falls against the window's 2 KiB steps.
+    const lineLength = 20000;
+    const at = [0, 2047, 2048, 2049, 4095, 4096, 4097, 6143, 6144, 10000, lineLength - 2];
+    const chars = Array(lineLength).fill("a");
+    for (const pos of at) chars[pos] = "$";
+    seen.length = 0;
+    renderHtmlWith(chars.join("") + "\n", winOpts);
+    const short = at.filter((pos, i) => {
+      const [length, col, ch] = seen[i] ?? [];
+      return !(
+        ch === "$" &&
+        col >= Math.min(pos, 2048) &&
+        length - col >= Math.min(lineLength - pos, 2049) &&
+        col <= 4096 &&
+        length - col <= 4096
+      );
+    });
+    check(
+      "inlineTrigger sees at least 2 KiB on each side of the trigger",
+      seen.length === at.length && short.length === 0,
+      JSON.stringify({ short, seen }),
+    );
+
     // Two alternating trigger hooks on one line see accurate columns and
     // do not corrupt each other's cached line state.
     const altOpts = new Options();

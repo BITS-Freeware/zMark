@@ -279,6 +279,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
   world and the conformance kit's cases (decision 0069).
 - `RELEASING.md` states the release cadence, how security fixes are
   released and how long each release line is supported.
+- A trigger hook's window has a documented floor as well as its 4 KiB
+  ceiling (decision 0094, amended): a host's hook in JavaScript,
+  Python, C, or Swift sees the whole line when it is 4 KiB or shorter,
+  and otherwise every whole character within 2 KiB of the trigger byte
+  on each side; a component's hook sees every whole character within
+  4 KiB on each side.
 
 ### Changed
 

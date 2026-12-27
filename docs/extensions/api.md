@@ -110,6 +110,16 @@ A few bounds keep a document's cost linear whatever its extensions do
 - `unput` stops at a delimiter run or a bracket that may still match,
   and `scan_run` gives an empty run once the hook has taken the trigger.
 
+A trigger hook can count on seeing this much of its line, counted in
+bytes of UTF-8 and cut only between characters. A host's hook, in
+JavaScript, Python, C, or Swift, sees the whole line when the line is
+4 KiB or shorter. On a longer line its window moves along the line in
+2 KiB steps, so that the triggers near one another share one window,
+and it always holds every whole character within 2 KiB of the trigger
+byte on each side, up to the line's ends: between 2 and 4 KiB on each
+side, depending on where the trigger falls. A component's hook sees
+every whole character within 4 KiB on each side.
+
 ## Saying where a hook can act
 
 Two declarations keep an extension from costing a document anything
