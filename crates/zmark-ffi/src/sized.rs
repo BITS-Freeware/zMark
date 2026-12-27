@@ -26,8 +26,10 @@
 //! the bytes it wrote, so the host can tell which fields it filled.
 //!
 //! Appended fields are pointer-sized (function pointers, data
-//! pointers, `size_t`), so a struct has no padding past its 1.0 fields
-//! and the zero check reads only bytes the host wrote.
+//! pointers, `size_t`), and no struct has padding after its last
+//! field, so a field a release appends starts at the previous
+//! release's `sizeof`, a `struct_size` names one release's struct and
+//! no other, and the zero check reads only bytes the host wrote.
 
 use std::mem::{MaybeUninit, size_of};
 

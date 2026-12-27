@@ -1152,6 +1152,10 @@ typedef struct zmark_eager_edit_report {
    */
   int32_t has_footer_patch;
   /**
+   * Non-zero when this edit ran the conservative full-parse / full-render path.
+   */
+  int32_t fell_back_to_full;
+  /**
    * Footer HTML splice; valid only when `has_footer_patch != 0`.
    */
   struct zmark_html_splice footer_patch;
@@ -1163,10 +1167,6 @@ typedef struct zmark_eager_edit_report {
    * Number of entries in `changed_spans`.
    */
   size_t changed_spans_len;
-  /**
-   * Non-zero when this edit ran the conservative full-parse / full-render path.
-   */
-  int32_t fell_back_to_full;
 } zmark_eager_edit_report;
 
 /**

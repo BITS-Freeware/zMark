@@ -580,6 +580,7 @@ mod c_abi {
     /// a newer header than the library can tell which fields it filled.
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[non_exhaustive]
     pub struct ZMarkEagerEditReport {
         /// Size of this struct as the host's header declares it, set by
         /// the host before the call; the engine sets it to the bytes it
@@ -595,14 +596,14 @@ mod c_abi {
         pub patches_len: usize,
         /// Non-zero when `footer_patch` carries a footnote footer splice.
         pub has_footer_patch: i32,
+        /// Non-zero when this edit ran the conservative full-parse / full-render path.
+        pub fell_back_to_full: i32,
         /// Footer HTML splice; valid only when `has_footer_patch != 0`.
         pub footer_patch: ZMarkHtmlSplice,
         /// Changed source spans in new-document byte coordinates (null when `changed_spans_len == 0`).
         pub changed_spans: *const ZMarkChange,
         /// Number of entries in `changed_spans`.
         pub changed_spans_len: usize,
-        /// Non-zero when this edit ran the conservative full-parse / full-render path.
-        pub fell_back_to_full: i32,
     }
 
     /// One half-open top-level block index range `[start, end)`.
@@ -630,6 +631,7 @@ mod c_abi {
     /// a newer header than the library can tell which fields it filled.
     #[repr(C)]
     #[derive(Clone, Copy)]
+    #[non_exhaustive]
     pub struct ZMarkLazyInvalidation {
         /// Size of this struct as the host's header declares it, set by
         /// the host before the call; the engine sets it to the bytes it
@@ -662,10 +664,11 @@ mod c_abi {
     // when zero.
     unsafe impl crate::sized::SizedStruct for ZMarkEagerEditReport {
         const C_NAME: &'static str = "zmark_eager_edit_report";
-        // The 1.0 report ends with `fell_back_to_full`; fields a later
-        // release appends go after it and leave this unchanged.
-        const MIN_SIZE: usize = std::mem::offset_of!(ZMarkEagerEditReport, fell_back_to_full)
-            + std::mem::size_of::<i32>();
+        // The 1.0 report ends with `changed_spans_len`, with no padding
+        // before or after it; fields a later release appends go after
+        // it and leave this unchanged.
+        const MIN_SIZE: usize = std::mem::offset_of!(ZMarkEagerEditReport, changed_spans_len)
+            + std::mem::size_of::<usize>();
     }
 
     // SAFETY: `#[repr(C)]`, `struct_size` first, and every field an
@@ -2809,6 +2812,20 @@ mod tests {
                 }
             }
 
+            /// Where the report's two revisions are.
+            fn revision_offsets(self) -> (usize, usize) {
+                match self {
+                    Call::Eager | Call::EagerUtf16 => (
+                        std::mem::offset_of!(ZMarkEagerEditReport, base_revision),
+                        std::mem::offset_of!(ZMarkEagerEditReport, new_revision),
+                    ),
+                    Call::Lazy | Call::LazyUtf16 => (
+                        std::mem::offset_of!(ZMarkLazyInvalidation, base_revision),
+                        std::mem::offset_of!(ZMarkLazyInvalidation, new_revision),
+                    ),
+                }
+            }
+
             /// Replaces the document's first byte with `b` through this
             /// entry point, writing the report into `out`.
             fn run(
@@ -2905,19 +2922,57 @@ mod tests {
             rev
         }
 
-        /// A host's report buffer: every byte `UNTOUCHED` but the size.
+        /// A host's report buffer: every byte `UNTOUCHED` but the size,
+        /// a `usize` at the start as on every target.
         fn host_buffer(struct_size: usize) -> [u64; WORDS] {
             let mut words = [u64::from_ne_bytes([UNTOUCHED; 8]); WORDS];
-            words[0] = struct_size as u64;
+            // SAFETY: the buffer is aligned for and longer than a `usize`.
+            unsafe { words.as_mut_ptr().cast::<usize>().write(struct_size) };
             words
         }
 
-        /// The byte at `at` in the host's buffer, read without a typed
-        /// read of the report, whose padding the engine leaves unset.
-        fn byte(words: &[u64; WORDS], at: usize) -> u8 {
-            // SAFETY: `at` is inside the buffer, and the tests only read
-            // bytes the engine did not write.
-            unsafe { words.as_ptr().cast::<u8>().add(at).read() }
+        /// The `T` at byte `at` of the host's buffer, read without a
+        /// typed read of the whole report, whose padding the engine may
+        /// leave unset.
+        fn read<T: Copy>(words: &[u64; WORDS], at: usize) -> T {
+            // SAFETY: `at..at + size_of::<T>()` is inside the buffer, and
+            // the tests read only a field the engine wrote whole or bytes
+            // it did not write; `read_unaligned` needs no alignment.
+            unsafe {
+                words
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(at)
+                    .cast::<T>()
+                    .read_unaligned()
+            }
+        }
+
+        /// The size and the two revisions of the report in the buffer.
+        fn size_and_revisions(call: Call, words: &[u64; WORDS]) -> (usize, u64, u64) {
+            let (base, new) = call.revision_offsets();
+            (read(words, 0), read(words, base), read(words, new))
+        }
+
+        #[test]
+        fn the_one_point_zero_reports_end_at_their_last_field() {
+            // With no padding after its last 1.0 field, a 1.0 header's
+            // `sizeof` is the smallest size accepted, and a field a later
+            // release appends starts at that size. A release that appends
+            // fields keeps these as the 1.0 sizes.
+            assert_eq!(
+                ZMarkEagerEditReport::MIN_SIZE,
+                size_of::<ZMarkEagerEditReport>()
+            );
+            assert_eq!(
+                ZMarkLazyInvalidation::MIN_SIZE,
+                size_of::<ZMarkLazyInvalidation>()
+            );
+            #[cfg(target_pointer_width = "64")]
+            {
+                assert_eq!(ZMarkEagerEditReport::MIN_SIZE, 160);
+                assert_eq!(ZMarkLazyInvalidation::MIN_SIZE, 80);
+            }
         }
 
         #[test]
@@ -2951,12 +3006,17 @@ mod tests {
                 let mut err = [0 as c_char; 256];
                 let st = call.run(doc, words.as_mut_ptr().cast(), &mut err);
                 assert_eq!(st, Status::ZMARK_OK, "{call:?}");
-                assert_eq!(words[0], call.min_size() as u64, "{call:?}");
-                // The revisions follow the size in both reports.
-                assert_eq!(words[1], 0, "{call:?} base revision");
-                assert_eq!(words[2], 1, "{call:?} new revision");
+                assert_eq!(
+                    size_and_revisions(call, &words),
+                    (call.min_size(), 0, 1),
+                    "{call:?}"
+                );
                 for at in call.min_size()..WORDS * 8 {
-                    assert_eq!(byte(&words, at), UNTOUCHED, "{call:?} wrote byte {at}");
+                    assert_eq!(
+                        read::<u8>(&words, at),
+                        UNTOUCHED,
+                        "{call:?} wrote byte {at}"
+                    );
                 }
                 // SAFETY: `doc` came from `zmark_incremental_create`.
                 unsafe { zmark_incremental_free(doc) };
@@ -2972,11 +3032,17 @@ mod tests {
                 let mut err = [0 as c_char; 256];
                 let st = call.run(doc, words.as_mut_ptr().cast(), &mut err);
                 assert_eq!(st, Status::ZMARK_OK, "{call:?}");
-                assert_eq!(words[0], call.full_size() as u64, "{call:?}");
-                assert_eq!(words[1], 0, "{call:?} base revision");
-                assert_eq!(words[2], 1, "{call:?} new revision");
+                assert_eq!(
+                    size_and_revisions(call, &words),
+                    (call.full_size(), 0, 1),
+                    "{call:?}"
+                );
                 for at in call.full_size()..WORDS * 8 {
-                    assert_eq!(byte(&words, at), UNTOUCHED, "{call:?} wrote byte {at}");
+                    assert_eq!(
+                        read::<u8>(&words, at),
+                        UNTOUCHED,
+                        "{call:?} wrote byte {at}"
+                    );
                 }
                 // SAFETY: `doc` came from `zmark_incremental_create`.
                 unsafe { zmark_incremental_free(doc) };
