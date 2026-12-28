@@ -115,9 +115,11 @@ impl Options {
             .map_err(|error| JsError::new(&error.to_string()))
     }
 
-    /// Sets an option of a registered extension (a loaded package or a
-    /// host extension): a string, boolean or number of the declared
-    /// type. The extension's `init` receives it on every parse.
+    /// Sets an option of a registered extension (a built-in, such as
+    /// `footnotes` with its `id_prefix`, a loaded package, or a host
+    /// extension): a string, boolean, or number of the declared type.
+    /// Every parse hands it to the extension; a host extension's `init`
+    /// receives it.
     ///
     /// # Errors
     /// An unknown extension or option, or a value of another type.

@@ -1,11 +1,13 @@
 # Status
 
 - **Current milestone:** the performance roadmap (M23 and on in `ROADMAP.md`), merged milestone by milestone ahead of the `v1.0.0` tag on Mahler's word; M33 is the latest built, after M32, M31, M30, M27, M29, and GFM's move onto the one-call path, and goes into 1.0.0 on Mahler's word. The first adopter's production test found no blockers left; 1.0.0 is tagged after it hands back its verdict.
-- **Last done:** a trigger hook's window has a documented floor: every whole character within 2 KiB of the trigger byte on each side, under its 4 KiB ceiling, for every host binding (decision 0094, amended).
+- **Last done:** display math on its own lines between two `$$` fences is a block, and `$$ x $$` is a span (decision 0107).
 - **Next step:** for 1.0.0, once the first adopter hands back its verdict: the release pull request (version bump, Swift manifest from its XCFramework), the `v1.0.0` tag and the publish, each on Mahler's go-ahead, with `zmark-simd`'s first version published by hand with a token first (`RELEASING.md`); then the Swift Package Index listing.
 - **Blocked on:** nothing.
 
 ## Log
+
+- 2026-12-27: **Display math blocks** (decision 0107). A project that tested the 1.0 candidate against its own engine found one thing to fix before 1.0: a formula written between two `$$` lines stayed text, though the migration guide said `math` parses what remark-math does. A line of dollars alone now opens a `math_block`, whose lines are source, blank lines and lines that look like Markdown included, up to a line that ends with as many dollars. A display span may have spaces and line endings just inside its dollars. The block renders as a paragraph holding one display span, exports to mdast as remark's `math`, and the writer writes it back. With it, a list item that ends with any extension block's closing fence no longer makes its list loose. Output without `math` is unchanged but for that. The option setters' documentation says that built-ins take options too. The front matter split finds its closer in one pass rather than three substring searches, which no longer carry the standard library's searcher into the modules: they take 587,840 bytes gzipped for `.`, 195,283 for `./html`, and 254,986 for `./html-simd`, all inside their budgets.
 
 - 2026-12-27: **What a trigger hook can count on** (decision 0094, amended). The first adopter measured 2 to 4 KiB of line on each side of a JavaScript trigger, and only the 4 KiB ceiling was written down. A host's hook sees the whole line when it is 4 KiB or shorter, and otherwise a window that moves in 2 KiB steps and holds every whole character within 2 KiB of the trigger byte on each side; a component's hook sees every whole character within 4 KiB. The extension guide and the JavaScript, Python, C, and Swift documentation say so, a unit test holds both bounds where the window moves, and the JavaScript contract checks the floor. No engine change.
 

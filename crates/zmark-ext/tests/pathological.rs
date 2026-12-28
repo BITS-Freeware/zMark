@@ -307,9 +307,30 @@ fn math_and_wiki_links_scale_linearly() {
         Family {
             name: "one long run of dollar signs",
             builtin: "math",
-            build: |n| "$".repeat(n),
+            build: |n| "$".repeat(n) + "a",
             needle: "data-math-style",
             expected: 0,
+        },
+        Family {
+            name: "one long math block",
+            builtin: "math",
+            build: |n| format!("$$\n{}$$\n", "a \\$$\n".repeat(n)),
+            needle: "data-math-style",
+            expected: 1,
+        },
+        Family {
+            name: "many math fences",
+            builtin: "math",
+            build: |n| "$$\n".repeat(n),
+            needle: "data-math-style",
+            expected: 5 * N,
+        },
+        Family {
+            name: "many fences that close a paragraph's span",
+            builtin: "math",
+            build: |n| "a $$ b\n$$\n".repeat(n),
+            needle: "data-math-style",
+            expected: 10 * N,
         },
         Family {
             name: "many inline formulas",

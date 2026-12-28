@@ -82,7 +82,7 @@ untrimmed strips) — the frozen oracle battery
 | --- | --- |
 | `micromark-extension-gfm` | The GFM set: `tables`, `strikethrough`, `tasklist`, `autolink`, `tagfilter`. |
 | `micromark-extension-frontmatter` | The `front_matter` extension (comrak's split rules; YAML is not parsed, only captured raw in the `source` attribute). |
-| `remark-math` / `micromark-extension-math` | The `math` extension parses the same `$…$` and `$$…$$` syntax but renders comrak's `<span data-math-style="inline">` and `"display"` spans for a client-side renderer, not KaTeX output. |
+| `remark-math` / `micromark-extension-math` | The `math` extension parses `$…$`, `$$…$$`, and display math on its own lines between two `$$` fences, and renders comrak's `<span data-math-style="inline">` and `"display"` spans for a client-side renderer, not KaTeX output. A fence is a line of dollars alone: `$$ a` starts a span, not a block with `a` as its `meta` (decision 0107). A single dollar follows GitHub's rules, so `$5` and `$ x $` stay text. A code block marked `math` stays a code block with the class `language-math`, which `rehype-katex` and `rehype-mathjax` render as display math too. |
 | `mdast-util-from-markdown` output | `zmark-mdast` matches the shape (decision 0037), including UTF-16 positions. Extension nodes export as remark's GFM, footnote, front matter and math nodes, and the others as nodes whose `data` names the HTML zMark renders (decision 0055). |
 | remark's `dangerouslyAllowHTML` | Raw HTML renders by default, as in cmark. The `escape` and `omit` raw HTML policies, or `Options.safe()`, turn it off (decision 0054). The tree carries `html` nodes either way. |
 

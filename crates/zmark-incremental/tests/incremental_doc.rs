@@ -132,6 +132,29 @@ fn build_multi_page_doc(sections: usize) -> String {
     s
 }
 
+/// A `$$` line typed or deleted turns the blocks after it into source
+/// and back, across pages, so every such edit must agree with a full
+/// parse (decision 0107).
+#[test]
+fn math_fences_typed_and_deleted_match_a_full_parse() {
+    let mut opts = opts_gfm_fn_hid();
+    opts.extension(zmark_ext::math());
+    let mut source = build_multi_page_doc(40);
+    source.push_str("- $$\n  a\n  $$\n- $$ b $$\n\nx $$ y\n$$\n\n$$\nz\n\n# not a heading\n$$\n");
+    let mut doc = IncrementalDoc::parse(&source, opts.clone()).unwrap();
+    let mut rendered = doc.html();
+    assert_eq!(rendered, oracle(&source, &opts).0);
+    let mut starts: Vec<usize> = source.match_indices('\n').map(|(at, _)| at + 1).collect();
+    starts.insert(0, 0);
+    for at in starts.into_iter().step_by(3).rev() {
+        for typed in ["$$\n", "$$", "$"] {
+            let end = at + typed.len();
+            apply_and_verify_eager(&mut doc, &opts, &mut rendered, at..at, typed, "typed");
+            apply_and_verify_eager(&mut doc, &opts, &mut rendered, at..end, "", "deleted");
+        }
+    }
+}
+
 #[test]
 fn setext_flip_a_hash_b_to_dashes() {
     let opts = Options::new();
