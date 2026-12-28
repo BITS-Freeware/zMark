@@ -702,10 +702,11 @@ pub unsafe extern "C" fn zmark_options_enable_package(
     }
 }
 
-/// Sets an option of a registered extension (a loaded package or a
-/// host extension), replacing any value set before. The value must
-/// have the type of the option's declared default. Every parse with
-/// these options hands the value to the extension.
+/// Sets an option of a registered extension (a built-in, such as
+/// `footnotes` with its `id_prefix`, a loaded package, or a host
+/// extension), replacing any value set before. The value must have the
+/// type of the option's declared default. Every parse with these
+/// options hands the value to the extension.
 ///
 /// An unknown extension, an option the extension does not declare or
 /// a value of another type is rejected with `ZMARK_ERR_INVALID` and

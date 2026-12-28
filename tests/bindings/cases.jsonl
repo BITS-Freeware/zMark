@@ -1169,7 +1169,20 @@
 {"name": "math 11", "options": ["math"], "source": "$$a\nb$$\n"}
 {"name": "math 12", "options": ["math"], "source": "$a\nb$\n"}
 {"name": "math 13", "options": ["math"], "source": "$a\n\nb\n"}
-{"name": "math 14", "options": ["math"], "source": "$$ a$ b$$\n"}
+{"name": "math 14", "options": ["math"], "source": "$$ a$ b$\n"}
+{"name": "math 15", "options": ["math"], "source": "$$ $$ holds nothing\n"}
+{"name": "math 16", "options": ["math"], "source": "$$\nE = mc^2\n$$\n"}
+{"name": "math 17", "options": ["math"], "source": "$$\na\n\n- b\n+ c\n# d\n> e\n$$\n"}
+{"name": "math 18", "options": ["math"], "source": "Before\n$$\nx\n$$\nafter\n"}
+{"name": "math 19", "options": ["math"], "source": "$$$\na $$\nb \\$$$\nc $$$$\nd\n"}
+{"name": "math 20", "options": ["math"], "source": "$$ a\nb\n\n$$\nc\n$$ d\n$$\n"}
+{"name": "math 21", "options": ["math"], "source": "$$ a\nb\n$$\nc\n"}
+{"name": "math 22", "options": ["math"], "source": "  $$\n  a\n    b\n c\n  $$\n\n    $$\n"}
+{"name": "math 23", "options": ["math"], "source": "> $$\n> a\n\n$$\nb\n\nc\n"}
+{"name": "math 24", "options": ["math"], "source": "> a\n$$\nb\n$$\n"}
+{"name": "math 25", "options": ["math"], "source": "- $$\n  a\n  $$\n- b\n"}
+{"name": "math 26", "options": ["math"], "source": "$$\n$$\n"}
+{"name": "math 27", "options": ["math"], "source": "```math\na\n```\n"}
 {"name": "wiki_links 1", "options": ["wiki_links"], "source": "[[Page]]\n"}
 {"name": "wiki_links 2", "options": ["wiki_links"], "source": "[[Page|see the page]]\n"}
 {"name": "wiki_links 3", "options": ["wiki_links"], "source": "[[Page]](x)\n"}

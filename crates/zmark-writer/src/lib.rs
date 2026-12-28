@@ -1131,6 +1131,7 @@ impl<'a, 's> Writer<'a, 's> {
             Node::Extension(ext) => match self.syntax.builtin(&ext.kind) {
                 Some(Builtin::FrontMatter) => self.front_matter(ext),
                 Some(Builtin::Table) => self.table(id, ext, lp, flp),
+                Some(Builtin::MathBlock) => self.math_block(ext, lp, flp),
                 Some(Builtin::FootnoteDefinition) => {
                     return self.footnote_definition(id, ext, lp, flp);
                 }
@@ -2173,6 +2174,26 @@ impl<'s> Writer<'_, 's> {
             self.out.push_str(source.trim_end_matches('\n'));
             self.out.push('\n');
         }
+    }
+
+    /// Writes a display math block: its source between two fences longer
+    /// than any run of dollars in it, so no line closes it early.
+    fn math_block(&mut self, ext: &ExtNode, lp: Prefix, flp: Prefix) {
+        let source = str_attr(ext, "value").unwrap_or_default();
+        let fence = "$".repeat(2.max(longest_run(source, '$') + 1));
+        self.push_prefix(flp);
+        self.out.push_str(&fence);
+        self.out.push('\n');
+        if !source.is_empty() {
+            for line in source.split('\n') {
+                self.push_literal_prefix(lp, line);
+                self.out.push_str(line);
+                self.out.push('\n');
+            }
+        }
+        self.push_prefix(lp);
+        self.out.push_str(&fence);
+        self.out.push('\n');
     }
 
     /// Writes a table: the header row, the delimiter row from the

@@ -120,7 +120,7 @@ The other references are not run by the tests. A pinned generator records their 
 | --- | --- | --- |
 | cmark-gfm 0.29.0.gfm.13 | `tests/cmark-gfm/cases.jsonl`: 4,511 cases, from two fixed-seed generators and three targets' fuzz seeds | `tools/cmark-gfm/gen_cases.py`, in an environment made from `tools/cmark-gfm/requirements.txt` |
 | micromark | `crates/zmark-ext/tests/micromark/cases.jsonl`: 1,755 cases, from the specification, the mdast probes, and the extensions' examples | `crates/zmark-ext/tools/micromark/gen-micromark-cases.mjs`, after `npm ci` there |
-| remark (`mdast-util-from-markdown`) | `crates/zmark-mdast/tests/fixtures/`: 667 trees for CommonMark and the probes, and 393 `ext-*` trees; `crates/zmark-mdast/tests/generated.jsonl`: outlines of 1,600 generated documents | `crates/zmark-mdast/tools/gen-mdast-fixtures.mjs`, after `npm ci` there |
+| remark (`mdast-util-from-markdown`) | `crates/zmark-mdast/tests/fixtures/`: 667 trees for CommonMark and the probes, and 406 `ext-*` trees; `crates/zmark-mdast/tests/generated.jsonl`: outlines of 1,600 generated documents | `crates/zmark-mdast/tools/gen-mdast-fixtures.mjs`, after `npm ci` there |
 
 `tools/cmark-gfm/triage.py` finds a case's causes one at a time: it shrinks the input to the least that still differs, names the cause, removes it from the case, and repeats until the outputs agree.
 
@@ -138,7 +138,7 @@ Against the recorded references:
 
 - cmark-gfm: 220 cases in 21 groups, in `tests/cmark-gfm/differences.json` (decision 0064). cmark-gfm follows CommonMark 0.29, so most are changes in the core rules since then.
 - micromark: 188 cases in 24 groups, in `crates/zmark-ext/tests/micromark/differences.json` (decision 0052).
-- remark: 51 cases in 17 groups, in `crates/zmark-mdast/tests/differences.json` (decision 0055). One is a CommonMark example, a setext heading after definitions (decision 0036).
+- remark: 56 cases in 17 groups, in `crates/zmark-mdast/tests/differences.json` (decision 0055). One is a CommonMark example, a setext heading after definitions (decision 0036).
 
 None is labeled a zMark bug. `docs/migration-guide.md`, "Known output differences", lists the reference that each built-in extension follows.
 
@@ -309,7 +309,7 @@ target/py-venv/bin/python -m unittest discover -s crates/zmark-python/tests
 
 ### Cross-binding
 
-`tools/gen_cross_cases.py` makes the case list from the checked-in specifications: CommonMark, every built-in extension, the raw HTML policies, the safe preset, the nesting limit, and the conformance kit's packages. It is 1,412 cases, and `check.sh` requires the list to be current. Each binding's runner writes the HTML, JSON tree, mdast, and CommonMark of each case, and `tools/cross_binding.py` requires each to equal what `cross_reference` writes through the Rust interface below every binding (decisions 0059 and 0060).
+`tools/gen_cross_cases.py` makes the case list from the checked-in specifications: CommonMark, every built-in extension, the raw HTML policies, the safe preset, the nesting limit, and the conformance kit's packages. It is 1,425 cases, and `check.sh` requires the list to be current. Each binding's runner writes the HTML, JSON tree, mdast, and CommonMark of each case, and `tools/cross_binding.py` requires each to equal what `cross_reference` writes through the Rust interface below every binding (decisions 0059 and 0060).
 
 ```sh
 cargo build --release -p zmark-ffi --features cross-reference --bin cross_reference

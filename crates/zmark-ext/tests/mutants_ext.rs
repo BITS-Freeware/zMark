@@ -246,7 +246,7 @@ fn every_built_in_declares_its_kinds() {
                 "description_details_loose",
             ],
         ),
-        ("math", &["math_inline", "math_display"]),
+        ("math", &["math_inline", "math_display", "math_block"]),
         ("wiki_links", &["wiki_link"]),
         ("highlight", &["mark"]),
         ("smart_typography", &[]),

@@ -18,8 +18,9 @@ use zmark_core::node::Node;
 use super::Cx;
 use crate::Json;
 use crate::nodes::{
-    Delete, Element, FootnoteDefinition, FootnoteReference, InlineMath, MathData, MathProperties,
-    MathText, Mdast, Table, TableCell, TableRow, Text, Unknown, WikiLink, Yaml,
+    Delete, Element, FootnoteDefinition, FootnoteReference, InlineMath, Math, MathBlockData,
+    MathData, MathElement, MathProperties, MathText, Mdast, Table, TableCell, TableRow, Text,
+    Unknown, WikiLink, Yaml,
 };
 
 /// The kind names of the built-in extensions' nodes.
@@ -32,6 +33,7 @@ pub(super) mod kind {
     pub const FRONT_MATTER: &str = "front_matter";
     pub const MATH_INLINE: &str = "math_inline";
     pub const MATH_DISPLAY: &str = "math_display";
+    pub const MATH_BLOCK: &str = "math_block";
     pub const MARK: &str = "mark";
     pub const WIKI_LINK: &str = "wiki_link";
     pub const DESCRIPTION_LIST: &str = "description_list";
@@ -69,6 +71,7 @@ fn is_known_block_ext(kind: &str) -> bool {
             | kind::TABLE_ROW
             | kind::FOOTNOTE_DEFINITION
             | kind::FRONT_MATTER
+            | kind::MATH_BLOCK
             | kind::DESCRIPTION_LIST
             | kind::DESCRIPTION_ITEM
             | kind::DESCRIPTION_TERM
@@ -139,6 +142,29 @@ impl<'a> Cx<'a> {
             kind::TABLE_ROW => vec![self.table_row(id)],
             kind::FOOTNOTE_DEFINITION => vec![self.footnote_definition(id, node)],
             kind::FRONT_MATTER => vec![self.front_matter(id)],
+            kind::MATH_BLOCK => {
+                let value = str_attr(node, "value").unwrap_or_default().to_string();
+                vec![Mdast::Math(Math {
+                    type_: "math",
+                    meta: None,
+                    data: MathBlockData {
+                        h_name: "pre",
+                        h_children: vec![MathElement {
+                            type_: "element",
+                            tag_name: "code",
+                            properties: MathProperties {
+                                class_name: vec!["language-math", "math-display"],
+                            },
+                            children: vec![MathText {
+                                type_: "text",
+                                value: value.clone(),
+                            }],
+                        }],
+                    },
+                    value,
+                    position,
+                })]
+            }
             kind::DESCRIPTION_LIST => vec![Mdast::Element(Element {
                 type_: "descriptionList",
                 children: self.ext_block_children(id),

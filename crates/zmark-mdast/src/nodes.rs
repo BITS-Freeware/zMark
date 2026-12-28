@@ -105,13 +105,51 @@ impl FieldJson for MathData {
         out.key("hName");
         out.string(self.h_name);
         out.key("hProperties");
-        out.begin_object();
-        out.key("className");
-        self.h_properties.class_name.write_json(out);
+        self.h_properties.write_json(out);
+        out.key("hChildren");
+        self.h_children.write_json(out);
         out.end_object();
+    }
+}
+
+impl FieldJson for MathBlockData {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_object();
+        out.key("hName");
+        out.string(self.h_name);
         out.key("hChildren");
         out.begin_array();
-        for text in &self.h_children {
+        for element in &self.h_children {
+            out.element();
+            out.begin_object();
+            out.key("type");
+            out.string(element.type_);
+            out.key("tagName");
+            out.string(element.tag_name);
+            out.key("properties");
+            element.properties.write_json(out);
+            out.key("children");
+            element.children.write_json(out);
+            out.end_object();
+        }
+        out.end_array();
+        out.end_object();
+    }
+}
+
+impl FieldJson for MathProperties {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_object();
+        out.key("className");
+        self.class_name.write_json(out);
+        out.end_object();
+    }
+}
+
+impl FieldJson for Vec<MathText> {
+    fn write_json(&self, out: &mut JsonWriter) {
+        out.begin_array();
+        for text in self {
             out.element();
             out.begin_object();
             out.key("type");
@@ -121,7 +159,6 @@ impl FieldJson for MathData {
             out.end_object();
         }
         out.end_array();
-        out.end_object();
     }
 }
 
@@ -157,6 +194,7 @@ value_field!(
     Json,
     Position,
     MathData,
+    MathBlockData,
     Vec<Option<&'static str>>,
 );
 
@@ -424,6 +462,18 @@ mdast_struct!(
     }
 );
 
+mdast_struct!(
+    /// A display math block, without its fences; `data` says how it
+    /// renders to HTML. zMark's fences take no text after them, so
+    /// `meta` is always null.
+    Math {
+        ["meta"] meta: Option<String>,
+        ["value"] value: String,
+        ["data"] data: MathBlockData,
+        ["position"] position: Position
+    }
+);
+
 /// A math span's HTML, in the shape remark's math extension writes it:
 /// a `code` element with the math classes, holding the value as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -441,7 +491,40 @@ pub struct MathData {
     pub h_children: Vec<MathText>,
 }
 
-/// The classes of a math span's element.
+/// A math block's HTML, in the shape remark's math extension writes it:
+/// a `pre` element holding a `code` element with the math classes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct MathBlockData {
+    /// The element's name, `pre`.
+    #[cfg_attr(feature = "serde", serde(rename = "hName"))]
+    pub h_name: &'static str,
+    /// The `code` element inside it.
+    #[cfg_attr(feature = "serde", serde(rename = "hChildren"))]
+    pub h_children: Vec<MathElement>,
+}
+
+/// The `code` element inside a math block's `pre`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize))]
+#[non_exhaustive]
+pub struct MathElement {
+    /// The hast node type, `element`.
+    #[cfg_attr(feature = "serde", serde(rename = "type"))]
+    pub type_: &'static str,
+    /// The element's name, `code`.
+    #[cfg_attr(feature = "serde", serde(rename = "tagName"))]
+    pub tag_name: &'static str,
+    /// The element's classes.
+    #[cfg_attr(feature = "serde", serde(rename = "properties"))]
+    pub properties: MathProperties,
+    /// The element's text.
+    #[cfg_attr(feature = "serde", serde(rename = "children"))]
+    pub children: Vec<MathText>,
+}
+
+/// The classes of a math element.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -451,7 +534,7 @@ pub struct MathProperties {
     pub class_name: Vec<&'static str>,
 }
 
-/// The text inside a math span's element, without a position.
+/// The text inside a math element, without a position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 #[non_exhaustive]
@@ -576,6 +659,8 @@ pub enum Mdast {
     Yaml(Yaml),
     /// A math span.
     InlineMath(InlineMath),
+    /// A display math block.
+    Math(Math),
     /// A zMark extension node with its HTML element in `data`.
     Element(Element),
     /// A wiki link.
@@ -618,6 +703,7 @@ impl Mdast {
             Mdast::FootnoteDefinition(node) => node.fields(),
             Mdast::Yaml(node) => node.fields(),
             Mdast::InlineMath(node) => node.fields(),
+            Mdast::Math(node) => node.fields(),
             Mdast::Element(node) => node.fields(),
             Mdast::WikiLink(node) => node.fields(),
             Mdast::Unknown(node) => node.fields(),
@@ -655,6 +741,7 @@ impl Mdast {
             Mdast::FootnoteDefinition(node) => node.children_mut(),
             Mdast::Yaml(node) => node.children_mut(),
             Mdast::InlineMath(node) => node.children_mut(),
+            Mdast::Math(node) => node.children_mut(),
             Mdast::Element(node) => node.children_mut(),
             Mdast::WikiLink(node) => node.children_mut(),
             Mdast::Unknown(node) => node.children_mut(),

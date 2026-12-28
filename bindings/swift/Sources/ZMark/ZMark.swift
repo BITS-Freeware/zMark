@@ -141,9 +141,11 @@ public final class ZMarkOptions {
         }
     }
 
-    /// Sets an option of an enabled extension (a loaded package or a host
+    /// Sets an option of an enabled extension (a built-in, such as
+    /// `footnotes` with its `id_prefix`, a loaded package, or a host
     /// extension). The value must have the type the extension declares;
-    /// the extension's init hook receives it on every parse.
+    /// every parse hands it to the extension, and a host extension's
+    /// init hook receives it.
     public func setOption(_ name: String, ofExtension extensionName: String,
                           to value: ZMarkExtensionValue) throws {
         let nameBytes = Array(name.utf8)

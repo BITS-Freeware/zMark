@@ -1028,12 +1028,26 @@ fn split_off_front_matter_inner(src: &str, delimiter: &str) -> Option<usize> {
         return None;
     }
     let body = &src[at..];
-    let closer = format!("\n{delimiter}");
-    let hit = body
-        .find(&format!("{closer}\r\n"))
-        .or_else(|| body.find(&format!("{closer}\n")))
-        .or_else(|| body.find(&closer))?;
-    at += hit + 1 + delimiter.len();
+    // The first closer of each pattern, found in one pass over the line
+    // endings: a substring search would add its searcher to the
+    // WebAssembly modules for this alone.
+    let mut line_feed = None;
+    let mut bare = None;
+    let mut carriage_return = None;
+    for (feed, _) in body.match_indices('\n') {
+        let Some(after) = body[feed + 1..].strip_prefix(delimiter) else {
+            continue;
+        };
+        if after.starts_with("\r\n") {
+            carriage_return = Some(feed);
+            break;
+        }
+        if after.starts_with('\n') {
+            line_feed = line_feed.or(Some(feed));
+        }
+        bare = bare.or(Some(feed));
+    }
+    at += carriage_return.or(line_feed).or(bare)? + 1 + delimiter.len();
     if at == src.len() {
         return Some(at);
     }
@@ -2174,8 +2188,11 @@ impl<'a, 'ext> Parser<'a, 'ext> {
             WalkResult::ClosedAt(depth) => {
                 // A closing fence consumed the line; the block closes and
                 // nothing else happens to the line. The hook's block ends
-                // at this line's char end, its own last content.
+                // at this line's char end, its own last content, so it does
+                // not end blank, as a fenced code block does not: the lines
+                // a hook took whole counted as blank.
                 self.open[depth].end_offset = line_stop;
+                self.set_last_line_blank(self.open[depth].id, false);
                 self.close_from(depth);
                 return;
             }

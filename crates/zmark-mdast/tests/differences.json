@@ -22,11 +22,11 @@
     },
     "math-block": {
       "label": "extension",
-      "reason": "remark opens a math block at a line that starts with `$$`; zMark has math spans only, so the same source is a display math span inside a paragraph."
+      "reason": "remark opens a math block at any line that starts with `$$`, dropping the text after the dollars as `meta`, and closes it only at a line of dollars alone. zMark opens one only at a line of dollars alone, so a line that starts a formula keeps it, and also closes one at a run that ends a line of source (decision 0107). An unclosed block at the end of the document ends with its last character, not after the line ending."
     },
     "math-rules": {
       "label": "extension",
-      "reason": "zMark's math spans follow GitHub's rules: the opening `$` must not be followed by a space, the closing one must not follow one, and a backslash escapes a dollar sign. remark's math spans follow the code span rules instead."
+      "reason": "zMark's math spans follow GitHub's rules: a single opening `$` must not be followed by a space, the closing one must not follow one, neither may touch a digit outside, a display span must hold more than spaces, and a backslash escapes a dollar sign. remark's math spans follow the code span rules instead."
     },
     "table-extra-cells": {
       "label": "extension",
@@ -97,12 +97,17 @@
     "ext-math-2": "math-rules",
     "ext-math-3": "math-display",
     "ext-math-4": "math-display",
-    "ext-math-5": "math-rules",
+    "ext-math-5": "math-display",
     "ext-math-6": "math-rules",
     "ext-math-9": "math-rules",
     "ext-math-10": "math-display",
     "ext-math-11": "math-block",
     "ext-math-14": "math-rules",
+    "ext-math-15": "math-rules",
+    "ext-math-19": "math-block",
+    "ext-math-20": "math-block",
+    "ext-math-21": "math-block",
+    "ext-math-23": "math-block",
     "ext-tables-3": "table-escaped-pipe",
     "ext-tables-7": "table-extra-cells",
     "ext-tasklist-24": "task-spaces",

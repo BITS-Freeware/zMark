@@ -10,6 +10,12 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Added
 
+- Display math blocks (decision 0107): with the `math` extension, the
+  lines between two `$$` fences are one formula, blank lines and lines
+  that look like Markdown included. The node kind is `math_block`, with
+  the source in `value`; it renders as a paragraph holding one display
+  span does, exports to mdast as remark's `math` node, and the
+  CommonMark writer writes it back between fences.
 - `@bits-freeware/zmark/html-simd`, an opt-in WebAssembly module for
   Markdown to HTML with the same JavaScript and TypeScript API as
   `@bits-freeware/zmark/html` (decision 0104). It is built with
@@ -288,6 +294,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Changed
 
+- A `$$…$$` display span may have spaces and line endings just inside
+  its dollars, as in comrak and remark: `$$ x $$` is math (decision
+  0107). A single dollar keeps its guards.
 - `zmark-simd` has its own version, below 1.0.0, starting at 0.1.0,
   which `zmark-core` pins exactly (decision 0106). Its API changes with
   the core's needs, a breaking change raising its minor number, and the
@@ -623,6 +632,9 @@ before 1.0 (versioning lives in decisions 0002 and 0003).
 
 ### Fixed
 
+- A list item whose last line is an extension block's closing fence no
+  longer counts as ending blank, which made its list loose (decision
+  0107).
 - A GFM autolink's domain is checked a character at a time, not a byte
   at a time, as GFM §6.9 reads: `www.é_a.com` stays text, since the
   last two segments may not hold `_`, and `www.a_b.é.com` links.

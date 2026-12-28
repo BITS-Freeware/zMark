@@ -114,6 +114,17 @@ fn an_unclosed_fence_typed_mid_document_swallows_the_tail() {
     assert_update_matches("a\n\nb\n\nc\n", "a\n\n<!--\nb\n\nc\n", &plain);
 }
 
+/// A dollar fence typed mid-document swallows the tail as a code fence
+/// does, and its closing fence frees it again (decision 0107).
+#[test]
+fn an_unclosed_math_fence_swallows_the_tail_until_it_closes() {
+    let options = editor_options();
+    assert_update_matches("a\n\nb\n\nc\n", "a\n\n$$\nb\n\nc\n", &options);
+    assert_update_matches("a\n\n$$\nb\n\nc\n", "a\n\n$$\nb\n$$\n\nc\n", &options);
+    assert_update_matches("a\n\n$$\nb\n\nc\n", "a\n\n$$ d\nb\n\nc\n", &options);
+    assert_update_matches("a $$ b\n$$\n\nc\n", "a b\n$$\n\nc\n", &options);
+}
+
 /// A block whose span starts after its line's indentation put the
 /// window start mid-line: the fragment lost the indentation, and an
 /// indented code block reparsed as a list.

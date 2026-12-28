@@ -26,6 +26,8 @@ pub(crate) enum Builtin {
     MathInline,
     /// `math_display`: `$$…$$`.
     MathDisplay,
+    /// `math_block`: lines between `$$` fences.
+    MathBlock,
     /// `mark`: `==…==`.
     Mark,
     /// `wiki_link`: `[[target]]` or `[[target|label]]`.
@@ -54,6 +56,7 @@ const KINDS: &[(&str, &str, Builtin)] = &[
     ),
     ("math", "math_inline", Builtin::MathInline),
     ("math", "math_display", Builtin::MathDisplay),
+    ("math", "math_block", Builtin::MathBlock),
     ("highlight", "mark", Builtin::Mark),
     ("wiki_links", "wiki_link", Builtin::WikiLink),
 ];
