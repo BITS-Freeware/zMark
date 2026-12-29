@@ -16,6 +16,7 @@ Correctness, then security, then speed, then features. Never trade a spec exampl
 - Work on `main` in small commits that keep CI green. Never force-push or rewrite pushed history.
 - Add dependencies only from crates.io and npm, prefer well-known maintained ones, and make sure `cargo deny check` passes. Record any security-relevant dependency in a decision record.
 - Pin GitHub Actions to full commit SHAs and keep workflow permissions read-only.
+- zMark does no encryption, signing, or key agreement. A change that would add any needs the maintainer's approval before its code is written.
 
 ## Public Repository
 
